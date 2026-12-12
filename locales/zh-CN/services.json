@@ -1,0 +1,91 @@
+{
+  "state": {
+    "running": "正在运行",
+    "stopped": "已停止",
+    "startPending": "正在启动",
+    "stopPending": "正在停止",
+    "paused": "已暂停",
+    "pausePending": "正在暂停",
+    "continuePending": "正在继续"
+  },
+  "startType": {
+    "auto": "自动",
+    "autoDelayed": "自动（延迟启动）",
+    "manual": "手动",
+    "disabled": "禁用",
+    "boot": "引导",
+    "system": "系统",
+    "pending": "{type}（重启后）"
+  },
+  "filter": {
+    "all": "全部",
+    "running": "正在运行",
+    "stopped": "已停止"
+  },
+  "search": "搜索服务名称、描述或 PID",
+  "control": {
+    "start": "启动服务",
+    "stop": "停止服务",
+    "restart": "重新启动服务",
+    "openConsoleTitle": "打开 Windows 服务管理器"
+  },
+  "menu": {
+    "startType": "启动类型：{type}",
+    "copyName": "复制服务名称"
+  },
+  "delete": {
+    "title": "删除服务 {name}？",
+    "body": "将删除服务 {service} 及其配置，此操作无法撤销；服务的程序文件保留。",
+    "running": "该服务尚未停止，Windows 将在其停止后移除。",
+    "system": "此服务的程序位于 Windows 文件夹中。删除可能导致系统功能失效，甚至使 Windows 无法启动。",
+    "done": "已删除服务 {name}。",
+    "pending": "已将服务 {name} 标记为删除，该服务停止且不再被其他程序使用后由 Windows 移除。",
+    "error": {
+      "accessDenied": "没有权限删除服务 {name}。请在设置中启用特权服务，或以管理员身份运行 Alcor；受保护的服务仍可能无法删除。",
+      "notFound": "找不到服务 {name}。",
+      "refused": "不能删除服务 {name}。",
+      "serviceOutdated": "没有权限删除服务 {name}。特权服务版本不兼容，请更新服务后重试。",
+      "generic": "无法删除服务 {name}：{error}",
+      "accessDeniedPrivileged": "Windows 拒绝删除服务“{name}”。该服务可能受系统或安全软件保护。"
+    }
+  },
+  "copied": {
+    "name": "服务名称"
+  },
+  "column": {
+    "display": "服务",
+    "startType": "启动类型",
+    "description": "描述"
+  },
+  "loading": "正在读取服务…",
+  "noMatch": "没有匹配的服务",
+  "clearFilter": "清除筛选",
+  "summary": "正在运行 {running} / 共 {total} 个服务",
+  "manageHint": "管理多数服务需要特权服务或管理员权限。",
+  "packaged": {
+    "title": "通过注册表更改启动类型？",
+    "body": "Windows 拒绝了对应用包服务“{name}”启动类型的更改。可将“{type}”写入该服务的注册表项。\n\n如果需要重新启动 Windows 才能生效，服务列表会标注。更新应用后，启动类型可能恢复为原值。",
+    "confirm": "写入注册表",
+    "done": "启动类型已写入注册表。"
+  },
+  "error": {
+    "accessDenied": "没有权限更改服务“{name}”。可在设置中启用特权服务，或以管理员身份运行 Alcor。",
+    "notFound": "未找到服务 {name}。",
+    "refused": "Alcor 无法更改服务 {name}。",
+    "serviceOutdated": "无法更改服务 {name}：访问被拒绝。特权服务版本不兼容，请更新服务后重试。",
+    "accessDeniedPrivileged": "Windows 拒绝了对服务“{name}”的更改。该服务可能受系统或安全软件保护。"
+  },
+  "failed": {
+    "start": "无法启动服务 {name}：{error}",
+    "stop": "无法停止服务 {name}：{error}",
+    "restart": "无法重新启动服务 {name}：{error}",
+    "startType": "无法更改服务 {name} 的启动类型：{error}"
+  },
+  "cause": {
+    "accessDenied": "没有权限。可在设置中启用特权服务，或以管理员身份运行 Alcor。",
+    "notFound": "未找到该服务。",
+    "refused": "Alcor 不允许对该服务执行此操作。",
+    "serviceOutdated": "访问被拒绝。特权服务版本不兼容，请更新服务后重试。",
+    "accessDeniedPrivileged": "Windows 拒绝了此操作。该服务可能受系统或安全软件保护。"
+  }
+}

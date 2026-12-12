@@ -1,0 +1,63 @@
+﻿<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="32" height="32">
+  <title id="t">Alcor</title>
+  <defs>
+    <clipPath id="cardClip">
+      <rect x="64" y="104" width="896" height="816" rx="148"/>
+    </clipPath>
+    <linearGradient id="bgNavy" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#0B4C8E"/>
+      <stop offset="100%" stop-color="#073568"/>
+    </linearGradient>
+    <linearGradient id="midWave" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#1E9BF0"/>
+      <stop offset="100%" stop-color="#1178C7"/>
+    </linearGradient>
+    <linearGradient id="frontWave" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#A8E4FF"/>
+      <stop offset="100%" stop-color="#7CD1FB"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Task Manager silhouette fused with Argus telemetry controls -->
+  <g clip-path="url(#cardClip)">
+    <!-- Layer 1: Deep Windows Task Manager navy sky -->
+    <rect x="64" y="104" width="896" height="816" fill="url(#bgNavy)"/>
+
+    <!-- Argus top-left window dot controls (accent cyan + muted dots) -->
+    <circle cx="176" cy="206" r="24" fill="#4CC2FF"/>
+    <circle cx="246" cy="206" r="24" fill="#E8F6FF" fill-opacity="0.58"/>
+    <circle cx="316" cy="206" r="24" fill="#E8F6FF" fill-opacity="0.58"/>
+
+    <!-- Layer 2: Middle azure performance curve -->
+    <path d="M 48 532
+             C 120 532, 165 516, 212 456
+             C 256 396, 294 318, 352 318
+             C 412 318, 434 398, 474 422
+             C 510 444, 540 530, 588 530
+             C 638 530, 668 410, 712 356
+             C 748 312, 782 326, 818 390
+             C 852 450, 888 470, 976 470
+             L 976 940 L 48 940 Z"
+          fill="url(#midWave)"/>
+
+    <!-- Layer 3: Luminous light-blue foreground performance curve -->
+    <path d="M 48 686
+             C 116 686, 174 686, 214 646
+             C 264 596, 298 486, 354 486
+             C 406 486, 444 590, 486 672
+             C 518 734, 548 742, 586 710
+             C 634 668, 672 574, 720 574
+             C 766 574, 804 642, 858 642
+             L 976 642 L 976 940 L 48 940 Z"
+          fill="url(#frontWave)"/>
+
+    <!-- Argus live telemetry beacon on the right active ridge -->
+    <circle cx="754" cy="336" r="46" fill="#4CC2FF" fill-opacity="0.28"/>
+    <circle cx="754" cy="336" r="25" fill="#4CC2FF" stroke="#FFFFFF" stroke-width="10"/>
+  </g>
+
+  <!-- Argus subtle glass rim around the tile -->
+  <rect x="70" y="110" width="884" height="804" rx="142"
+        fill="none" stroke="#FFFFFF" stroke-opacity="0.22" stroke-width="12"/>
+</svg>
+

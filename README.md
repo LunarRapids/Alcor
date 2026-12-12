@@ -62,20 +62,19 @@ Alcor 基于开源项目 [Argus](https://github.com/Ray-lea/Argus) 重构，融�
 <td width="50%" valign="top"><b>高刷屏限帧低开销录制</b><br>高刷新率显示器录制 30/60 FPS 时采用高精度等待定时器限频休眠，配合 8 帧纹理循环池与按需休眠 WASAPI 音频回调，大幅降低 DXGI 与 GPU 空转功耗。</td>
 </tr>
 <tr>
-<td width="50%" valign="top"><b>硬件信息与系统日志目录</b><br>在「关于」页按需静态读取主板、BIOS、处理器、内存、显卡、显示器、存储、NPU、声卡与网卡原始规格并支持一键复制（无后台轮询开销），集成 8 个 Windows 系统日志与崩溃转储目录快捷打开入口。</td>
-<td width="50%" valign="top"><b>电源感知与绿色便携部署</b><br>笔记本切换至电池供电时弹出最顶层可交互提示；全局快捷键兼容全屏游戏底层按键捕获；回放导出与切片缓存目录迁移设备后自动映射至当前用户的 <code>Videos</code> 目录，附带纯批处理一键安装与彻底卸载脚本。</td>
+<td width="50%" valign="top"><b>硬件信息与系统日志目录</b><br>在「系统」页按需静态读取主板、BIOS、处理器、内存、显卡、显示器、存储、NPU、声卡与网卡原始规格并支持一键复制（无后台轮询开销），集成 8 个 Windows 系统日志与崩溃转储目录快捷打开入口。</td>
+<td width="50%" valign="top"><b>电源感知与绿色便携部署</b><br>笔记本切换至电池供电时弹出最顶层可交互提示；全局快捷键兼容全屏游戏底层按键捕获；配置、日志与回放缓存统一保存在程序目录内，导出视频自动映射至当前用户的 <code>Videos</code> 目录，支持应用内一键下载热更新并附带一键彻底卸载脚本。</td>
 </tr>
 </table>
 
 ## 📦 下载与部署
 
-在仓库 **Releases** 页面下载最新压缩包 `Alcor-Enhanced-x64.zip`，解压后包含以下文件：
+在仓库 **Releases** 页面下载最新压缩包 `Alcor-x64.zip`，解压至任意目录双击 `alcor.exe` 即可使用，后续版本支持应用内一键下载并热替换更新：
 
 | 文件 | 说明 |
 | --- | --- |
-| `alcor.exe` | Alcor 主程序（x64 绿色单文件） |
-| `install-alcor.bat` | 一键安装脚本，部署至 `%LOCALAPPDATA%\Alcor` 并配置目录与启动项 |
-| `uninstall-alcor.bat` | 一键彻底卸载脚本，清理进程、服务、计划任务、快捷方式与残留配置 |
+| `alcor.exe` | Alcor 主程序（x64 绿色单文件，解压即用） |
+| `uninstall-alcor.bat` | 一键彻底卸载脚本，清理进程、服务、计划任务、快捷方式与受保护目录 |
 
 > [!TIP]
 > 硬件温度/功耗内核采集与游戏帧率监测可在应用「设置 → 权限与系统」中按需开启特权服务。
@@ -113,9 +112,9 @@ Alcor 基于开源项目 [Argus](https://github.com/Ray-lea/Argus) 重构，融�
 # 开发调试构建
 cargo build -p argus --bin alcor
 
-# 发布构建（Fat LTO）
-cargo build --release -p argus --bin alcor
+# 发布构建（Fat LTO，需先构建嵌入式辅助程序）
 cargo build --release -p argus-service --bins
+cargo build --release -p argus --bin alcor
 ```
 
 ## 🙏 致谢

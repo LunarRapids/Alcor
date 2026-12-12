@@ -1,0 +1,413 @@
+//! Board power and GPU-core activity from NVML (`nvml.dll`, which the
+//! driver installs in System32). WDDM's adapter perf data leaves power empty
+//! on NVIDIA cards and only ever gives it as a share of the budget. Loaded from
+//! System32 only, never from the application or working directory; without an
+//! NVIDIA driver it is simply absent. NVML needs no administrator rights.
+
+use crate::diagnostics::{startup_native, startup_phase};
+use std::ffi::c_void;
+
+use windows::Win32::Foundation::HMODULE;
+use windows::Win32::System::LibraryLoader::{
+    GetModuleFileNameW, GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
+};
+use windows::Win32::System::Memory::{
+    MEM_COMMIT, MEM_IMAGE, MEMORY_BASIC_INFORMATION, PAGE_READWRITE, PAGE_WRITECOPY, VirtualQuery,
+    VirtualUnlock,
+};
+use windows::Win32::System::ProcessStatus::{EnumProcessModules, GetModuleInformation, MODULEINFO};
+use windows::Win32::System::Threading::GetCurrentProcess;
+use windows::core::{PCSTR, s, w};
+
+type Device = *mut c_void;
+type Return = i32;
+const SUCCESS: Return = 0;
+
+/// `nvmlPciInfo_t` as filled by `nvmlDeviceGetPciInfo_v3`.
+#[repr(C)]
+#[derive(Default)]
+struct PciInfo {
+    bus_id_legacy: [u8; 16],
+    domain: u32,
+    bus: u32,
+    device: u32,
+    pci_device_id: u32,
+    pci_sub_system_id: u32,
+    bus_id: [u8; 32],
+}
+
+type Query = unsafe extern "C" fn(Device, *mut u32) -> Return;
+#[repr(C)]
+#[derive(Default)]
+struct Utilization {
+    gpu: u32,
+    memory: u32,
+}
+type UtilizationQuery = unsafe extern "C" fn(Device, *mut Utilization) -> Return;
+
+#[repr(C)]
+#[derive(Default)]
+struct FanSpeedInfo {
+    version: u32,
+    fan: u32,
+    speed: u32,
+}
+const NVML_FAN_SPEED_INFO_V1: u32 = (size_of::<FanSpeedInfo>() as u32) | (1 << 24);
+type FanRpmQuery = unsafe extern "C" fn(Device, *mut FanSpeedInfo) -> Return;
+
+type NvApiQueryFn = unsafe extern "C" fn(u32) -> *mut c_void;
+type NvApiInitFn = unsafe extern "C" fn() -> i32;
+type NvApiEnumGpusFn = unsafe extern "C" fn(*mut [*mut c_void; 64], *mut u32) -> i32;
+type NvApiGpuU32Fn = unsafe extern "C" fn(*mut c_void, *mut u32) -> i32;
+
+struct NvApiFan {
+    get_tach: NvApiGpuU32Fn,
+    devices: Vec<(u32, *mut c_void)>,
+}
+
+impl NvApiFan {
+    fn load() -> Option<Self> {
+        let module = unsafe {
+            LoadLibraryExW(w!("nvapi64.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32).ok()?
+        };
+        unsafe {
+            let qi: NvApiQueryFn = export(module, s!("nvapi_QueryInterface"))?;
+            let resolve = |id: u32| -> *mut c_void { qi(id) };
+            let init_ptr = resolve(0x0150_E828); // NvAPI_Initialize
+            let enum_ptr = resolve(0xE5AC_921F); // NvAPI_EnumPhysicalGPUs
+            let bus_ptr = resolve(0x1BE0_B8E5); // NvAPI_GPU_GetBusId
+            let tach_ptr = resolve(0x5F60_8315); // NvAPI_GPU_GetTachReading
+            if init_ptr.is_null() || enum_ptr.is_null() || bus_ptr.is_null() || tach_ptr.is_null()
+            {
+                return None;
+            }
+            let init: NvApiInitFn = std::mem::transmute_copy(&init_ptr);
+            if init() != 0 {
+                return None;
+            }
+            let enum_gpus: NvApiEnumGpusFn = std::mem::transmute_copy(&enum_ptr);
+            let get_bus: NvApiGpuU32Fn = std::mem::transmute_copy(&bus_ptr);
+            let get_tach: NvApiGpuU32Fn = std::mem::transmute_copy(&tach_ptr);
+            let mut handles = [std::ptr::null_mut(); 64];
+            let mut count = 0u32;
+            if enum_gpus(&mut handles, &mut count) != 0 || count == 0 {
+                return None;
+            }
+            let mut devices = Vec::new();
+            for &h in handles.iter().take((count as usize).min(64)) {
+                if h.is_null() {
+                    continue;
+                }
+                let mut bus = 0u32;
+                if get_bus(h, &mut bus) == 0 {
+                    devices.push((bus, h));
+                }
+            }
+            (!devices.is_empty()).then_some(Self { get_tach, devices })
+        }
+    }
+
+    fn tach_rpm(&self, bus: u32) -> Option<u32> {
+        let &(_, handle) = self.devices.iter().find(|&&(b, _)| b == bus)?;
+        let mut rpm = 0u32;
+        if unsafe { (self.get_tach)(handle, &mut rpm) } == 0 && rpm <= 20_000 {
+            Some(rpm)
+        } else {
+            None
+        }
+    }
+}
+
+pub(crate) struct Nvml {
+    power_usage: Query,
+    power_limit: Query,
+    utilization: Option<UtilizationQuery>,
+    num_fans: Option<Query>,
+    fan_rpm: Option<FanRpmQuery>,
+    nvapi_fan: Option<NvApiFan>,
+    /// PCI bus and device number of each GPU NVML manages.
+    devices: Vec<(u32, u32, u32, Device)>,
+}
+
+// NVML and NVAPI physical GPU handles are safe to hold on the single GPU sampler worker.
+unsafe impl Send for Nvml {}
+
+/// Looks up an export and casts it to the function type it is documented with.
+unsafe fn export<F: Copy>(module: windows::Win32::Foundation::HMODULE, name: PCSTR) -> Option<F> {
+    let f = unsafe { GetProcAddress(module, name) }?;
+    debug_assert_eq!(size_of::<F>(), size_of_val(&f));
+    Some(unsafe { std::mem::transmute_copy(&f) })
+}
+
+impl Nvml {
+    pub fn load() -> Option<Self> {
+        let library = startup_phase("nvml.load-library", || unsafe {
+            LoadLibraryExW(w!("nvml.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32)
+        });
+        log::info!(target: "argus_startup", "phase=nvml.library-result; status=0x{:08X}", library.as_ref().err().map_or(0, |error| error.code().0 as u32));
+        let module = library.ok()?;
+        unsafe {
+            let init: unsafe extern "C" fn() -> Return = export(module, s!("nvmlInit_v2"))?;
+            let count: unsafe extern "C" fn(*mut u32) -> Return =
+                export(module, s!("nvmlDeviceGetCount_v2"))?;
+            let by_index: unsafe extern "C" fn(u32, *mut Device) -> Return =
+                export(module, s!("nvmlDeviceGetHandleByIndex_v2"))?;
+            let pci_info: unsafe extern "C" fn(Device, *mut PciInfo) -> Return =
+                export(module, s!("nvmlDeviceGetPciInfo_v3"))?;
+            let power_usage: Query = export(module, s!("nvmlDeviceGetPowerUsage"))?;
+            let power_limit: Query = export(module, s!("nvmlDeviceGetEnforcedPowerLimit"))?;
+            let utilization = export(module, s!("nvmlDeviceGetUtilizationRates"));
+            let num_fans: Option<Query> = export(module, s!("nvmlDeviceGetNumFans"));
+            let fan_rpm: Option<FanRpmQuery> = export(module, s!("nvmlDeviceGetFanSpeedRPM"));
+            let nvapi_fan = NvApiFan::load();
+            // Initialized for the rest of the process; NVML is never shut down.
+            if startup_native("nvml.init", 0, 0, || init()) != SUCCESS {
+                return None;
+            }
+            let mut n = 0;
+            if startup_native("nvml.device-count", 0, 0, || count(&mut n)) != SUCCESS || n > 64 {
+                return None;
+            }
+            let devices = (0..n)
+                .filter_map(|i| {
+                    let mut device = std::ptr::null_mut();
+                    let mut pci = PciInfo::default();
+                    if startup_native("nvml.device-handle", u64::from(i), 0, || {
+                        by_index(i, &mut device)
+                    }) != SUCCESS
+                        || startup_native("nvml.pci-info", u64::from(i), 0, || {
+                            pci_info(device, &mut pci)
+                        }) != SUCCESS
+                        || pci.domain != 0
+                    {
+                        return None;
+                    }
+                    let end = pci
+                        .bus_id
+                        .iter()
+                        .position(|&c| c == 0)
+                        .unwrap_or(pci.bus_id.len());
+                    let id = std::str::from_utf8(&pci.bus_id[..end]).ok()?;
+                    let function = u32::from_str_radix(id.rsplit_once('.')?.1, 16)
+                        .ok()
+                        .filter(|v| *v < 8)?;
+                    Some((pci.bus, pci.device, function, device))
+                })
+                .collect::<Vec<_>>();
+            let released = startup_phase("nvml.release-startup-pages", release_startup_pages);
+            log::info!(target: "argus_startup", "phase=nvml.released-pages; kib={}", released / 1024);
+            (!devices.is_empty()).then_some(Self {
+                power_usage,
+                power_limit,
+                utilization,
+                num_fans,
+                fan_rpm,
+                nvapi_fan,
+                devices,
+            })
+        }
+    }
+
+    /// Physical fan tachometer speed in RPM (`0` is valid for Zero-RPM mode when supported).
+    pub fn fan_rpm(&self, bus: u32, device: u32, function: u32) -> Option<u32> {
+        let &(_, _, _, handle) = self
+            .devices
+            .iter()
+            .find(|&&(b, d, f, _)| (b, d, f) == (bus, device, function))?;
+        if let Some(query) = self.fan_rpm {
+            let mut count = 1u32;
+            if let Some(num_fans) = self.num_fans {
+                let mut n = 0u32;
+                if unsafe { num_fans(handle, &mut n) } == SUCCESS && n > 0 {
+                    count = n.min(8);
+                }
+            }
+            let mut best: Option<u32> = None;
+            for idx in 0..count {
+                let mut info = FanSpeedInfo {
+                    version: NVML_FAN_SPEED_INFO_V1,
+                    fan: idx,
+                    speed: 0,
+                };
+                if unsafe { query(handle, &mut info) } == SUCCESS && info.speed <= 20_000 {
+                    best = Some(best.map_or(info.speed, |cur| cur.max(info.speed)));
+                }
+            }
+            if best.is_some() {
+                return best;
+            }
+        }
+        self.nvapi_fan
+            .as_ref()
+            .and_then(|nvapi| nvapi.tach_rpm(bus))
+    }
+
+    pub(super) fn probe_once() -> Option<usize> {
+        let nvml = Self::load()?;
+        for &(bus, device, function, _) in &nvml.devices {
+            nvml.power(bus, device, function);
+            nvml.utilization(bus, device, function);
+        }
+        Some(nvml.devices.len())
+    }
+
+    /// Driver GPU-core activity, including CUDA workloads missing from WDDM nodes.
+    /// Zero is valid; unsupported or invalid readings remain absent.
+    pub fn utilization(&self, bus: u32, device: u32, function: u32) -> Option<f32> {
+        let query = self.utilization?;
+        let &(_, _, _, handle) = self
+            .devices
+            .iter()
+            .find(|&&(b, d, f, _)| (b, d, f) == (bus, device, function))?;
+        let mut value = Utilization::default();
+        (startup_native(
+            "nvml.utilization",
+            pci_key(bus, device, function),
+            0,
+            || unsafe { query(handle, &mut value) },
+        ) == SUCCESS
+            && value.gpu <= 100)
+            .then_some(value.gpu as f32)
+    }
+
+    /// Board power draw and the limit the driver enforces, in watts.
+    pub fn power(&self, bus: u32, device: u32, function: u32) -> (Option<f32>, Option<f32>) {
+        let Some(&(_, _, _, handle)) = self
+            .devices
+            .iter()
+            .find(|&&(b, d, f, _)| (b, d, f) == (bus, device, function))
+        else {
+            return (None, None);
+        };
+        let read = |phase: &'static str, query: Query, allow_zero: bool| {
+            let mut milliwatts = 0;
+            (startup_native(phase, pci_key(bus, device, function), 0, || unsafe {
+                query(handle, &mut milliwatts)
+            }) == SUCCESS
+                && (allow_zero || milliwatts > 0)
+                && milliwatts <= 2_000_000)
+                .then(|| milliwatts as f32 / 1000.0)
+        };
+        (
+            read("nvml.power", self.power_usage, true),
+            read("nvml.power-limit", self.power_limit, false),
+        )
+    }
+}
+
+/// Removes the writable pages of NVML's images from the working set, once
+/// NVML has started. Returns the size of the regions released.
+///
+/// The NVML that `System32\nvml.dll` loads from the driver store has a data
+/// section of 20 MiB that `nvmlInit_v2` writes through: 20 MiB of private
+/// working set, all but about 0.3 MiB of it zeros. The power and utilization
+/// queries made afterwards come back to 48 KiB of it in ten minutes of
+/// queries once a second (driver 32.0.16.2140, RTX 4060 Laptop), so the rest
+/// would stay resident, unused, for the life of the process. `VirtualUnlock`
+/// on pages that are not locked takes them out of the working set; Windows
+/// compresses or pages them out, and a page touched again comes back.
+fn release_startup_pages() -> usize {
+    let process = unsafe { GetCurrentProcess() };
+    let mut modules = [HMODULE::default(); 1024];
+    let mut needed = 0;
+    if unsafe {
+        EnumProcessModules(
+            process,
+            modules.as_mut_ptr(),
+            size_of_val(&modules) as u32,
+            &mut needed,
+        )
+    }
+    .is_err()
+    {
+        return 0;
+    }
+    let count = (needed as usize / size_of::<HMODULE>()).min(modules.len());
+    let mut released = 0;
+    for &module in &modules[..count] {
+        let mut name = [0u16; 1024];
+        let length = unsafe { GetModuleFileNameW(Some(module), &mut name) } as usize;
+        let name = String::from_utf16_lossy(&name[..length.min(name.len())]);
+        if !name.to_ascii_lowercase().ends_with("\\nvml.dll") {
+            continue;
+        }
+        let mut info = MODULEINFO::default();
+        if unsafe {
+            GetModuleInformation(process, module, &mut info, size_of::<MODULEINFO>() as u32)
+        }
+        .is_err()
+        {
+            continue;
+        }
+        let start = info.lpBaseOfDll as usize;
+        let end = start + info.SizeOfImage as usize;
+        let mut at = start;
+        while at < end {
+            let mut region = MEMORY_BASIC_INFORMATION::default();
+            if unsafe { VirtualQuery(Some(at as *const c_void), &mut region, size_of_val(&region)) }
+                == 0
+            {
+                break;
+            }
+            if region.State == MEM_COMMIT
+                && region.Type == MEM_IMAGE
+                && (region.Protect == PAGE_READWRITE || region.Protect == PAGE_WRITECOPY)
+            {
+                // Reports ERROR_NOT_LOCKED once the pages have left the
+                // working set: that is the expected outcome here.
+                let _ = unsafe { VirtualUnlock(region.BaseAddress, region.RegionSize) };
+                released += region.RegionSize;
+            }
+            let next = region.BaseAddress as usize + region.RegionSize;
+            if next <= at {
+                break;
+            }
+            at = next;
+        }
+    }
+    released
+}
+
+fn pci_key(bus: u32, device: u32, function: u32) -> u64 {
+    (u64::from(bus) << 32) | (u64::from(device) << 8) | u64::from(function)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    unsafe extern "C" fn unavailable(_: Device, _: *mut u32) -> Return {
+        3
+    }
+    unsafe extern "C" fn sample(device: Device, out: *mut Utilization) -> Return {
+        let value = device as usize;
+        if value == 999 {
+            return 3;
+        }
+        unsafe {
+            (*out).gpu = value as u32;
+        }
+        SUCCESS
+    }
+    #[test]
+    fn driver_utilization_is_optional_bounded_and_matched_by_pci_address() {
+        let mut nvml = Nvml {
+            power_usage: unavailable,
+            power_limit: unavailable,
+            utilization: Some(sample),
+            num_fans: None,
+            fan_rpm: None,
+            nvapi_fan: None,
+            devices: vec![(1, 0, 0, 100usize as Device)],
+        };
+        assert_eq!(nvml.utilization(1, 0, 0), Some(100.0));
+        assert_eq!(nvml.utilization(2, 0, 0), None);
+        nvml.devices[0].3 = std::ptr::null_mut();
+        assert_eq!(nvml.utilization(1, 0, 0), Some(0.0));
+        for value in [101usize, 999] {
+            nvml.devices[0].3 = value as Device;
+            assert_eq!(nvml.utilization(1, 0, 0), None);
+        }
+        nvml.utilization = None;
+        assert_eq!(nvml.utilization(1, 0, 0), None);
+    }
+}

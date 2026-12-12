@@ -1,0 +1,66 @@
+{
+  "filter": {
+    "all": {
+      "label": "全部"
+    },
+    "listen": {
+      "label": "监听"
+    },
+    "established": {
+      "label": "已连接"
+    }
+  },
+  "protocolFilter": {
+    "tcp": "TCP",
+    "tcp6": "TCPv6",
+    "udp": "UDP",
+    "udp6": "UDPv6"
+  },
+  "state": {
+    "listen": "监听",
+    "established": "已连接",
+    "synSent": "正在连接",
+    "synReceived": "正在接受",
+    "finWait1": "正在关闭",
+    "finWait2": "正在关闭",
+    "closeWait": "等待关闭",
+    "closing": "正在关闭",
+    "lastAck": "正在关闭",
+    "timeWait": "等待超时",
+    "closed": "已关闭"
+  },
+  "menu": {
+    "end": "结束 {name}",
+    "close": "断开此连接",
+    "copyLocal": "复制本地地址",
+    "copyRemote": "复制远程地址"
+  },
+  "copied": {
+    "local": "本地地址",
+    "remote": "远程地址"
+  },
+  "search": "端口、地址或进程，例如 8080",
+  "column": {
+    "process": "进程",
+    "protocol": "协议",
+    "localAddress": "本地地址",
+    "localPort": "本地端口",
+    "remoteAddress": "远程地址",
+    "remotePort": "远程端口"
+  },
+  "exited": "已退出",
+  "unowned": "无所属进程",
+  "loading": "正在读取连接…",
+  "noMatch": "没有匹配的连接",
+  "noMatchPort": "没有匹配的连接：没有程序在使用端口 {port}",
+  "clearFilter": "清除筛选",
+  "note": "双击连接可转到对应进程。",
+  "close": {
+    "failed": "无法断开连接 {local} → {remote}。{error}",
+    "error": {
+      "accessDenied": "没有权限。请在设置中启用特权服务，或以管理员身份运行 Alcor。",
+      "accessDeniedPrivileged": "即使以管理员权限执行，Windows 仍拒绝了此操作。",
+      "serviceOutdated": "没有权限。特权服务版本不兼容，请更新服务后重试。"
+    }
+  }
+}

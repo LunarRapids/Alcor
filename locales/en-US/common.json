@@ -1,0 +1,80 @@
+{
+  "cancel": "Cancel",
+  "close": "Close",
+  "enable": "Enable",
+  "disable": "Disable",
+  "delete": "Delete",
+  "enabled": "Enabled",
+  "disabled": "Disabled",
+  "on": "On",
+  "off": "Off",
+  "start": "Start",
+  "stop": "Stop",
+  "restart": "Restart",
+  "expand": "Expand",
+  "collapse": "Collapse",
+  "none": "None",
+  "name": "Name",
+  "status": "Status",
+  "filterColumn": "Filter by {column}",
+  "command": "Command",
+  "copyName": "Copy name",
+  "copyPath": "Copy path",
+  "openFileLocation": "Open file location",
+  "openFileLocationFailed": "Couldn't open the file location: {error}",
+  "goToProcess": "Go to process",
+  "endProcess": "End task",
+  "endProcessTree": "End process tree",
+  "efficiencyMode": "Efficiency mode",
+  "privilegedService": "Privileged service",
+  "listSeparator": ", ",
+  "resource": {
+    "cpu": "CPU",
+    "memory": "Memory",
+    "disk": "Disk",
+    "network": "Network",
+    "gpu": "GPU",
+    "npu": "NPU",
+    "battery": "Battery",
+    "temperature": "Temperature"
+  },
+  "languageSystem": "Same as Windows",
+  "keys": {
+    "space": "Space"
+  },
+  "edit": {
+    "cut": "Cut",
+    "copy": "Copy",
+    "paste": "Paste",
+    "selectAll": "Select all"
+  },
+  "marks": {
+    "pin": "Pin to top",
+    "unpin": "Unpin",
+    "pinned": "Pinned",
+    "addNote": "Add note",
+    "editNote": "Edit note",
+    "deleteNote": "Delete note",
+    "note": "Note",
+    "placeholder": "What this is for, in a few words",
+    "save": "Save"
+  },
+  "languageName": {
+    "zhCN": "简体中文",
+    "zhTW": "繁體中文",
+    "enUS": "English",
+    "esES": "Español",
+    "deDE": "Deutsch",
+    "jaJP": "日本語",
+    "koKR": "한국어",
+    "frFR": "Français",
+    "ruRU": "Русский",
+    "trTR": "Türkçe",
+    "ptBR": "Português (Brasil)"
+  },
+  "build": {
+    "development": "Development build",
+    "test": "Beta",
+    "stable": "Stable"
+  }
+}

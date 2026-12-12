@@ -1,0 +1,829 @@
+//! Leased sensor reader in the SYSTEM service, and a nonblocking GUI client.
+//! IPC accepts only a snapshot request, never an address, module, or write.
+
+mod cpu;
+
+use crate::poller::HostSnapshotPoller;
+use argus_core::hardware::{CpuSensors, SensorState};
+use std::sync::Arc;
+#[cfg(test)]
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+/// The longest the host goes between sensor requests: its slowest sampling
+/// cadence, 30 s in the tray or minimized (`BACKGROUND_INTERVALS` in
+/// argus-app, whose tests hold it to this limit).
+pub const MAX_SENSOR_POLL: Duration = Duration::from_secs(30);
+
+/// How long a counter baseline (energy, APERF/MPERF, GT activity) stays
+/// usable: a missed request at the slowest host cadence, plus the jitter of
+/// the request itself. Longer gaps rebuild the baseline, as after sleep.
+pub(crate) const COUNTER_GAP: Duration = Duration::from_secs(MAX_SENSOR_POLL.as_secs() * 2 + 5);
+
+/// The lease keeps the readers, and so their counter baselines, for as long
+/// as a baseline is usable. A shorter lease closed them between two requests
+/// at a 30 s background cadence: every frame was a first sample, without
+/// package or core power, and so was the first frame back in the window.
+const POLICY: crate::snapshot::Policy = crate::snapshot::Policy {
+    period: Duration::from_millis(500),
+    max_age: Duration::from_secs(3),
+    idle: COUNTER_GAP,
+};
+
+pub(crate) struct SensorMonitor {
+    reader: crate::snapshot::Reader<CpuSensors>,
+    package: Option<crate::snapshot::Reader<CpuSensors>>,
+}
+
+impl SensorMonitor {
+    pub fn spawn() -> Self {
+        Self {
+            reader: crate::snapshot::Reader::spawn(
+                "argus-service-sensors",
+                POLICY,
+                NativeSource::default,
+            ),
+            package: cpu::CpuReader::supports_package_reader().then(|| {
+                crate::snapshot::Reader::spawn("argus-service-package", POLICY, || NativeSource {
+                    package_only: true,
+                    ..Default::default()
+                })
+            }),
+        }
+    }
+
+    #[cfg(test)]
+    pub fn disabled() -> Self {
+        Self {
+            reader: crate::snapshot::Reader::disabled(POLICY),
+            package: None,
+        }
+    }
+
+    pub fn snapshot(&self) -> CpuSensors {
+        if let Some(package) = &self.package {
+            let detail = self.reader.snapshot_without_wait();
+            return combine_package(package.snapshot(), detail);
+        }
+        self.reader
+            .snapshot()
+            .map(|frame| (*frame).clone())
+            .unwrap_or_else(|| CpuSensors::unavailable(SensorState::Pending))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_reader(read: impl FnMut() -> CpuSensors + Send + 'static) -> Self {
+        Self {
+            reader: crate::snapshot::Reader::spawn(
+                "sensor-test",
+                crate::snapshot::tests::POLICY,
+                move || crate::snapshot::tests::Callback(read),
+            ),
+            package: None,
+        }
+    }
+}
+
+/// The dedicated Intel reader owns these fields; delayed per-core data must not
+/// replace current package readings or resurrect an unavailable package metric.
+fn combine_package(
+    package: Option<Arc<CpuSensors>>,
+    detail: Option<Arc<CpuSensors>>,
+) -> CpuSensors {
+    use argus_core::hardware::CpuMetricKind as Kind;
+    let Some(package) = package else {
+        return detail.map(|frame| (*frame).clone()).unwrap_or_default();
+    };
+    if package.state != SensorState::Ready {
+        return detail
+            .filter(|frame| frame.state == SensorState::Ready)
+            .map(|frame| (*frame).clone())
+            .unwrap_or_else(|| (*package).clone());
+    }
+    let mut frame = detail
+        .filter(|frame| frame.state == SensorState::Ready)
+        .map(|frame| (*frame).clone())
+        .unwrap_or_default();
+    frame.state = SensorState::Ready;
+    frame.package_celsius = package.package_celsius;
+    frame.package_watts = package.package_watts;
+    frame.core_vid = frame.core_vid.or(package.core_vid);
+    frame.limits = package.limits.clone();
+    if frame.core_temperatures.is_empty() {
+        frame.core_temperatures = package.core_temperatures.clone();
+    }
+    frame.metrics.retain(|metric| {
+        !matches!(
+            metric.kind,
+            Kind::BusMhz
+                | Kind::ThermalLimitCelsius
+                | Kind::Pl1Watts
+                | Kind::Pl2Watts
+                | Kind::Pl1Seconds
+                | Kind::Pl2Seconds
+                | Kind::TdpWatts
+                | Kind::RingMhz
+                | Kind::RingMinMhz
+                | Kind::RingMaxMhz
+                | Kind::RingMultiplier
+                | Kind::CoresWatts
+                | Kind::GraphicsWatts
+                | Kind::MemoryWatts
+                | Kind::PlatformWatts
+        )
+    });
+    frame.metrics.extend(package.metrics.iter().cloned());
+    frame
+}
+
+#[derive(Default)]
+struct NativeSource {
+    reader: Option<cpu::CpuReader>,
+    attempt: Option<Instant>,
+    driver_version: Option<u32>,
+    state: SensorState,
+    package_only: bool,
+    affinity: Option<cpu::Affinity>,
+}
+
+impl crate::snapshot::Source for NativeSource {
+    type Value = CpuSensors;
+    fn read(&mut self) -> CpuSensors {
+        if self.package_only && self.affinity.is_none() {
+            self.affinity = cpu::Affinity::set(0, 0);
+            if self.affinity.is_none() {
+                return CpuSensors::unavailable(SensorState::NoData);
+            }
+        }
+        let version = if self.reader.is_none() {
+            crate::driver::device_version()
+        } else {
+            self.driver_version
+        };
+        if self.reader.is_none()
+            && (version != self.driver_version
+                || self
+                    .attempt
+                    .is_none_or(|at| at.elapsed() >= Duration::from_secs(30)))
+        {
+            self.driver_version = version;
+            self.attempt = Some(Instant::now());
+            let opened = if self.package_only {
+                cpu::CpuReader::open_package()
+            } else {
+                cpu::CpuReader::open()
+            };
+            match opened {
+                Ok(reader) => self.reader = Some(reader),
+                Err(state) => self.state = state,
+            }
+        }
+        self.reader
+            .as_mut()
+            .map(|reader| {
+                if self.package_only {
+                    reader.sample_package()
+                } else {
+                    reader.sample()
+                }
+            })
+            .unwrap_or_else(|| CpuSensors::unavailable(self.state))
+    }
+    fn idle(&mut self) {
+        self.reader = None;
+        self.attempt = None;
+        self.state = SensorState::Pending;
+        self.affinity = None;
+    }
+}
+
+/// The sampled error alone ("device not found") cannot tell a stopped,
+/// removed or disabled PawnIO apart, so each entry into a driver failure logs
+/// one read-only snapshot of the driver service and its PnP device. Only a
+/// ready frame re-arms it; pending or retried failures never repeat it.
+#[derive(Default)]
+struct DriverReport {
+    logged: bool,
+}
+
+impl DriverReport {
+    fn should_log(&mut self, state: SensorState) -> bool {
+        match state {
+            SensorState::DriverUnavailable | SensorState::ModuleRejected => {
+                !std::mem::replace(&mut self.logged, true)
+            }
+            SensorState::Ready => {
+                self.logged = false;
+                false
+            }
+            _ => false,
+        }
+    }
+}
+
+pub struct SensorClient {
+    poller: HostSnapshotPoller<Arc<CpuSensors>>,
+    /// When the poll cadence was last sent, and which.
+    last: Option<(Instant, Duration)>,
+}
+
+impl SensorClient {
+    pub fn spawn() -> Self {
+        let mut diagnostics = crate::pipe::Probe::default();
+        let mut driver_report = DriverReport::default();
+        Self::with_reader(move || {
+            let reply = crate::util::stage(
+                "sensor snapshot request",
+                crate::service().call_with_pid(
+                    crate::PIPE_NAME,
+                    crate::protocol::SensorSnapshotOp,
+                    Duration::from_secs(2),
+                ),
+            );
+            match reply {
+                Ok(Some((pid, frame))) => {
+                    if !matches!(frame.state, SensorState::Ready | SensorState::Pending)
+                        || frame.integrated_gpu.as_ref().is_some_and(|g| {
+                            !matches!(g.state, SensorState::Ready | SensorState::Pending)
+                                || (g.state == SensorState::Ready
+                                    && (g.temperature_celsius.is_none()
+                                        || g.clock_mhz.is_none()
+                                        || g.vid_volts.is_none()
+                                        || g.memory_clock_mhz.is_none()
+                                        || g.limits.is_empty()))
+                        })
+                    {
+                        argus_core::diagnostics::warn(
+                            "kernel sensors unavailable",
+                            format!(
+                                "state={:?}; integrated_gpu={:?}",
+                                frame.state,
+                                frame.integrated_gpu.as_ref().map(|g| g.state)
+                            ),
+                        );
+                        diagnostics.collect(pid);
+                    }
+                    if driver_report.should_log(frame.state) {
+                        argus_core::diagnostics::warn(
+                            "kernel sensor driver status",
+                            crate::driver::diagnostic_status(),
+                        );
+                    }
+                    *frame
+                }
+                Ok(None) => {
+                    argus_core::diagnostics::warn(
+                        "kernel sensors unavailable",
+                        "no running, authorized service",
+                    );
+                    CpuSensors::unavailable(SensorState::ServiceUnavailable)
+                }
+                Err(_) => CpuSensors::unavailable(SensorState::ServiceUnavailable),
+            }
+        })
+    }
+
+    fn with_reader(mut read: impl FnMut() -> CpuSensors + Send + 'static) -> Self {
+        Self {
+            poller: HostSnapshotPoller::spawn_cadence("argus-sensor-client", move || {
+                Arc::new(read())
+            }),
+            last: None,
+        }
+    }
+
+    pub fn disable(&mut self) {
+        if self.last.take().is_some() {
+            let _ = self.poller.set_cadence(None);
+        }
+        self.poller.clear_last();
+    }
+
+    /// `cadence` is how often the host samples now, which the poll follows;
+    /// `stale_after` is how old the last frame may be by now, the slower
+    /// background cadence on the first sample back in the window. Polling at
+    /// the background cadence until the next sample left that one without a
+    /// frame young enough to show.
+    pub fn enrich(
+        &mut self,
+        snapshot: &mut argus_core::Snapshot,
+        enabled: bool,
+        cadence: Duration,
+        stale_after: Duration,
+    ) {
+        if !enabled {
+            self.disable();
+            snapshot.hardware.cpu_sensors = None;
+            self.poller.clear_last();
+            return;
+        }
+        let cadence = cadence.max(Duration::from_millis(500));
+        // Only push a cadence update when the target period actually changes
+        // (or when resuming from disabled), avoiding redundant thread wakeups.
+        if self
+            .last
+            .is_none_or(|(_, sent)| sent != cadence)
+            && self.poller.set_cadence(Some(cadence))
+        {
+            self.last = Some((Instant::now(), cadence));
+        }
+        snapshot.hardware.cpu_sensors = Some(
+            self.poller
+                .poll_latest()
+                .filter(|c| c.received.elapsed() < stale_after.max(Duration::from_secs(1)) * 3)
+                .map(|c| (*c.value).clone())
+                .unwrap_or_default(),
+        );
+        if snapshot.hardware.power.package.is_none() {
+            snapshot.hardware.power.package = snapshot
+                .hardware
+                .cpu_sensors
+                .as_ref()
+                .and_then(|s| s.package_watts);
+        }
+        snapshot.hardware.supplement_cpu_clocks();
+        if let Some(frame) = &mut snapshot.hardware.cpu_sensors {
+            use argus_core::hardware::CpuMetricKind;
+            for (target, kind) in [
+                (
+                    &mut snapshot.hardware.power.cores,
+                    CpuMetricKind::CoresWatts,
+                ),
+                (
+                    &mut snapshot.hardware.power.graphics,
+                    CpuMetricKind::GraphicsWatts,
+                ),
+                (
+                    &mut snapshot.hardware.power.memory,
+                    CpuMetricKind::MemoryWatts,
+                ),
+            ] {
+                if target.is_none() {
+                    *target = frame.value(kind);
+                }
+            }
+            for core in &mut frame.cores {
+                let mut count = 0u32;
+                let (mut c1_sum, mut c1_ok) = (0.0f32, true);
+                let (mut c2_sum, mut c2_ok) = (0.0f32, true);
+                let (mut c3_sum, mut c3_ok) = (0.0f32, true);
+                for (index, thread) in snapshot.hardware.cpu.threads.iter().enumerate() {
+                    if thread.core != core.core {
+                        continue;
+                    }
+                    count += 1;
+                    let sample = snapshot.hardware.cpu_idle.get(index);
+                    match sample.and_then(|s| s.c1) {
+                        Some(v) => c1_sum += v,
+                        None => c1_ok = false,
+                    }
+                    match sample.and_then(|s| s.c2) {
+                        Some(v) => c2_sum += v,
+                        None => c2_ok = false,
+                    }
+                    match sample.and_then(|s| s.c3) {
+                        Some(v) => c3_sum += v,
+                        None => c3_ok = false,
+                    }
+                }
+                let avg = |sum: f32, ok: bool| (count > 0 && ok).then(|| sum / count as f32);
+                core.os_c1_percent = avg(c1_sum, c1_ok);
+                core.os_c2_percent = avg(c2_sum, c2_ok);
+                core.os_c3_percent = avg(c3_sum, c3_ok);
+                if core.clock_mhz.is_none() {
+                    core.clock_mhz = snapshot
+                        .hardware
+                        .cpu
+                        .thread_index(core.group, core.processor)
+                        .and_then(|i| snapshot.hardware.core_mhz.get(i))
+                        .copied()
+                        .filter(|mhz| *mhz > 0)
+                        .map(|mhz| mhz as f32);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SECOND: Duration = Duration::from_secs(1);
+
+    fn empty_snapshot() -> argus_core::Snapshot {
+        argus_core::Snapshot {
+            seq: 0,
+            timestamp: 0,
+            system: Default::default(),
+            hardware: Default::default(),
+            processes: vec![],
+            sessions: Vec::new(),
+            leaks: Vec::new(),
+            process_network: false,
+        }
+    }
+
+    #[test]
+    fn the_window_coming_back_shows_the_background_frame_and_polls_at_once() {
+        let (read, reads) = mpsc::channel();
+        let (release, gate) = mpsc::channel::<()>();
+        let mut polls = 0;
+        let mut client = SensorClient::with_reader(move || {
+            polls += 1;
+            let _ = read.send(());
+            // The poll for the window coming back leaves the cache alone
+            // until the test has read it.
+            if polls == 2 {
+                let _ = gate.recv_timeout(Duration::from_secs(2));
+            }
+            CpuSensors {
+                state: SensorState::Ready,
+                package_watts: Some(13.0),
+                ..Default::default()
+            }
+        });
+        client.enrich(
+            &mut empty_snapshot(),
+            true,
+            MAX_SENSOR_POLL,
+            MAX_SENSOR_POLL,
+        );
+        reads.recv_timeout(Duration::from_secs(2)).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while client.poller.cache().lock().unwrap().is_none() {
+            assert!(Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+        // The last background poll was 10 s before the window came back.
+        client
+            .poller
+            .cache()
+            .lock()
+            .unwrap()
+            .as_mut()
+            .unwrap()
+            .received = Instant::now() - 10 * SECOND;
+        // The first sample back runs at the shown cadence, and its frames
+        // may be as old as the background cadence allows.
+        let mut snapshot = empty_snapshot();
+        client.enrich(&mut snapshot, true, 2 * SECOND, MAX_SENSOR_POLL);
+        assert_eq!(snapshot.hardware.power.package, Some(13.0));
+        // The poll follows the shown cadence now, not 30 s later, so the
+        // next sample has a fresh frame.
+        reads.recv_timeout(Duration::from_secs(1)).unwrap();
+        release.send(()).unwrap();
+    }
+
+    #[test]
+    fn slow_per_core_reads_do_not_delay_fresh_package_data() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        let (entered, started) = mpsc::channel();
+        let (release, gate) = mpsc::channel();
+        let mut monitor = SensorMonitor::with_reader(move || {
+            let _ = entered.send(());
+            let _ = gate.recv_timeout(Duration::from_secs(5));
+            CpuSensors::unavailable(SensorState::NoData)
+        });
+        let reads = Arc::new(AtomicU32::new(0));
+        let count = reads.clone();
+        monitor.package = Some(crate::snapshot::Reader::spawn(
+            "package-test",
+            crate::snapshot::tests::POLICY,
+            move || {
+                crate::snapshot::tests::Callback(move || CpuSensors {
+                    state: SensorState::Ready,
+                    package_celsius: Some(64. + count.fetch_add(1, Ordering::Relaxed) as f32),
+                    package_watts: Some(30.),
+                    ..Default::default()
+                })
+            },
+        ));
+        let first = monitor.snapshot();
+        started.recv_timeout(Duration::from_secs(2)).unwrap();
+        let mut elapsed = Duration::ZERO;
+        let mut last = first.package_celsius;
+        for _ in 0..10 {
+            let at = Instant::now();
+            let frame = monitor.snapshot();
+            elapsed = elapsed.max(at.elapsed());
+            assert_eq!(frame.state, SensorState::Ready);
+            last = frame.package_celsius;
+            std::thread::sleep(crate::snapshot::tests::POLICY.period * 2);
+        }
+        release.send(()).unwrap();
+        monitor.reader.stop_and_join();
+        monitor.package.as_mut().unwrap().stop_and_join();
+        assert_eq!(first.package_watts, Some(30.));
+        assert!(last > first.package_celsius);
+        assert!(reads.load(Ordering::Relaxed) > 1);
+        assert!(elapsed < Duration::from_millis(100));
+    }
+
+    #[test]
+    fn package_merge_preserves_core_data_and_replaces_package_metrics() {
+        use argus_core::hardware::{CpuCoreSensors, CpuMetricKind as Kind, CpuSensorSource};
+        let mut detail = CpuSensors {
+            state: SensorState::Ready,
+            package_celsius: Some(40.),
+            cores: vec![CpuCoreSensors {
+                celsius: Some(63.),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        detail.metric(Kind::Pl1Watts, Some(100.), CpuSensorSource::Msr);
+        detail.metric(Kind::AverageMhz, Some(3600.), CpuSensorSource::Msr);
+        let mut package = CpuSensors {
+            state: SensorState::Ready,
+            package_celsius: Some(64.),
+            ..Default::default()
+        };
+        package.metric(Kind::Pl1Watts, Some(80.), CpuSensorSource::Msr);
+        let frame = combine_package(Some(Arc::new(package)), Some(Arc::new(detail)));
+        assert_eq!(frame.package_celsius, Some(64.));
+        assert_eq!(frame.cores[0].celsius, Some(63.));
+        assert_eq!(frame.value(Kind::Pl1Watts), Some(80.));
+        assert_eq!(
+            frame
+                .metrics
+                .iter()
+                .filter(|m| m.kind == Kind::Pl1Watts)
+                .count(),
+            1
+        );
+        assert_eq!(frame.value(Kind::AverageMhz), Some(3600.));
+        let failure = combine_package(
+            Some(Arc::new(CpuSensors::unavailable(
+                SensorState::DriverUnavailable,
+            ))),
+            None,
+        );
+        assert_eq!(failure.state, SensorState::DriverUnavailable);
+        assert!(failure.package_celsius.is_none());
+    }
+
+    #[test]
+    fn a_concurrent_cache_write_keeps_the_recent_sensor_frame_without_blocking() {
+        let mut client = SensorClient::with_reader(CpuSensors::default);
+        client.last = Some((Instant::now(), SECOND));
+        *client.poller.cache().lock().unwrap() = Some(crate::poller::CachedSnapshot {
+            received: Instant::now(),
+            value: Arc::new(CpuSensors {
+                state: SensorState::Ready,
+                package_celsius: Some(68.),
+                ..Default::default()
+            }),
+        });
+        let mut snapshot = argus_core::Snapshot {
+            seq: 0,
+            timestamp: 0,
+            system: Default::default(),
+            hardware: Default::default(),
+            processes: vec![],
+            sessions: Vec::new(),
+            leaks: Vec::new(),
+            process_network: false,
+        };
+        client.enrich(&mut snapshot, true, SECOND, SECOND);
+        let shared = client.poller.cache().clone();
+        let guard = shared.lock().unwrap();
+        let start = Instant::now();
+        client.enrich(&mut snapshot, true, SECOND, SECOND);
+        assert!(start.elapsed() < Duration::from_millis(100));
+        assert_eq!(
+            snapshot
+                .hardware
+                .cpu_sensors
+                .as_ref()
+                .unwrap()
+                .package_celsius,
+            Some(68.)
+        );
+        client.poller.last_mut().as_mut().unwrap().received =
+            Instant::now() - Duration::from_secs(4);
+        client.enrich(&mut snapshot, true, SECOND, SECOND);
+        assert!(
+            snapshot
+                .hardware
+                .cpu_sensors
+                .as_ref()
+                .unwrap()
+                .package_celsius
+                .is_none()
+        );
+        drop(guard);
+        *shared.lock().unwrap() = Some(crate::poller::CachedSnapshot {
+            received: Instant::now(),
+            value: Arc::new(CpuSensors::unavailable(SensorState::NoData)),
+        });
+        client.enrich(&mut snapshot, true, SECOND, SECOND);
+        assert_eq!(
+            snapshot.hardware.cpu_sensors.as_ref().unwrap().state,
+            SensorState::NoData
+        );
+        assert!(
+            snapshot
+                .hardware
+                .cpu_sensors
+                .unwrap()
+                .package_celsius
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn refreshing_sensors_keeps_the_recent_frame_without_waiting_for_hardware() {
+        let (release, gate) = mpsc::channel();
+        let (entered, started) = mpsc::channel();
+        let mut count = 0;
+        let mut monitor = SensorMonitor::with_reader(move || {
+            count += 1;
+            if count == 2 {
+                entered.send(()).unwrap();
+                let _ = gate.recv_timeout(Duration::from_secs(3));
+            }
+            CpuSensors {
+                state: SensorState::Ready,
+                package_celsius: Some(62.0),
+                ..Default::default()
+            }
+        });
+        assert_eq!(monitor.snapshot().state, SensorState::Ready);
+        std::thread::sleep(crate::snapshot::tests::POLICY.period * 2);
+        assert_eq!(monitor.snapshot().state, SensorState::Ready);
+        started.recv_timeout(Duration::from_secs(2)).unwrap();
+        let start = Instant::now();
+        let frame = monitor.snapshot();
+        let elapsed = start.elapsed();
+        release.send(()).unwrap();
+        monitor.reader.stop_and_join();
+        println!(
+            "refresh state={:?}; elapsed_ms={}",
+            frame.state,
+            elapsed.as_millis()
+        );
+        assert_eq!(frame.state, SensorState::Ready);
+        assert!(elapsed < Duration::from_millis(100));
+    }
+
+    #[test]
+    fn backend_sensor_failure_is_reported_instead_of_retaining_a_ready_frame() {
+        let mut monitor =
+            SensorMonitor::with_reader(|| CpuSensors::unavailable(SensorState::NoData));
+        assert_eq!(monitor.snapshot().state, SensorState::NoData);
+        monitor.reader.stop_and_join();
+    }
+
+    #[test]
+    fn enrich_fills_missing_clocks_and_power_and_keeps_zero_sensor_readings() {
+        use argus_core::hardware::{CpuCoreSensors, CpuMetricKind, CpuSensorSource, CpuThread};
+        let mut client =
+            SensorClient::with_reader(|| CpuSensors::unavailable(SensorState::ServiceUnavailable));
+        let mut frame = CpuSensors {
+            state: SensorState::Ready,
+            package_watts: Some(101.0),
+            cores: vec![
+                CpuCoreSensors::default(),
+                CpuCoreSensors {
+                    core: 1,
+                    processor: 1,
+                    clock_mhz: Some(2500.),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        frame.metric(CpuMetricKind::CoresWatts, Some(0.0), CpuSensorSource::Msr);
+        frame.metric(CpuMetricKind::MemoryWatts, Some(2.5), CpuSensorSource::Msr);
+        *client.poller.cache().lock().unwrap() = Some(crate::poller::CachedSnapshot {
+            received: Instant::now(),
+            value: Arc::new(frame),
+        });
+        client.last = Some((Instant::now(), SECOND));
+        let mut snapshot = argus_core::Snapshot {
+            seq: 0,
+            timestamp: 0,
+            system: Default::default(),
+            hardware: Default::default(),
+            processes: vec![],
+            sessions: Vec::new(),
+            leaks: Vec::new(),
+            process_network: false,
+        };
+        snapshot.hardware.power.package = Some(99.0);
+        snapshot.hardware.core_mhz = vec![4200, 0];
+        let cpu = Arc::make_mut(&mut snapshot.hardware.cpu);
+        cpu.cores = 2;
+        cpu.logical = 2;
+        cpu.threads = vec![
+            CpuThread::default(),
+            CpuThread {
+                core: 1,
+                processor: 1,
+                ..Default::default()
+            },
+        ];
+        client.enrich(&mut snapshot, true, SECOND, SECOND);
+        assert_eq!(snapshot.hardware.core_mhz, [4200, 2500]);
+        assert_eq!(snapshot.hardware.cpu_mhz, Some(3350));
+        assert_eq!(snapshot.hardware.power.package, Some(99.0));
+        assert_eq!(snapshot.hardware.power.cores, Some(0.0));
+        assert_eq!(snapshot.hardware.power.memory, Some(2.5));
+        assert_eq!(
+            snapshot.hardware.cpu_sensors.unwrap().cores[0].clock_mhz,
+            Some(4200.0)
+        );
+    }
+    #[test]
+    fn driver_status_is_logged_once_per_failure_until_sensors_recover() {
+        let mut report = DriverReport::default();
+        assert!(!report.should_log(SensorState::Pending));
+        assert!(report.should_log(SensorState::DriverUnavailable));
+        assert!(!report.should_log(SensorState::DriverUnavailable));
+        // A lease that went idle and is retried is still the same failure.
+        assert!(!report.should_log(SensorState::Pending));
+        assert!(!report.should_log(SensorState::ModuleRejected));
+        assert!(!report.should_log(SensorState::ServiceUnavailable));
+        assert!(!report.should_log(SensorState::Ready));
+        assert!(report.should_log(SensorState::ModuleRejected));
+    }
+
+    #[test]
+    fn disconnected_reader_returns_without_driver_access() {
+        let started = Instant::now();
+        assert_eq!(
+            SensorMonitor::disabled().snapshot().state,
+            SensorState::Pending
+        );
+        assert!(started.elapsed() < Duration::from_millis(100));
+    }
+
+    #[test]
+    fn package_combination_keeps_package_vid_until_per_core_detail_arrives() {
+        let package = Arc::new(CpuSensors {
+            state: SensorState::Ready,
+            package_celsius: Some(58.0),
+            core_vid: Some(1.12),
+            ..Default::default()
+        });
+        let initial = combine_package(Some(package.clone()), None);
+        assert_eq!(initial.core_vid, Some(1.12));
+
+        let detail = Arc::new(CpuSensors {
+            state: SensorState::Ready,
+            core_vid: Some(1.28),
+            ..Default::default()
+        });
+        let combined = combine_package(Some(package), Some(detail));
+        assert_eq!(combined.core_vid, Some(1.28));
+    }
+
+    #[test]
+    fn disabled_sensors_never_query_and_slow_service_does_not_block_sampling() {
+        let (started, entered) = mpsc::channel();
+        let (release, gate) = mpsc::channel();
+        let mut client = SensorClient::with_reader(move || {
+            let _ = started.send(());
+            let _ = gate.recv_timeout(Duration::from_secs(5));
+            CpuSensors::unavailable(SensorState::DriverUnavailable)
+        });
+        let mut snapshot = argus_core::Snapshot {
+            seq: 0,
+            timestamp: 0,
+            system: Default::default(),
+            hardware: Default::default(),
+            processes: vec![],
+            sessions: Vec::new(),
+            leaks: Vec::new(),
+            process_network: false,
+        };
+        client.enrich(&mut snapshot, false, SECOND, SECOND);
+        assert!(snapshot.hardware.cpu_sensors.is_none());
+        assert!(entered.try_recv().is_err());
+        client.enrich(&mut snapshot, true, SECOND, SECOND);
+        entered.recv_timeout(Duration::from_secs(5)).unwrap();
+        *client.poller.cache().lock().unwrap() = Some(crate::poller::CachedSnapshot {
+            received: Instant::now() - Duration::from_secs(20),
+            value: Arc::new(CpuSensors {
+                state: SensorState::Ready,
+                package_celsius: Some(77.0),
+                ..Default::default()
+            }),
+        });
+        let start = Instant::now();
+        for _ in 0..100 {
+            client.enrich(&mut snapshot, true, SECOND, SECOND);
+        }
+        assert!(start.elapsed() < Duration::from_millis(100));
+        assert!(
+            snapshot
+                .hardware
+                .cpu_sensors
+                .unwrap()
+                .package_celsius
+                .is_none()
+        );
+        release.send(()).unwrap();
+    }
+}

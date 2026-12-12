@@ -1,0 +1,8 @@
+{
+  "onboardingVersion": 2,
+  "onboardingSteps": [
+    "permissions",
+    "features",
+    "quicksetup"
+  ]
+}

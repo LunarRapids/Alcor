@@ -1,0 +1,58 @@
+{
+  "hardwareTitle": "Hardware Information",
+  "refresh": "Refresh",
+  "refreshed": "Hardware inventory refreshed",
+  "copyAll": "Copy specs",
+  "copiedAll": "Copied full hardware specs",
+  "copiedRow": "Copied {name} info",
+  "modelCard": "Model",
+  "osCard": "System",
+  "detailsTitle": "Details",
+  "clickToCopy": "Click a row to copy",
+  "logsTitle": "System Logs",
+  "openFolder": "Open folder",
+  "specs": {
+    "cpu": "Processor",
+    "board": "Motherboard",
+    "memory": "Memory",
+    "gpu": "Graphics",
+    "monitor": "Monitor",
+    "disk": "Storage",
+    "audio": "Audio",
+    "nic": "Network"
+  },
+  "logs": {
+    "minidump": {
+      "title": "Blue Screen Minidumps",
+      "desc": "Small memory dumps created after system bugchecks"
+    },
+    "livekernel": {
+      "title": "Live Kernel Reports",
+      "desc": "GPU driver reset and hardware live kernel dumps"
+    },
+    "event": {
+      "title": "Windows Event Logs",
+      "desc": "System, security, application, and hardware event logs"
+    },
+    "crashdumps": {
+      "title": "Application Crash Dumps",
+      "desc": "Local user-mode crash dumps saved for faulting apps"
+    },
+    "cbs": {
+      "title": "Servicing & Update Logs",
+      "desc": "CBS, DISM, Windows Update, and maintenance logs"
+    },
+    "inf": {
+      "title": "Driver Setup Logs",
+      "desc": "Hardware and driver installation setup logs"
+    },
+    "wer": {
+      "title": "Windows Error Reporting",
+      "desc": "Archived application hang and hardware error reports"
+    },
+    "panther": {
+      "title": "Setup & Upgrade Logs",
+      "desc": "Windows installation, upgrade, and boot logs"
+    }
+  }
+}

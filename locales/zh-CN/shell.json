@@ -1,0 +1,127 @@
+{
+  "loadingProcesses": "正在读取进程…",
+  "nav": {
+    "expand": "展开导航",
+    "collapse": "收起导航",
+    "resize": "调整导航栏宽度"
+  },
+  "page": {
+    "processes": "进程",
+    "performance": "性能",
+    "services": "服务",
+    "startup": "启动",
+    "network": "连接",
+    "history": "历史",
+    "components": "组件",
+    "settings": "设置",
+    "system": "系统",
+    "about": "关于"
+  },
+  "pageTitle": "{page}（Ctrl+{key}）",
+  "elevation": {
+    "admin": "管理员",
+    "adminHint": "Alcor 正以管理员身份运行，可查看和结束绝大多数进程",
+    "service": "特权服务",
+    "serviceHint": "Alcor 以标准权限运行，需要管理员权限的操作由特权服务代为执行",
+    "standard": "标准权限",
+    "standardHint": "部分系统进程的信息需要管理员权限才能读取或结束"
+  },
+  "interval": {
+    "label": "刷新频率",
+    "option": "每 {seconds} 秒"
+  },
+  "background": {
+    "confirm": {
+      "minimized": {
+        "title": "缩短最小化时的刷新间隔？",
+        "body": "窗口最小化后，Alcor 将每 {seconds} 秒采样一次全部进程与硬件数据。短于 5 秒的间隔会明显增加 CPU 占用与耗电，使用电池时更为明显。历史记录与规则在默认的 5 秒下即可正常运行。"
+      },
+      "tray": {
+        "title": "缩短后台常驻时的刷新间隔？",
+        "body": "隐藏到托盘后，Alcor 将每 {seconds} 秒采样一次全部进程与硬件数据。短于 5 秒的间隔会明显增加 CPU 占用与耗电，使用电池时更为明显。历史记录与规则在默认的 5 秒下即可正常运行。"
+      },
+      "accept": "仍然改为 {seconds} 秒"
+    },
+    "notice": {
+      "minimized": "最小化期间，刷新间隔由 {from} 秒放宽至 {to} 秒，以降低后台开销。",
+      "tray": "后台常驻期间，刷新间隔由 {from} 秒放宽至 {to} 秒，以降低后台开销。",
+      "adjust": "调整间隔",
+      "quiet": "不再提醒"
+    }
+  },
+  "pause": "暂停刷新",
+  "resume": "继续刷新",
+  "window": {
+    "onTop": "置顶显示",
+    "onTopOff": "取消置顶显示"
+  },
+  "more": {
+    "label": "更多操作",
+    "runTask": "运行新任务…",
+    "fileLock": "查找占用文件的进程…",
+    "fileLockDetail": "可拖放文件",
+    "exportCsv": "导出当前页为 CSV…",
+    "csvFile": "CSV 文件",
+    "csvSaved": "已导出 CSV 文件。",
+    "csvFailed": "无法保存 CSV 文件。请检查目标文件夹的写入权限及文件是否被占用。",
+    "csvRows": "{count}行"
+  },
+  "details": {
+    "label": "详细信息面板",
+    "mode": {
+      "open": "始终显示",
+      "auto": "选中进程时显示",
+      "closed": "隐藏"
+    },
+    "current": "详细信息面板：{mode}",
+    "next": "单击改为“{mode}”，右键可直接选择"
+  },
+  "search": {
+    "processes": "搜索名称、PID、路径或服务",
+    "clear": "清除搜索"
+  },
+  "viewMode": {
+    "apps": {
+      "label": "按应用"
+    },
+    "tree": {
+      "label": "进程树"
+    },
+    "list": {
+      "label": "列表"
+    }
+  },
+  "status": {
+    "threads": "线程",
+    "handles": "句柄",
+    "cached": "缓存",
+    "pagedPool": "分页缓冲池",
+    "uptime": "已运行",
+    "orderHeld": "排序已暂停",
+    "orderHeldHint": "指针位于进程列表上，行位置保持不变，读数照常刷新；移出列表后按当前排序重新排列。",
+    "paused": "已暂停刷新",
+    "holdHint": "在进程页和性能页按住 Ctrl 可临时暂停",
+    "interval": "每 {seconds} 秒刷新",
+    "version": "v{version}",
+    "versionHint": "Alcor {version} · {build}\n单击查看本版本的更新内容，右键复制版本号"
+  },
+  "star": {
+    "title": "为 Alcor 点亮 Star",
+    "body": "Alcor 免费且开源。GitHub 上的 Star 能让更多人发现它，也是持续开发的动力。",
+    "open": "前往 GitHub",
+    "quiet": "不再提醒",
+    "off": "已关闭 Star 提醒，可在设置中重新开启。",
+    "settings": "打开设置"
+  },
+  "portable": {
+    "title": "当前运行的是免安装版",
+    "body": "免安装版不支持应用内更新，没有开始菜单快捷方式与卸载入口，特权服务与任务管理器替换也不随版本自动更新。日常使用建议改用安装版，现有设置与历史数据将保留。",
+    "website": "前往官网下载",
+    "github": "前往 GitHub 下载"
+  },
+  "pickWindow": {
+    "label": "拾取窗口定位进程",
+    "hint": "按住并拖动到目标窗口，松开后定位所属进程",
+    "dragNotice": "按住并拖动准星到目标窗口，松开后定位所属进程。"
+  }
+}

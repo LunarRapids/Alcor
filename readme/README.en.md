@@ -62,20 +62,19 @@ Native Win32 DirectComposition taskbar media controller with single-pass track-c
 <td width="50%" valign="top"><b>Frame-Paced Capture on High-Refresh Displays</b><br>Waitable timer pacing keeps 30/60 FPS capture efficient on 144–240 Hz monitors, paired with an 8-frame rotating D3D11 texture ring and silence-throttled WASAPI loopback capture to avoid idle GPU wakeups.</td>
 </tr>
 <tr>
-<td width="50%" valign="top"><b>Hardware Specs & Windows Log Shortcuts</b><br>On-demand static inspection of motherboard, BIOS, CPU, RAM, GPUs, displays, storage, NPU, audio, and network adapters with one-click copy (zero background polling), alongside direct links to 8 native Windows log and crash-dump directories.</td>
-<td width="50%" valign="top"><b>Battery Awareness & Portable Deployment</b><br>Interactive topmost warning toast when unplugging a laptop while Instant Replay is active; low-level hotkey support for exclusive fullscreen games; replay export and cache folders auto-remap to each machine's <code>Videos</code> folder, shipped with batch install and full uninstall scripts.</td>
+<td width="50%" valign="top"><b>Hardware Specs & Windows Log Shortcuts</b><br>On-demand static inspection on the <b>System</b> page for motherboard, BIOS, CPU, RAM, GPUs, displays, storage, NPU, audio, and network adapters with one-click copy (zero background polling), alongside direct links to 8 native Windows log and crash-dump directories.</td>
+<td width="50%" valign="top"><b>Battery Awareness & Portable Deployment</b><br>Interactive topmost warning toast when unplugging a laptop while Instant Replay is active; low-level hotkey support for exclusive fullscreen games; settings, logs, and replay cache stay portable inside the app folder while exported clips auto-map to each machine's <code>Videos</code> folder, with one-click in-app ZIP hot-updates and a full uninstall script.</td>
 </tr>
 </table>
 
 ## 📦 Download & Deployment
 
-Download `Alcor-Enhanced-x64.zip` from **Releases** and extract the bundle:
+Download `Alcor-x64.zip` from **Releases**, extract to any folder, and run `alcor.exe` directly (future updates support one-click in-app download and hot-replace):
 
 | File | Description |
 | --- | --- |
-| `alcor.exe` | Standalone x64 Alcor application |
-| `install-alcor.bat` | Installs to `%LOCALAPPDATA%\Alcor`, initializes directories and startup entry |
-| `uninstall-alcor.bat` | Cleanly removes running processes, services, scheduled tasks, shortcuts, and leftover configs |
+| `alcor.exe` | Standalone x64 Alcor portable executable |
+| `uninstall-alcor.bat` | Cleanly removes running processes, services, scheduled tasks, shortcuts, and protected folders |
 
 > [!TIP]
 > Kernel temperature/power sensors (PawnIO) and ETW FPS monitoring can be enabled on demand under **Settings → Privileges & System**.
@@ -113,9 +112,9 @@ Requires `stable-x86_64-pc-windows-msvc` (Rust 1.100.0+) and Visual Studio Build
 # Development build
 cargo build -p argus --bin alcor
 
-# Release build (Fat LTO)
-cargo build --release -p argus --bin alcor
+# Release build (Fat LTO; build embedded helper binaries first)
 cargo build --release -p argus-service --bins
+cargo build --release -p argus --bin alcor
 ```
 
 ## 🙏 Acknowledgments

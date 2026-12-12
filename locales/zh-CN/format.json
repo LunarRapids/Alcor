@@ -1,0 +1,17 @@
+{
+  "missing": "—",
+  "uptime": {
+    "days": "{days} 天 {hours} 小时",
+    "hours": "{hours} 小时 {minutes} 分",
+    "minutes": "{minutes} 分 {seconds} 秒"
+  },
+  "uptimeExact": "{days}<u>天</u> {clock}",
+  "sinceBoot": "系统启动时",
+  "monthDay": "{month}月{day}日",
+  "monthNames": "1 2 3 4 5 6 7 8 9 10 11 12",
+  "dateTime": "{date} {time}",
+  "range": {
+    "times": "{from}–{to}",
+    "dates": "{from} – {to}"
+  }
+}

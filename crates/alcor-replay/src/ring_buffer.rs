@@ -1,0 +1,456 @@
+use crate::audio::AudioChunk;
+use crate::encoder::EncodedVideoPacket;
+use crate::BufferMode;
+use std::collections::VecDeque;
+use std::fs::{self, OpenOptions};
+use std::io::{BufReader, BufWriter, Read, Write};
+use std::os::windows::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
+use windows::core::PCWSTR;
+use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+
+#[derive(Debug, Clone)]
+pub struct ReplaySegment {
+    pub id: u64,
+    pub start_qpc_us: u64,
+    pub end_qpc_us: u64,
+    pub video_packets: Vec<EncodedVideoPacket>,
+    pub audio_chunks: Vec<AudioChunk>,
+}
+
+impl ReplaySegment {
+    pub fn approx_bytes(&self) -> usize {
+        let v: usize = self.video_packets.iter().map(|p| p.data.len() + 24).sum();
+        let a: usize = self.audio_chunks.iter().map(|c| c.pcm_f32.len() * 4 + 24).sum();
+        v + a
+    }
+}
+
+/// Estimates total ring buffer footprint in bytes for video + PCM/AAC audio overhead.
+pub fn estimate_buffer_bytes(duration_secs: u32, bitrate_mbps: u32) -> u64 {
+    let video_bytes = ((duration_secs as u64) * (bitrate_mbps as u64) * 1_000_000) / 8;
+    // Uncompressed float32 48kHz stereo audio buffered before mux (~384 KB/s)
+    let audio_bytes = (duration_secs as u64) * 384 * 1024;
+    video_bytes.saturating_add(audio_bytes)
+}
+
+pub fn estimate_buffer_mb(duration_secs: u32, bitrate_mbps: u32) -> u64 {
+    estimate_buffer_bytes(duration_secs, bitrate_mbps).div_ceil(1024 * 1024)
+}
+
+/// Resolves BufferMode::Auto using BOTH the user's configured RAM budget (`memory_budget_mb`)
+/// AND live available physical RAM (`ullAvailPhys`), so large buffers (e.g. 300s 4K 60fps)
+/// automatically spill to SSD segments while modest buffers stay zero-write in RAM.
+pub fn resolve_effective_buffer_mode(
+    configured: BufferMode,
+    duration_secs: u32,
+    bitrate_mbps: u32,
+    memory_budget_mb: u32,
+) -> BufferMode {
+    if configured != BufferMode::Auto {
+        return configured;
+    }
+
+    let (total_ram_bytes, avail_ram_bytes) = unsafe {
+        let mut st = MEMORYSTATUSEX {
+            dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32,
+            ..Default::default()
+        };
+        if GlobalMemoryStatusEx(&mut st).is_ok() {
+            (st.ullTotalPhys, st.ullAvailPhys)
+        } else {
+            (16 * 1024 * 1024 * 1024, 4 * 1024 * 1024 * 1024)
+        }
+    };
+
+    let est_bytes = estimate_buffer_bytes(duration_secs, bitrate_mbps);
+    let user_budget_bytes = (memory_budget_mb.clamp(256, 8192) as u64) * 1024 * 1024;
+    let safe_avail_cap = avail_ram_bytes / 4;
+    let safe_total_cap = total_ram_bytes / 8;
+    let effective_ram_limit = user_budget_bytes.min(safe_avail_cap).min(safe_total_cap);
+
+    if est_bytes <= effective_ram_limit {
+        BufferMode::MemoryRing
+    } else {
+        BufferMode::DiskSegments
+    }
+}
+
+/// Cleans any orphan `.alcorseg` files left over from abnormal power loss / crash on cold start.
+pub fn sweep_orphan_disk_segments(tmp_dir: &Path) {
+    let Ok(entries) = fs::read_dir(tmp_dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|s| s.to_str()) == Some("alcorseg") {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
+pub fn check_free_disk_bytes(dir: &Path) -> u64 {
+    let wide: Vec<u16> = dir
+        .as_os_str()
+        .to_string_lossy()
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    unsafe {
+        let mut free_avail = 0u64;
+        let mut total = 0u64;
+        let mut total_free = 0u64;
+        if GetDiskFreeSpaceExW(
+            PCWSTR(wide.as_ptr()),
+            Some(&mut free_avail),
+            Some(&mut total),
+            Some(&mut total_free),
+        )
+        .is_ok()
+        {
+            free_avail
+        } else {
+            u64::MAX
+        }
+    }
+}
+
+enum StorageSlot {
+    Memory(ReplaySegment),
+    Disk {
+        end_qpc_us: u64,
+        path: PathBuf,
+    },
+}
+
+pub struct DualModeRingBuffer {
+    mode: BufferMode,
+    max_duration_us: u64,
+    segment_duration_us: u64,
+    tmp_dir: PathBuf,
+    slots: VecDeque<StorageSlot>,
+    next_segment_id: u64,
+    current_video: Vec<EncodedVideoPacket>,
+    current_audio: VecDeque<AudioChunk>,
+    current_start_qpc: Option<u64>,
+    low_disk_warned: bool,
+}
+
+pub enum ExportSource {
+    Memory(ReplaySegment),
+    DiskFile(fs::File),
+}
+
+impl ExportSource {
+    pub fn materialize(self) -> Option<ReplaySegment> {
+        match self {
+            Self::Memory(seg) => Some(seg),
+            Self::DiskFile(file) => read_segment_from_file(file).ok(),
+        }
+    }
+}
+
+impl DualModeRingBuffer {
+    pub fn new(
+        mode: BufferMode,
+        duration_secs: u32,
+        segment_secs: u8,
+        _bitrate_mbps: u32,
+        tmp_dir: PathBuf,
+    ) -> Self {
+        let seg_secs = segment_secs.clamp(2, 5) as u64;
+        let slot_count = ((duration_secs as u64) / seg_secs + 2) as usize;
+        if mode == BufferMode::DiskSegments {
+            let _ = fs::create_dir_all(&tmp_dir);
+            sweep_orphan_disk_segments(&tmp_dir);
+        }
+
+        Self {
+            mode,
+            max_duration_us: (duration_secs as u64) * 1_000_000,
+            segment_duration_us: seg_secs * 1_000_000,
+            tmp_dir,
+            slots: VecDeque::with_capacity(slot_count),
+            next_segment_id: 1,
+            current_video: Vec::with_capacity(300),
+            current_audio: VecDeque::with_capacity(120),
+            current_start_qpc: None,
+            low_disk_warned: false,
+        }
+    }
+
+    pub fn mode(&self) -> BufferMode {
+        self.mode
+    }
+
+    pub fn push_video(&mut self, pkt: EncodedVideoPacket) {
+        if self.current_start_qpc.is_none() {
+            self.current_start_qpc = Some(pkt.qpc_us);
+        }
+        let start = self.current_start_qpc.unwrap_or(pkt.qpc_us);
+        let elapsed = pkt.qpc_us.saturating_sub(start);
+
+        if ((pkt.is_keyframe && elapsed >= self.segment_duration_us)
+            || elapsed >= self.segment_duration_us.saturating_mul(4))
+            && !self.current_video.is_empty()
+        {
+            self.seal_current_segment(pkt.qpc_us);
+            self.current_start_qpc = Some(pkt.qpc_us);
+        }
+        self.current_video.push(pkt);
+    }
+
+    pub fn push_audio(&mut self, chunk: AudioChunk) {
+        if self.current_start_qpc.is_none() {
+            self.current_start_qpc = Some(chunk.qpc_us);
+        }
+        let newest = chunk.qpc_us;
+        self.current_audio.push_back(chunk);
+        // Guard against unbounded audio growth during long static-screen intervals
+        // when no video keyframes arrive to seal segments.
+        let max_unsealed_us = self.max_duration_us.max(self.segment_duration_us * 2);
+        let cutoff = newest.saturating_sub(max_unsealed_us);
+        while let Some(front) = self.current_audio.front() {
+            if front.qpc_us < cutoff {
+                self.current_audio.pop_front();
+            } else {
+                break;
+            }
+        }
+    }
+
+    fn seal_current_segment(&mut self, end_qpc_us: u64) {
+        let start_qpc_us = self.current_start_qpc.unwrap_or(end_qpc_us);
+        let id = self.next_segment_id;
+        self.next_segment_id += 1;
+
+        let seg = ReplaySegment {
+            id,
+            start_qpc_us,
+            end_qpc_us,
+            video_packets: std::mem::take(&mut self.current_video),
+            audio_chunks: self.current_audio.drain(..).collect(),
+        };
+
+        match self.mode {
+            BufferMode::MemoryRing | BufferMode::Auto => {
+                self.slots.push_back(StorageSlot::Memory(seg));
+            }
+            BufferMode::DiskSegments => {
+                // Low disk space guard (< 2 GiB free)
+                let free = check_free_disk_bytes(&self.tmp_dir);
+                if free < 2 * 1024 * 1024 * 1024 {
+                    if !self.low_disk_warned {
+                        self.low_disk_warned = true;
+                        log::warn!("可用磁盘空间不足 2GB，暂停写入硬盘环形切片");
+                    }
+                    return;
+                }
+                self.low_disk_warned = false;
+                let path = self.tmp_dir.join(format!("seg_{:08}.alcorseg", id));
+                if write_segment_file(&path, &seg).is_ok() {
+                    self.slots.push_back(StorageSlot::Disk {
+                        end_qpc_us,
+                        path,
+                    });
+                }
+            }
+        }
+
+        self.evict_expired(end_qpc_us);
+    }
+
+    fn evict_expired(&mut self, newest_qpc_us: u64) {
+        let cutoff = newest_qpc_us.saturating_sub(self.max_duration_us);
+        while let Some(front) = self.slots.front() {
+            let front_end = match front {
+                StorageSlot::Memory(s) => s.end_qpc_us,
+                StorageSlot::Disk { end_qpc_us, .. } => *end_qpc_us,
+            };
+            if front_end >= cutoff || self.slots.len() <= 1 {
+                break;
+            }
+            if let Some(evicted) = self.slots.pop_front() {
+                if let StorageSlot::Disk { path, .. } = evicted {
+                    let _ = fs::remove_file(path);
+                }
+            }
+        }
+    }
+
+    /// Lightweight non-blocking export snapshot: opens disk segment handles with
+    /// `FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE` (sub-millisecond) so the
+    /// ring mutex is released immediately without stalling audio/video capture during export.
+    pub fn snapshot_sources_for_export(&self) -> Vec<ExportSource> {
+        const SHARE_ALL: u32 = 0x1 | 0x2 | 0x4;
+        let mut out = Vec::with_capacity(self.slots.len() + 1);
+        for slot in &self.slots {
+            match slot {
+                StorageSlot::Memory(s) => out.push(ExportSource::Memory(s.clone())),
+                StorageSlot::Disk { path, .. } => {
+                    if let Ok(file) = OpenOptions::new().read(true).share_mode(SHARE_ALL).open(path)
+                    {
+                        out.push(ExportSource::DiskFile(file));
+                    }
+                }
+            }
+        }
+        if !self.current_video.is_empty() || !self.current_audio.is_empty() {
+            let start = self
+                .current_start_qpc
+                .or_else(|| self.current_video.first().map(|p| p.qpc_us))
+                .or_else(|| self.current_audio.front().map(|a| a.qpc_us))
+                .unwrap_or(0);
+            let end = self
+                .current_video
+                .last()
+                .map(|p| p.qpc_us + p.duration_us)
+                .or_else(|| self.current_audio.back().map(|a| a.qpc_us))
+                .unwrap_or(start);
+            out.push(ExportSource::Memory(ReplaySegment {
+                id: self.next_segment_id,
+                start_qpc_us: start,
+                end_qpc_us: end,
+                video_packets: self.current_video.clone(),
+                audio_chunks: self.current_audio.iter().cloned().collect(),
+            }));
+        }
+        out
+    }
+
+    /// Snapshots all buffered segments plus current in-progress packets for MP4 export.
+    pub fn snapshot_for_export(&self) -> Vec<ReplaySegment> {
+        self.snapshot_sources_for_export()
+            .into_iter()
+            .filter_map(ExportSource::materialize)
+            .collect()
+    }
+
+    pub fn clear_all(&mut self) {
+        self.current_video.clear();
+        self.current_audio.clear();
+        self.current_start_qpc = None;
+        while let Some(slot) = self.slots.pop_front() {
+            if let StorageSlot::Disk { path, .. } = slot {
+                let _ = fs::remove_file(path);
+            }
+        }
+    }
+}
+
+impl Drop for DualModeRingBuffer {
+    fn drop(&mut self) {
+        self.clear_all();
+    }
+}
+
+fn write_segment_file(path: &Path, seg: &ReplaySegment) -> std::io::Result<()> {
+    let file = fs::File::create(path)?;
+    let mut f = BufWriter::with_capacity(256 * 1024, file);
+    f.write_all(&seg.id.to_le_bytes())?;
+    f.write_all(&seg.start_qpc_us.to_le_bytes())?;
+    f.write_all(&seg.end_qpc_us.to_le_bytes())?;
+    f.write_all(&(seg.video_packets.len() as u32).to_le_bytes())?;
+    for v in &seg.video_packets {
+        f.write_all(&v.qpc_us.to_le_bytes())?;
+        f.write_all(&v.duration_us.to_le_bytes())?;
+        f.write_all(&[v.is_keyframe as u8])?;
+        f.write_all(&(v.data.len() as u32).to_le_bytes())?;
+        f.write_all(&v.data)?;
+    }
+    f.write_all(&(seg.audio_chunks.len() as u32).to_le_bytes())?;
+    for a in &seg.audio_chunks {
+        f.write_all(&a.qpc_us.to_le_bytes())?;
+        f.write_all(&a.sample_rate.to_le_bytes())?;
+        f.write_all(&a.channels.to_le_bytes())?;
+        f.write_all(&a.silent_frames.to_le_bytes())?;
+        f.write_all(&(a.pcm_f32.len() as u32).to_le_bytes())?;
+        if !a.pcm_f32.is_empty() {
+            let byte_slice = unsafe {
+                std::slice::from_raw_parts(a.pcm_f32.as_ptr() as *const u8, a.pcm_f32.len() * 4)
+            };
+            f.write_all(byte_slice)?;
+        }
+    }
+    f.flush()?;
+    Ok(())
+}
+
+fn read_segment_from_file(file: fs::File) -> std::io::Result<ReplaySegment> {
+    let mut f = BufReader::with_capacity(256 * 1024, file);
+    let mut buf8 = [0u8; 8];
+    let mut buf4 = [0u8; 4];
+    let mut buf2 = [0u8; 2];
+    let mut buf1 = [0u8; 1];
+
+    f.read_exact(&mut buf8)?;
+    let id = u64::from_le_bytes(buf8);
+    f.read_exact(&mut buf8)?;
+    let start_qpc_us = u64::from_le_bytes(buf8);
+    f.read_exact(&mut buf8)?;
+    let end_qpc_us = u64::from_le_bytes(buf8);
+
+    f.read_exact(&mut buf4)?;
+    let v_count = u32::from_le_bytes(buf4) as usize;
+    let mut video_packets = Vec::with_capacity(v_count);
+    for _ in 0..v_count {
+        f.read_exact(&mut buf8)?;
+        let qpc_us = u64::from_le_bytes(buf8);
+        f.read_exact(&mut buf8)?;
+        let duration_us = u64::from_le_bytes(buf8);
+        f.read_exact(&mut buf1)?;
+        let is_keyframe = buf1[0] != 0;
+        f.read_exact(&mut buf4)?;
+        let len = u32::from_le_bytes(buf4) as usize;
+        let mut data = vec![0u8; len];
+        f.read_exact(&mut data)?;
+        video_packets.push(EncodedVideoPacket {
+            qpc_us,
+            duration_us,
+            is_keyframe,
+            data,
+        });
+    }
+
+    f.read_exact(&mut buf4)?;
+    let a_count = u32::from_le_bytes(buf4) as usize;
+    let mut audio_chunks = Vec::with_capacity(a_count);
+    for _ in 0..a_count {
+        f.read_exact(&mut buf8)?;
+        let qpc_us = u64::from_le_bytes(buf8);
+        f.read_exact(&mut buf4)?;
+        let sample_rate = u32::from_le_bytes(buf4);
+        f.read_exact(&mut buf2)?;
+        let channels = u16::from_le_bytes(buf2);
+        f.read_exact(&mut buf4)?;
+        let silent_frames = u32::from_le_bytes(buf4);
+        f.read_exact(&mut buf4)?;
+        let len = u32::from_le_bytes(buf4) as usize;
+        let mut pcm_f32 = if len > 0 {
+            let mut v = vec![0.0f32; len];
+            let byte_slice =
+                unsafe { std::slice::from_raw_parts_mut(v.as_mut_ptr() as *mut u8, len * 4) };
+            f.read_exact(byte_slice)?;
+            v
+        } else {
+            Vec::new()
+        };
+        let _ = &mut pcm_f32;
+        audio_chunks.push(AudioChunk {
+            qpc_us,
+            sample_rate,
+            channels,
+            pcm_f32,
+            silent_frames,
+        });
+    }
+
+    Ok(ReplaySegment {
+        id,
+        start_qpc_us,
+        end_qpc_us,
+        video_packets,
+        audio_chunks,
+    })
+}

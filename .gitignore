@@ -3,8 +3,9 @@
 
 # Local build outputs & release binaries (publish via GitHub Releases)
 /dist/
-/release/*.exe
-/release/*.zip
+/Alcor-x64/*
+!/Alcor-x64/uninstall-alcor.bat
+/release/
 
 # Local design notes containing machine-specific hardware specs
 alcor-design-spec.md

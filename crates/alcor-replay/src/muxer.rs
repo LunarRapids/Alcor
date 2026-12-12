@@ -1,0 +1,342 @@
+use crate::audio::{TARGET_CHANNELS, TARGET_SAMPLE_RATE};
+use crate::capability::VideoCodec;
+use crate::ring_buffer::ReplaySegment;
+use std::path::Path;
+use windows::core::PCWSTR;
+use windows::Win32::Media::MediaFoundation::{
+    IMFAttributes, IMFSinkWriter, MFAudioFormat_AAC, MFAudioFormat_Float, MFCreateAttributes,
+    MFCreateMediaType, MFCreateMemoryBuffer, MFCreateSample, MFCreateSinkWriterFromURL,
+    MFMediaType_Audio, MFMediaType_Video, MFShutdown, MFStartup, MFVideoFormat_AV1,
+    MFVideoFormat_H264, MFVideoFormat_HEVC, MFVideoInterlace_Progressive, MFSTARTUP_LITE,
+    MF_MT_AUDIO_AVG_BYTES_PER_SECOND, MF_MT_AUDIO_BITS_PER_SAMPLE, MF_MT_AUDIO_BLOCK_ALIGNMENT,
+    MF_MT_AUDIO_NUM_CHANNELS, MF_MT_AUDIO_SAMPLES_PER_SECOND, MF_MT_AVG_BITRATE,
+    MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE, MF_MT_SUBTYPE,
+    MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, MF_SINK_WRITER_DISABLE_THROTTLING, MF_VERSION,
+};
+
+unsafe fn write_pcm_audio_sample(
+    writer: &IMFSinkWriter,
+    stream_idx: u32,
+    sample_rate: u32,
+    channels: usize,
+    written_frames: &mut u64,
+    pcm_opt: Option<&[f32]>,
+    frames: usize,
+) -> anyhow::Result<()> {
+    if frames == 0 {
+        return Ok(());
+    }
+    let byte_len = frames * channels * 4;
+    let buf = unsafe { MFCreateMemoryBuffer(byte_len as u32)? };
+    let mut ptr = std::ptr::null_mut();
+    unsafe {
+        buf.Lock(&mut ptr, None, None)?;
+        if let Some(pcm) = pcm_opt {
+            std::ptr::copy_nonoverlapping(pcm.as_ptr() as *const u8, ptr, byte_len);
+        } else {
+            std::ptr::write_bytes(ptr, 0, byte_len);
+        }
+        buf.Unlock()?;
+        buf.SetCurrentLength(byte_len as u32)?;
+    }
+
+    let sample_time_100ns = ((*written_frames as u128 * 10_000_000) / sample_rate as u128) as i64;
+    let dur_100ns = ((frames as u128 * 10_000_000) / sample_rate as u128) as i64;
+
+    let sample = unsafe { MFCreateSample()? };
+    unsafe {
+        sample.AddBuffer(&buf)?;
+        sample.SetSampleTime(sample_time_100ns)?;
+        sample.SetSampleDuration(dur_100ns)?;
+        writer.WriteSample(stream_idx, &sample)?;
+    }
+    *written_frames = written_frames.saturating_add(frames as u64);
+    Ok(())
+}
+
+unsafe fn write_silence_frames(
+    writer: &IMFSinkWriter,
+    stream_idx: u32,
+    sample_rate: u32,
+    channels: usize,
+    written_frames: &mut u64,
+    mut total_frames: u64,
+) -> anyhow::Result<()> {
+    // Emit in 100ms (4800-frame) chunks so MF AAC encoder processes smoothly without giant allocations
+    const CHUNK_FRAMES: u64 = 4800;
+    while total_frames > 0 {
+        let step = total_frames.min(CHUNK_FRAMES) as usize;
+        unsafe {
+            write_pcm_audio_sample(
+                writer,
+                stream_idx,
+                sample_rate,
+                channels,
+                written_frames,
+                None,
+                step,
+            )?;
+        }
+        total_frames -= step as u64;
+    }
+    Ok(())
+}
+
+/// Exports buffered video+audio segments to a standard compatible MP4 file via MF SinkWriter.
+/// Audio is written as a strictly continuous, monotonic 48kHz stereo PCM stream aligned to the
+/// first video keyframe's QPC origin (bridging gaps with silence and trimming overlaps) so the
+/// AAC track never loses audio or drifts out of sync with video.
+pub fn export_segments_to_mp4(
+    output_path: &Path,
+    segments: &[ReplaySegment],
+    codec: VideoCodec,
+    width: u32,
+    height: u32,
+    fps: u32,
+    bitrate_mbps: u32,
+) -> anyhow::Result<()> {
+    if segments.is_empty() {
+        return Err(anyhow::anyhow!("Instant replay buffer is empty"));
+    }
+
+    let mut all_video = Vec::new();
+    let mut all_audio = Vec::new();
+    for seg in segments {
+        all_video.extend(seg.video_packets.iter().cloned());
+        all_audio.extend(seg.audio_chunks.iter().cloned());
+    }
+    let first_kf_idx = all_video.iter().position(|p| p.is_keyframe).unwrap_or(0);
+    if first_kf_idx >= all_video.len() {
+        return Err(anyhow::anyhow!("No keyframe available in replay buffer"));
+    }
+    let origin_qpc_us = all_video[first_kf_idx].qpc_us;
+    all_audio.sort_by_key(|c| c.qpc_us);
+
+    if let Some(parent) = output_path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let wide_url: Vec<u16> = output_path
+        .as_os_str()
+        .to_string_lossy()
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+
+    unsafe {
+        MFStartup(MF_VERSION, MFSTARTUP_LITE)?;
+        let write_res: anyhow::Result<()> = (|| {
+            let mut attrs: Option<IMFAttributes> = None;
+            MFCreateAttributes(&mut attrs, 2)?;
+            if let Some(ref a) = attrs {
+                let _ = a.SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1);
+                let _ = a.SetUINT32(&MF_SINK_WRITER_DISABLE_THROTTLING, 1);
+            }
+
+            let writer: IMFSinkWriter =
+                MFCreateSinkWriterFromURL(PCWSTR(wide_url.as_ptr()), None, attrs.as_ref())?;
+
+            // Configure Video stream (direct compressed HEVC/AV1/H264 passthrough)
+            let video_subtype = match codec {
+                VideoCodec::Av1 => MFVideoFormat_AV1,
+                VideoCodec::Hevc => MFVideoFormat_HEVC,
+                VideoCodec::H264 => MFVideoFormat_H264,
+            };
+            let v_type = MFCreateMediaType()?;
+            v_type.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
+            v_type.SetGUID(&MF_MT_SUBTYPE, &video_subtype)?;
+            v_type.SetUINT32(&MF_MT_AVG_BITRATE, bitrate_mbps.saturating_mul(1_000_000))?;
+            v_type.SetUINT64(&MF_MT_FRAME_SIZE, ((width as u64) << 32) | (height as u64))?;
+            v_type.SetUINT64(&MF_MT_FRAME_RATE, ((fps as u64) << 32) | 1u64)?;
+            v_type.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
+            let video_stream_idx = writer.AddStream(&v_type)?;
+            writer.SetInputMediaType(video_stream_idx, &v_type, None)?;
+
+            // Configure canonical 48kHz Stereo AAC stream (always supported by Windows MF AAC MFT)
+            let sr = TARGET_SAMPLE_RATE;
+            let ch = TARGET_CHANNELS as u32;
+            let audio_stream_idx = if !all_audio.is_empty() {
+                let a_out = MFCreateMediaType()?;
+                a_out.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)?;
+                a_out.SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_AAC)?;
+                a_out.SetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND, sr)?;
+                a_out.SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, ch)?;
+                a_out.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 16)?;
+                a_out.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, 24000)?; // 192 kbps AAC
+
+                let a_in = MFCreateMediaType()?;
+                a_in.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)?;
+                a_in.SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_Float)?;
+                a_in.SetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND, sr)?;
+                a_in.SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, ch)?;
+                a_in.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 32)?;
+                a_in.SetUINT32(&MF_MT_AUDIO_BLOCK_ALIGNMENT, ch * 4)?;
+                a_in.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, sr * ch * 4)?;
+
+                if let Ok(idx) = writer.AddStream(&a_out) {
+                    if writer.SetInputMediaType(idx, &a_in, None).is_ok() {
+                        Some(idx)
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+
+            writer.BeginWriting()?;
+
+            // Write video packets starting at first keyframe
+            let slice_v = &all_video[first_kf_idx..];
+            let mut video_end_us = 0u64;
+            for (i, pkt) in slice_v.iter().enumerate() {
+                let rel_us = pkt.qpc_us.saturating_sub(origin_qpc_us);
+                let next_rel_us = slice_v
+                    .get(i + 1)
+                    .map(|n| n.qpc_us.saturating_sub(origin_qpc_us))
+                    .unwrap_or_else(|| rel_us + pkt.duration_us.max(16_666));
+                let dur_us = next_rel_us.saturating_sub(rel_us).max(1_000);
+                video_end_us = video_end_us.max(rel_us.saturating_add(dur_us));
+
+                let buf = MFCreateMemoryBuffer(pkt.data.len() as u32)?;
+                let mut ptr = std::ptr::null_mut();
+                buf.Lock(&mut ptr, None, None)?;
+                std::ptr::copy_nonoverlapping(pkt.data.as_ptr(), ptr, pkt.data.len());
+                buf.Unlock()?;
+                buf.SetCurrentLength(pkt.data.len() as u32)?;
+
+                let sample = MFCreateSample()?;
+                sample.AddBuffer(&buf)?;
+                sample.SetSampleTime((rel_us as i64) * 10)?;
+                sample.SetSampleDuration((dur_us as i64) * 10)?;
+                if pkt.is_keyframe {
+                    let _ = sample.SetUINT32(
+                        &windows::Win32::Media::MediaFoundation::MFSampleExtension_CleanPoint,
+                        1,
+                    );
+                }
+                writer.WriteSample(video_stream_idx, &sample)?;
+            }
+
+            // Write strictly continuous sample-counted 48kHz stereo audio track
+            if let Some(a_idx) = audio_stream_idx {
+                let ch_usize = ch as usize;
+                let mut written_frames: u64 = 0;
+                // 20ms tolerance before inserting silence or trimming overlap
+                let tolerance_frames: u64 = (sr as u64 * 20) / 1000;
+
+                for chunk in &all_audio {
+                    let chunk_ch = chunk.channels.max(1) as usize;
+                    let chunk_sr = chunk.sample_rate.max(1) as u64;
+                    let (total_frames, is_silent) = if !chunk.pcm_f32.is_empty() {
+                        (chunk.pcm_f32.len() / chunk_ch, false)
+                    } else if chunk.silent_frames > 0 {
+                        (chunk.silent_frames as usize, true)
+                    } else {
+                        continue;
+                    };
+                    if total_frames == 0 {
+                        continue;
+                    }
+                    let chunk_dur_us = ((total_frames as u64) * 1_000_000) / chunk_sr;
+                    let chunk_end_qpc = chunk.qpc_us.saturating_add(chunk_dur_us);
+                    if chunk_end_qpc <= origin_qpc_us {
+                        continue;
+                    }
+
+                    // Trim leading frames if this chunk straddles origin_qpc_us
+                    let mut start_frame = 0usize;
+                    let effective_qpc = if chunk.qpc_us < origin_qpc_us {
+                        let skip_us = origin_qpc_us - chunk.qpc_us;
+                        let skip_f = ((skip_us as u128 * chunk_sr as u128) / 1_000_000) as usize;
+                        if skip_f >= total_frames {
+                            continue;
+                        }
+                        start_frame = skip_f;
+                        origin_qpc_us
+                    } else {
+                        chunk.qpc_us
+                    };
+
+                    let rel_us = effective_qpc.saturating_sub(origin_qpc_us);
+                    let target_frame = ((rel_us as u128 * sr as u128) / 1_000_000) as u64;
+
+                    if target_frame > written_frames.saturating_add(tolerance_frames) {
+                        let gap = target_frame - written_frames;
+                        write_silence_frames(&writer, a_idx, sr, ch_usize, &mut written_frames, gap)?;
+                    } else if written_frames > target_frame.saturating_add(tolerance_frames) {
+                        let overlap = (written_frames - target_frame) as usize;
+                        if start_frame + overlap >= total_frames {
+                            continue;
+                        }
+                        start_frame += overlap;
+                    }
+
+                    let rem_frames = total_frames - start_frame;
+                    if rem_frames == 0 {
+                        continue;
+                    }
+
+                    if is_silent {
+                        write_silence_frames(
+                            &writer,
+                            a_idx,
+                            sr,
+                            ch_usize,
+                            &mut written_frames,
+                            rem_frames as u64,
+                        )?;
+                    } else if chunk_ch == ch_usize {
+                        let slice = &chunk.pcm_f32[start_frame * ch_usize..];
+                        write_pcm_audio_sample(
+                            &writer,
+                            a_idx,
+                            sr,
+                            ch_usize,
+                            &mut written_frames,
+                            Some(slice),
+                            rem_frames,
+                        )?;
+                    } else {
+                        // Defensive fallback if an older disk segment had non-stereo channel count
+                        let mut tmp = Vec::with_capacity(rem_frames * ch_usize);
+                        for f in start_frame..total_frames {
+                            let l = chunk.pcm_f32[f * chunk_ch];
+                            let r = if chunk_ch >= 2 {
+                                chunk.pcm_f32[f * chunk_ch + 1]
+                            } else {
+                                l
+                            };
+                            tmp.push(l);
+                            tmp.push(r);
+                        }
+                        write_pcm_audio_sample(
+                            &writer,
+                            a_idx,
+                            sr,
+                            ch_usize,
+                            &mut written_frames,
+                            Some(&tmp),
+                            rem_frames,
+                        )?;
+                    }
+                }
+
+                // Pad trailing silence if audio ended slightly earlier than video
+                let video_end_frames = ((video_end_us as u128 * sr as u128) / 1_000_000) as u64;
+                if video_end_frames > written_frames.saturating_add(tolerance_frames) {
+                    let pad = (video_end_frames - written_frames).min(sr as u64 * 10);
+                    write_silence_frames(&writer, a_idx, sr, ch_usize, &mut written_frames, pad)?;
+                }
+            }
+
+            writer.Finalize()?;
+            Ok(())
+        })();
+        let _ = MFShutdown();
+        write_res?;
+    }
+
+    Ok(())
+}

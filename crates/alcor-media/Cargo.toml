@@ -1,0 +1,12 @@
+[package]
+name = "alcor-media"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+argus-core = { path = "../argus-core" }
+anyhow = "1"
+log = "0.4"
+parking_lot = "0.12"
+windows.workspace = true
+windows-core = "0.101"

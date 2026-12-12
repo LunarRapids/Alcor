@@ -1,0 +1,316 @@
+//! Device-level telemetry for the performance view: CPU identity, clocks,
+//! temperature and power, memory modules, physical disks, network adapters,
+//! GPUs and batteries.
+
+mod battery;
+#[cfg(windows)]
+mod clock;
+mod cpu;
+mod disk;
+pub mod disk_details;
+mod gpu;
+mod inventory;
+mod kernel_sensors;
+mod memory;
+mod net;
+mod npu;
+#[cfg(windows)]
+mod nvml;
+#[cfg(windows)]
+mod query;
+#[cfg(windows)]
+pub(crate) mod registry;
+mod sensors;
+#[cfg(windows)]
+pub mod startup_probe;
+mod vendor_gpu;
+
+#[cfg(windows)]
+use std::collections::HashSet;
+use std::sync::Arc;
+
+#[cfg(windows)]
+use crate::gpu_process::GpuAdapters;
+use serde::{Deserialize, Serialize};
+
+pub use battery::{BatteryInfo, BatteryStats};
+#[cfg(windows)]
+pub use cpu::cpu_info;
+pub use cpu::{CpuInfo, CpuThread};
+pub use disk::{DiskInfo, DiskStats};
+pub use gpu::{DirectXInfo, GpuInfo, GpuStats, GpuUtilSource};
+pub use inventory::{HardwareInventory, collect_hardware_inventory};
+pub use kernel_sensors::{
+    BoardMetric, BoardMetricKind, CcdTemperature, CoreTemperature, CpuCoreSensors, CpuFanReading,
+    CpuLimitReason, CpuLimitStatus, CpuMetric, CpuMetricKind, CpuSensorSource, CpuSensors,
+    IntegratedGpuLimit, IntegratedGpuLimitReason, IntegratedGpuSensors, SensorState, SmuState,
+};
+pub use memory::MemoryInfo;
+pub use net::{NicInfo, NicStats};
+pub use npu::NpuStats;
+pub use sensors::{CpuIdle, CpuPower, MeterPowerOrigin};
+pub use vendor_gpu::GpuPowerSource;
+
+/// The adapters the performance page lists and those it leaves out, as
+/// `GpuProcessTracker::new` takes them. For diagnostics; the collector reuses
+/// its own adapter list.
+#[cfg(windows)]
+pub fn gpu_adapters() -> GpuAdapters {
+    let npus = npu::NpuTracker::new();
+    gpu::GpuTracker::new_with_vendor(false, &npus.luids()).adapters()
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Hardware {
+    pub cpu: Arc<CpuInfo>,
+    /// Overall clock in MHz; direct Windows readings take priority.
+    pub cpu_mhz: Option<u32>,
+    /// In CPU thread order, MHz; zero marks an unavailable logical processor.
+    pub core_mhz: Vec<u32>,
+    /// Logical-thread idle-state residency reported by Windows, not hardware C6/C10.
+    pub cpu_idle: Vec<CpuIdle>,
+    pub power: CpuPower,
+    /// Source and request time for the meter values consumed by history.
+    #[serde(skip)]
+    pub meter_power_origin: MeterPowerOrigin,
+    pub cpu_sensors: Option<CpuSensors>,
+    pub memory: Arc<MemoryInfo>,
+    pub disks: Vec<DiskStats>,
+    pub nics: Vec<NicStats>,
+    pub gpus: Vec<GpuStats>,
+    pub npus: Vec<NpuStats>,
+    pub batteries: Vec<BatteryStats>,
+}
+
+/// Comet Lake S/H: the Gen9 GT register layout, not the newer Xe layout.
+pub fn intel_mchbar_supported(cpu: &CpuInfo) -> bool {
+    cpu.vendor == "GenuineIntel" && cpu.family == 6 && cpu.model == 0xa5 && cpu.sockets == 1
+}
+
+impl Hardware {
+    /// PP1 belongs to the processor graphics, never to a discrete Intel card.
+    /// Require a single socket and an unambiguous hardware identity.
+    pub fn supplement_integrated_gpu(&mut self) {
+        if self.cpu.vendor != "GenuineIntel" || self.cpu.sockets != 1 {
+            return;
+        }
+        let mut matches = self.gpus.iter_mut().filter(|g| g.info.intel_integrated);
+        let Some(gpu) = matches.next() else { return };
+        if matches.next().is_some() {
+            return;
+        }
+        if gpu.board_power.is_none()
+            || matches!(
+                gpu.power_source,
+                Some(GpuPowerSource::Rapl | GpuPowerSource::RaplMsr)
+            )
+        {
+            let valid = |v: &f32| v.is_finite() && (0.0..=1000.0).contains(v);
+            let direct = self
+                .cpu_sensors
+                .as_ref()
+                .filter(|s| s.state == SensorState::Ready)
+                .and_then(|s| {
+                    s.metrics.iter().find(|m| {
+                        m.kind == CpuMetricKind::GraphicsWatts
+                            && matches!(m.source, CpuSensorSource::Msr)
+                    })
+                })
+                .map(|m| m.value)
+                .filter(valid);
+            gpu.board_power = direct.or(self.power.graphics.filter(valid));
+            gpu.power_source = gpu.board_power.map(|_| {
+                if direct.is_some() {
+                    GpuPowerSource::RaplMsr
+                } else {
+                    GpuPowerSource::Rapl
+                }
+            });
+        }
+        if !intel_mchbar_supported(&self.cpu) {
+            return;
+        }
+        gpu.kernel_sensor_supported = true;
+        let sensors = self.cpu_sensors.as_ref();
+        let data = sensors.and_then(|s| s.integrated_gpu.as_ref());
+        gpu.kernel_sensor_state = data.map(|d| d.state).or_else(|| {
+            sensors.map(|s| {
+                if s.state == SensorState::Ready {
+                    SensorState::NoData
+                } else {
+                    s.state
+                }
+            })
+        });
+        if let Some(data) = data.filter(|d| d.state == SensorState::Ready) {
+            gpu.integrated_sensors = Some(data.clone());
+            gpu.temperature = gpu.temperature.or(data
+                .temperature_celsius
+                .filter(|v| v.is_finite() && (1.0..=150.0).contains(v)));
+            gpu.clock_mhz = gpu.clock_mhz.or(data
+                .clock_mhz
+                .filter(|v| v.is_finite() && (0.0..=3000.0).contains(v)));
+            gpu.memory_clock_mhz = gpu.memory_clock_mhz.or(data
+                .memory_clock_mhz
+                .filter(|v| v.is_finite() && (1.0..=10000.0).contains(v)));
+            gpu.clock_max_mhz = gpu.clock_max_mhz.or(data
+                .maximum_clock_mhz
+                .filter(|v| v.is_finite() && (1.0..=3000.0).contains(v)));
+            gpu.core_vid_mv = data
+                .vid_volts
+                .filter(|v| v.is_finite() && (0.0..=1.52).contains(v))
+                .map(|v| (v * 1000.0).round() as u32);
+        }
+    }
+}
+
+/// LUIDs of GPUs currently showing positive per-process engine activity.
+#[cfg(windows)]
+#[derive(Copy, Clone, Debug, Default)]
+pub(crate) struct BusyGpuSet<'a>(pub(crate) &'a [u64]);
+
+#[cfg(windows)]
+impl BusyGpuSet<'_> {
+    pub(crate) fn contains(self, luid: u64) -> bool {
+        self.0.contains(&luid)
+    }
+}
+
+#[cfg(windows)]
+#[doc(hidden)]
+pub struct HardwareTracker {
+    cpu: Arc<CpuInfo>,
+    sensors: sensors::Sensors,
+    memory: Arc<MemoryInfo>,
+    disks: disk::DiskTracker,
+    nics: net::NicTracker,
+    gpus: gpu::GpuTracker,
+    npus: npu::NpuTracker,
+    batteries: battery::BatteryTracker,
+}
+
+#[cfg(windows)]
+impl HardwareTracker {
+    pub(crate) fn gpu_node_engine(&self, luid: u64, node: u32) -> Option<usize> {
+        self.gpus.node_engine(luid, node)
+    }
+    pub(crate) fn gpu_adapters(&self) -> GpuAdapters {
+        self.gpus.adapters()
+    }
+    /// Enumerates the GPUs again; see `GpuTracker::refresh`.
+    pub(crate) fn refresh_gpus(&mut self, unknown: &HashSet<u64>) {
+        self.npus.refresh();
+        let npu_luids = self.npus.luids();
+        self.gpus.refresh(unknown, &npu_luids);
+    }
+    /// Drops the listed GPUs, as if their LUIDs had changed.
+    #[cfg(test)]
+    pub(crate) fn forget_gpus(&mut self) {
+        self.gpus.forget();
+    }
+    pub fn new() -> Self {
+        use crate::diagnostics::startup_phase;
+        let cpu = Arc::new(startup_phase("hardware.cpu-info", cpu::cpu_info));
+        let npus = startup_phase("hardware.npus", npu::NpuTracker::new);
+        let npu_luids = npus.luids();
+        let mut t = Self {
+            sensors: startup_phase("hardware.cpu-sensors", || {
+                sensors::Sensors::new(cpu.clone())
+            }),
+            cpu,
+            memory: Arc::new(startup_phase("hardware.memory-info", memory::memory_info)),
+            disks: startup_phase("hardware.disks", disk::DiskTracker::new),
+            nics: net::NicTracker::new(),
+            gpus: startup_phase("hardware.gpus", || gpu::GpuTracker::new(&npu_luids)),
+            npus,
+            batteries: startup_phase("hardware.batteries", battery::BatteryTracker::new),
+        };
+        startup_phase("hardware.prime", || t.sample(BusyGpuSet(&[]))); // establish baselines for rates
+        t
+    }
+
+    pub(crate) fn sample(&mut self, busy_gpus: BusyGpuSet<'_>) -> Hardware {
+        self.sample_masked(busy_gpus, crate::qos::HW_ALL)
+    }
+
+    /// Samples only the hardware subsystems enabled in `mask`.
+    /// When the main window is hidden, skipping unneeded subsystems (such as
+    /// NPU, batteries, unused disks/NICs/GPUs, or CPU PDH counters) avoids
+    /// kernel transitions, IOCTLs, and GPU driver wakeups.
+    pub(crate) fn sample_masked(&mut self, busy_gpus: BusyGpuSet<'_>, mask: u8) -> Hardware {
+        use crate::diagnostics::startup_phase;
+        use crate::qos::{HW_BATTERIES, HW_CPU_COUNTERS, HW_DISKS, HW_GPUS, HW_NICS, HW_NPUS};
+        use windows::Win32::System::Threading::{ALL_PROCESSOR_GROUPS, GetActiveProcessorCount};
+        if unsafe { GetActiveProcessorCount(ALL_PROCESSOR_GROUPS) } != self.cpu.logical {
+            self.cpu = Arc::new(cpu::cpu_info());
+            self.sensors = sensors::Sensors::new(self.cpu.clone());
+        }
+        let (cpu_mhz, core_mhz, cpu_idle, power, meter_power_origin) =
+            if (mask & HW_CPU_COUNTERS) != 0 {
+                let sensed =
+                    crate::diagnostics::sample_phase("cpu-counters", || self.sensors.sample());
+                (
+                    sensed.cpu_mhz,
+                    sensed.core_mhz,
+                    sensed.idle,
+                    sensed.power,
+                    sensed.meter_power_origin,
+                )
+            } else {
+                (None, Vec::new(), Vec::new(), CpuPower::default(), MeterPowerOrigin::default())
+            };
+        Hardware {
+            cpu: self.cpu.clone(),
+            cpu_mhz,
+            core_mhz,
+            cpu_idle,
+            power,
+            meter_power_origin,
+            cpu_sensors: None,
+            memory: self.memory.clone(),
+            disks: if (mask & HW_DISKS) != 0 {
+                crate::diagnostics::sample_phase("disks", || {
+                    startup_phase("hardware.disk-sample", || self.disks.sample())
+                })
+            } else {
+                Vec::new()
+            },
+            nics: if (mask & HW_NICS) != 0 {
+                crate::diagnostics::sample_phase("network", || {
+                    startup_phase("hardware.network-sample", || self.nics.sample())
+                })
+            } else {
+                Vec::new()
+            },
+            gpus: if (mask & HW_GPUS) != 0 {
+                crate::diagnostics::sample_phase("gpu", || {
+                    startup_phase("hardware.gpu-sample", || self.gpus.sample(busy_gpus))
+                })
+            } else {
+                Vec::new()
+            },
+            npus: if (mask & HW_NPUS) != 0 {
+                crate::diagnostics::sample_phase("npu", || {
+                    startup_phase("hardware.npu-sample", || self.npus.sample())
+                })
+            } else {
+                Vec::new()
+            },
+            batteries: if (mask & HW_BATTERIES) != 0 {
+                crate::diagnostics::sample_phase("battery", || {
+                    startup_phase("hardware.battery-sample", || self.batteries.sample())
+                })
+            } else {
+                Vec::new()
+            },
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Default for HardwareTracker {
+    fn default() -> Self {
+        Self::new()
+    }
+}

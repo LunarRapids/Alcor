@@ -1,0 +1,444 @@
+//! Alcor 3-tier CPU topology detection, EcoQoS thread scheduling, and fullscreen/power awareness.
+//! - Tier 1 (LP-E Island, e.g. Core Ultra X7 358H): soft SetThreadSelectedCpuSets to LP-E + EcoQoS + BelowNormal.
+//! - Tier 2 (Hybrid E-Cores, e.g. Core Ultra 5 250K Plus): soft SetThreadSelectedCpuSets to E-cores + EcoQoS + BelowNormal.
+//! - Tier 3 (Homogeneous / AMD Desktop / X3D): NEVER pin CpuSets; EcoQoS + BelowNormal only.
+
+use std::collections::HashSet;
+use std::mem::size_of;
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CpuVendor {
+    Intel,
+    Amd,
+    Other,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SchedulingTier {
+    LpEIsland,
+    ECores,
+    Homogeneous,
+}
+
+#[derive(Debug, Clone)]
+pub struct CpuTopology {
+    pub vendor: CpuVendor,
+    pub tier: SchedulingTier,
+    pub logical_count: usize,
+    pub preferred_cpu_set_ids: Vec<u32>,
+}
+
+static TOPOLOGY: OnceLock<CpuTopology> = OnceLock::new();
+static DISPLAY_ON: AtomicBool = AtomicBool::new(true);
+static ON_AC_POWER: AtomicBool = AtomicBool::new(true);
+static GAMEBAR_ACTIVE: AtomicBool = AtomicBool::new(false);
+static MAIN_WINDOW_VISIBLE: AtomicBool = AtomicBool::new(false);
+static FLYOUT_OPEN: AtomicBool = AtomicBool::new(false);
+static MONITOR_HW_MASK: AtomicU8 = AtomicU8::new(HW_ALL);
+static TRAY_LIVE_READINGS: AtomicBool = AtomicBool::new(true);
+
+/// Bitflags describing which hardware telemetry subsystems are needed when the
+/// main window is hidden in the tray. Unneeded subsystems are skipped to reduce
+/// kernel transitions, IOCTLs, NVML/D3DKMT wakeups, and privileged-service IPC.
+pub const HW_CPU_COUNTERS: u8 = 1 << 0;
+pub const HW_KERNEL_SENSORS: u8 = 1 << 1;
+pub const HW_DISKS: u8 = 1 << 2;
+pub const HW_NICS: u8 = 1 << 3;
+pub const HW_GPUS: u8 = 1 << 4;
+pub const HW_BATTERIES: u8 = 1 << 5;
+pub const HW_NPUS: u8 = 1 << 6;
+pub const HW_ALL: u8 = 0x7F;
+
+pub fn set_monitor_hardware_mask(mask: u8) {
+    MONITOR_HW_MASK.store(mask & HW_ALL, Ordering::Release);
+}
+
+pub fn monitor_hardware_mask() -> u8 {
+    MONITOR_HW_MASK.load(Ordering::Acquire)
+}
+
+pub fn set_tray_live_readings(live: bool) {
+    TRAY_LIVE_READINGS.store(live, Ordering::Release);
+}
+
+pub fn tray_live_readings() -> bool {
+    TRAY_LIVE_READINGS.load(Ordering::Acquire)
+}
+
+pub fn set_flyout_open(open: bool) {
+    FLYOUT_OPEN.store(open, Ordering::Release);
+}
+
+pub fn is_flyout_open() -> bool {
+    FLYOUT_OPEN.load(Ordering::Acquire)
+}
+
+pub fn set_main_window_visible(visible: bool) {
+    MAIN_WINDOW_VISIBLE.store(visible, Ordering::Release);
+}
+
+pub fn is_main_window_visible() -> bool {
+    MAIN_WINDOW_VISIBLE.load(Ordering::Acquire)
+}
+
+pub fn set_display_on(on: bool) {
+    DISPLAY_ON.store(on, Ordering::Release);
+}
+
+pub fn is_display_on() -> bool {
+    DISPLAY_ON.load(Ordering::Acquire)
+}
+
+pub fn set_on_ac_power(ac: bool) {
+    ON_AC_POWER.store(ac, Ordering::Release);
+}
+
+pub fn is_on_ac_power() -> bool {
+    ON_AC_POWER.load(Ordering::Acquire)
+}
+
+pub fn set_gamebar_active(active: bool) {
+    GAMEBAR_ACTIVE.store(active, Ordering::Release);
+}
+
+pub fn is_gamebar_active() -> bool {
+    GAMEBAR_ACTIVE.load(Ordering::Acquire)
+}
+
+pub fn topology() -> &'static CpuTopology {
+    TOPOLOGY.get_or_init(detect_topology_inner)
+}
+
+pub fn detect_cpu_vendor() -> CpuVendor {
+    #[cfg(target_arch = "x86_64")]
+    {
+        let res = std::arch::x86_64::__cpuid(0);
+        let mut vendor = [0u8; 12];
+        vendor[0..4].copy_from_slice(&res.ebx.to_le_bytes());
+        vendor[4..8].copy_from_slice(&res.edx.to_le_bytes());
+        vendor[8..12].copy_from_slice(&res.ecx.to_le_bytes());
+        match &vendor {
+            b"GenuineIntel" => CpuVendor::Intel,
+            b"AuthenticAMD" => CpuVendor::Amd,
+            _ => CpuVendor::Other,
+        }
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        CpuVendor::Other
+    }
+}
+
+#[cfg(windows)]
+fn detect_topology_inner() -> CpuTopology {
+    use windows::Win32::System::SystemInformation::{
+        GetLogicalProcessorInformationEx, GetSystemCpuSetInformation, RelationAll, RelationCache,
+        RelationProcessorCore, SYSTEM_CPU_SET_INFORMATION,
+        SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX,
+    };
+
+    struct CoreInfo {
+        efficiency_class: u8,
+        group: u16,
+        mask: usize,
+    }
+    struct L3Domain {
+        group: u16,
+        mask: usize,
+    }
+
+    let vendor = detect_cpu_vendor();
+    let mut cores = Vec::new();
+    let mut l3_domains = Vec::new();
+
+    unsafe {
+        let mut len: u32 = 0;
+        let _ = GetLogicalProcessorInformationEx(RelationAll, None, &mut len);
+        if len > 0 {
+            let mut buf = vec![0u8; len as usize];
+            if GetLogicalProcessorInformationEx(
+                RelationAll,
+                Some(buf.as_mut_ptr().cast::<SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX>()),
+                &mut len,
+            )
+            .is_ok()
+            {
+                let mut offset = 0usize;
+                while offset < len as usize {
+                    let info = &*(buf.as_ptr().add(offset)
+                        as *const SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX);
+                    if info.Size == 0 {
+                        break;
+                    }
+                    if info.Relationship == RelationProcessorCore {
+                        let proc = &info.Anonymous.Processor;
+                        let count = proc.GroupCount.max(1) as usize;
+                        for idx in 0..count {
+                            let gm = proc.GroupMask[idx];
+                            cores.push(CoreInfo {
+                                efficiency_class: proc.EfficiencyClass,
+                                group: gm.Group,
+                                mask: gm.Mask,
+                            });
+                        }
+                    } else if info.Relationship == RelationCache {
+                        let cache = &info.Anonymous.Cache;
+                        if cache.Level == 3 {
+                            let count = cache.GroupCount.max(1) as usize;
+                            for idx in 0..count {
+                                let gm = cache.Anonymous.GroupMasks[idx];
+                                l3_domains.push(L3Domain {
+                                    group: gm.Group,
+                                    mask: gm.Mask,
+                                });
+                            }
+                        }
+                    }
+                    offset += info.Size as usize;
+                }
+            }
+        }
+    }
+
+    let max_eff = cores.iter().map(|c| c.efficiency_class).max().unwrap_or(0);
+    let min_eff = cores.iter().map(|c| c.efficiency_class).min().unwrap_or(0);
+
+    let mut higher_l3_masks: Vec<(u16, usize)> = Vec::new();
+    for l3 in &l3_domains {
+        let has_higher = cores.iter().any(|c| {
+            c.efficiency_class > min_eff && c.group == l3.group && (c.mask & l3.mask) != 0
+        });
+        if has_higher {
+            higher_l3_masks.push((l3.group, l3.mask));
+        }
+    }
+
+    let mut lp_e_lp = HashSet::<(u16, u8)>::new();
+    let mut e_lp = HashSet::<(u16, u8)>::new();
+
+    if max_eff > min_eff {
+        for c in &cores {
+            if c.efficiency_class < max_eff {
+                let shares_higher_l3 = higher_l3_masks
+                    .iter()
+                    .any(|&(g, m)| g == c.group && (c.mask & m) != 0);
+                for bit in 0..(size_of::<usize>() * 8) {
+                    if (c.mask & (1usize << bit)) != 0 {
+                        if c.efficiency_class == min_eff && !shares_higher_l3 {
+                            lp_e_lp.insert((c.group, bit as u8));
+                        }
+                        e_lp.insert((c.group, bit as u8));
+                    }
+                }
+            }
+        }
+    }
+
+    let (tier, target_lps) = if max_eff == min_eff {
+        (SchedulingTier::Homogeneous, HashSet::new())
+    } else if !lp_e_lp.is_empty() {
+        (SchedulingTier::LpEIsland, lp_e_lp)
+    } else if !e_lp.is_empty() {
+        (SchedulingTier::ECores, e_lp)
+    } else {
+        (SchedulingTier::Homogeneous, HashSet::new())
+    };
+
+    let mut logical_count = 0usize;
+    let mut preferred_cpu_set_ids = Vec::new();
+
+    unsafe {
+        let mut req_len: u32 = 0;
+        let _ = GetSystemCpuSetInformation(None, 0, &mut req_len, None, Some(0));
+        if req_len > 0 {
+            let mut buf = vec![0u8; req_len as usize];
+            if GetSystemCpuSetInformation(
+                Some(buf.as_mut_ptr().cast::<SYSTEM_CPU_SET_INFORMATION>()),
+                req_len,
+                &mut req_len,
+                None,
+                Some(0),
+            )
+            .as_bool()
+            {
+                let mut offset = 0usize;
+                while offset < req_len as usize {
+                    let item = &*(buf.as_ptr().add(offset) as *const SYSTEM_CPU_SET_INFORMATION);
+                    if item.Size == 0 {
+                        break;
+                    }
+                    let cs = item.Anonymous.CpuSet;
+                    logical_count += 1;
+                    if target_lps.contains(&(cs.Group, cs.LogicalProcessorIndex)) {
+                        preferred_cpu_set_ids.push(cs.Id);
+                    }
+                    offset += item.Size as usize;
+                }
+            }
+        }
+    }
+
+    if logical_count == 0 {
+        logical_count = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(1);
+    }
+
+    CpuTopology {
+        vendor,
+        tier,
+        logical_count,
+        preferred_cpu_set_ids,
+    }
+}
+
+#[cfg(not(windows))]
+fn detect_topology_inner() -> CpuTopology {
+    CpuTopology {
+        vendor: CpuVendor::Other,
+        tier: SchedulingTier::Homogeneous,
+        logical_count: 1,
+        preferred_cpu_set_ids: Vec::new(),
+    }
+}
+
+/// Applies Alcor's 3-tier background scheduling policy to the current thread.
+#[cfg(windows)]
+pub fn apply_background_eco_qos() {
+    use windows::Win32::System::Threading::{
+        GetCurrentThread, SetThreadInformation, SetThreadPriority, SetThreadSelectedCpuSets,
+        THREAD_POWER_THROTTLING_CURRENT_VERSION, THREAD_POWER_THROTTLING_EXECUTION_SPEED,
+        THREAD_POWER_THROTTLING_STATE, THREAD_PRIORITY_BELOW_NORMAL, ThreadPowerThrottling,
+    };
+
+    let topo = topology();
+    unsafe {
+        let thread = GetCurrentThread();
+        let _ = SetThreadPriority(thread, THREAD_PRIORITY_BELOW_NORMAL);
+
+        let state = THREAD_POWER_THROTTLING_STATE {
+            Version: THREAD_POWER_THROTTLING_CURRENT_VERSION,
+            ControlMask: THREAD_POWER_THROTTLING_EXECUTION_SPEED,
+            StateMask: THREAD_POWER_THROTTLING_EXECUTION_SPEED,
+        };
+        let _ = SetThreadInformation(
+            thread,
+            ThreadPowerThrottling,
+            (&state as *const THREAD_POWER_THROTTLING_STATE).cast(),
+            size_of::<THREAD_POWER_THROTTLING_STATE>() as u32,
+        );
+
+        match topo.tier {
+            SchedulingTier::LpEIsland | SchedulingTier::ECores => {
+                if !topo.preferred_cpu_set_ids.is_empty() {
+                    let _ = SetThreadSelectedCpuSets(thread, &topo.preferred_cpu_set_ids);
+                }
+            }
+            SchedulingTier::Homogeneous => {
+                // Strictly never pin CpuSets on homogeneous CPUs.
+            }
+        }
+    }
+}
+
+#[cfg(not(windows))]
+pub fn apply_background_eco_qos() {}
+
+/// Configures Windows 11 process-level timer coalescing (`IGNORE_TIMER_RESOLUTION`)
+/// so hidden/idle states never hold the global system timer tick at 1 ms, preserving
+/// deep CPU C-states (C8/C10) without slowing down foreground UI or popup animations.
+#[cfg(windows)]
+pub fn apply_process_low_power_policy() {
+    use windows::Win32::System::Threading::{
+        GetCurrentProcess, PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+        PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION, PROCESS_POWER_THROTTLING_STATE,
+        ProcessPowerThrottling, SetProcessInformation,
+    };
+
+    unsafe {
+        let state = PROCESS_POWER_THROTTLING_STATE {
+            Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+            ControlMask: PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION,
+            StateMask: PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION,
+        };
+        let _ = SetProcessInformation(
+            GetCurrentProcess(),
+            ProcessPowerThrottling,
+            (&state as *const PROCESS_POWER_THROTTLING_STATE).cast(),
+            size_of::<PROCESS_POWER_THROTTLING_STATE>() as u32,
+        );
+    }
+}
+
+#[cfg(not(windows))]
+pub fn apply_process_low_power_policy() {}
+
+/// Checks if a fullscreen game or presentation app currently covers the screen.
+#[cfg(windows)]
+pub fn is_fullscreen_active() -> bool {
+    use windows::Win32::Foundation::{HWND, RECT};
+    use windows::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
+    };
+    use windows::Win32::UI::Shell::{
+        QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN,
+        SHQueryUserNotificationState,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        FindWindowW, GetForegroundWindow, GetWindowRect, IsWindowVisible,
+    };
+
+    unsafe {
+        if let Ok(state) = SHQueryUserNotificationState() {
+            if state == QUNS_RUNNING_D3D_FULL_SCREEN
+                || state == QUNS_PRESENTATION_MODE
+                || state == QUNS_BUSY
+            {
+                return true;
+            }
+        }
+        let fg = GetForegroundWindow();
+        if fg.0.is_null() || !IsWindowVisible(fg).as_bool() {
+            return false;
+        }
+        let tray =
+            FindWindowW(windows::core::w!("Shell_TrayWnd"), None).unwrap_or(HWND::default());
+        let progman =
+            FindWindowW(windows::core::w!("Progman"), None).unwrap_or(HWND::default());
+        if fg == tray || fg == progman {
+            return false;
+        }
+        let mut win_rect = RECT::default();
+        if GetWindowRect(fg, &mut win_rect).is_err() {
+            return false;
+        }
+        let hmon = MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST);
+        let mut mi = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if GetMonitorInfoW(hmon, &mut mi).as_bool() {
+            let mr = mi.rcMonitor;
+            return win_rect.left <= mr.left
+                && win_rect.top <= mr.top
+                && win_rect.right >= mr.right
+                && win_rect.bottom >= mr.bottom;
+        }
+    }
+    false
+}
+
+/// Checks live AC/DC status via GetSystemPowerStatus (zero polling cost).
+#[cfg(windows)]
+pub fn refresh_ac_power_status() -> bool {
+    use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+    let mut sps = SYSTEM_POWER_STATUS::default();
+    if unsafe { GetSystemPowerStatus(&mut sps) }.is_ok() {
+        let on_ac = sps.ACLineStatus != 0;
+        set_on_ac_power(on_ac);
+        return on_ac;
+    }
+    is_on_ac_power()
+}

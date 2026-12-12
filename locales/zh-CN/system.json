@@ -1,0 +1,58 @@
+{
+  "hardwareTitle": "硬件信息",
+  "refresh": "刷新",
+  "refreshed": "已刷新本机硬件信息",
+  "copyAll": "复制配置",
+  "copiedAll": "已复制全部硬件信息",
+  "copiedRow": "已复制{name}信息",
+  "modelCard": "型号信息",
+  "osCard": "系统信息",
+  "detailsTitle": "详细信息",
+  "clickToCopy": "单击条目可复制",
+  "logsTitle": "系统日志",
+  "openFolder": "打开文件夹",
+  "specs": {
+    "cpu": "处理器",
+    "board": "主板",
+    "memory": "内存",
+    "gpu": "显卡",
+    "monitor": "显示器",
+    "disk": "磁盘",
+    "audio": "声卡",
+    "nic": "网卡"
+  },
+  "logs": {
+    "minidump": {
+      "title": "蓝屏转储",
+      "desc": "系统蓝屏死机后生成的内核小转储"
+    },
+    "livekernel": {
+      "title": "实时内核转储",
+      "desc": "显卡驱动重置与硬件异常内核转储"
+    },
+    "event": {
+      "title": "系统事件日志",
+      "desc": "系统、安全、应用与硬件事件日志目录"
+    },
+    "crashdumps": {
+      "title": "应用崩溃转储",
+      "desc": "应用程序闪退与异常崩溃生成的本地转储文件"
+    },
+    "cbs": {
+      "title": "系统核心与更新日志",
+      "desc": "CBS、DISM、更新与系统维护日志"
+    },
+    "inf": {
+      "title": "驱动与设备安装日志",
+      "desc": "硬件及驱动程序安装记录"
+    },
+    "wer": {
+      "title": "系统错误报告",
+      "desc": "系统与程序无响应、硬件故障归档报告"
+    },
+    "panther": {
+      "title": "系统升级与启动日志",
+      "desc": "系统安装、版本升级与启动配置日志"
+    }
+  }
+}

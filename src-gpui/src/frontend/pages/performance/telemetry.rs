@@ -1,0 +1,1142 @@
+//! The CPU details page: processor information, sensor charts and driver readings as
+//! cards that stay open, in display order.
+use super::*;
+
+/// Per-core table columns: timeline field, label, scale, digits and unit.
+struct Column {
+    field: &'static str,
+    label: &'static str,
+    scale: f64,
+    digits: usize,
+    unit: &'static str,
+    /// Short name in the idle summary.
+    short: &'static str,
+}
+const fn column(
+    field: &'static str,
+    label: &'static str,
+    scale: f64,
+    digits: usize,
+    unit: &'static str,
+    short: &'static str,
+) -> Column {
+    Column {
+        field,
+        label,
+        scale,
+        digits,
+        unit,
+        short,
+    }
+}
+const CORE_COLUMNS: [Column; 9] = [
+    column(
+        "clockMhz",
+        "performance.cpu.columnClock",
+        0.001,
+        2,
+        "GHz",
+        "",
+    ),
+    column(
+        "effectiveMhz",
+        "performance.cpu.columnEffective",
+        0.001,
+        2,
+        "GHz",
+        "",
+    ),
+    column(
+        "celsius",
+        "performance.cpu.columnTemperature",
+        1.,
+        0,
+        "°C",
+        "",
+    ),
+    column(
+        "distanceToLimit",
+        "performance.cpu.columnHeadroom",
+        1.,
+        0,
+        "°C",
+        "",
+    ),
+    column("watts", "performance.cpu.columnPower", 1., 2, "W", ""),
+    column("vid", "performance.cpu.columnVid", 1., 3, "V", ""),
+    column("voltage", "performance.cpu.columnVoltage", 1., 3, "V", ""),
+    column(
+        "multiplier",
+        "performance.cpu.columnMultiplier",
+        1.,
+        2,
+        "×",
+        "",
+    ),
+    column(
+        "c0Percent",
+        "performance.cpu.columnActivity",
+        1.,
+        1,
+        "%",
+        "",
+    ),
+];
+const IDLE_COLUMNS: [Column; 6] = [
+    column(
+        "smuC0Percent",
+        "performance.cpu.columnSmuC0",
+        1.,
+        1,
+        "%",
+        "C0",
+    ),
+    column("c1Percent", "performance.cpu.columnC1", 1., 1, "%", "C1"),
+    column("c6Percent", "performance.cpu.columnC6", 1., 1, "%", "CC6"),
+    column(
+        "osC1Percent",
+        "performance.cpu.columnOsC1",
+        1.,
+        1,
+        "%",
+        "C1",
+    ),
+    column(
+        "osC2Percent",
+        "performance.cpu.columnOsC2",
+        1.,
+        1,
+        "%",
+        "C2",
+    ),
+    column(
+        "osC3Percent",
+        "performance.cpu.columnOsC3",
+        1.,
+        1,
+        "%",
+        "C3",
+    ),
+];
+const GROUPS: [(&str, &str); 4] = [
+    ("power", "performance.cpu.telemetryPower"),
+    ("voltage", "performance.cpu.telemetryVoltage"),
+    ("clock", "performance.cpu.telemetryClock"),
+    ("temperature", "performance.cpu.telemetryTemperature"),
+];
+const OS_IDLE: [&str; 3] = ["c1", "c2", "c3"];
+
+fn reading(value: Option<f64>, digits: usize) -> String {
+    value
+        .filter(|v| v.is_finite())
+        .map(|v| crate::regional::number!("{v:.digits$}"))
+        .unwrap_or_else(missing)
+}
+fn core_reading(core: &argus_core::hardware::CpuCoreSensors, field: &str) -> Option<f64> {
+    let val = match field {
+        "clockMhz" => core.clock_mhz,
+        "effectiveMhz" => core.effective_mhz,
+        "celsius" => core.celsius,
+        "distanceToLimit" => core.distance_to_limit,
+        "watts" => core.watts,
+        "vid" => core.vid,
+        "voltage" => core.voltage,
+        "multiplier" => core.multiplier,
+        "c0Percent" => core.c0_percent,
+        "smuC0Percent" => core.smu_c0_percent,
+        "c1Percent" => core.c1_percent,
+        "c6Percent" => core.c6_percent,
+        "osC1Percent" => core.os_c1_percent,
+        "osC2Percent" => core.os_c2_percent,
+        "osC3Percent" => core.os_c3_percent,
+        _ => None,
+    };
+    val.map(f64::from)
+}
+fn columns_of<'a>(
+    list: &'a [Column],
+    cores: &[argus_core::hardware::CpuCoreSensors],
+    mask: &model::SensorFieldMask,
+) -> Vec<&'a Column> {
+    list.iter()
+        .filter(|column| {
+            cores
+                .iter()
+                .any(|core| core_reading(core, column.field).is_some())
+                || mask.has_core_field(column.field)
+        })
+        .collect()
+}
+fn cell(core: &argus_core::hardware::CpuCoreSensors, column: &Column) -> String {
+    reading(
+        core_reading(core, column.field).map(|v| v * column.scale),
+        column.digits,
+    )
+}
+fn join(parts: Vec<Option<String>>) -> String {
+    parts.into_iter().flatten().collect::<Vec<_>>().join(" · ")
+}
+/// "54 – 61 °C": two readings with a spaced dash between them, so that the
+/// figures of each end stay apart; one value when they agree.
+fn range(low: String, high: String, unit: &str) -> String {
+    if low == high {
+        format!("{low} {unit}")
+    } else {
+        format!("{low} – {high} {unit}")
+    }
+}
+/// The lowest and highest readings (`range`).
+fn extent(values: impl Iterator<Item = f64>, digits: usize, unit: &str) -> Option<String> {
+    let list = values.filter(|v| v.is_finite()).collect::<Vec<_>>();
+    if list.is_empty() {
+        return None;
+    }
+    let low = reading(list.iter().copied().reduce(f64::min), digits);
+    let high = reading(list.iter().copied().reduce(f64::max), digits);
+    Some(range(low, high, unit))
+}
+/// Mean of a Windows idle class across logical processors, or none if any lacks it.
+fn os_idle(idle: &[argus_core::hardware::CpuIdle], key: &str) -> Option<f64> {
+    let get = |value: &argus_core::hardware::CpuIdle| match key {
+        "c1" => value.c1,
+        "c2" => value.c2,
+        "c3" => value.c3,
+        _ => None,
+    };
+    if idle.is_empty() || idle.iter().any(|value| get(value).is_none()) {
+        return None;
+    }
+    Some(idle.iter().filter_map(get).map(f64::from).sum::<f64>() / idle.len() as f64)
+}
+fn limit_text(flags: &[argus_core::hardware::CpuLimitStatus], history: bool) -> String {
+    if flags.is_empty() {
+        return missing();
+    }
+    let reasons = flags
+        .iter()
+        .filter(|flag| if history { flag.occurred } else { flag.active })
+        .map(|flag| label(&format!("performance.cpu.limits.{}", flag.reason.as_str())))
+        .collect::<Vec<_>>();
+    if reasons.is_empty() {
+        label(if history {
+            "performance.cpu.limitNever"
+        } else {
+            "performance.cpu.throttleInactive"
+        })
+    } else {
+        reasons.join(&label("common.listSeparator"))
+    }
+}
+fn metric_metadata() -> &'static Value {
+    static METRICS: std::sync::OnceLock<Value> = std::sync::OnceLock::new();
+    METRICS.get_or_init(|| {
+        serde_json::from_str(include_str!("../../../../../resources/cpu-metrics.json"))
+            .expect("CPU metric metadata")
+    })
+}
+
+impl Desktop {
+    pub(in crate::frontend) fn cpu_details(
+        &self,
+        hw: &argus_core::hardware::Hardware,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let p = self.nav.palette;
+        let cpu = &hw.cpu;
+        let sensors = self.charts.sensor_layout.current();
+        let mut cards = Vec::new();
+
+        // Processor information.
+        let plain = |value: String| div().child(value).into_any_element();
+        let mut rows = Vec::new();
+        if !cpu.vendor.is_empty() {
+            rows.push((label("performance.cpu.vendor"), plain(cpu.vendor.clone())));
+            rows.push((
+                label("performance.cpu.identity"),
+                plain(format!(
+                    "0x{:X} / 0x{:X} / {}",
+                    cpu.family, cpu.model, cpu.stepping
+                )),
+            ));
+        }
+        if let Some(microcode) = cpu.microcode {
+            rows.push((
+                label("performance.cpu.microcode"),
+                plain(format!("0x{microcode:X}")),
+            ));
+        }
+        rows.push((
+            label("performance.cpu.thermalSource"),
+            plain(if has_die_temperature(hw) {
+                label("performance.cpu.driverSource")
+            } else {
+                label("performance.cpu.thermalNone")
+            }),
+        ));
+        if let Some(sensors) = sensors {
+            rows.push((
+                label("performance.cpu.driverStatus"),
+                plain(label(&format!(
+                    "performance.cpu.sensorState.{}",
+                    sensors.state.as_str()
+                ))),
+            ));
+        }
+        let mut info = self.info_list(rows);
+        if !cpu.instructions.is_empty() {
+            // Instruction sets as tags under their label, across both columns.
+            info = div()
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .child(info)
+                .child(
+                    div()
+                        .text_color(p.muted)
+                        .child(label("performance.cpu.instructions")),
+                )
+                .child(div().flex().flex_wrap().gap(px(4.)).mt(px(-4.)).children(
+                    cpu.instructions.iter().map(|&name| {
+                        div()
+                            .px(px(6.))
+                            .py(px(1.))
+                            .rounded(px(4.))
+                            .bg(p.ink.opacity(0.06))
+                            .text_color(p.muted)
+                            .text_size(theme::font(11.))
+                            .line_height(px(16.))
+                            .child(name)
+                    }),
+                ))
+                .into_any_element();
+        }
+        cards.push(self.card(
+            label("performance.cpu.sectionInfo"),
+            None,
+            None,
+            false,
+            info,
+        ));
+
+        // Temperature and power charts.
+        let temperature = self
+            .charts
+            .timeline
+            .samples
+            .contains_key(&model::SeriesKey::CpuTemperature)
+            .then_some(model::CPU_TEMPERATURE_SERIES);
+        let package = hw.power.package.map(f64::from);
+        if temperature.is_some() || package.is_some() {
+            let span = charts::span_label(self.interval);
+            let series = |key: model::SeriesKey| {
+                self.charts
+                    .timeline
+                    .samples
+                    .get(&key)
+                    .map(|list| {
+                        list.iter()
+                            .rev()
+                            .take(60)
+                            .filter_map(|(_, v)| *v)
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default()
+            };
+            let summary = join(vec![
+                temperature.and_then(|_| {
+                    extent(
+                        series(model::SeriesKey::CpuTemperature).into_iter(),
+                        0,
+                        "°C",
+                    )
+                }),
+                package.and_then(|_| {
+                    let list = series(model::SeriesKey::PowerPackage);
+                    if list.is_empty() {
+                        return None;
+                    }
+                    let low = charts::watts(list.iter().copied().fold(f64::INFINITY, f64::min));
+                    let high = charts::watts(list.iter().copied().fold(0., f64::max));
+                    Some(range(low, high, "W"))
+                }),
+            ]);
+            let title = label(match (temperature.is_some(), package.is_some()) {
+                (false, _) => "performance.cpu.charts.power",
+                (true, false) => "performance.cpu.charts.temperature",
+                (true, true) => "performance.cpu.charts.both",
+            });
+            // `clamp(110px, 22cqh, 220px)` of the detail card (until it is
+            // laid out, of the viewport).
+            let card = self
+                .perf_card_height(window)
+                .unwrap_or_else(|| window.viewport_size().height);
+            let chart_height = px((f32::from(card) * 0.22).clamp(110., 220.));
+            let mut pair = div().grid().grid_cols(2).gap(px(16.));
+            if let Some(key) = temperature {
+                pair = pair.child(
+                    self.chart_view(
+                        "cpu-temperature",
+                        &[Line::new(key, p.cpu)],
+                        Some(Scale::Fixed(100.)),
+                        chart_height,
+                        Look::boxed(label("common.resource.temperature"))
+                            .top("100 °C")
+                            .format(MetricFormat::Celsius),
+                        cx,
+                    ),
+                );
+            }
+            if package.is_some() {
+                pair = pair.child(
+                    self.chart_view(
+                        "cpu-power",
+                        &[
+                            Line::new("hardware.power.package", p.cpu)
+                                .label(label("performance.cpu.powerSeries.package")),
+                            Line::new("hardware.power.cores", p.cpu)
+                                .dashed()
+                                .label(label("performance.cpu.powerSeries.cores")),
+                        ],
+                        Some(Scale::Round {
+                            floor: 5.,
+                            unit: "W",
+                        }),
+                        chart_height,
+                        Look::boxed(label("performance.cpu.power")).format(MetricFormat::Watts),
+                        cx,
+                    ),
+                );
+            }
+            cards.push(
+                self.card(
+                    title,
+                    None,
+                    (!summary.is_empty())
+                        .then(|| tr!("performance.cpu.chartsRange", span = span, values = summary)),
+                    false,
+                    pair,
+                ),
+            );
+        }
+
+        if let Some(sensors) = sensors {
+            cards.push(self.card(
+                label("performance.cpu.telemetryTitle"),
+                None,
+                Some(self.sensor_summary(sensors, package)).filter(|s| !s.is_empty()),
+                false,
+                self.sensor_groups(sensors, self.detail_width(window), cx),
+            ));
+            let cores = &sensors.cores;
+            if !cores.is_empty()
+                && !columns_of(&CORE_COLUMNS, cores, &self.charts.sensor_layout).is_empty()
+            {
+                let summary = join(vec![
+                    Some(tr!("performance.cpu.coreCount", count = cores.len())),
+                    extent(
+                        cores
+                            .iter()
+                            .filter_map(|c| c.clock_mhz.map(f64::from))
+                            .map(|v| v / 1000.),
+                        2,
+                        "GHz",
+                    ),
+                    extent(
+                        cores.iter().filter_map(|c| c.celsius.map(f64::from)),
+                        0,
+                        "°C",
+                    ),
+                ]);
+                cards.push(self.card(
+                    label("performance.cpu.perCore"),
+                    None,
+                    Some(summary),
+                    false,
+                    self.core_table(cores, cx),
+                ));
+            }
+            let board = !sensors.board_fans.is_empty() || !sensors.board_metrics.is_empty();
+            let limits = &sensors.limits;
+            if board || !limits.is_empty() {
+                let mut pair = Vec::new();
+                if board {
+                    let fans = &sensors.board_fans;
+                    let temperature = sensors
+                        .board_metrics
+                        .iter()
+                        .find(|metric| metric.kind.as_str().ends_with("Celsius"));
+                    let summary = join(vec![
+                        (!fans.is_empty())
+                            .then(|| tr!("performance.cpu.fanCount", count = fans.len())),
+                        temperature.map(|metric| {
+                            format!(
+                                "{} {} °C",
+                                label(&format!(
+                                    "performance.cpu.boardMetrics.{}",
+                                    metric.kind.as_str()
+                                )),
+                                reading(Some(f64::from(metric.value)), 1)
+                            )
+                        }),
+                    ]);
+                    pair.push(self.card(
+                        label("performance.cpu.boardSensor"),
+                        sensors.board_sensor.clone(),
+                        Some(summary),
+                        false,
+                        self.board_sensors(sensors),
+                    ));
+                }
+                if !limits.is_empty() {
+                    let active = limits.iter().any(|flag| flag.active == Some(true));
+                    let reasons = limits
+                        .iter()
+                        .filter(|flag| flag.active == Some(true))
+                        .map(|flag| {
+                            label(&format!("performance.cpu.limits.{}", flag.reason.as_str()))
+                        })
+                        .collect::<Vec<_>>();
+                    let summary = if limits.iter().all(|flag| flag.active.is_none()) {
+                        missing()
+                    } else if reasons.is_empty() {
+                        label("performance.cpu.limitsNone")
+                    } else {
+                        tr!(
+                            "performance.cpu.limitsActive",
+                            reasons = reasons.join(&label("common.listSeparator"))
+                        )
+                    };
+                    pair.push(self.card(
+                        label("performance.cpu.packageLimits"),
+                        None,
+                        Some(summary),
+                        active,
+                        self.package_limits(limits, cx),
+                    ));
+                }
+                // Two short cards side by side where they fit; a lone one takes the row.
+                let wide = self.detail_width(window) >= 2. * 340. + 12.;
+                cards.push(
+                    div()
+                        .grid()
+                        .grid_cols(if wide && pair.len() > 1 { 2 } else { 1 })
+                        .gap(px(12.))
+                        .children(pair)
+                        .into_any_element(),
+                );
+            }
+        }
+
+        let idle = &hw.cpu_idle;
+        if let Some(summary) = self.idle_summary(sensors, idle) {
+            cards.push(self.card(
+                label("performance.cpu.idleTitle"),
+                None,
+                Some(summary),
+                false,
+                self.idle_states(sensors, idle, cx),
+            ));
+        }
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .children(cards)
+            .into_any_element()
+    }
+    fn sensor_summary(&self, sensors: &model::PresentedCpuSensors, package: Option<f64>) -> String {
+        let temperature = sensors
+            .control_celsius
+            .or(sensors.package_celsius)
+            .map(f64::from);
+        join(vec![
+            temperature.map(|t| {
+                format!(
+                    "{} {} °C",
+                    label("common.resource.temperature"),
+                    reading(Some(t), 0)
+                )
+            }),
+            sensors
+                .core_voltage
+                .map(f64::from)
+                .map(|v| {
+                    format!(
+                        "{} {} V",
+                        label("performance.cpu.coreVoltage"),
+                        reading(Some(v), 3)
+                    )
+                })
+                .or_else(|| {
+                    sensors.core_vid.map(f64::from).map(|v| {
+                        format!(
+                            "{} {} V",
+                            label("performance.cpu.coreVid"),
+                            reading(Some(v), 3)
+                        )
+                    })
+                }),
+            package.map(|w| {
+                format!(
+                    "{} {} W",
+                    label("performance.cpu.packagePower"),
+                    reading(Some(w), 1)
+                )
+            }),
+        ])
+    }
+    /// A reading: small label, larger value with its unit.
+    pub(super) fn sensor_reading(&self, name: String, value: String, unit: &str) -> Div {
+        div()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            // Long names wrap to two lines instead of being cut off. The name
+            // takes up the spare row height, so values in a grid row share a
+            // baseline (readings carry no note below the value).
+            .child(
+                div()
+                    .flex_grow(1.)
+                    .text_size(theme::font(11.))
+                    .text_color(self.nav.palette.muted)
+                    .line_clamp(2)
+                    .text_ellipsis()
+                    .child(name),
+            )
+            .child(
+                div()
+                    .mt(px(2.))
+                    .flex()
+                    .items_baseline()
+                    .gap_1()
+                    .text_size(theme::font(16.))
+                    .child(value)
+                    .child(
+                        div()
+                            .text_size(theme::font(12.))
+                            .text_color(self.nav.palette.muted)
+                            .child(unit.to_owned()),
+                    ),
+            )
+    }
+    /// Readings in columns at least 125 px wide.
+    pub(super) fn reading_grid(&self, readings: Vec<AnyElement>, width: f32) -> AnyElement {
+        let columns = ((width + 18.) / (125. + 18.)).floor().max(1.) as u16;
+        div()
+            .grid()
+            .grid_cols(columns)
+            .gap_x(px(18.))
+            .gap_y(px(12.))
+            .children(readings)
+            .into_any_element()
+    }
+    fn sensor_groups(
+        &self,
+        sensors: &model::PresentedCpuSensors,
+        width: f32,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let p = self.nav.palette;
+        let metadata = metric_metadata();
+        let metrics = &sensors.metrics;
+        // The card's padding and border.
+        let card_width = (width - 34.).max(200.);
+        let group_columns = ((card_width + 28.) / (280. + 28.)).floor().max(1.);
+        let group_width = (card_width - 28. * (group_columns - 1.)) / group_columns;
+        let core_voltage = (sensors.core_voltage.is_some()
+            || self.charts.sensor_layout.has_field("coreVoltage"))
+            && !metrics
+                .iter()
+                .any(|m| m.kind == argus_core::hardware::CpuMetricKind::CoreVoltage);
+        let mut groups = Vec::new();
+        for (group, title) in GROUPS {
+            let mut readings = Vec::new();
+            if group == "voltage" {
+                if core_voltage {
+                    readings.push(
+                        self.sensor_reading(
+                            label("performance.cpu.coreVoltage"),
+                            reading(sensors.core_voltage.map(f64::from), 3),
+                            "V",
+                        )
+                        .into_any_element(),
+                    );
+                }
+                if sensors.core_vid.is_some() || self.charts.sensor_layout.has_field("coreVid") {
+                    readings.push(
+                        self.sensor_reading(
+                            label("performance.cpu.coreVid"),
+                            reading(sensors.core_vid.map(f64::from), 3),
+                            "V",
+                        )
+                        .into_any_element(),
+                    );
+                }
+            }
+            if group == "temperature" {
+                if sensors.control_celsius.is_some()
+                    || self.charts.sensor_layout.has_field("controlCelsius")
+                {
+                    readings.push(
+                        self.sensor_reading(
+                            label("performance.cpu.controlTemperature"),
+                            reading(sensors.control_celsius.map(f64::from), 0),
+                            "°C",
+                        )
+                        .into_any_element(),
+                    );
+                }
+                for ccd in &sensors.ccd_temperatures {
+                    readings.push(
+                        self.sensor_reading(
+                            tr!(
+                                "performance.cpu.ccdTemperature",
+                                index = u32::from(ccd.index) + 1
+                            ),
+                            reading(Some(f64::from(ccd.celsius)), 0),
+                            "°C",
+                        )
+                        .into_any_element(),
+                    );
+                }
+            }
+            // Keep the metric order of the shared metadata. Core power is already
+            // shown above; graphics power belongs to the GPU view.
+            if let Some(kinds) = metadata.as_object() {
+                for (kind, spec) in kinds {
+                    if text(spec, "group") != group
+                        || matches!(kind.as_str(), "coresWatts" | "graphicsWatts")
+                    {
+                        continue;
+                    }
+                    let Some(metric) = metrics.iter().find(|m| m.kind.as_str() == kind) else {
+                        continue;
+                    };
+                    let source = match metric.source {
+                        argus_core::hardware::CpuSensorSource::Smu => "SMU",
+                        argus_core::hardware::CpuSensorSource::Svi2 => "SVI2",
+                        argus_core::hardware::CpuSensorSource::Svi3 => "SVI3",
+                        argus_core::hardware::CpuSensorSource::Msr => "MSR",
+                    };
+                    let tip = tr!("performance.cpu.source", source = source);
+                    readings.push(
+                        self.sensor_reading(
+                            label(&format!("performance.cpu.metrics.{kind}")),
+                            reading(
+                                metric.value.map(f64::from),
+                                spec["digits"].as_u64().unwrap_or(1) as usize,
+                            ),
+                            text(spec, "unit"),
+                        )
+                        .id(SharedString::from(format!("cpu-metric-{kind}")))
+                        .tooltip(move |window, cx| widgets::tooltip(tip.clone(), window, cx))
+                        .into_any_element(),
+                    );
+                }
+            }
+            if readings.is_empty() {
+                continue;
+            }
+            groups.push(
+                div()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .mb(px(12.))
+                            .text_size(theme::font(13.))
+                            .font_weight(theme::LABEL_WEIGHT)
+                            .child(label(title)),
+                    )
+                    .child(self.reading_grid(readings, group_width))
+                    .into_any_element(),
+            );
+        }
+        let _ = cx;
+        let status = sensors
+            .smu_state
+            .filter(|state| *state != argus_core::hardware::SmuState::Ready)
+            .map(|state| match state {
+                argus_core::hardware::SmuState::UnsupportedTable => tr!(
+                    "performance.cpu.smuUnsupported",
+                    version = format!("0x{:08X}", sensors.smu_table_version.unwrap_or(0))
+                ),
+                argus_core::hardware::SmuState::Pending => label("performance.cpu.smuPending"),
+                _ => label("performance.cpu.smuUnavailable"),
+            });
+        div()
+            .flex()
+            .flex_col()
+            .when_some(status, |d, status| {
+                d.child(
+                    div()
+                        .mb(px(12.))
+                        .text_size(theme::font(12.))
+                        .text_color(p.muted)
+                        .child(status),
+                )
+            })
+            .child(
+                div()
+                    .grid()
+                    .grid_cols(group_columns as u16)
+                    .gap_x(px(28.))
+                    .gap_y(px(20.))
+                    .children(groups),
+            )
+            .into_any_element()
+    }
+    /// A compact table: 12 px, right-aligned figures under a header in the secondary ink.
+    fn sensor_table(
+        &self,
+        id: &str,
+        header: Vec<AnyElement>,
+        rows: Vec<Vec<AnyElement>>,
+    ) -> AnyElement {
+        let p = self.nav.palette;
+        let columns = header.len() as u16;
+        let cell = |content: AnyElement, first: bool, head: bool| {
+            div()
+                .px(px(10.))
+                .py(px(7.))
+                .border_b_1()
+                .border_color(p.stroke)
+                .whitespace_nowrap()
+                .flex()
+                .when(!first, |d| d.justify_end())
+                .when(head, |d| d.text_color(p.muted))
+                .child(content)
+                .into_any_element()
+        };
+        let mut cells = Vec::new();
+        for (index, content) in header.into_iter().enumerate() {
+            cells.push(cell(content, index == 0, true));
+        }
+        for row in rows {
+            for (index, content) in row.into_iter().enumerate() {
+                cells.push(cell(content, index == 0, false));
+            }
+        }
+        let scroll = scrollbar::keyed_handle(id);
+        div()
+            .id(SharedString::from(id.to_owned()))
+            .track_scroll(&scroll)
+            .overflow_x_scroll()
+            // A vertical wheel scrolls the page, as in Chromium.
+            .restrict_scroll_to_axis()
+            // `overflow-x: scroll` keeps the rail even when the columns fit.
+            .pb(px(scrollbar::SIZE))
+            .child(
+                div()
+                    .min_w_full()
+                    .grid()
+                    .grid_cols_min_content(columns)
+                    .text_size(theme::font(12.))
+                    .children(cells),
+            )
+            .child(scrollbar::scrollbar(format!("{id}-scrollbar"), &scroll, p.dark).horizontal())
+            .into_any_element()
+    }
+    fn head_cell(&self, name: String, unit: Option<&str>) -> AnyElement {
+        div()
+            .flex()
+            .items_baseline()
+            .gap_1()
+            .child(name)
+            .when_some(unit, |d, unit| {
+                d.child(div().text_size(theme::font(10.)).child(unit.to_owned()))
+            })
+            .into_any_element()
+    }
+    fn core_table(
+        &self,
+        cores: &[argus_core::hardware::CpuCoreSensors],
+        _cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let p = self.nav.palette;
+        let columns = columns_of(&CORE_COLUMNS, cores, &self.charts.sensor_layout);
+        let hybrid = cores.iter().any(|core| core.efficient);
+        let limit_flags = cores.iter().any(|core| {
+            !core.limits.is_empty() || self.charts.sensor_layout.has_core_field("limits")
+        });
+        let throttling = cores.iter().any(|core| {
+            core.thermal_throttling.is_some()
+                || self
+                    .charts
+                    .sensor_layout
+                    .has_core_field("thermalThrottling")
+        });
+        let mut header = vec![self.head_cell(label("performance.cpu.columnCore"), None)];
+        if hybrid {
+            header.push(self.head_cell(label("performance.cpu.columnCoreType"), None));
+        }
+        for column in &columns {
+            header.push(self.head_cell(label(column.label), Some(column.unit)));
+        }
+        if limit_flags {
+            header.push(self.head_cell(label("performance.cpu.limitReasons"), None));
+        } else if throttling {
+            header.push(self.head_cell(label("performance.cpu.thermalThrottle"), None));
+        }
+        let plain = |value: String| div().child(value).into_any_element();
+        let threads = self
+            .snapshot
+            .as_deref()
+            .map(|snap| snap.hardware.cpu.threads.as_slice())
+            .unwrap_or(&[]);
+        let rows = cores
+            .iter()
+            .map(|core| {
+                let mut row = vec![plain(tr!(
+                    "performance.cpu.coreName",
+                    index = core.core + 1
+                ))];
+                if hybrid {
+                    // The sensors name efficiency cores only; the topology
+                    // tells which of them are low-power ones.
+                    let low_power = threads.iter().any(|thread| {
+                        thread.low_power
+                            && thread.group == core.group
+                            && thread.processor == core.processor
+                    });
+                    row.push(plain(label(if !core.efficient {
+                        "performance.cpu.pCore"
+                    } else if low_power {
+                        "performance.cpu.lpCore"
+                    } else {
+                        "performance.cpu.eCore"
+                    })));
+                }
+                for column in &columns {
+                    row.push(plain(cell(core, column)));
+                }
+                if limit_flags {
+                    let flags = &core.limits;
+                    let active = flags.iter().any(|flag| flag.active);
+                    let tip = format!(
+                        "{}\n{}: {}",
+                        limit_text(flags, false),
+                        label("performance.cpu.limitHistory"),
+                        limit_text(flags, true)
+                    );
+                    row.push(
+                        div()
+                            .id(SharedString::from(format!("core-limit-{}", core.core)))
+                            .when(active, |d| d.text_color(p.danger))
+                            .child(limit_text(flags, false))
+                            .tooltip(move |window, cx| widgets::tooltip(tip.clone(), window, cx))
+                            .into_any_element(),
+                    );
+                } else if throttling {
+                    let state = core.thermal_throttling;
+                    row.push(
+                        div()
+                            .when(state == Some(true), |d| d.text_color(p.danger))
+                            .child(match state {
+                                None => missing(),
+                                Some(true) => label("performance.cpu.throttleActive"),
+                                Some(false) => label("performance.cpu.throttleInactive"),
+                            })
+                            .into_any_element(),
+                    );
+                }
+                row
+            })
+            .collect();
+        self.sensor_table("core-readings", header, rows)
+    }
+    fn package_limits(
+        &self,
+        limits: &[model::PresentedLimit],
+        _cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let p = self.nav.palette;
+        let hint = label("performance.cpu.limitHistoryHint");
+        let history_head = {
+            let hint = hint.clone();
+            div()
+                .id("limit-history-head")
+                .child(label("performance.cpu.limitHistory"))
+                .tooltip(move |window, cx| widgets::tooltip(hint.clone(), window, cx))
+                .into_any_element()
+        };
+        let header = vec![
+            self.head_cell(label("performance.cpu.limitReasons"), None),
+            self.head_cell(label("performance.cpu.limitCurrent"), None),
+            history_head,
+        ];
+        let rows = limits
+            .iter()
+            .map(|flag| {
+                let reason = flag.reason.as_str();
+                let hint = hint.clone();
+                vec![
+                    div()
+                        .child(label(&format!("performance.cpu.limits.{reason}")))
+                        .into_any_element(),
+                    div()
+                        .when(flag.active == Some(true), |d| d.text_color(p.danger))
+                        .child(match flag.active {
+                            Some(true) => label("performance.cpu.throttleActive"),
+                            Some(false) => label("performance.cpu.throttleInactive"),
+                            None => missing(),
+                        })
+                        .into_any_element(),
+                    div()
+                        .id(SharedString::from(format!("limit-history-{reason}")))
+                        .child(match flag.occurred {
+                            Some(true) => label("performance.cpu.limitLogged"),
+                            Some(false) => label("performance.cpu.limitNever"),
+                            None => missing(),
+                        })
+                        .tooltip(move |window, cx| widgets::tooltip(hint.clone(), window, cx))
+                        .into_any_element(),
+                ]
+            })
+            .collect();
+        self.sensor_table("package-limits", header, rows)
+    }
+    fn board_sensors(&self, sensors: &model::PresentedCpuSensors) -> AnyElement {
+        let mut readings = Vec::new();
+        for metric in &sensors.board_metrics {
+            let kind = metric.kind.as_str();
+            let temperature = kind.ends_with("Celsius");
+            readings.push(
+                self.sensor_reading(
+                    label(&format!("performance.cpu.boardMetrics.{kind}")),
+                    reading(
+                        Some(f64::from(metric.value)),
+                        if temperature { 1 } else { 3 },
+                    ),
+                    if temperature { "°C" } else { "V" },
+                )
+                .into_any_element(),
+            );
+        }
+        for fan in &sensors.board_fans {
+            readings.push(
+                self.sensor_reading(
+                    tr!("performance.cpu.fan", index = u32::from(fan.channel) + 1),
+                    reading(Some(f64::from(fan.rpm)), 0),
+                    "RPM",
+                )
+                .into_any_element(),
+            );
+        }
+        self.reading_grid(readings, 320.)
+    }
+    /// SMU residency averaged over the cores when the driver maps it, else the Windows classes.
+    fn idle_summary(
+        &self,
+        sensors: Option<&model::PresentedCpuSensors>,
+        idle: &[argus_core::hardware::CpuIdle],
+    ) -> Option<String> {
+        let cores = sensors.map(|s| s.cores.as_slice()).unwrap_or(&[]);
+        let smu = columns_of(&IDLE_COLUMNS[..3], cores, &self.charts.sensor_layout);
+        if !smu.is_empty() {
+            let parts = smu
+                .iter()
+                .map(|column| {
+                    let list = cores
+                        .iter()
+                        .filter_map(|core| core_reading(core, column.field))
+                        .collect::<Vec<_>>();
+                    Some(format!(
+                        "{} {}%",
+                        column.short,
+                        reading(Some(list.iter().sum::<f64>() / list.len().max(1) as f64), 1)
+                    ))
+                })
+                .collect();
+            return Some(tr!(
+                "performance.cpu.idleSummary",
+                source = "SMU",
+                values = join(parts)
+            ));
+        }
+        let parts = OS_IDLE
+            .iter()
+            .map(|key| {
+                os_idle(idle, key)
+                    .map(|value| format!("{} {}%", key.to_uppercase(), reading(Some(value), 1)))
+            })
+            .collect::<Vec<_>>();
+        parts.iter().any(Option::is_some).then(|| {
+            tr!(
+                "performance.cpu.idleSummary",
+                source = "Windows",
+                values = join(parts)
+            )
+        })
+    }
+    /// Windows idle classes averaged over the logical processors, then SMU residency per core.
+    fn idle_states(
+        &self,
+        sensors: Option<&model::PresentedCpuSensors>,
+        idle: &[argus_core::hardware::CpuIdle],
+        _cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let mut body = div().flex().flex_col().gap(px(20.));
+        let windows = OS_IDLE
+            .iter()
+            .filter_map(|key| {
+                os_idle(idle, key).map(|value| {
+                    self.sensor_reading(key.to_uppercase(), reading(Some(value), 1), "%")
+                        .into_any_element()
+                })
+            })
+            .collect::<Vec<_>>();
+        if !windows.is_empty() {
+            let source = label("performance.cpu.idleSource");
+            body = body.child(
+                div()
+                    .id("cpu-idle-windows")
+                    .min_w_0()
+                    .child(
+                        div()
+                            .mb(px(12.))
+                            .text_size(theme::font(13.))
+                            .font_weight(theme::LABEL_WEIGHT)
+                            .child(label("performance.cpu.idleStates")),
+                    )
+                    .child(self.reading_grid(windows, 420.))
+                    .tooltip(move |window, cx| widgets::tooltip(source.clone(), window, cx)),
+            );
+        }
+        let cores = sensors.map(|s| s.cores.as_slice()).unwrap_or(&[]);
+        let columns = columns_of(&IDLE_COLUMNS, cores, &self.charts.sensor_layout);
+        if !columns.is_empty() {
+            let mut header = vec![self.head_cell(label("performance.cpu.columnCore"), None)];
+            for column in &columns {
+                header.push(self.head_cell(label(column.label), Some("%")));
+            }
+            let rows = cores
+                .iter()
+                .map(|core| {
+                    let mut row = vec![
+                        div()
+                            .child(tr!("performance.cpu.coreName", index = core.core + 1))
+                            .into_any_element(),
+                    ];
+                    for column in &columns {
+                        row.push(div().child(cell(core, column)).into_any_element());
+                    }
+                    row
+                })
+                .collect();
+            body = body.child(
+                div()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .mb(px(12.))
+                            .text_size(theme::font(13.))
+                            .font_weight(theme::LABEL_WEIGHT)
+                            .child(label("performance.cpu.idlePerCore")),
+                    )
+                    .child(self.sensor_table("idle-readings", header, rows)),
+            );
+        }
+        body.into_any_element()
+    }
+}

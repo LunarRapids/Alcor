@@ -1,0 +1,559 @@
+{
+  "sections": {
+    "tray": "托盘",
+    "desktop": "桌面监控",
+    "taskbar": "任务栏监控",
+    "media": "任务栏播放器",
+    "lockkeys": "锁定键提示",
+    "replay": "即时回放",
+    "thresholds": "阈值",
+    "planned": "更多组件"
+  },
+  "tray": {
+    "icon": {
+      "title": "托盘图标",
+      "desc": "走势按列显示最近几次采样的 CPU 占用，占比以点阵显示当前占用，数字显示百分比；三者按阈值中 CPU 利用率的设置变为琥珀色或红色，默认 80% 起为琥珀色。奔跑按 CPU 占用决定猫的跑动速度，颜色表示内存占用：70% 起琥珀色，90% 起红色。",
+      "hidden": "不显示托盘图标",
+      "logo": "应用图标",
+      "load": "走势",
+      "share": "占比",
+      "number": "数字",
+      "runner": "奔跑"
+    },
+    "card": {
+      "title": "悬停卡片",
+      "desc": "指针停留在托盘图标上时显示 CPU、内存、GPU 与网络的实时读数；关闭后显示系统提示。"
+    },
+    "menu": {
+      "title": "右键单击托盘图标",
+      "desc": "快捷面板显示实时读数、占用最高的进程与常用操作；菜单仅列出常用操作。",
+      "panel": "快捷面板",
+      "menu": "菜单"
+    },
+    "moved": {
+      "title": "托盘与组件",
+      "desc": "包括托盘图标、快捷面板、关闭窗口时的行为与后台常驻时的刷新间隔。",
+      "open": "打开组件页"
+    }
+  },
+  "metrics": {
+    "title": "显示的读数",
+    "desc": "拖动类别或读数可调整顺序。有多块显卡、磁盘或多个网卡时，可为每个设备单独选择。",
+    "taskbarDesc": "拖动类别或读数可调整顺序。有多块显卡、磁盘或多个网卡时，可为每个设备单独选择。指针移到已选的读数上时，单击旁边的 ⋯ 可更改其在任务栏上的名称；磁盘与网络速率旁的 ⇅ 可交换两项速率的上下位置。",
+    "group": {
+      "cpu": "CPU",
+      "memory": "内存",
+      "gpu": "GPU",
+      "disk": "磁盘",
+      "network": "网络",
+      "other": "其他"
+    },
+    "all": {
+      "disk": "磁盘智能显示",
+      "diskDetail": "速度为合计，活动时间与温度取最高",
+      "network": "全部网卡",
+      "networkDetail": "速率为合计"
+    },
+    "gpuMemory": "专用显存 {memory}",
+    "gpuMain": "{memory} · 默认显卡",
+    "diskNumber": "磁盘 {index}",
+    "absent": "未连接",
+    "fpsGroup": "帧率",
+    "fpsLive": "实时帧率"
+  },
+  "metric": {
+    "cpu": {
+      "name": "CPU",
+      "short": "CPU",
+      "option": "利用率",
+      "tag": "利用率"
+    },
+    "cpuTemperature": {
+      "name": "CPU 温度",
+      "short": "CPU",
+      "option": "温度",
+      "tag": "温度"
+    },
+    "cpuClock": {
+      "name": "CPU 频率",
+      "short": "CPU",
+      "option": "频率",
+      "tag": "频率"
+    },
+    "cpuPower": {
+      "name": "CPU 功耗",
+      "short": "CPU",
+      "option": "功耗",
+      "tag": "功耗"
+    },
+    "memory": {
+      "name": "内存",
+      "short": "内存",
+      "option": "占比"
+    },
+    "memoryUsed": {
+      "name": "内存用量",
+      "short": "内存",
+      "option": "用量"
+    },
+    "gpu": {
+      "name": "GPU",
+      "short": "GPU",
+      "option": "利用率",
+      "tag": "利用率"
+    },
+    "gpuTemperature": {
+      "name": "GPU 温度",
+      "short": "GPU",
+      "option": "温度",
+      "tag": "温度"
+    },
+    "gpuMemory": {
+      "name": "显存",
+      "short": "显存",
+      "option": "显存",
+      "tag": "显存"
+    },
+    "gpuClock": {
+      "name": "GPU 频率",
+      "short": "GPU",
+      "option": "频率",
+      "tag": "频率"
+    },
+    "gpuPower": {
+      "name": "GPU 功耗",
+      "short": "GPU",
+      "option": "功耗",
+      "tag": "功耗"
+    },
+    "gpuFan": {
+      "name": "GPU 风扇",
+      "short": "风扇",
+      "option": "风扇",
+      "tag": "风扇"
+    },
+    "disk": {
+      "name": "磁盘",
+      "option": "读写速度"
+    },
+    "diskActive": {
+      "name": "磁盘活动时间",
+      "short": "磁盘",
+      "option": "活动时间"
+    },
+    "diskTemperature": {
+      "name": "磁盘温度",
+      "short": "磁盘",
+      "option": "温度"
+    },
+    "network": {
+      "name": "网络",
+      "option": "收发速率"
+    },
+    "battery": {
+      "name": "电池",
+      "short": "电池",
+      "option": "电量"
+    },
+    "uptime": {
+      "name": "正常运行时间",
+      "short": "运行",
+      "option": "正常运行时间"
+    },
+    "read": "读",
+    "write": "写",
+    "onDevice": "{device} {metric}"
+  },
+  "desktop": {
+    "title": "桌面监控",
+    "desc": "在桌面上以小窗口显示所选读数。双击打开 Alcor，右键单击打开菜单。",
+    "layout": {
+      "title": "显示方式",
+      "desc": "面板按设备分组竖排；横条横向排列，宽度不足时在组之间换行。",
+      "panel": "面板",
+      "strip": "横条"
+    },
+    "style": {
+      "title": "样式",
+      "list": "列表",
+      "curves": "曲线",
+      "gauges": "仪表"
+    },
+    "grouping": {
+      "title": "分组",
+      "desc": "列表与曲线样式中区分各设备读数的方式。",
+      "cards": "卡片",
+      "stripes": "色条",
+      "rules": "分隔线"
+    },
+    "topmost": {
+      "title": "置顶显示"
+    },
+    "locked": {
+      "title": "锁定位置"
+    },
+    "clickThrough": {
+      "title": "鼠标穿透",
+      "desc": "单击和拖动作用于下方的窗口。开启后仅可在此页关闭。"
+    },
+    "opacity": {
+      "title": "不透明度"
+    },
+    "windowBehavior": "窗口行为",
+    "menu": {
+      "open": "打开 Alcor",
+      "topmost": "置顶显示",
+      "locked": "锁定位置",
+      "settings": "组件设置…",
+      "hide": "关闭桌面监控",
+      "look": "显示方式",
+      "list": "列表面板",
+      "curves": "曲线面板",
+      "gauges": "仪表面板",
+      "strip": "横条"
+    }
+  },
+  "taskbar": {
+    "title": "任务栏监控",
+    "desc": "在任务栏上显示所选读数。单击显示或隐藏窗口，右键单击打开面板，可调整样式与显示的读数。",
+    "place": {
+      "title": "位置",
+      "desc": "“任务栏左侧”仅适用于按钮居中的 Windows 11 任务栏，在垂直任务栏上为顶部；其他情况显示在托盘旁。",
+      "tray": "托盘旁",
+      "start": "任务栏左侧"
+    },
+    "display": {
+      "title": "显示器",
+      "desc": "所选显示器未连接或未显示任务栏时，显示在主显示器上。",
+      "primary": "主显示器",
+      "item": "{name}（{width} × {height}）",
+      "unnamed": "显示器 {index}",
+      "absent": "未连接的显示器"
+    },
+    "style": {
+      "title": "样式",
+      "desc": "曲线、胶囊与大数字需要两行文字的高度，任务栏较矮时显示为标签。",
+      "labels": "标签",
+      "curves": "曲线",
+      "capsules": "胶囊",
+      "figures": "大数字"
+    },
+    "panel": {
+      "settings": "组件设置…",
+      "hide": "关闭任务栏监控"
+    },
+    "rows": {
+      "title": "行数",
+      "desc": "水平任务栏上标签样式排成两行或一行；任务栏较矮时固定为一行。",
+      "two": "两行",
+      "one": "一行"
+    },
+    "color": {
+      "title": "数值颜色",
+      "desc": "标签样式的数值默认与任务栏文字同色，也可按设备着色；数值偏高时仍变为琥珀色，严重时变为红色。",
+      "ink": "单色",
+      "tone": "彩色"
+    },
+    "size": {
+      "title": "字号",
+      "desc": "任务栏上文字、卡片与胶囊的大小，作用于全部四种样式。",
+      "small": "小",
+      "medium": "中",
+      "large": "大"
+    },
+    "opacity": {
+      "title": "不透明度",
+      "desc": "任务栏监控文字与卡片的不透明度；窗口不绘制底板，任务栏底色始终透出。"
+    },
+    "format": {
+      "title": "数值格式",
+      "desc": "任务栏监控中数值的写法，桌面监控不受影响。",
+      "standard": {
+        "title": "标准",
+        "desc": "与桌面监控相同"
+      },
+      "compact": {
+        "title": "紧凑",
+        "desc": "速率仅写单位的首字母"
+      },
+      "steady": {
+        "title": "平稳",
+        "desc": "显示最近 3 次采样的平均值"
+      },
+      "custom": "自定义",
+      "unfold": "调整各项",
+      "fold": "收起",
+      "brief": {
+        "title": "速率写法",
+        "desc": "简洁写法省去 B 与 /s，仅写单位的首字母。"
+      },
+      "megabytes": {
+        "title": "速率的最小单位",
+        "desc": "选择 {unit} 后，低于 1 {unit} 的速率也以 {unit} 显示。",
+        "auto": "自动"
+      },
+      "decimals": {
+        "title": "小数位",
+        "desc": "百分比、温度与速率保留的小数位数；自动时与桌面监控相同。",
+        "auto": "自动",
+        "none": "0 位",
+        "one": "1 位"
+      },
+      "percent": {
+        "title": "百分号",
+        "desc": "隐藏后百分比仅写数字。",
+        "show": "显示",
+        "hide": "隐藏"
+      },
+      "average": {
+        "title": "数值平滑",
+        "desc": "按最近几次采样的平均值显示；采样与阈值判定不受影响。",
+        "off": "关",
+        "two": "2 次平均",
+        "three": "3 次平均"
+      },
+      "summary": {
+        "brief": "简洁写法",
+        "megabytes": "至少 {unit}",
+        "whole": "取整",
+        "tenths": "1 位小数",
+        "bare": "不显示 %"
+      }
+    },
+    "name": {
+      "open": "更改任务栏上的名称",
+      "label": "任务栏上的名称",
+      "hint": "仅用于任务栏监控，最多 {max} 个字符；留空时使用默认名称。",
+      "preview": "任务栏预览",
+      "reset": "恢复默认名称",
+      "shown": "“{name}”"
+    },
+    "cut": {
+      "title": "任务栏空间不足，另有 {count} 项未显示",
+      "hint": "右键单击可调整顺序或减少读数",
+      "note": "任务栏空间不足，虚线框中的 {count} 项未显示",
+      "tag": "未显示"
+    },
+    "detail": {
+      "stat": {
+        "temperature": "温度",
+        "clock": "频率",
+        "power": "功耗",
+        "used": "用量",
+        "available": "可用",
+        "committed": "已提交",
+        "memory": "显存",
+        "read": "读取",
+        "write": "写入",
+        "connection": "连接",
+        "kind": "类型",
+        "link": "链路速度"
+      },
+      "received": "接收",
+      "sent": "发送",
+      "busiestDisk": "最繁忙：{disk}",
+      "rest": "其余 {count} 个进程",
+      "idle": "暂无进程占用",
+      "allDiskRates": "应用速率按全部磁盘合计。",
+      "allNetworkRates": "应用速率按全部网卡合计。",
+      "networkUnavailable": "暂无逐进程网络流量数据。",
+      "more": "更多操作",
+      "performance": "在性能页打开",
+      "history": "查看历史"
+    },
+    "swap": {
+      "label": "交换上下位置",
+      "undo": "恢复默认位置"
+    },
+    "font": {
+      "title": "字体",
+      "desc": "任务栏监控文字的字体，与界面字体分开设置，作用于全部四种样式；字体缺少的字符改用系统字体显示。",
+      "unsuitable": "字体“{name}”无法显示读数，正在使用默认字体。"
+    }
+  },
+  "planned": {
+    "state": "规划中",
+    "lookout": {
+      "title": "瞭望台",
+      "desc": "在屏幕顶部以胶囊形式显示实时读数与通知。"
+    }
+  },
+  "panel": {
+    "label": "Alcor 快捷面板",
+    "open": "打开 Alcor",
+    "busiest": "占用最高",
+    "update": "新版本 {version} 已就绪",
+    "updateHint": "查看更新说明并安装",
+    "install": "更新",
+    "settings": "托盘设置",
+    "quit": "退出 Alcor"
+  },
+  "card": {
+    "click": "单击：显示或隐藏窗口",
+    "rightPanel": "右键单击：打开快捷面板",
+    "rightMenu": "右键单击：打开菜单",
+    "update": "新版本 {version}"
+  },
+  "thresholds": {
+    "title": "偏高与严重",
+    "desc": "数值达到偏高时变为琥珀色，达到严重时变为红色，桌面监控与任务栏监控共用；托盘图标按 CPU 利用率一行变色。持续：超过阈值并保持这段时间后才变色，回落一小段后恢复。",
+    "reading": "读数",
+    "now": "当前",
+    "high": "偏高",
+    "critical": "严重",
+    "hold": "持续",
+    "atOnce": "立即",
+    "seconds": "{seconds} 秒",
+    "reported": "自动",
+    "reset": "恢复默认值",
+    "resetAll": "恢复全部默认值",
+    "note": "磁盘温度默认取磁盘报告的警告温度，未报告时为 70 °C；电量仅在未接通电源时判断；网络速率默认不设阈值。"
+  },
+  "alcor": {
+    "hotkey": {
+      "listening": "请直接按键... (Esc 取消)",
+      "unbound": "未绑定（点击按键绑定）",
+      "invalid": "组合无效，请按 Ctrl/Alt/Shift+键 或 F1~F12",
+      "clear": "清除"
+    },
+    "desk": {
+      "catMemory": "内存",
+      "catDisk": "磁盘",
+      "catNetwork": "网络",
+      "catSystem": "系统",
+      "catFps": "帧率",
+      "allActive": "全部活动设备",
+      "usage": "利用率",
+      "temp": "温度",
+      "clock": "频率",
+      "power": "功耗",
+      "vram": "显存",
+      "fan": "风扇",
+      "used": "使用量",
+      "rw": "读写",
+      "activeTime": "活动时间",
+      "netIo": "收发",
+      "battery": "电量",
+      "uptime": "运行时间",
+      "read": "读取",
+      "write": "写入",
+      "download": "下载",
+      "upload": "上传",
+      "peak": "峰值",
+      "memUsedDetail": "已用 {used} / {total} GB",
+      "waiting3d": "等待 3D 渲染帧",
+      "fps1Low": "1% Low 最低帧",
+      "window60s": "60 秒",
+      "chartMetric": "曲线指标",
+      "rightChart": "右侧曲线图",
+      "rightChartDesc": "关闭鼠标穿透后可直接单击左侧指标切换",
+      "theme": "主题",
+      "themeSystem": "跟随系统",
+      "themeDark": "深色",
+      "themeLight": "浅色",
+      "pureTransparent": "纯透明背景",
+      "appearance": "外观与透明度",
+      "ratio": "比例 {left}% / {right}%",
+      "fontScale": "字号 {pct}%",
+      "fontScaleLabel": "字号缩放",
+      "resetDefault": "恢复默认",
+      "ratioScale": "比例与字号",
+      "ratioScaleDesc": "取消锁定后可直接拖拽边缘调整尺寸",
+      "toggleHotkey": "显隐快捷键"
+    },
+    "interaction": {
+      "title": "鼠标交互",
+      "disableHover": "禁用悬停面板",
+      "disableLeft": "禁用左键交互",
+      "disableLeftMedia": "禁用左键开关播放器",
+      "disableRight": "禁用右键交互"
+    },
+    "media": {
+      "title": "任务栏播放器",
+      "density": "浓度",
+      "densityLight": "通透",
+      "densityBalanced": "均衡",
+      "densityDeep": "深邃",
+      "blurBg": "背景模糊",
+      "flyoutBg": "悬浮卡片背景",
+      "taskbarShow": "任务栏显示",
+      "artwork": "专辑封面",
+      "songTitle": "歌曲标题",
+      "artist": "歌手名称",
+      "controls": "播放控制",
+      "prevNext": "上/下一首",
+      "pauseDim": "暂停时封面变暗",
+      "pauseDimShort": "暂停变暗",
+      "hideIdle": "空闲时隐藏",
+      "hideIdleShort": "空闲隐藏",
+      "flyoutContent": "悬浮卡片内容",
+      "seekbar": "进度条",
+      "repeat": "循环按钮",
+      "shuffle": "随机按钮",
+      "sourceTag": "来源标签",
+      "panelTaskbar": "任务栏",
+      "panelFlyout": "悬浮卡片",
+      "panelDensity": "卡片浓度",
+      "panelDisplay": "显示选项",
+      "panelSettings": "组件设置...",
+      "panelHide": "关闭播放器组件"
+    },
+    "lockkeys": {
+      "title": "锁定键提示",
+      "desc": "切换大写、数字、滚动与插入键时显示状态浮窗",
+      "appearance": "外观与停留时长",
+      "duration": "停留时长",
+      "sec15": "1.5 秒",
+      "sec20": "2.0 秒",
+      "sec30": "3.0 秒",
+      "dndFullscreen": "全屏游戏免打扰"
+    },
+    "replay": {
+      "title": "即时回放",
+      "unsupported": "你的设备不支持",
+      "unsupportedDetail": "你的设备不支持即时回放 · {adapter}（{reason}）",
+      "running": "运行中",
+      "ready": "已就绪",
+      "start": "开启回放",
+      "stop": "停止回放",
+      "save": "保存回放",
+      "quality": "画质参数",
+      "resolution": "分辨率",
+      "resNative": "原生分辨率",
+      "fps": "帧率",
+      "bitrate": "码率",
+      "recommended": "推荐 ({mbps} Mbps)",
+      "custom": "自定义…",
+      "apply": "应用",
+      "duration": "回放时长",
+      "secondsUnit": "秒",
+      "durationDesc": "支持 10~1800 秒 · 预估占用约 {size}",
+      "bufferMode": "缓冲方式",
+      "bufferAuto": "自动",
+      "bufferRam": "内存缓冲",
+      "bufferDisk": "硬盘切片",
+      "autoPolicyRam": "自动策略：内存缓冲",
+      "autoPolicyDisk": "自动策略：硬盘切片",
+      "ramLimit": "内存上限",
+      "ramLimit512": "内存上限 512 MB",
+      "ramLimit1g": "内存上限 1 GB",
+      "ramLimit2g": "内存上限 2 GB",
+      "ramLimit4g": "内存上限 4 GB",
+      "colorAudio": "色彩与音频",
+      "colorAudioDesc": "系统开启 HDR 时，自动色调映射可避免普通屏幕或分享后发灰发白；原生 10-bit HDR 保留完整高动态色彩",
+      "hdrColor": "HDR 色彩",
+      "hdrToneMap": "自动 SDR 色调映射",
+      "hdrNative": "原生 10-bit HDR",
+      "mixMic": "混入麦克风",
+      "folders": "存储目录",
+      "exportDir": "导出目录",
+      "cacheDir": "缓存目录",
+      "unset": "未设置",
+      "defaultCacheDir": "默认缓存目录",
+      "change": "更改",
+      "hotkeys": "快捷键",
+      "hkToggle": "开关回放",
+      "hkSave": "保存回放"
+    }
+  }
+}

@@ -1,0 +1,533 @@
+{
+  "visibility": {
+    "toggle": "隐藏系统进程",
+    "show": "显示系统进程",
+    "processHint": "隐藏 Windows 系统组件及额外隐藏名单中的进程，保留始终显示名单。仅影响列表显示。",
+    "networkHint": "隐藏系统进程的连接及 PID 为 0 的无所属进程记录。仅影响列表显示。",
+    "edit": "编辑隐藏规则",
+    "description": "进程页和连接页共用以下规则，分别保存隐藏开关。",
+    "keep": "始终显示",
+    "keepHint": "优先于系统进程和“额外隐藏”规则。",
+    "hide": "额外隐藏",
+    "hideHint": "仅在开启“隐藏系统进程”时生效。",
+    "namesHint": "填写程序文件名，以逗号或分号分隔，不区分大小写，每项名单最多 128 个。",
+    "invalid": "请填写有效的程序文件名，不含路径或通配符，每项名单最多 128 个。",
+    "reset": "恢复默认规则",
+    "empty": "当前筛选条件下没有可显示的项目。",
+    "clear": "显示全部并清除筛选"
+  },
+  "identityPending": "正在确认进程身份，请稍后重试。",
+  "countersPending": "正在读取该进程的资源计数。",
+  "refreshPending": "正在更新进程数据，当前显示最近一次成功读取的数值。",
+  "diskUnavailable": {
+    "pending": "新进程通常在下次刷新后显示磁盘读数。",
+    "enable": "在设置中启用特权服务，可查看进程的磁盘读数。",
+    "update": "特权服务版本不兼容，请在设置中更新后查看磁盘读数。",
+    "start": "特权服务已停止，请在设置中启动后查看磁盘读数。",
+    "service": "未能读取磁盘数据，请在设置中检查特权服务状态。",
+    "unavailable": "暂无此进程的磁盘读数。",
+    "requests": "特权服务版本较旧，不提供磁盘读写次数。请在设置中更新后查看。"
+  },
+  "serviceHost": "服务主机：{names}",
+  "webView": {
+    "host": "WebView2：{name}",
+    "role": {
+      "browser": "浏览器进程",
+      "renderer": "渲染进程",
+      "gpu": "GPU 进程",
+      "network": "网络服务",
+      "storage": "存储服务",
+      "audio": "音频服务",
+      "utility": "辅助进程",
+      "crashpad": "崩溃处理进程"
+    }
+  },
+  "total": "{count} 个进程",
+  "totalHidden": "{total} ({count} 个隐藏)",
+  "filtered": "列表已按搜索内容筛选",
+  "orderHeld": "排序已暂停，读数照常刷新。移开指针或关闭菜单、对话框后恢复排序。",
+  "groupIn": "{user} · {group}",
+  "groupPlace": "{index} / {total}",
+  "column": {
+    "name": {
+      "label": "名称",
+      "title": "应用名称或文件描述；次级文字显示可执行文件名。"
+    },
+    "pid": {
+      "label": "PID",
+      "title": "进程 ID"
+    },
+    "cpu": {
+      "label": "CPU",
+      "title": "占全部处理器能力的百分比"
+    },
+    "mem": {
+      "label": "内存",
+      "title": "专用工作集：进程独占的物理内存"
+    },
+    "diskRead": {
+      "label": "磁盘读取",
+      "title": "每秒磁盘读取字节数，不包含网络及其他设备 I/O"
+    },
+    "diskWrite": {
+      "label": "磁盘写入",
+      "title": "每秒磁盘写入字节数，不包含网络及其他设备 I/O"
+    },
+    "io": {
+      "label": "I/O",
+      "title": "读、写及其他 I/O 合计，包含文件、网络和设备访问"
+    },
+    "gpu": {
+      "label": "GPU",
+      "title": "进程在最忙的 GPU 引擎上占用的时间比例"
+    },
+    "net": {
+      "label": "网络",
+      "title": "每秒发送和接收的字节数"
+    },
+    "threads": {
+      "label": "线程",
+      "title": "线程数"
+    },
+    "handles": {
+      "label": "句柄",
+      "title": "句柄数"
+    },
+    "imageName": {
+      "label": "映像名称",
+      "title": "可执行文件的名称。"
+    },
+    "ppid": {
+      "label": "父进程 ID",
+      "title": "创建时记录的父进程 ID。"
+    },
+    "path": {
+      "label": "映像路径",
+      "title": "进程可执行文件的完整路径。"
+    },
+    "description": {
+      "label": "描述",
+      "title": "可执行文件描述或打包应用名称。"
+    },
+    "company": {
+      "label": "公司名称",
+      "title": "可执行文件版本信息中的公司名称。"
+    },
+    "version": {
+      "label": "文件版本",
+      "title": "可执行文件版本信息中的文件版本。"
+    },
+    "architecture": {
+      "label": "架构",
+      "title": "进程运行的处理器架构。"
+    },
+    "elevated": {
+      "label": "已提升",
+      "title": "进程是否以管理员权限运行。"
+    },
+    "commandLine": {
+      "label": "命令行",
+      "title": "启动进程时使用的完整命令行，包括参数。"
+    },
+    "sessionId": {
+      "label": "会话 ID",
+      "title": "进程所属的 Windows 会话编号。"
+    },
+    "createTime": {
+      "label": "启动时间",
+      "title": "进程创建时间，以本地时间显示。"
+    },
+    "suspended": {
+      "label": "已暂停",
+      "title": "进程的全部线程处于暂停等待状态。"
+    },
+    "efficiency": {
+      "label": "效率模式",
+      "title": "进程的 EcoQoS 节能状态。"
+    },
+    "power": {
+      "label": "电源使用情况",
+      "title": "按 CPU、GPU 与磁盘活动估算的当前耗电水平；分组显示成员合计。"
+    },
+    "powerTrend": {
+      "label": "电源使用情况趋势",
+      "title": "最近约两分钟的平均耗电水平，按 CPU、GPU 与磁盘活动估算；分组显示成员合计。"
+    },
+    "cpuTime": {
+      "label": "CPU 时间",
+      "title": "累计用户态与内核态 CPU 时间；分组显示成员合计。"
+    },
+    "cpuUserTime": {
+      "label": "用户 CPU 时间",
+      "title": "进程累计使用的用户态 CPU 时间。"
+    },
+    "cpuKernelTime": {
+      "label": "内核 CPU 时间",
+      "title": "进程累计使用的内核态 CPU 时间。"
+    },
+    "basePriority": {
+      "label": "基本优先级",
+      "title": "通常显示优先级类别，介于两类之间的基本优先级显示为数值。"
+    },
+    "workingSet": {
+      "label": "工作集",
+      "title": "当前驻留的物理内存，含共享页面；分组为成员工作集之和。"
+    },
+    "peakWorkingSet": {
+      "label": "工作集峰值",
+      "title": "单进程自启动以来的工作集峰值；展开应用分组查看各进程。"
+    },
+    "commit": {
+      "label": "提交大小",
+      "title": "进程专用的已提交内存。"
+    },
+    "virtualSize": {
+      "label": "虚拟地址空间",
+      "title": "单进程预留与已提交的虚拟地址范围；已提交内存见“提交大小”。"
+    },
+    "pageFaults": {
+      "label": "缺页次数",
+      "title": "累计缺页次数，包含软缺页与硬缺页。"
+    },
+    "memoryPriority": {
+      "label": "内存优先级",
+      "title": "内存紧张时回收该进程内存页的先后，越低越先回收。"
+    },
+    "ioRead": {
+      "label": "I/O 读取",
+      "title": "每秒 I/O 读取字节数，含文件、网络和设备访问。"
+    },
+    "ioWrite": {
+      "label": "I/O 写入",
+      "title": "每秒 I/O 写入字节数，含文件、网络和设备访问。"
+    },
+    "ioOther": {
+      "label": "其他 I/O",
+      "title": "其他 I/O 操作每秒传输的字节数。"
+    },
+    "ioReadTotal": {
+      "label": "累计 I/O 读取",
+      "title": "进程生存期内累计读取的 I/O 字节数。"
+    },
+    "ioWriteTotal": {
+      "label": "累计 I/O 写入",
+      "title": "进程生存期内累计写入的 I/O 字节数。"
+    },
+    "ioOtherTotal": {
+      "label": "累计其他 I/O",
+      "title": "进程生存期内其他 I/O 累计传输的字节数。"
+    },
+    "ioPriority": {
+      "label": "I/O 优先级",
+      "title": "进程磁盘与其他 I/O 请求的优先级提示。"
+    },
+    "netReceived": {
+      "label": "网络接收",
+      "title": "进程每秒接收的网络流量。"
+    },
+    "netSent": {
+      "label": "网络发送",
+      "title": "进程每秒发送的网络流量。"
+    },
+    "gpuEngine": {
+      "label": "GPU 引擎",
+      "title": "进程当前最忙的 GPU 引擎。"
+    },
+    "gpuDedicated": {
+      "label": "专用 GPU 内存",
+      "title": "进程当前的专用显存驻留读数；分组显示成员计数合计。"
+    },
+    "gpuShared": {
+      "label": "共享 GPU 内存",
+      "title": "进程当前的共享 GPU 内存驻留读数；分组显示成员计数合计。"
+    },
+    "peakThreads": {
+      "label": "线程峰值",
+      "title": "单进程自启动以来同时存在的最多线程数；展开应用分组查看各进程。"
+    },
+    "children": {
+      "label": "子进程",
+      "title": "由该进程启动、仍在运行的进程数；展开应用分组查看各进程。"
+    },
+    "runtime": {
+      "label": "运行时长",
+      "title": "单进程自启动以来经过的时间；展开应用分组查看各进程。"
+    },
+    "cpuKernel": {
+      "label": "内核 CPU",
+      "title": "CPU 占用中内核态的部分，按本次刷新间隔内核态与用户态 CPU 时间之比拆分；分组显示成员合计。"
+    },
+    "cpuUser": {
+      "label": "用户 CPU",
+      "title": "CPU 占用中用户态的部分，按本次刷新间隔内核态与用户态 CPU 时间之比拆分；分组显示成员合计。"
+    },
+    "contextSwitchRate": {
+      "label": "每秒上下文切换",
+      "title": "进程各线程每秒的上下文切换次数；分组显示成员合计。"
+    },
+    "contextSwitches": {
+      "label": "上下文切换次数",
+      "title": "进程现有线程累计的上下文切换次数，不含已退出的线程；分组显示成员合计。"
+    },
+    "sharedWs": {
+      "label": "共享工作集",
+      "title": "工作集中可与其他进程共享的部分，即工作集减去专用工作集；分组为成员之和。"
+    },
+    "peakCommit": {
+      "label": "提交大小峰值",
+      "title": "单进程自启动以来专用已提交内存的峰值；展开应用分组查看各进程。"
+    },
+    "peakVirtualSize": {
+      "label": "虚拟地址空间峰值",
+      "title": "单进程自启动以来预留与已提交虚拟地址范围的峰值；展开应用分组查看各进程。"
+    },
+    "pagedPool": {
+      "label": "分页池",
+      "title": "记在该进程名下的内核分页池内存；分组显示成员合计。"
+    },
+    "nonPagedPool": {
+      "label": "非分页池",
+      "title": "记在该进程名下的内核非分页池内存，始终驻留物理内存；分组显示成员合计。"
+    },
+    "pageFaultRate": {
+      "label": "每秒缺页次数",
+      "title": "每秒缺页次数，包含软缺页与硬缺页；分组显示成员合计。"
+    },
+    "hardFaults": {
+      "label": "硬缺页次数",
+      "title": "累计硬缺页次数，即需从磁盘读入页面的缺页；分组显示成员合计。"
+    },
+    "hardFaultRate": {
+      "label": "每秒硬缺页次数",
+      "title": "每秒需从磁盘读入页面的缺页次数，持续偏高通常表示物理内存不足；分组显示成员合计。"
+    },
+    "diskReadOps": {
+      "label": "每秒磁盘读取次数",
+      "title": "每秒向磁盘发出的读取请求数，不包含网络及其他设备 I/O。"
+    },
+    "diskWriteOps": {
+      "label": "每秒磁盘写入次数",
+      "title": "每秒向磁盘发出的写入请求数，不包含网络及其他设备 I/O。"
+    },
+    "diskReadTotal": {
+      "label": "累计磁盘读取",
+      "title": "进程生存期内累计从磁盘读取的字节数。"
+    },
+    "diskWriteTotal": {
+      "label": "累计磁盘写入",
+      "title": "进程生存期内累计写入磁盘的字节数。"
+    },
+    "diskReadOpsTotal": {
+      "label": "累计磁盘读取次数",
+      "title": "进程生存期内累计的磁盘读取请求数。"
+    },
+    "diskWriteOpsTotal": {
+      "label": "累计磁盘写入次数",
+      "title": "进程生存期内累计的磁盘写入请求数。"
+    },
+    "ioReadOps": {
+      "label": "每秒 I/O 读取次数",
+      "title": "每秒 I/O 读取操作数，含文件、网络和设备访问。"
+    },
+    "ioWriteOps": {
+      "label": "每秒 I/O 写入次数",
+      "title": "每秒 I/O 写入操作数，含文件、网络和设备访问。"
+    },
+    "ioOtherOps": {
+      "label": "每秒其他 I/O 次数",
+      "title": "每秒读写以外的 I/O 操作数，如设备控制请求。"
+    },
+    "ioReadOpsTotal": {
+      "label": "累计 I/O 读取次数",
+      "title": "进程生存期内累计的 I/O 读取操作数。"
+    },
+    "ioWriteOpsTotal": {
+      "label": "累计 I/O 写入次数",
+      "title": "进程生存期内累计的 I/O 写入操作数。"
+    },
+    "ioOtherOpsTotal": {
+      "label": "累计其他 I/O 次数",
+      "title": "进程生存期内累计的其他 I/O 操作数。"
+    }
+  },
+  "noMatch": "没有与“{query}”匹配的进程",
+  "efficiencyCount": "{count} 个进程处于效率模式",
+  "suspended": "已暂停",
+  "netRates": "发送 {sent}，接收 {received}",
+  "section": {
+    "apps": "应用",
+    "background": "后台进程",
+    "windows": "Windows 进程"
+  },
+  "user": {
+    "system": "系统",
+    "disconnected": "已断开连接",
+    "manage": "管理用户账户",
+    "manageFailed": "无法打开控制面板的用户账户页面。",
+    "signOut": {
+      "action": "注销",
+      "title": "注销 {name}？",
+      "body": "该用户运行的全部程序将被关闭，未保存的数据可能丢失。",
+      "bodyCurrent": "当前账户运行的全部程序将被关闭，Alcor 也随之退出。未保存的数据可能丢失。",
+      "needsAdmin": "需要管理员权限",
+      "done": "已注销 {name}",
+      "denied": "没有权限注销 {name}，以管理员身份运行 Alcor 后可重试。",
+      "gone": "{name} 已不在登录状态。",
+      "failed": "无法注销 {name}：{error}"
+    }
+  },
+  "sectionSearching": "搜索时显示全部匹配项，清除搜索后可折叠",
+  "servicesSummary": "{names} 等 {count} 个服务",
+  "pidExited": "PID {pid} 已经退出。",
+  "priority": {
+    "realtime": "实时",
+    "high": "高",
+    "aboveNormal": "高于正常",
+    "normal": "正常",
+    "belowNormal": "低于正常",
+    "idle": "低"
+  },
+  "ioPriority": {
+    "veryLow": "非常低",
+    "low": "低",
+    "normal": "正常",
+    "high": "高",
+    "critical": "关键"
+  },
+  "memoryPriority": {
+    "veryLow": "非常低",
+    "low": "低",
+    "medium": "中",
+    "belowNormal": "低于正常",
+    "normal": "正常"
+  },
+  "power": {
+    "veryLow": "非常低",
+    "low": "低",
+    "moderate": "中",
+    "high": "高",
+    "veryHigh": "非常高"
+  },
+  "menu": {
+    "endAll": "结束全部 {count} 个进程",
+    "setPriority": "设置优先级",
+    "ioPriority": "I/O 优先级",
+    "memoryPriority": "内存优先级",
+    "suspend": "暂停进程",
+    "resume": "恢复进程",
+    "addRule": "添加规则",
+    "debug": "调试",
+    "createDump": "创建内存转储文件",
+    "dumpCredentials": "存有登录凭据",
+    "copyPid": "复制 PID",
+    "copyPidWhat": " PID",
+    "copyColumn": "复制“{column}”",
+    "columnWhat": "“{column}”",
+    "details": "详细信息"
+  },
+  "tree": {
+    "expandAll": "展开所有",
+    "collapseAll": "折叠所有"
+  },
+  "vitals": {
+    "open": "在“性能”中查看{device}",
+    "diskActive": "活动 {value}%",
+    "netTitle": "接收 / 发送",
+    "netRates": "收 {received} 发 {sent}"
+  },
+  "memoryScope": {
+    "vital": "整机已用物理内存为总量减去可用内存，包括使用中和已修改的内存。",
+    "header": "百分比为整机物理内存占用率。进程行显示专用工作集，分组显示成员合计。",
+    "section": "此分类的专用工作集合计。共享内存和系统内存另计。"
+  },
+  "columns": {
+    "choose": "选择列",
+    "autoWidth": "自动宽度",
+    "fullWidth": "全宽",
+    "fitWidth": "自动调整此列宽度",
+    "edgeHint": "拖动调整宽度，双击自动调整",
+    "yes": "是",
+    "no": "否",
+    "reset": "恢复默认列",
+    "apply": "确定",
+    "chooseMore": "选择列…",
+    "sortAscending": "升序排序",
+    "sortDescending": "降序排序",
+    "hide": "隐藏“{name}”列",
+    "description": "拖动右侧列表项或表头可调整列顺序。",
+    "networkUnavailable": "已选网络列将在采集可用时显示。",
+    "gpuUnavailable": "未检测到 GPU，已选 GPU 列暂不显示。",
+    "category": {
+      "general": "基本信息",
+      "cpu": "CPU",
+      "memory": "内存",
+      "io": "磁盘与 I/O",
+      "network": "网络",
+      "gpu": "GPU",
+      "all": "全部"
+    },
+    "order": "显示顺序",
+    "moveUp": "上移",
+    "moveDown": "下移",
+    "remove": "移除",
+    "search": "搜索列名或说明",
+    "selectAll": "全选",
+    "clear": "清空",
+    "noMatch": "没有匹配的列",
+    "fixed": "固定",
+    "selectionSummary": "已选 {count} 列",
+    "virtualAliases": "虚拟内存 虚拟字节 地址预留"
+  },
+  "basePriorityBetween": "Windows 设置的基本优先级，介于{below}与{above}之间。",
+  "basePriorityCustom": "Windows 为此进程设置的基本优先级。",
+  "leak": {
+    "kind": {
+      "handles": "句柄泄漏",
+      "children": "子进程累积",
+      "orphans": "残留进程"
+    },
+    "mark": "{count} 项可能的资源泄漏",
+    "handlesExtreme": "持有 {handles} 个句柄，远超一般进程",
+    "handlesExtremeGrowing": "持有 {handles} 个句柄，远超一般进程；{span}内仍增加了 {growth} 个",
+    "handlesGrowing": "{span}内句柄数持续上升，增加了 {growth} 个，当前 {handles} 个",
+    "childrenGrowing": "{span}内新增 {growth} 个子进程且均未退出，当前共有 {children} 个子进程",
+    "orphansIdle": "{instances} 个 {name} 进程的父进程已退出，且至少 {span}未使用处理器",
+    "brief": {
+      "handles": "{handles} 个句柄",
+      "children": "{children} 个子进程",
+      "orphans": "{instances} 个残留实例"
+    },
+    "title": {
+      "handles": "可能存在句柄泄漏",
+      "children": "子进程不断累积",
+      "orphans": "残留进程"
+    },
+    "advice": {
+      "handles": "结束或重新启动该进程即可释放这些句柄；若反复出现，可更新或卸载其所属软件。",
+      "children": "可展开该进程查看其子进程，确认不再需要后结束它们；若反复出现，可更新或卸载其所属软件。",
+      "orphans": "通常是已关闭的终端或工具遗留的进程，确认不再需要后可结束它们。"
+    },
+    "trend": {
+      "handles": "句柄数 · 近 {span}",
+      "children": "子进程数 · 近 {span}"
+    },
+    "ignore": "忽略此程序",
+    "ignored": "不再提示 {name} 的资源泄漏，可在设置中恢复",
+    "undo": "撤销",
+    "settings": "泄漏提示设置"
+  },
+  "selection": {
+    "end": "结束所选的 {count} 个进程",
+    "names": "{names} 等 {count} 项",
+    "count": "已选择 {count} 项",
+    "items": "所选项目（{count}）",
+    "only": "仅选中此项"
+  },
+  "window": {
+    "label": "窗口",
+    "bringToFront": "置于前台",
+    "restore": "还原",
+    "minimize": "最小化",
+    "maximize": "最大化"
+  }
+}
