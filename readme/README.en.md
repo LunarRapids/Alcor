@@ -20,7 +20,7 @@
 Alcor is refactored from the open-source [Argus](https://github.com/Ray-lea/Argus) project, combining interactive components inspired by [FluentFlyout](https://github.com/unchihugo/FluentFlyout) with an Xbox Game Bar-style performance HUD. It is built entirely with **Rust, Windows NT native APIs, GPUI / DirectComposition native rendering, on-demand PawnIO kernel sensors, and NVIDIA / AMD / Intel hardware video encoding (NVENC / AMF / QSV)**.
 
 <p align="center">
-  <img src="../docs/images/processes.png" width="840" alt="Alcor Main Window — Native Process & Resource Monitor">
+  <img src="../docs/images/processes-en.png" width="840" alt="Alcor Main Window — Native Process & Resource Monitor">
 </p>
 
 ## ✨ Key Features
@@ -28,13 +28,13 @@ Alcor is refactored from the open-source [Argus](https://github.com/Ray-lea/Argu
 <table>
 <tr>
 <td width="50%" valign="top">
-<img src="../docs/images/desktop-hud.png" width="390" alt="Alcor Desktop HUD">
+<img src="../docs/images/desktop-hud-en.png" width="390" alt="Alcor Desktop HUD">
 <br><br>
 <b>Desktop Monitor HUD (Xbox Game Bar Style)</b><br>
 Redesigned floating overlay grouped cleanly by CPU / GPU 0 / GPU 1 / Memory / Disk (split Read & Write) / Network (split Down & Up) / System / FPS. Supports drag-reordering all groups (including FPS), toggling or hiding the right-hand 60s live chart, 100% pure transparency or dark/light acrylic glass, click-through mode, edge resizing, and threshold alerts.
 </td>
 <td width="50%" valign="top">
-<img src="../docs/images/performance.png" width="390" alt="Hardware Performance & Zero-Injection FPS">
+<img src="../docs/images/performance-en.png" width="390" alt="Hardware Performance & Zero-Injection FPS">
 <br><br>
 <b>Native Monitoring Base & Zero-Injection FPS (from <a href="https://github.com/Ray-lea/Argus">Argus</a>)</b><br>
 Preserves full native process management (app/tree/list views, file lock handles, process rules), per-core performance graphs, services, startup items, network connections, and the left-docked taskbar monitor—while adding an on-demand <code>DXGI / DxgKrnl Present</code> ETW session in the privileged service to capture <b>FPS</b> and <b>1% Low</b> without DLL injection or anti-cheat conflicts.
@@ -42,13 +42,13 @@ Preserves full native process management (app/tree/list views, file lock handles
 </tr>
 <tr>
 <td width="50%" valign="top">
-<img src="../docs/images/components-desktop.png" width="390" alt="Modular Component Customization">
+<img src="../docs/images/components-desktop-en.png" width="390" alt="Modular Component Customization">
 <br><br>
 <b>Modular Telemetry & Hardware Instant Replay</b><br>
 Per-device checkboxes for multiple GPUs (iGPU + dGPU), disks, and network adapters sync live to desktop and taskbar monitors. Built-in three-vendor Instant Replay (NVENC / AMF / QSV) supports Native / 2160p / 1440p / 1080p / 720p, 30 / 60 / 120 FPS, recommended & custom bitrates, Auto SDR tone mapping or 10-bit PQ HDR, and 10–1800s RAM or disk-segment buffering.
 </td>
 <td width="50%" valign="top">
-<img src="../docs/images/components-media.png" width="390" alt="Taskbar Media Widget & Lock Keys Flyout">
+<img src="../docs/images/components-media-en.png" width="390" alt="Taskbar Media Widget & Lock Keys Flyout">
 <br><br>
 <b>Taskbar Media Widget & Lock Keys Flyout (inspired by <a href="https://github.com/unchihugo/FluentFlyout">FluentFlyout</a>)</b><br>
 Native Win32 DirectComposition taskbar media controller with single-pass track-change marquee, dimmed album cover on pause, draggable seek bar, and acrylic media flyout—plus granular options to disable hover popups or left/right click window toggling, Windows 11 acrylic Lock Keys HUDs, and topmost Instant Replay status toasts.

@@ -4271,9 +4271,9 @@
         "pid": 16071,
         "ppid": 8844,
         "createTime": 1792249563495,
-        "name": "argus.exe",
-        "path": "C:\\Program Files\\App\\argus.exe",
-        "description": "Argus",
+        "name": "alcor.exe",
+        "path": "C:\\Program Files\\App\\alcor.exe",
+        "description": "Alcor",
         "company": null,
         "icon": null,
         "cpu": 0.2865435123706998,
@@ -4712,7 +4712,7 @@
   "settings": {
     "language": "zh-CN",
     "onboarding": 1,
-    "seenVersion": "0.1.0",
+    "seenVersion": "1.0.0",
     "theme": "system",
     "closeToTray": true,
     "minimizedInterval": 5000,
@@ -4733,7 +4733,7 @@
     "defaultHotkey": "Ctrl+Alt+Escape"
   },
   "info": {
-    "version": "0.1.0",
+    "version": "1.0.0",
     "elevated": false,
     "updated": false,
     "taskManager": false
