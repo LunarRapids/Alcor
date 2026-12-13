@@ -346,7 +346,7 @@ impl ReplayController {
                 let mut eff_bitrate = resolve_effective_bitrate_mbps(
                     cfg.bitrate_mbps,
                     cfg.resolution,
-                    Some(duplicator.out_height),
+                    Some(duplicator.out_width.min(duplicator.out_height)),
                     cfg.fps,
                     actual_hdr_mode,
                 );
@@ -524,7 +524,7 @@ impl ReplayController {
                         let next_br = resolve_effective_bitrate_mbps(
                             cfg.bitrate_mbps,
                             cfg.resolution,
-                            Some(duplicator.out_height),
+                            Some(duplicator.out_width.min(duplicator.out_height)),
                             cfg.fps,
                             hdr_for_br,
                         );
@@ -853,6 +853,8 @@ impl ReplayController {
         self.stopped_emitted.store(true, Ordering::Release);
         self.stop_signal.store(true, Ordering::Release);
         *self.captured_device.lock() = None;
+        *self.active_meta.lock() = None;
+        *self.ring.lock() = None;
     }
 
     pub fn save_replay(&self, export_dir: &str) {

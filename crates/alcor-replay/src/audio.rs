@@ -2,11 +2,12 @@ use parking_lot::Mutex;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
+use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
 use windows::Win32::Media::Audio::{
     AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
-    AUDCLNT_STREAMFLAGS_LOOPBACK, IAudioCaptureClient, IAudioClient, IMMDevice,
-    IMMDeviceEnumerator, MMDeviceEnumerator, WAVEFORMATEX, WAVEFORMATEXTENSIBLE, eCapture,
-    eCommunications, eConsole, eMultimedia, eRender,
+    AUDCLNT_STREAMFLAGS_LOOPBACK, ENDPOINT_HARDWARE_SUPPORT_VOLUME, IAudioCaptureClient,
+    IAudioClient, IMMDevice, IMMDeviceEnumerator, MMDeviceEnumerator, WAVEFORMATEX,
+    WAVEFORMATEXTENSIBLE, eCapture, eCommunications, eConsole, eMultimedia, eRender,
 };
 use windows::Win32::System::Com::{
     CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
@@ -309,6 +310,24 @@ fn run_wasapi_session(
             return false;
         };
 
+        // Detect software-attenuated WASAPI loopback endpoints (HDMI/DP/Bluetooth/USB/virtual
+        // devices where Windows applies master volume slider attenuation BEFORE the loopback tap).
+        let ep_vol = render_dev
+            .Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None)
+            .ok();
+        let software_vol_endpoint = ep_vol
+            .as_ref()
+            .and_then(|v| v.QueryHardwareSupport().ok())
+            .is_some_and(|mask| (mask & ENDPOINT_HARDWARE_SUPPORT_VOLUME) == 0);
+        let mut loopback_gain = 1.0f32;
+        let mut expected_atten = 1.0f32;
+        let mut loopback_pre_volume = false;
+        if software_vol_endpoint && let Some(ref v) = ep_vol {
+            let (g, a) = compute_endpoint_compensation(v);
+            loopback_gain = g;
+            expected_atten = a;
+        }
+
         let Ok(mix_ptr) = client.GetMixFormat() else {
             return false;
         };
@@ -429,6 +448,14 @@ fn run_wasapi_session(
                     let mut pcm =
                         std::slice::from_raw_parts(data_ptr as *const f32, total).to_vec();
                     let _ = cap_client.ReleaseBuffer(num_frames);
+                    if software_vol_endpoint && !loopback_pre_volume && loopback_gain > 1.01 {
+                        apply_loopback_gain_guarded(
+                            &mut pcm,
+                            loopback_gain,
+                            expected_atten,
+                            &mut loopback_pre_volume,
+                        );
+                    }
                     if capture_mic {
                         mix_from_ring(&mut pcm, mic_ring);
                     }
@@ -439,6 +466,14 @@ fn run_wasapi_session(
                     let stereo = downmix_to_stereo(&raw, fmt_info.channels);
                     let mut resampled =
                         resample_stereo(&stereo, fmt_info.sample_rate, TARGET_SAMPLE_RATE);
+                    if software_vol_endpoint && !loopback_pre_volume && loopback_gain > 1.01 {
+                        apply_loopback_gain_guarded(
+                            &mut resampled,
+                            loopback_gain,
+                            expected_atten,
+                            &mut loopback_pre_volume,
+                        );
+                    }
                     if capture_mic {
                         mix_from_ring(&mut resampled, mic_ring);
                     }
@@ -524,10 +559,22 @@ fn run_wasapi_session(
             }
 
             // Detect default audio output switch (e.g. speakers <-> headphones <-> Bluetooth)
-            // within 500ms so mid-replay endpoint switches seamlessly keep capturing audio
-            // while halving AudioSrv COM/RPC wakeups.
-            if now_qpc.saturating_sub(last_dev_check_us) >= 500_000 {
+            // and refresh software-volume compensation gain (500ms AC / 1000ms battery DC).
+            let dev_check_interval_us = if argus_core::qos::is_on_ac_power() {
+                500_000
+            } else {
+                1_000_000
+            };
+            if now_qpc.saturating_sub(last_dev_check_us) >= dev_check_interval_us {
                 last_dev_check_us = now_qpc;
+                if software_vol_endpoint
+                    && !loopback_pre_volume
+                    && let Some(ref v) = ep_vol
+                {
+                    let (g, a) = compute_endpoint_compensation(v);
+                    loopback_gain = g;
+                    expected_atten = a;
+                }
                 if !active_dev_id.is_empty() {
                     if let Some(new_id) = query_default_render_id(&enumerator) {
                         if new_id != active_dev_id {
@@ -840,6 +887,63 @@ fn resample_stereo(src: &[f32], src_rate: u32, dst_rate: u32) -> Vec<f32> {
         out.push(r);
     }
     out
+}
+
+fn compute_endpoint_compensation(ep_vol: &IAudioEndpointVolume) -> (f32, f32) {
+    unsafe {
+        if ep_vol.GetMute().map(|m| m.as_bool()).unwrap_or(false) {
+            return (1.0, 1.0);
+        }
+        let Ok(level_db) = ep_vol.GetMasterVolumeLevel() else {
+            return (1.0, 1.0);
+        };
+        if level_db >= -0.5 || level_db <= -54.0 {
+            return (1.0, 1.0);
+        }
+        let atten = 10.0_f32.powf(level_db / 20.0).clamp(0.002, 1.0);
+        let inv_gain = (1.0 / atten).min(24.0);
+        (inv_gain, atten)
+    }
+}
+
+#[inline]
+fn soft_limit(x: f32) -> f32 {
+    let a = x.abs();
+    if a <= 0.92 {
+        x
+    } else {
+        let excess = (a - 0.92) / 0.065;
+        x.signum() * (0.92 + 0.065 * excess.tanh())
+    }
+}
+
+/// Applies inverse software-volume gain to loopback PCM while automatically verifying that
+/// the endpoint actually attenuated loopback samples (preventing clipping on quirky drivers).
+fn apply_loopback_gain_guarded(
+    pcm: &mut [f32],
+    gain: f32,
+    expected_atten: f32,
+    loopback_pre_volume: &mut bool,
+) {
+    let mut raw_peak = 0.0f32;
+    for &s in pcm.iter() {
+        let a = s.abs();
+        if a > raw_peak {
+            raw_peak = a;
+        }
+    }
+    if raw_peak < 1e-5 {
+        return;
+    }
+    // If raw samples exceed the Windows master attenuation ceiling by >35%, the driver
+    // delivers pre-volume loopback despite reporting no hardware volume flag; disable boost.
+    if raw_peak > (expected_atten * 1.35).max(0.20) {
+        *loopback_pre_volume = true;
+        return;
+    }
+    for s in pcm.iter_mut() {
+        *s = soft_limit(*s * gain);
+    }
 }
 
 fn mix_from_ring(dst: &mut [f32], ring: &Arc<Mutex<Vec<f32>>>) {

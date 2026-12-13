@@ -458,6 +458,9 @@ struct Worker {
     last_layout_at: Option<Instant>,
     last_geometry: Option<Geometry>,
     last_shown: Option<ShownState>,
+    /// Short settle window after `WM_DISPLAYCHANGE` / `TaskbarCreated` so we re-check
+    /// once Explorer finishes relocating `Start` and `TrayNotifyWnd` on the new display.
+    settle_until: Option<Instant>,
     sought: Sought,
     failed: bool,
 }
@@ -519,8 +522,13 @@ fn sync_timer_cadence(control: HWND, worker: &Worker) {
             .unwrap_or_else(|e| e.into_inner())
             .groups
             .is_empty();
+    let settling = worker
+        .settle_until
+        .is_some_and(|until| Instant::now() < until);
     let desired_ms: u32 = if needs_fast {
         150
+    } else if settling {
+        250
     } else if argus_core::qos::is_on_ac_power() {
         6000
     } else {
@@ -706,10 +714,15 @@ unsafe extern "system" fn control_procedure(
                 worker.classic.settings_changed();
                 worker.applied_revision = None;
                 worker.last_geometry = None;
+                worker.placed = None;
                 worker.light = super::taskbar_light();
                 worker.image.clear();
+                if message == WM_DISPLAYCHANGE {
+                    worker.settle_until = Some(Instant::now() + Duration::from_secs(3));
+                }
                 // A display came or went: the taskbar chosen may have too.
                 worker.refresh(Wake::Shell);
+                sync_timer_cadence(hwnd, worker);
             });
             LRESULT(0)
         }
@@ -717,6 +730,7 @@ unsafe extern "system" fn control_procedure(
             // The shell restarted: its taskbar is a new window.
             with_worker(|worker| {
                 worker.detach();
+                worker.settle_until = Some(Instant::now() + Duration::from_secs(3));
                 worker.refresh(Wake::Shell);
                 sync_timer_cadence(hwnd, worker);
             });
@@ -959,6 +973,7 @@ impl Worker {
             last_layout_at: None,
             last_geometry: None,
             last_shown: None,
+            settle_until: None,
             sought: Sought::default(),
             failed: false,
         }
@@ -1415,7 +1430,8 @@ impl Worker {
             {
                 let scale = unsafe { GetDpiForWindow(host_hwnd) }.max(96) as f32 / 96.;
                 let flags = self.shell_flags();
-                let geometry = Geometry::read(host_hwnd, bar, scale, stand_in, primary, flags);
+                let mut geometry = Geometry::read(host_hwnd, bar, scale, stand_in, primary, flags);
+                apply_media_widget_margin(&mut geometry, host_hwnd, stand_in);
                 let reserve_settled = match self.reserve_dirty_until {
                     None => true,
                     Some(until) => {
@@ -1504,7 +1520,16 @@ impl Worker {
         let stand_in = self.host.as_ref().is_some_and(|host| host.stand_in);
         let primary = self.host.as_ref().is_none_or(|host| host.primary);
         let flags = self.shell_flags();
-        let geometry = Geometry::read(host, bar, scale, stand_in, primary, flags);
+        let mut geometry = Geometry::read(host, bar, scale, stand_in, primary, flags);
+        apply_media_widget_margin(&mut geometry, host, stand_in);
+        // On a live Windows 11 centered taskbar whose `Start` window has not landed inside
+        // the new monitor's taskbar rect yet (mid-transition right after WM_DISPLAYCHANGE),
+        // hide cleanly and wait for the settle timer instead of drawing across app icons.
+        if !stand_in && geometry.windows11 && geometry.centred && geometry.start.is_none() {
+            self.hide();
+            self.note_place(&geometry, state.place, None);
+            return;
+        }
         let Some(painter) = &self.painter else {
             return;
         };
@@ -1959,6 +1984,31 @@ impl Geometry {
     /// The taskbar is taller than wide: on the left or right of its display.
     pub fn vertical(&self) -> bool {
         self.bar[3] - self.bar[1] > self.bar[2] - self.bar[0]
+    }
+}
+
+/// Reserves the horizontal span already occupied by Alcor's taskbar media widget on the
+/// same taskbar host so Taskbar Monitor and Media Widget never overlap each other.
+fn apply_media_widget_margin(geometry: &mut Geometry, host: HWND, stand_in: bool) {
+    if stand_in || geometry.vertical() {
+        return;
+    }
+    let Some(media) = super::alcor_media_widget::occupied_rect_on(host) else {
+        return;
+    };
+    let gap = (4.0 * geometry.scale).round() as i32;
+    let media_left = (media[0] - gap).max(geometry.bar[0]);
+    if let Some(ref mut tray) = geometry.tray {
+        if media_left < tray[0] {
+            tray[0] = media_left;
+        }
+    } else if media_left > geometry.bar[0] && media_left < geometry.bar[2] {
+        geometry.tray = Some([
+            media_left,
+            geometry.bar[1],
+            geometry.bar[2],
+            geometry.bar[3],
+        ]);
     }
 }
 

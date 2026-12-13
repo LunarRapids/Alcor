@@ -109,6 +109,45 @@ const FLYOUT_CLASS: PCWSTR = w!("AlcorMediaFlyoutPopup");
 static CONTROL_HWND_GLOBAL: AtomicIsize = AtomicIsize::new(0);
 static TRAY_HWND_GLOBAL: AtomicIsize = AtomicIsize::new(0);
 static WIDGET_HWND_GLOBAL: AtomicIsize = AtomicIsize::new(0);
+static MEDIA_OCCUPIED_SPAN: Mutex<Option<(isize, [i32; 4])>> = Mutex::new(None);
+
+/// Returns the screen rect `[left, top, right, bottom]` currently occupied by the media
+/// taskbar widget on `host` (`Shell_TrayWnd`), or `None` when hidden/not attached there.
+pub(super) fn occupied_rect_on(host: HWND) -> Option<[i32; 4]> {
+    let raw = host.0 as isize;
+    if raw == 0 {
+        return None;
+    }
+    let guard = MEDIA_OCCUPIED_SPAN
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    guard.and_then(|(tray, rect)| (tray == raw).then_some(rect))
+}
+
+fn set_occupied_rect(host: HWND, rect: Option<RECT>) {
+    let mut guard = MEDIA_OCCUPIED_SPAN
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    *guard = rect.map(|r| (host.0 as isize, [r.left, r.top, r.right, r.bottom]));
+}
+
+fn is_taskbar_centered() -> bool {
+    use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
+    let mut val: u32 = 1;
+    let mut size = std::mem::size_of::<u32>() as u32;
+    let res = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            w!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced"),
+            w!("TaskbarAl"),
+            RRF_RT_REG_DWORD,
+            None,
+            Some((&mut val as *mut u32).cast()),
+            Some(&mut size),
+        )
+    };
+    if res.is_ok() { val != 0 } else { true }
+}
 
 /// Returns `true` when `widget` is already in front of every visible non-Alcor sibling
 /// inside `tray` (e.g. Explorer's `DesktopWindowContentBridge`), so Alcor's Media Widget
@@ -332,6 +371,7 @@ struct MediaUiCtx {
     flyout_bridge: Arc<FlyoutBridge>,
     boot_settle_until: Option<Instant>,
     boot_timer_ms: u32,
+    taskbar_centered: Option<bool>,
     shutting_down: bool,
     win_event_hook: Option<HWINEVENTHOOK>,
     explorer_pid: u32,
@@ -667,6 +707,7 @@ fn run_media_ui_thread(
         flyout_bridge: flyout_bridge.clone(),
         boot_settle_until: None,
         boot_timer_ms: 0,
+        taskbar_centered: None,
         shutting_down: false,
         win_event_hook: None,
         explorer_pid: 0,
@@ -917,25 +958,70 @@ impl MediaUiCtx {
         self.arm_boot_attach_timer(BOOT_SETTLE_MS);
     }
 
-    /// Estimates the right edge of taskbar app buttons cleanly using Win11 `Start` mirror
-    /// symmetry (matching `shell/taskbar.rs`), avoiding UIA tray false positives on Win11 26H2.
-    fn query_center_buttons_right_edge(&self, tray_rect: RECT, notify_left: i32) -> i32 {
-        let margin = (48.0 * self.dpi_scale) as i32;
+    /// Computes the right edge of taskbar app buttons cleanly using Win11 `Start` mirror
+    /// symmetry (matching `shell/taskbar.rs`), avoiding UIA tray false positives on Win11 26H2
+    /// and never inventing fake room on narrow/portrait displays or mid-transition display switches.
+    fn query_center_buttons_right_edge(&mut self, tray_rect: RECT, notify_left: i32) -> i32 {
+        let tray_w = tray_rect.right - tray_rect.left;
         let start_hwnd = unsafe {
             FindWindowExW(Some(self.tray_hwnd), None, w!("Start"), PCWSTR::null())
                 .unwrap_or_default()
         };
         let mut start_rect = RECT::default();
-        if !start_hwnd.0.is_null() && unsafe { GetWindowRect(start_hwnd, &mut start_rect) }.is_ok()
-        {
+        let start_valid = !start_hwnd.0.is_null()
+            && unsafe { GetWindowRect(start_hwnd, &mut start_rect) }.is_ok()
+            && start_rect.right > start_rect.left
+            && start_rect.left >= tray_rect.left
+            && start_rect.right <= tray_rect.right;
+
+        let centered = *self
+            .taskbar_centered
+            .get_or_insert_with(is_taskbar_centered);
+        if centered {
+            if !start_valid {
+                // Explorer has not finished relocating `Start` onto the new monitor yet:
+                // report zero free room so we wait for the settle timer instead of overlapping icons.
+                return notify_left;
+            }
             let offset_from_left = start_rect.left - tray_rect.left;
-            let tray_w = tray_rect.right - tray_rect.left;
-            if offset_from_left > (80.0 * self.dpi_scale) as i32 && offset_from_left < tray_w / 2 {
-                let mirrored_right = tray_rect.right - offset_from_left;
-                return mirrored_right.min(notify_left - margin);
+            // Windows 11 centers the entire [Start .. rightmost app] group around `tray_w / 2`
+            // until pushed left by `TrayNotifyWnd` (in which case `tray_rect.right - offset`
+            // naturally reaches or passes `notify_left`, accurately reporting zero free room).
+            return (tray_rect.right - offset_from_left).max(start_rect.right);
+        }
+
+        // Left-aligned taskbar: prefer classic `MSTaskSwWClass` bounds when present; otherwise
+        // reserve conservative space past `Start` so narrow/portrait bars shrink or hide cleanly.
+        let rebar = unsafe {
+            FindWindowExW(
+                Some(self.tray_hwnd),
+                None,
+                w!("ReBarWindow32"),
+                PCWSTR::null(),
+            )
+            .unwrap_or_default()
+        };
+        if !rebar.0.is_null() {
+            let tasks = unsafe {
+                FindWindowExW(Some(rebar), None, w!("MSTaskSwWClass"), PCWSTR::null())
+                    .unwrap_or_default()
+            };
+            let mut tr = RECT::default();
+            if !tasks.0.is_null()
+                && unsafe { GetWindowRect(tasks, &mut tr) }.is_ok()
+                && tr.right > tr.left
+                && tr.left >= tray_rect.left
+                && tr.right <= tray_rect.right
+            {
+                return tr.right;
             }
         }
-        (tray_rect.left + ((tray_rect.right - tray_rect.left) * 55 / 100)).min(notify_left - margin)
+        let min_left_strip = if start_valid {
+            start_rect.right + (220.0 * self.dpi_scale).round() as i32
+        } else {
+            tray_rect.left + (280.0 * self.dpi_scale).round() as i32
+        };
+        (tray_rect.left + (tray_w * 58 / 100)).max(min_left_strip)
     }
 
     fn desired_width_for_level(&self, level: u8, s: f32) -> i32 {
@@ -1029,6 +1115,7 @@ impl MediaUiCtx {
             } else {
                 self.widget_visible = false;
             }
+            set_occupied_rect(self.tray_hwnd, None);
             if !self.cfg.enabled {
                 self.stop_boot_attach_timer();
                 self.uninstall_win_event_hook();
@@ -1092,23 +1179,36 @@ impl MediaUiCtx {
 
         let center_right = self.query_center_buttons_right_edge(tray_rect, notify_left);
         let safety_gap = (10.0 * s).round() as i32;
-        let max_left_room =
-            (notify_left - tray_rect.left - safety_gap * 2).max((48.0 * s).round() as i32);
+        let max_left_room = (notify_left - tray_rect.left - safety_gap * 2).max(0);
         let available_w = ((notify_left - safety_gap) - (center_right + safety_gap))
-            .max((140.0 * s).round() as i32)
-            .min(max_left_room);
+            .min(max_left_room)
+            .max(0);
 
-        // 5-level progressive shrink (spec §4.2) — never wrongly hide when taskbar space exists!
-        let mut chosen_level = 4u8;
-        let mut chosen_w = self.desired_width_for_level(4, s).min(max_left_room);
+        // 5-level progressive shrink (spec §4.2): strictly fit within genuine free taskbar
+        // space; if even the compact icon does not fit (e.g. narrow/portrait monitor), hide
+        // cleanly instead of overlapping taskbar app icons.
+        let mut chosen: Option<(u8, i32)> = None;
         for lvl in 0..=4u8 {
             let need = self.desired_width_for_level(lvl, s);
             if need <= available_w {
-                chosen_level = lvl;
-                chosen_w = need;
+                chosen = Some((lvl, need));
                 break;
             }
         }
+        let Some((chosen_level, chosen_w)) = chosen else {
+            if self.widget_visible
+                && !self.widget_hwnd.0.is_null()
+                && unsafe { IsWindow(Some(self.widget_hwnd)).as_bool() }
+            {
+                unsafe {
+                    let _ = ShowWindow(self.widget_hwnd, SW_HIDE);
+                }
+            }
+            self.widget_visible = false;
+            set_occupied_rect(self.tray_hwnd, None);
+            self.hide_flyout();
+            return;
+        };
 
         // FluentFlyout height: 40 DIP on normal 48px Win11 taskbar, 28 DIP on compact taskbar
         let widget_h = if (tray_h as f32 / s) <= 36.0 {
@@ -1148,6 +1248,7 @@ impl MediaUiCtx {
         self.widget_h = widget_h;
         self.widget_screen_rect = new_rect;
         self.widget_visible = true;
+        set_occupied_rect(self.tray_hwnd, Some(new_rect));
 
         if geom_changed {
             let mut pt = POINT {
@@ -2272,8 +2373,14 @@ unsafe extern "system" fn control_wndproc(
         }
         match msg {
             WM_DISPLAYCHANGE | WM_SETTINGCHANGE => {
+                ctx.taskbar_centered = None;
                 if ctx.cfg.enabled {
                     ctx.widget_visible = false;
+                    set_occupied_rect(ctx.tray_hwnd, None);
+                    // Explorer finishes relocating Start/TrayNotifyWnd/XAML icons 300-1500ms
+                    // after WM_DISPLAYCHANGE; briefly settle so we snap cleanly without overlap.
+                    ctx.boot_settle_until = Some(Instant::now() + Duration::from_millis(3000));
+                    ctx.arm_boot_attach_timer(BOOT_SETTLE_MS);
                     ctx.relayout_and_paint(true);
                 }
                 Some(LRESULT(0))
@@ -2357,6 +2464,7 @@ unsafe extern "system" fn control_wndproc(
             }
             MSG_CLOSE_WIDGET => {
                 ctx.shutting_down = true;
+                set_occupied_rect(ctx.tray_hwnd, None);
                 ctx.stop_boot_attach_timer();
                 ctx.hide_flyout();
                 unsafe { PostQuitMessage(0) };
@@ -2389,19 +2497,17 @@ unsafe extern "system" fn control_wndproc(
                             ctx.stop_boot_attach_timer();
                             return Some(LRESULT(0));
                         }
-                        let attached = !ctx.tray_hwnd.0.is_null()
+                        ctx.relayout_and_paint(false);
+                        let attached_to_bar = !ctx.tray_hwnd.0.is_null()
                             && unsafe { IsWindow(Some(ctx.tray_hwnd)).as_bool() }
                             && !ctx.widget_hwnd.0.is_null()
-                            && unsafe { IsWindow(Some(ctx.widget_hwnd)).as_bool() }
-                            && ctx.widget_visible;
-                        ctx.relayout_and_paint(false);
-                        if attached {
-                            if ctx
+                            && unsafe { IsWindow(Some(ctx.widget_hwnd)).as_bool() };
+                        if attached_to_bar
+                            && ctx
                                 .boot_settle_until
                                 .is_none_or(|until| Instant::now() >= until)
-                            {
-                                ctx.stop_boot_attach_timer();
-                            }
+                        {
+                            ctx.stop_boot_attach_timer();
                         }
                     }
                     _ => {}

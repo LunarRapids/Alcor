@@ -55,27 +55,83 @@ struct PlannedAudioSample<'a> {
     payload: AudioPayload<'a>,
 }
 
+/// Computes a single constant linear makeup gain across the entire clip so quiet WASAPI
+/// loopback recordings (e.g. from Windows 11 audio drivers/APOs that attenuate loopback with
+/// the master volume slider) are restored to normal playback loudness without clipping,
+/// dynamic-range pumping, or amplifying silent recordings.
+fn compute_clip_makeup_gain(ops: &[PlannedAudioSample<'_>]) -> f32 {
+    let mut peak = 0.0f32;
+    let mut sq_sum = 0.0f64;
+    let mut active_samples = 0u64;
+    for op in ops {
+        let slice: &[f32] = match &op.payload {
+            AudioPayload::StereoF32(s) => s,
+            AudioPayload::OwnedStereoF32(v) => v.as_slice(),
+            AudioPayload::Silence => continue,
+        };
+        for &s in slice {
+            let a = s.abs();
+            if a > peak {
+                peak = a;
+            }
+            if a >= 0.001 {
+                sq_sum += (a as f64) * (a as f64);
+                active_samples += 1;
+            }
+        }
+    }
+    // Never amplify silent / noise-floor-only clips, and leave already-normal clips untouched.
+    if peak < 0.003 || peak >= 0.50 || active_samples < 4_800 {
+        return 1.0;
+    }
+    let active_rms = (sq_sum / active_samples as f64).sqrt() as f32;
+    if active_rms <= 1e-4 || active_rms >= 0.14 {
+        return 1.0;
+    }
+    let gain_for_rms = 0.16 / active_rms; // Target -16 dBFS active RMS
+    let gain_peak_cap = 0.89 / peak; // Hard ceiling at -1.0 dBFS (zero clipping)
+    let gain = gain_for_rms.min(gain_peak_cap).clamp(1.0, 12.0);
+    if gain <= 1.08 { 1.0 } else { gain }
+}
+
 unsafe fn write_planned_audio_sample(
     writer: &IMFSinkWriter,
     stream_idx: u32,
     sample_rate: u32,
     channels: usize,
     op: &PlannedAudioSample<'_>,
+    gain: f32,
 ) -> anyhow::Result<()> {
     if op.frames == 0 {
         return Ok(());
     }
-    let byte_len = op.frames * channels * 4;
+    let sample_count = op.frames * channels;
+    let byte_len = sample_count * 4;
     let buf = unsafe { MFCreateMemoryBuffer(byte_len as u32)? };
     let mut ptr = std::ptr::null_mut();
+    let unit_gain = (gain - 1.0).abs() <= 1e-3;
     unsafe {
         buf.Lock(&mut ptr, None, None)?;
         match &op.payload {
             AudioPayload::StereoF32(pcm) => {
-                std::ptr::copy_nonoverlapping(pcm.as_ptr() as *const u8, ptr, byte_len);
+                if unit_gain {
+                    std::ptr::copy_nonoverlapping(pcm.as_ptr() as *const u8, ptr, byte_len);
+                } else {
+                    let dst = std::slice::from_raw_parts_mut(ptr as *mut f32, sample_count);
+                    for (d, &s) in dst.iter_mut().zip(pcm.iter()) {
+                        *d = (s * gain).clamp(-0.98, 0.98);
+                    }
+                }
             }
             AudioPayload::OwnedStereoF32(pcm) => {
-                std::ptr::copy_nonoverlapping(pcm.as_ptr() as *const u8, ptr, byte_len);
+                if unit_gain {
+                    std::ptr::copy_nonoverlapping(pcm.as_ptr() as *const u8, ptr, byte_len);
+                } else {
+                    let dst = std::slice::from_raw_parts_mut(ptr as *mut f32, sample_count);
+                    for (d, &s) in dst.iter_mut().zip(pcm.iter()) {
+                        *d = (s * gain).clamp(-0.98, 0.98);
+                    }
+                }
             }
             AudioPayload::Silence => {
                 std::ptr::write_bytes(ptr, 0, byte_len);
@@ -299,6 +355,7 @@ pub fn export_segments_to_mp4(
     } else {
         Vec::new()
     };
+    let audio_gain = compute_clip_makeup_gain(&audio_ops);
 
     if let Some(parent) = output_path.parent() {
         std::fs::create_dir_all(parent)?;
@@ -406,7 +463,14 @@ pub fn export_segments_to_mp4(
                 };
                 if pick_audio {
                     if let Some(a_idx) = audio_stream_idx {
-                        write_planned_audio_sample(&writer, a_idx, sr, ch_usize, &audio_ops[ai])?;
+                        write_planned_audio_sample(
+                            &writer,
+                            a_idx,
+                            sr,
+                            ch_usize,
+                            &audio_ops[ai],
+                            audio_gain,
+                        )?;
                     }
                     ai += 1;
                 } else {
@@ -444,4 +508,40 @@ pub fn export_segments_to_mp4(
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn make_op(samples: Vec<f32>) -> PlannedAudioSample<'static> {
+        let frames = samples.len() / 2;
+        PlannedAudioSample {
+            rel_us: 0,
+            start_frame: 0,
+            frames,
+            payload: AudioPayload::OwnedStereoF32(samples),
+        }
+    }
+
+    #[test]
+    fn clip_makeup_gain_restores_quiet_audio_without_clipping_or_boosting_silence() {
+        // Quiet software-attenuated clip (~0.025 RMS, 0.08 peak) -> restored cleanly without clipping
+        let mut quiet = vec![0.025f32; 9_600];
+        quiet[0] = 0.08;
+        let g_quiet = compute_clip_makeup_gain(&[make_op(quiet)]);
+        assert!(
+            g_quiet > 5.0 && g_quiet <= 12.0,
+            "expected strong restoration, got {g_quiet}"
+        );
+        assert!(0.08 * g_quiet <= 0.895, "must not exceed -1 dBFS ceiling");
+
+        // Normal full-scale game clip -> untouched (1.0)
+        let normal = vec![0.25f32; 9_600];
+        assert!((compute_clip_makeup_gain(&[make_op(normal)]) - 1.0).abs() < 1e-4);
+
+        // Silent / noise-floor-only clip -> untouched (1.0)
+        let silent = vec![0.0004f32; 9_600];
+        assert!((compute_clip_makeup_gain(&[make_op(silent)]) - 1.0).abs() < 1e-4);
+    }
 }

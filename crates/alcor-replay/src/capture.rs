@@ -24,7 +24,8 @@ use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709, DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020,
     DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709, DXGI_COLOR_SPACE_YCBCR_STUDIO_G2084_LEFT_P2020,
     DXGI_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_NV12, DXGI_FORMAT_P010,
-    DXGI_FORMAT_R10G10B10A2_UNORM, DXGI_RATIONAL, DXGI_SAMPLE_DESC,
+    DXGI_FORMAT_R10G10B10A2_UNORM, DXGI_MODE_ROTATION_ROTATE90, DXGI_MODE_ROTATION_ROTATE180,
+    DXGI_MODE_ROTATION_ROTATE270, DXGI_RATIONAL, DXGI_SAMPLE_DESC,
 };
 use windows::Win32::Graphics::Dxgi::{
     DXGI_ERROR_ACCESS_LOST, DXGI_ERROR_WAIT_TIMEOUT, DXGI_OUTDUPL_FRAME_INFO,
@@ -98,6 +99,49 @@ float4 ps_main(float4 sv_pos : SV_Position) : SV_Target {
 }
 "#;
 
+const ROTATE_HLSL: &str = r#"
+Texture2D<float4> g_raw : register(t0);
+
+cbuffer RotateParams : register(b0) {
+    uint raw_w;
+    uint raw_h;
+    uint rot_mode;
+    uint _pad;
+};
+
+float4 vs_main(uint vid : SV_VertexID) : SV_Position {
+    float x = (vid & 1u) ? 1.0 : -1.0;
+    float y = (vid & 2u) ? -1.0 : 1.0;
+    return float4(x, y, 0.0, 1.0);
+}
+
+float4 ps_rotate(float4 sv_pos : SV_Position) : SV_Target {
+    int2 dst = int2(sv_pos.xy);
+    int2 src;
+    if (rot_mode == 1u) {
+        // 90 deg CW: oriented (raw_h x raw_w) <- raw (raw_w x raw_h)
+        src = int2(dst.y, int(raw_h) - 1 - dst.x);
+    } else if (rot_mode == 2u) {
+        // 180 deg
+        src = int2(int(raw_w) - 1 - dst.x, int(raw_h) - 1 - dst.y);
+    } else if (rot_mode == 3u) {
+        // 270 deg CW (90 deg CCW)
+        src = int2(int(raw_w) - 1 - dst.y, dst.x);
+    } else {
+        src = dst;
+    }
+    return g_raw.Load(int3(src, 0));
+}
+"#;
+
+#[repr(C)]
+struct RotateParamsCBuffer {
+    raw_w: u32,
+    raw_h: u32,
+    rot_mode: u32,
+    _pad: u32,
+}
+
 #[repr(C)]
 struct CursorParamsCBuffer {
     dst_origin: [i32; 2],
@@ -129,6 +173,8 @@ struct GpuCursorCompositor {
     vs: ID3D11VertexShader,
     ps: ID3D11PixelShader,
     cb: ID3D11Buffer,
+    rotate_ps: ID3D11PixelShader,
+    rotate_cb: ID3D11Buffer,
     cursor_tex: Option<(u32, u32, ID3D11Texture2D, ID3D11ShaderResourceView)>,
     cursor_mode: u32,
     cursor_w: i32,
@@ -142,12 +188,12 @@ impl GpuCursorCompositor {
             let lib = Library::new("d3dcompiler_47.dll").ok()?;
             let compile: libloading::Symbol<D3DCompileFn> = lib.get(b"D3DCompile\0").ok()?;
 
-            let compile_stage = |entry: &[u8], target: &[u8]| -> Option<Vec<u8>> {
+            let compile_stage = |src: &str, entry: &[u8], target: &[u8]| -> Option<Vec<u8>> {
                 let mut code: Option<ID3DBlob> = None;
                 let mut err: Option<ID3DBlob> = None;
                 let hr = compile(
-                    CURSOR_HLSL.as_ptr(),
-                    CURSOR_HLSL.len(),
+                    src.as_ptr(),
+                    src.len(),
                     std::ptr::null(),
                     std::ptr::null(),
                     std::ptr::null(),
@@ -165,7 +211,7 @@ impl GpuCursorCompositor {
                             e.GetBufferSize(),
                         );
                         log::warn!(
-                            "GPU cursor shader compile error: {}",
+                            "GPU cursor/rotate shader compile error: {}",
                             String::from_utf8_lossy(msg)
                         );
                     }
@@ -179,8 +225,9 @@ impl GpuCursorCompositor {
                 Some(slice.to_vec())
             };
 
-            let vs_bytes = compile_stage(b"vs_main\0", b"vs_4_0\0")?;
-            let ps_bytes = compile_stage(b"ps_main\0", b"ps_4_0\0")?;
+            let vs_bytes = compile_stage(CURSOR_HLSL, b"vs_main\0", b"vs_4_0\0")?;
+            let ps_bytes = compile_stage(CURSOR_HLSL, b"ps_main\0", b"ps_4_0\0")?;
+            let rot_ps_bytes = compile_stage(ROTATE_HLSL, b"ps_rotate\0", b"ps_4_0\0")?;
 
             let mut vs = None;
             device
@@ -189,6 +236,10 @@ impl GpuCursorCompositor {
             let mut ps = None;
             device
                 .CreatePixelShader(&ps_bytes, None, Some(&mut ps))
+                .ok()?;
+            let mut rotate_ps = None;
+            device
+                .CreatePixelShader(&rot_ps_bytes, None, Some(&mut rotate_ps))
                 .ok()?;
 
             let cb_desc = D3D11_BUFFER_DESC {
@@ -202,16 +253,83 @@ impl GpuCursorCompositor {
             let mut cb = None;
             device.CreateBuffer(&cb_desc, None, Some(&mut cb)).ok()?;
 
+            let rot_cb_desc = D3D11_BUFFER_DESC {
+                ByteWidth: std::mem::size_of::<RotateParamsCBuffer>() as u32,
+                Usage: D3D11_USAGE_DEFAULT,
+                BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32,
+                CPUAccessFlags: 0,
+                MiscFlags: 0,
+                StructureByteStride: 0,
+            };
+            let mut rotate_cb = None;
+            device
+                .CreateBuffer(&rot_cb_desc, None, Some(&mut rotate_cb))
+                .ok()?;
+
             Some(Self {
                 vs: vs?,
                 ps: ps?,
                 cb: cb?,
+                rotate_ps: rotate_ps?,
+                rotate_cb: rotate_cb?,
                 cursor_tex: None,
                 cursor_mode: 0,
                 cursor_w: 0,
                 cursor_h: 0,
                 upload_scratch: Vec::new(),
             })
+        }
+    }
+
+    /// Rotates a raw DXGI panel texture (`raw_w x raw_h`) on GPU into an upright target
+    /// (`dst_w x dst_h`) in a single exact-texel pixel shader pass (SDR and 10-bit HDR10).
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn rotate_into(
+        &self,
+        context: &ID3D11DeviceContext,
+        raw_srv: &ID3D11ShaderResourceView,
+        dst_rtv: &ID3D11RenderTargetView,
+        raw_w: u32,
+        raw_h: u32,
+        dst_w: u32,
+        dst_h: u32,
+        rot_mode: u32,
+    ) {
+        let params = RotateParamsCBuffer {
+            raw_w,
+            raw_h,
+            rot_mode,
+            _pad: 0,
+        };
+        let vp = D3D11_VIEWPORT {
+            TopLeftX: 0.0,
+            TopLeftY: 0.0,
+            Width: dst_w as f32,
+            Height: dst_h as f32,
+            MinDepth: 0.0,
+            MaxDepth: 1.0,
+        };
+        unsafe {
+            context.UpdateSubresource(
+                &self.rotate_cb,
+                0,
+                None,
+                (&params as *const RotateParamsCBuffer).cast(),
+                0,
+                0,
+            );
+            context.OMSetRenderTargets(Some(&[Some(dst_rtv.clone())]), None);
+            context.RSSetViewports(Some(&[vp]));
+            context.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+            context.IASetInputLayout(None);
+            context.VSSetShader(&self.vs, None);
+            context.PSSetShader(&self.rotate_ps, None);
+            context.PSSetConstantBuffers(0, Some(&[Some(self.rotate_cb.clone())]));
+            context.PSSetShaderResources(0, Some(&[Some(raw_srv.clone())]));
+            context.OMSetBlendState(None, None, 0xFFFF_FFFF);
+            context.Draw(4, 0);
+            context.PSSetShaderResources(0, Some(&[None]));
+            context.OMSetRenderTargets(None, None);
         }
     }
 
@@ -432,6 +550,9 @@ pub struct DxgiDuplicator {
     pub height: u32,
     pub out_width: u32,
     pub out_height: u32,
+    /// Display clockwise rotation needed to turn raw DXGI panel buffer upright:
+    /// 0 = identity, 1 = 90 deg CW, 2 = 180 deg, 3 = 270 deg CW.
+    pub rotation: u32,
     pub max_height: Option<u32>,
     pub target_fps: u32,
     pub is_hdr_display: bool,
@@ -440,13 +561,22 @@ pub struct DxgiDuplicator {
     nv12_out_views: Vec<ID3D11VideoProcessorOutputView>,
     nv12_cursor: usize,
     last_encoded_surface: Option<ID3D11Texture2D>,
-    /// Clean latest desktop image without cursor overlay (reused when only cursor moves).
+    /// Unrotated raw DXGI staging texture (allocated ONLY when `rotation != 0`).
+    raw_tex: Option<(
+        u32,
+        u32,
+        DXGI_FORMAT,
+        ID3D11Texture2D,
+        ID3D11ShaderResourceView,
+    )>,
+    /// Clean latest upright desktop image without cursor overlay (reused when only cursor moves).
     desktop_tex: Option<(
         u32,
         u32,
         DXGI_FORMAT,
         ID3D11Texture2D,
         ID3D11ShaderResourceView,
+        ID3D11RenderTargetView,
     )>,
     has_desktop_frame: bool,
     /// Working input texture for VideoProcessorBlt (clean desktop + optional GPU cursor composite).
@@ -523,6 +653,7 @@ impl DxgiDuplicator {
                 height: 0,
                 out_width: 0,
                 out_height: 0,
+                rotation: 0,
                 max_height,
                 target_fps: target_fps.clamp(15, 120),
                 is_hdr_display: false,
@@ -531,6 +662,7 @@ impl DxgiDuplicator {
                 nv12_out_views: Vec::new(),
                 nv12_cursor: 0,
                 last_encoded_surface: None,
+                raw_tex: None,
                 desktop_tex: None,
                 has_desktop_frame: false,
                 src_copy_tex: None,
@@ -571,8 +703,18 @@ impl DxgiDuplicator {
                 self.height,
                 self.out_width,
                 self.out_height,
+                self.rotation,
                 self.is_hdr_display,
             );
+            let (desk_w, desk_h) = output
+                .GetDesc()
+                .map(|od| {
+                    (
+                        (od.DesktopCoordinates.right - od.DesktopCoordinates.left).unsigned_abs(),
+                        (od.DesktopCoordinates.bottom - od.DesktopCoordinates.top).unsigned_abs(),
+                    )
+                })
+                .unwrap_or((0, 0));
             if let Ok(out6) = output.cast::<IDXGIOutput6>() {
                 if let Ok(desc1) = out6.GetDesc1() {
                     self.is_hdr_display =
@@ -604,8 +746,29 @@ impl DxgiDuplicator {
             };
 
             let desc = dupl.GetDesc();
-            self.width = desc.ModeDesc.Width;
-            self.height = desc.ModeDesc.Height;
+            let raw_w = desc.ModeDesc.Width;
+            let raw_h = desc.ModeDesc.Height;
+            let rot_code = match desc.Rotation {
+                DXGI_MODE_ROTATION_ROTATE90 => 1u32,
+                DXGI_MODE_ROTATION_ROTATE180 => 2u32,
+                DXGI_MODE_ROTATION_ROTATE270 => 3u32,
+                _ => 0u32,
+            };
+            let (eff_rot, oriented_w, oriented_h) = if rot_code == 1 || rot_code == 3 {
+                // On rotated displays DXGI normally delivers an unrotated landscape surface
+                // (raw_w x raw_h) while DesktopCoordinates is (raw_h x raw_w). Guard against
+                // virtual/WDDM drivers that already pre-rotate the surface to desktop bounds.
+                if desk_w > 0 && desk_h > 0 && raw_w == desk_w && raw_h == desk_h {
+                    (0u32, raw_w, raw_h)
+                } else {
+                    (rot_code, raw_h, raw_w)
+                }
+            } else {
+                (rot_code, raw_w, raw_h)
+            };
+            self.rotation = eff_rot;
+            self.width = oriented_w;
+            self.height = oriented_h;
             let (ow, oh) = compute_scaled_dimensions(self.width, self.height, self.max_height);
             self.out_width = ow;
             self.out_height = oh;
@@ -615,6 +778,7 @@ impl DxgiDuplicator {
                 self.height,
                 self.out_width,
                 self.out_height,
+                self.rotation,
                 self.is_hdr_display,
             );
             // Reuse existing 12-texture NV12 pool & VideoProcessor on same-resolution Alt+Tab/UAC reconnects.
@@ -655,6 +819,7 @@ impl DxgiDuplicator {
             self.nv12_pool.clear();
             self.nv12_out_views.clear();
             self.last_encoded_surface = None;
+            self.raw_tex = None;
             self.desktop_tex = None;
             self.has_desktop_frame = false;
             self.src_copy_tex = None;
@@ -892,15 +1057,64 @@ impl DxgiDuplicator {
             .clone();
 
         unsafe {
-            let (frame_w, frame_h, frame_fmt) = if let Some(src) = fresh_src {
+            let (raw_w, raw_h, frame_fmt, rot_now) = if let Some(src) = fresh_src {
                 let mut sdesc = D3D11_TEXTURE2D_DESC::default();
                 src.GetDesc(&mut sdesc);
-                (sdesc.Width, sdesc.Height, sdesc.Format)
-            } else if let Some((cw, ch, cf, _, _)) = &self.desktop_tex {
-                (*cw, *ch, *cf)
+                let r = if (self.rotation == 1 || self.rotation == 3)
+                    && sdesc.Width == self.width
+                    && sdesc.Height == self.height
+                {
+                    0
+                } else {
+                    self.rotation
+                };
+                (sdesc.Width, sdesc.Height, sdesc.Format, r)
+            } else if let Some((cw, ch, cf, _, _, _)) = &self.desktop_tex {
+                (*cw, *ch, *cf, 0)
             } else {
                 return Err(anyhow::anyhow!("no desktop surface cached yet"));
             };
+
+            let (frame_w, frame_h) = if rot_now == 1 || rot_now == 3 {
+                (raw_h, raw_w)
+            } else {
+                (raw_w, raw_h)
+            };
+
+            if rot_now != 0 {
+                let need_raw = match &self.raw_tex {
+                    Some((rw, rh, rf, _, _)) => *rw != raw_w || *rh != raw_h || *rf != frame_fmt,
+                    None => true,
+                };
+                if need_raw {
+                    let raw_desc = D3D11_TEXTURE2D_DESC {
+                        Width: raw_w,
+                        Height: raw_h,
+                        MipLevels: 1,
+                        ArraySize: 1,
+                        Format: frame_fmt,
+                        SampleDesc: DXGI_SAMPLE_DESC {
+                            Count: 1,
+                            Quality: 0,
+                        },
+                        Usage: D3D11_USAGE_DEFAULT,
+                        BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+                        CPUAccessFlags: 0,
+                        MiscFlags: 0,
+                    };
+                    let mut rtex = None;
+                    self.device
+                        .CreateTexture2D(&raw_desc, None, Some(&mut rtex))?;
+                    let rtex =
+                        rtex.ok_or_else(|| anyhow::anyhow!("raw_tex CreateTexture2D null"))?;
+                    let mut rsrv = None;
+                    self.device
+                        .CreateShaderResourceView(&rtex, None, Some(&mut rsrv))?;
+                    let rsrv = rsrv
+                        .ok_or_else(|| anyhow::anyhow!("raw_tex CreateShaderResourceView null"))?;
+                    self.raw_tex = Some((raw_w, raw_h, frame_fmt, rtex, rsrv));
+                }
+            }
 
             let need_rebuild = match &self.src_copy_tex {
                 Some((cw, ch, cf, _, _, _)) => *cw != frame_w || *ch != frame_h || *cf != frame_fmt,
@@ -932,6 +1146,11 @@ impl DxgiDuplicator {
                     .CreateShaderResourceView(&desk_tex, None, Some(&mut desk_srv))?;
                 let desk_srv = desk_srv
                     .ok_or_else(|| anyhow::anyhow!("desktop_tex CreateShaderResourceView null"))?;
+                let mut desk_rtv = None;
+                self.device
+                    .CreateRenderTargetView(&desk_tex, None, Some(&mut desk_rtv))?;
+                let desk_rtv = desk_rtv
+                    .ok_or_else(|| anyhow::anyhow!("desktop_tex CreateRenderTargetView null"))?;
 
                 let mut copy_tex = None;
                 self.device
@@ -964,33 +1183,67 @@ impl DxgiDuplicator {
                 )?;
                 let in_view =
                     in_view.ok_or_else(|| anyhow::anyhow!("CreateVideoProcessorInputView null"))?;
-                self.desktop_tex = Some((frame_w, frame_h, frame_fmt, desk_tex, desk_srv));
+                self.desktop_tex =
+                    Some((frame_w, frame_h, frame_fmt, desk_tex, desk_srv, desk_rtv));
                 self.src_copy_tex =
                     Some((frame_w, frame_h, frame_fmt, copy_tex, copy_rtv, in_view));
             }
 
-            let desk_tex = self
-                .desktop_tex
-                .as_ref()
-                .ok_or_else(|| anyhow::anyhow!("desktop_tex missing"))?
-                .3
-                .clone();
-            let copy_tex = self
-                .src_copy_tex
-                .as_ref()
-                .ok_or_else(|| anyhow::anyhow!("src_copy_tex missing"))?
-                .3
-                .clone();
+            let (desk_tex, desk_rtv) = {
+                let d = self
+                    .desktop_tex
+                    .as_ref()
+                    .ok_or_else(|| anyhow::anyhow!("desktop_tex missing"))?;
+                (d.3.clone(), d.5.clone())
+            };
+            let (copy_tex, copy_rtv) = {
+                let c = self
+                    .src_copy_tex
+                    .as_ref()
+                    .ok_or_else(|| anyhow::anyhow!("src_copy_tex missing"))?;
+                (c.3.clone(), c.4.clone())
+            };
 
             let draw_cursor = self.pointer.visible && self.pointer.has_shape;
             if let Some(src) = fresh_src {
                 self.prev_cursor_rect = None;
-                if draw_cursor {
+                if rot_now != 0
+                    && let (Some((_, _, _, rtex, rsrv)), Some(gpu)) =
+                        (&self.raw_tex, &self.cursor_gpu)
+                {
+                    self.context.CopyResource(rtex, src);
+                    if draw_cursor {
+                        gpu.rotate_into(
+                            &self.context,
+                            rsrv,
+                            &desk_rtv,
+                            raw_w,
+                            raw_h,
+                            frame_w,
+                            frame_h,
+                            rot_now,
+                        );
+                        self.has_desktop_frame = true;
+                        self.context.CopyResource(&copy_tex, &desk_tex);
+                    } else {
+                        gpu.rotate_into(
+                            &self.context,
+                            rsrv,
+                            &copy_rtv,
+                            raw_w,
+                            raw_h,
+                            frame_w,
+                            frame_h,
+                            rot_now,
+                        );
+                        self.has_desktop_frame = false;
+                    }
+                } else if draw_cursor {
                     self.context.CopyResource(&desk_tex, src);
                     self.has_desktop_frame = true;
                     self.context.CopyResource(&copy_tex, &desk_tex);
                 } else {
-                    // Fast path for 3D/FPS games with hidden cursor: single GPU CopyResource.
+                    // Fast path for landscape 3D/FPS games with hidden cursor: single GPU CopyResource.
                     self.context.CopyResource(&copy_tex, src);
                     self.has_desktop_frame = false;
                 }
@@ -1108,16 +1361,27 @@ impl DxgiDuplicator {
     }
 }
 
-fn compute_scaled_dimensions(src_w: u32, src_h: u32, max_h: Option<u32>) -> (u32, u32) {
-    let Some(cap_h) = max_h else {
-        return (src_w & !1, src_h & !1);
-    };
-    if src_h <= cap_h || src_h == 0 {
-        return (src_w & !1, src_h & !1);
+/// Scales upright `(src_w, src_h)` to fit the configured quality cap (`max_short_edge`, e.g.
+/// 1080 for 1080p / 1440 for 1440p) while strictly preserving any aspect ratio (16:9, 21:9,
+/// 16:10, 9:16 portrait, etc.) and keeping dimensions even and <= 4096 for HW encoders.
+fn compute_scaled_dimensions(src_w: u32, src_h: u32, max_short_edge: Option<u32>) -> (u32, u32) {
+    if src_w == 0 || src_h == 0 {
+        return (1920, 1080);
     }
-    let scale = cap_h as f64 / src_h as f64;
-    let out_w = ((src_w as f64 * scale).round() as u32 & !1).max(320);
-    let out_h = (cap_h & !1).max(240);
+    let mut scale = 1.0f64;
+    if let Some(cap) = max_short_edge {
+        let short_edge = src_w.min(src_h);
+        if short_edge > cap && cap > 0 {
+            scale = scale.min(cap as f64 / short_edge as f64);
+        }
+    }
+    // Hardware H.264/HEVC/AV1 encoders generally cap max axis at 4096.
+    let long_edge = src_w.max(src_h);
+    if (long_edge as f64 * scale) > 4096.0 {
+        scale = scale.min(4096.0 / long_edge as f64);
+    }
+    let out_w = (((src_w as f64 * scale).round() as u32) & !1).max(240);
+    let out_h = (((src_h as f64 * scale).round() as u32) & !1).max(240);
     (out_w, out_h)
 }
 
@@ -1126,6 +1390,36 @@ mod tests {
     use super::*;
     use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_HARDWARE;
     use windows::Win32::Graphics::Dxgi::DXGI_OUTDUPL_POINTER_SHAPE_TYPE_COLOR;
+
+    #[test]
+    fn compute_scaled_dimensions_preserves_portrait_ultrawide_and_aspect_ratios() {
+        // Portrait 1080x1920 at 1080p cap keeps full native 1080x1920 (no 608x1080 squish!)
+        assert_eq!(
+            compute_scaled_dimensions(1080, 1920, Some(1080)),
+            (1080, 1920)
+        );
+        // Portrait 1440x2560 at 1080p cap scales short edge cleanly to 1080x1920 (exact 9:16)
+        assert_eq!(
+            compute_scaled_dimensions(1440, 2560, Some(1080)),
+            (1080, 1920)
+        );
+        // Ultrawide 3440x1440 at 1080p cap preserves 21:9 aspect ratio
+        assert_eq!(
+            compute_scaled_dimensions(3440, 1440, Some(1080)),
+            (2580, 1080)
+        );
+        // 16:10 2560x1600 at 1080p cap preserves 16:10
+        assert_eq!(
+            compute_scaled_dimensions(2560, 1600, Some(1080)),
+            (1728, 1080)
+        );
+        // Native 4K 3840x2160 with no cap stays 3840x2160
+        assert_eq!(compute_scaled_dimensions(3840, 2160, None), (3840, 2160));
+        // Super-ultrawide 5120x1440 clamps long edge to <= 4096 while preserving aspect ratio
+        let (sw, sh) = compute_scaled_dimensions(5120, 1440, None);
+        assert_eq!(sw, 4096);
+        assert_eq!(sh, 1152);
+    }
 
     #[test]
     fn gpu_cursor_compositor_compiles_and_draws_offscreen() {
