@@ -84,7 +84,8 @@ unsafe fn reassert_topmost_if_obscured(hwnd: HWND) {
     }
 }
 
-const ANIM_TICK_MS: i32 = 8; // 125 Hz via CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
+const ANIM_TICK_AC_MS: i32 = 8; // 125 Hz via CREATE_WAITABLE_TIMER_HIGH_RESOLUTION on AC
+const ANIM_TICK_DC_MS: i32 = 16; // 60 Hz power-saving animation on battery DC
 const ENTER_MS: f32 = 160.0;
 const EXIT_MS: f32 = 140.0;
 
@@ -360,15 +361,10 @@ fn run_popups_thread(shared: Arc<SharedPopups>, hwnd_out: Arc<AtomicIsize>) {
         return;
     }
 
-    let lock_dcomp = DCompSurface::new(lock_hwnd, 160, 50).ok();
-    let status_dcomp = if !status_hwnd.0.is_null() {
-        lock_dcomp
-            .as_ref()
-            .and_then(|base| base.share_for_hwnd(status_hwnd, 300, 44).ok())
-            .or_else(|| DCompSurface::new(status_hwnd, 300, 44).ok())
-    } else {
-        None
-    };
+    // Lazily initialize DirectComposition surfaces on first popup (sharing a single
+    // minimum-power iGPU D3D11 device) so startup uses zero extra GPU memory or contexts.
+    let lock_dcomp: Option<DCompSurface> = None;
+    let status_dcomp: Option<DCompSurface> = None;
 
     let anim_timer = unsafe {
         CreateWaitableTimerExW(
@@ -587,6 +583,13 @@ impl PopupsCtx {
             last_dy: start_dy,
         };
 
+        if self.lock_dcomp.is_none() && !self.lock_hwnd.0.is_null() {
+            self.lock_dcomp = self
+                .status_dcomp
+                .as_ref()
+                .and_then(|base| base.share_for_hwnd(self.lock_hwnd, w, h).ok())
+                .or_else(|| DCompSurface::new(self.lock_hwnd, w, h).ok());
+        }
         if let (Some(dcomp), Some(c)) = (&mut self.lock_dcomp, &self.lock_canvas) {
             c.to_bgra_bytes_alpha_into(
                 &mut self.lock_scratch,
@@ -623,9 +626,14 @@ impl PopupsCtx {
             AnimPhase::Entering | AnimPhase::Exiting
         );
         if need && !self.anim_armed {
-            let due: i64 = -(ANIM_TICK_MS as i64) * 10_000;
+            let tick_ms = if argus_core::qos::is_on_ac_power() {
+                ANIM_TICK_AC_MS
+            } else {
+                ANIM_TICK_DC_MS
+            };
+            let due: i64 = -(tick_ms as i64) * 10_000;
             unsafe {
-                let _ = SetWaitableTimer(self.anim_timer, &due, ANIM_TICK_MS, None, None, false);
+                let _ = SetWaitableTimer(self.anim_timer, &due, tick_ms, None, None, false);
             }
             self.anim_armed = true;
         } else if !need && self.anim_armed {
@@ -639,6 +647,11 @@ impl PopupsCtx {
         {
             unsafe {
                 let _ = KillTimer(Some(self.lock_hwnd), TIMER_KEEP_TOPMOST);
+            }
+            if let Some(ref dcomp) = self.lock_dcomp {
+                dcomp.trim();
+            } else if let Some(ref dcomp) = self.status_dcomp {
+                dcomp.trim();
             }
         }
     }
@@ -884,6 +897,13 @@ impl PopupsCtx {
             };
         }
 
+        if self.status_dcomp.is_none() && !self.status_hwnd.0.is_null() {
+            self.status_dcomp = self
+                .lock_dcomp
+                .as_ref()
+                .and_then(|base| base.share_for_hwnd(self.status_hwnd, w, h).ok())
+                .or_else(|| DCompSurface::new(self.status_hwnd, w, h).ok());
+        }
         if let (Some(dcomp), Some(c)) = (&mut self.status_dcomp, &self.status_canvas) {
             let alpha = if animate_enter { 0.15 } else { 1.0 };
             c.to_bgra_bytes_alpha_into(&mut self.status_scratch, false, alpha);

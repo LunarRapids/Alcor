@@ -17,7 +17,7 @@
 //!   settings when idle/blocked).
 
 use super::alcor_render::{
-    Canvas, DCompSurface, Rgb, apply_win11_acrylic_popup, average_artwork_rgb, present_layered,
+    Canvas, DCompSurface, LayeredSurface, Rgb, apply_win11_acrylic_popup, average_artwork_rgb,
     rgb_hex, system_accent_rgb,
 };
 use super::taskbar_draw::Painter;
@@ -81,14 +81,16 @@ const TIMER_UIA_DEBOUNCE: usize = 5;
 const TIMER_RESTORE_RCLICK: usize = 6;
 const TIMER_BOOT_ATTACH: usize = 7;
 
-const FLYOUT_ANIM_TICK_MS: i32 = 8; // 125 Hz smooth animation
+const FLYOUT_ANIM_TICK_AC_MS: i32 = 8; // 125 Hz silky animation on AC
+const FLYOUT_ANIM_TICK_DC_MS: i32 = 16; // 60 Hz power-saving animation on battery
 const FLYOUT_ENTER_MS: f32 = 160.0;
 const FLYOUT_EXIT_MS: f32 = 140.0;
 
 const HOVER_OPEN_MS: u32 = 400;
 const LEAVE_CLOSE_MS: u32 = 250;
 const UIA_DEBOUNCE_MS: u32 = 250;
-const MARQUEE_TICK_MS: u32 = 33;
+const MARQUEE_TICK_AC_MS: u32 = 16; // 60 FPS smooth scrolling on AC
+const MARQUEE_TICK_DC_MS: u32 = 33; // 30 FPS low-power scrolling on battery
 const SEEKBAR_TICK_MS: u32 = 500;
 const BOOT_ATTACH_FAST_MS: u32 = 150;
 const BOOT_SETTLE_MS: u32 = 250;
@@ -268,6 +270,8 @@ struct MediaUiCtx {
     widget_hovered: bool,
     widget_hit_hover: WidgetHit,
     widget_rects: WidgetHitRects,
+    widget_surface: LayeredSurface,
+    widget_canvas: Canvas,
     flyout_open: bool,
     flyout_hovered: bool,
     flyout_hit_hover: FlyoutHit,
@@ -407,11 +411,9 @@ fn run_media_ui_thread(
         )
         .unwrap_or_default()
     };
-    let flyout_dcomp = if !flyout_hwnd.0.is_null() {
-        DCompSurface::new(flyout_hwnd, 340, 156).ok()
-    } else {
-        None
-    };
+    // Lazily initialize DirectComposition swapchain on first flyout open so idle startups
+    // allocate zero D3D11 device or GPU swapchain memory until actually hovered.
+    let flyout_dcomp: Option<DCompSurface> = None;
 
     let anim_timer = unsafe {
         CreateWaitableTimerExW(
@@ -458,6 +460,8 @@ fn run_media_ui_thread(
         widget_hovered: false,
         widget_hit_hover: WidgetHit::None,
         widget_rects: WidgetHitRects::default(),
+        widget_surface: LayeredSurface::default(),
+        widget_canvas: Canvas::new(220, 40),
         flyout_open: false,
         flyout_hovered: false,
         flyout_hit_hover: FlyoutHit::None,
@@ -1005,7 +1009,8 @@ impl MediaUiCtx {
         }
         let s = self.dpi_scale;
         let light = self.shared.light_taskbar.load(Ordering::Acquire);
-        let mut canvas = Canvas::new(w, h);
+        let mut canvas = std::mem::replace(&mut self.widget_canvas, Canvas::new(1, 1));
+        canvas.reset(w, h);
         let rect = [0.0, 0.0, w as f32, h as f32];
         let radius = 6.0 * s;
 
@@ -1247,8 +1252,9 @@ impl MediaUiCtx {
             }
         }
 
-        let bytes = canvas.to_bgra_bytes(true);
-        present_layered(self.widget_hwnd, None, w, h, &bytes);
+        self.widget_surface
+            .present_canvas(self.widget_hwnd, None, &canvas, true);
+        self.widget_canvas = canvas;
     }
 
     fn start_marquee_3s(&mut self) {
@@ -1265,8 +1271,13 @@ impl MediaUiCtx {
         }
         self.marquee_start = Some(Instant::now());
         self.marquee_offset = 0.0;
+        let tick_ms = if argus_core::qos::is_on_ac_power() {
+            MARQUEE_TICK_AC_MS
+        } else {
+            MARQUEE_TICK_DC_MS
+        };
         unsafe {
-            SetTimer(Some(self.widget_hwnd), TIMER_MARQUEE, MARQUEE_TICK_MS, None);
+            SetTimer(Some(self.widget_hwnd), TIMER_MARQUEE, tick_ms, None);
         }
     }
 
@@ -1408,16 +1419,14 @@ impl MediaUiCtx {
         }
         let need = matches!(self.flyout_anim_phase, 1 | 3);
         if need && !self.anim_armed {
-            let due: i64 = -(FLYOUT_ANIM_TICK_MS as i64) * 10_000;
+            let tick_ms = if argus_core::qos::is_on_ac_power() {
+                FLYOUT_ANIM_TICK_AC_MS
+            } else {
+                FLYOUT_ANIM_TICK_DC_MS
+            };
+            let due: i64 = -(tick_ms as i64) * 10_000;
             unsafe {
-                let _ = SetWaitableTimer(
-                    self.anim_timer,
-                    &due,
-                    FLYOUT_ANIM_TICK_MS,
-                    None,
-                    None,
-                    false,
-                );
+                let _ = SetWaitableTimer(self.anim_timer, &due, tick_ms, None, None, false);
             }
             self.anim_armed = true;
         } else if !need && self.anim_armed {
@@ -1448,6 +1457,9 @@ impl MediaUiCtx {
         self.flyout_canvas = None;
         self.flyout_scratch.clear();
         self.flyout_scratch.shrink_to_fit();
+        if let Some(ref dcomp) = self.flyout_dcomp {
+            dcomp.trim();
+        }
         alcor_media::smtc::set_timeline_notify(false);
         self.sync_flyout_anim_timer();
         unsafe {
@@ -1873,6 +1885,9 @@ impl MediaUiCtx {
 
         canvas.to_bgra_bytes_alpha_into(&mut self.flyout_scratch, false, alpha_scale);
         self.flyout_canvas = Some(canvas);
+        if self.flyout_dcomp.is_none() && !self.flyout_hwnd.0.is_null() {
+            self.flyout_dcomp = DCompSurface::new(self.flyout_hwnd, w, h).ok();
+        }
         if let Some(ref mut dcomp) = self.flyout_dcomp {
             dcomp.present(w, h, &self.flyout_scratch);
         }

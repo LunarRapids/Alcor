@@ -5,7 +5,7 @@
 use super::taskbar_draw::Painter;
 use alcor_media::smtc::DecodedBitmap;
 use windows::Win32::Foundation::{HWND, POINT, SIZE};
-use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_HARDWARE;
+use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_UNKNOWN};
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION, D3D11CreateDevice, ID3D11Device,
     ID3D11DeviceContext, ID3D11Texture2D,
@@ -22,13 +22,14 @@ use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC,
 };
 use windows::Win32::Graphics::Dxgi::{
-    DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_EFFECT_FLIP_DISCARD, DXGI_USAGE_RENDER_TARGET_OUTPUT,
-    IDXGIDevice, IDXGIFactory2, IDXGISwapChain1,
+    CreateDXGIFactory1, DXGI_GPU_PREFERENCE_MINIMUM_POWER, DXGI_SWAP_CHAIN_DESC1,
+    DXGI_SWAP_EFFECT_FLIP_DISCARD, DXGI_USAGE_RENDER_TARGET_OUTPUT, IDXGIAdapter1, IDXGIDevice,
+    IDXGIDevice3, IDXGIFactory1, IDXGIFactory2, IDXGIFactory6, IDXGISwapChain1,
 };
 use windows::Win32::Graphics::Gdi::{
     AC_SRC_ALPHA, AC_SRC_OVER, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION,
-    CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC,
-    ReleaseDC, SelectObject,
+    CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, HBITMAP,
+    HDC, HGDIOBJ, ReleaseDC, SelectObject,
 };
 use windows::Win32::UI::WindowsAndMessaging::{ULW_ALPHA, UpdateLayeredWindow};
 use windows::core::Interface;
@@ -157,6 +158,21 @@ impl Canvas {
             width: w,
             height: h,
             pixels: vec![[0.0; 4]; (w * h) as usize],
+        }
+    }
+
+    /// Reuses the existing pixel allocation when dimensions match, clearing to transparent black.
+    pub fn reset(&mut self, width: i32, height: i32) {
+        let w = width.max(1);
+        let h = height.max(1);
+        self.width = w;
+        self.height = h;
+        let len = (w * h) as usize;
+        if self.pixels.len() == len {
+            self.pixels.fill([0.0; 4]);
+        } else {
+            self.pixels.clear();
+            self.pixels.resize(len, [0.0; 4]);
         }
     }
 
@@ -578,23 +594,27 @@ impl Canvas {
         out
     }
 
+    pub fn write_bgra_into_slice(&self, dst: &mut [u8], hit_testable: bool, alpha_scale: f32) {
+        let min_a = if hit_testable { 1u8 } else { 0u8 };
+        let s = alpha_scale.clamp(0.0, 1.0);
+        for (&[r, g, b, a], chunk) in self.pixels.iter().zip(dst.chunks_exact_mut(4)) {
+            let to_u8 = |v: f32| ((v * s).clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+            chunk[0] = to_u8(b);
+            chunk[1] = to_u8(g);
+            chunk[2] = to_u8(r);
+            chunk[3] = to_u8(a).max(min_a);
+        }
+    }
+
     pub fn to_bgra_bytes_alpha_into(
         &self,
         out: &mut Vec<u8>,
         hit_testable: bool,
         alpha_scale: f32,
     ) {
-        out.clear();
         let needed = self.pixels.len() * 4;
-        if out.capacity() < needed {
-            out.reserve(needed - out.capacity());
-        }
-        let min_a = if hit_testable { 1u8 } else { 0u8 };
-        let s = alpha_scale.clamp(0.0, 1.0);
-        for &[r, g, b, a] in &self.pixels {
-            let to_u8 = |v: f32| ((v * s).clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
-            out.extend_from_slice(&[to_u8(b), to_u8(g), to_u8(r), to_u8(a).max(min_a)]);
-        }
+        out.resize(needed, 0);
+        self.write_bgra_into_slice(out, hit_testable, alpha_scale);
     }
 }
 
@@ -780,6 +800,24 @@ pub fn apply_win11_acrylic_popup(hwnd: HWND, dark: bool, acrylic: bool) {
     }
 }
 
+/// Picks the lowest-power hardware GPU (iGPU on Hybrid/Optimus laptops) via
+/// `IDXGIFactory6::EnumAdapterByGpuPreference(DXGI_GPU_PREFERENCE_MINIMUM_POWER)` so UI popups
+/// and DirectComposition surfaces NEVER wake a sleeping discrete GPU out of D3cold.
+unsafe fn pick_minimum_power_adapter() -> Option<IDXGIAdapter1> {
+    let factory: IDXGIFactory1 = unsafe { CreateDXGIFactory1().ok()? };
+    if let Ok(factory6) = factory.cast::<IDXGIFactory6>() {
+        if let Ok(adapter) = unsafe {
+            factory6.EnumAdapterByGpuPreference::<IDXGIAdapter1>(
+                0,
+                DXGI_GPU_PREFERENCE_MINIMUM_POWER,
+            )
+        } {
+            return Some(adapter);
+        }
+    }
+    None
+}
+
 /// DirectComposition + DXGI premultiplied alpha SwapChain presenter for genuine Win11 Acrylic popups.
 pub struct DCompSurface {
     _d3d_device: ID3D11Device,
@@ -799,17 +837,37 @@ impl DCompSurface {
         unsafe {
             let mut device = None;
             let mut context = None;
-            D3D11CreateDevice(
-                None,
-                D3D_DRIVER_TYPE_HARDWARE,
-                windows::Win32::Foundation::HMODULE::default(),
-                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-                None,
-                D3D11_SDK_VERSION,
-                Some(&mut device),
-                None,
-                Some(&mut context),
-            )?;
+            let min_power = pick_minimum_power_adapter();
+            let create_res = if let Some(ref adapter) = min_power {
+                D3D11CreateDevice(
+                    adapter,
+                    D3D_DRIVER_TYPE_UNKNOWN,
+                    windows::Win32::Foundation::HMODULE::default(),
+                    D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                    None,
+                    D3D11_SDK_VERSION,
+                    Some(&mut device),
+                    None,
+                    Some(&mut context),
+                )
+            } else {
+                Err(windows::core::Error::empty())
+            };
+            if create_res.is_err() || device.is_none() {
+                device = None;
+                context = None;
+                D3D11CreateDevice(
+                    None,
+                    D3D_DRIVER_TYPE_HARDWARE,
+                    windows::Win32::Foundation::HMODULE::default(),
+                    D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                    None,
+                    D3D11_SDK_VERSION,
+                    Some(&mut device),
+                    None,
+                    Some(&mut context),
+                )?;
+            }
             let d3d_device = device.ok_or_else(|| anyhow::anyhow!("D3D11 device null"))?;
             let d3d_context = context.ok_or_else(|| anyhow::anyhow!("D3D11 context null"))?;
             let dxgi_device: IDXGIDevice = d3d_device.cast()?;
@@ -939,6 +997,162 @@ impl DCompSurface {
                     .Present(0, windows::Win32::Graphics::Dxgi::DXGI_PRESENT(0));
             }
         }
+    }
+
+    /// Releases transient driver/DXGI working memory when a popup returns to hidden state.
+    pub fn trim(&self) {
+        if let Ok(dxgi3) = self._d3d_device.cast::<IDXGIDevice3>() {
+            unsafe { dxgi3.Trim() };
+        }
+    }
+}
+
+/// Reusable GDI DIBSection + Memory DC surface for zero-allocation `UpdateLayeredWindow`
+/// updates (eliminates per-frame `CreateDIBSection` / `CreateCompatibleDC` / `Vec` churn
+/// during taskbar widget marquee scrolling and hover highlights).
+pub struct LayeredSurface {
+    mem_dc: HDC,
+    hbmp: HBITMAP,
+    old_obj: HGDIOBJ,
+    bits: *mut u8,
+    width: i32,
+    height: i32,
+}
+
+impl Default for LayeredSurface {
+    fn default() -> Self {
+        Self {
+            mem_dc: HDC::default(),
+            hbmp: HBITMAP::default(),
+            old_obj: HGDIOBJ::default(),
+            bits: std::ptr::null_mut(),
+            width: 0,
+            height: 0,
+        }
+    }
+}
+
+impl LayeredSurface {
+    pub fn release(&mut self) {
+        unsafe {
+            if !self.mem_dc.0.is_null() {
+                if !self.old_obj.0.is_null() {
+                    let _ = SelectObject(self.mem_dc, self.old_obj);
+                    self.old_obj = HGDIOBJ::default();
+                }
+                if !self.hbmp.0.is_null() {
+                    let _ = DeleteObject(self.hbmp.into());
+                    self.hbmp = HBITMAP::default();
+                }
+                let _ = DeleteDC(self.mem_dc);
+                self.mem_dc = HDC::default();
+            } else if !self.hbmp.0.is_null() {
+                let _ = DeleteObject(self.hbmp.into());
+                self.hbmp = HBITMAP::default();
+            }
+        }
+        self.bits = std::ptr::null_mut();
+        self.width = 0;
+        self.height = 0;
+    }
+
+    fn ensure_size(&mut self, screen_dc: HDC, width: i32, height: i32) -> bool {
+        if width <= 0 || height <= 0 {
+            return false;
+        }
+        if !self.bits.is_null() && self.width == width && self.height == height {
+            return true;
+        }
+        self.release();
+        unsafe {
+            let mem_dc = CreateCompatibleDC(Some(screen_dc));
+            if mem_dc.0.is_null() {
+                return false;
+            }
+            let bmi = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: width,
+                    biHeight: -height,
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    biCompression: BI_RGB.0,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let mut bits: *mut std::ffi::c_void = std::ptr::null_mut();
+            let Ok(hbmp) = CreateDIBSection(Some(mem_dc), &bmi, DIB_RGB_COLORS, &mut bits, None, 0)
+            else {
+                let _ = DeleteDC(mem_dc);
+                return false;
+            };
+            if bits.is_null() {
+                let _ = DeleteObject(hbmp.into());
+                let _ = DeleteDC(mem_dc);
+                return false;
+            }
+            let old_obj = SelectObject(mem_dc, hbmp.into());
+            self.mem_dc = mem_dc;
+            self.hbmp = hbmp;
+            self.old_obj = old_obj;
+            self.bits = bits as *mut u8;
+            self.width = width;
+            self.height = height;
+            true
+        }
+    }
+
+    pub fn present_canvas(
+        &mut self,
+        hwnd: HWND,
+        dst: Option<POINT>,
+        canvas: &Canvas,
+        hit_testable: bool,
+    ) {
+        let width = canvas.width;
+        let height = canvas.height;
+        if width <= 0 || height <= 0 {
+            return;
+        }
+        unsafe {
+            let screen_dc = GetDC(None);
+            if self.ensure_size(screen_dc, width, height) {
+                let byte_len = (width * height * 4) as usize;
+                let dst_slice = std::slice::from_raw_parts_mut(self.bits, byte_len);
+                canvas.write_bgra_into_slice(dst_slice, hit_testable, 1.0);
+                let size = SIZE {
+                    cx: width,
+                    cy: height,
+                };
+                let src = POINT { x: 0, y: 0 };
+                let blend = BLENDFUNCTION {
+                    BlendOp: AC_SRC_OVER as u8,
+                    BlendFlags: 0,
+                    SourceConstantAlpha: 255,
+                    AlphaFormat: AC_SRC_ALPHA as u8,
+                };
+                let dst_ptr = dst.as_ref().map(|p| p as *const POINT);
+                let _ = UpdateLayeredWindow(
+                    hwnd,
+                    Some(screen_dc),
+                    dst_ptr,
+                    Some(&size),
+                    Some(self.mem_dc),
+                    Some(&src),
+                    windows::Win32::Foundation::COLORREF(0),
+                    Some(&blend),
+                    ULW_ALPHA,
+                );
+            }
+            ReleaseDC(None, screen_dc);
+        }
+    }
+}
+
+impl Drop for LayeredSurface {
+    fn drop(&mut self) {
+        self.release();
     }
 }
 

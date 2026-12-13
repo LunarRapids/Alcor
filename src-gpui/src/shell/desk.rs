@@ -222,7 +222,7 @@ unsafe extern "system" fn procedure(
                 let mut client = RECT::default();
                 let _ = unsafe { GetClientRect(hwnd, &mut client) };
                 let kind = hit_drag_kind(hwnd, pt.x - origin.x, pt.y - origin.y);
-                *PRESS.lock().unwrap() = Some(Press {
+                *PRESS.lock().unwrap_or_else(|e| e.into_inner()) = Some(Press {
                     pointer: pt,
                     origin,
                     start_w: client.right.max(200),
@@ -241,11 +241,11 @@ unsafe extern "system" fn procedure(
             return unsafe { DefSubclassProc(hwnd, message, w, l) };
         }
         // Without a press, pass move to GPUI without triggering Argus's legacy hover card.
-        WM_MOUSEMOVE if PRESS.lock().unwrap().is_none() => {
+        WM_MOUSEMOVE if PRESS.lock().unwrap_or_else(|e| e.into_inner()).is_none() => {
             return unsafe { DefSubclassProc(hwnd, message, w, l) };
         }
         WM_MOUSEMOVE => {
-            let press_opt = *PRESS.lock().unwrap();
+            let press_opt = *PRESS.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(mut press) = press_opt
                 && !LOCKED.load(Ordering::Relaxed)
             {
@@ -254,7 +254,7 @@ unsafe extern "system" fn procedure(
                 let (tx, ty) = drag_threshold();
                 if press.moved || dx.abs() >= tx || dy.abs() >= ty {
                     press.moved = true;
-                    *PRESS.lock().unwrap() = Some(press);
+                    *PRESS.lock().unwrap_or_else(|e| e.into_inner()) = Some(press);
                     let dpi = unsafe { GetDpiForWindow(hwnd) };
                     let s = if dpi >= 96 { dpi as f32 / 96.0 } else { 1.0 };
                     match press.kind {
