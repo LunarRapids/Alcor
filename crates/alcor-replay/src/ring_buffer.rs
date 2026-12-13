@@ -365,7 +365,7 @@ impl DualModeRingBuffer {
             id,
             start_qpc_us,
             end_qpc_us,
-            video_packets: std::mem::take(&mut self.current_video),
+            video_packets: std::mem::replace(&mut self.current_video, Vec::with_capacity(320)),
             audio_chunks: self.current_audio.drain(..).collect(),
         });
 

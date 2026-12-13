@@ -754,19 +754,20 @@ impl DxgiDuplicator {
                 DXGI_MODE_ROTATION_ROTATE270 => 3u32,
                 _ => 0u32,
             };
-            let (eff_rot, oriented_w, oriented_h) = if rot_code == 1 || rot_code == 3 {
-                // On rotated displays DXGI normally delivers an unrotated landscape surface
-                // (raw_w x raw_h) while DesktopCoordinates is (raw_h x raw_w). Guard against
-                // virtual/WDDM drivers that already pre-rotate the surface to desktop bounds.
-                if desk_w > 0 && desk_h > 0 && raw_w == desk_w && raw_h == desk_h {
-                    (0u32, raw_w, raw_h)
-                } else {
-                    (rot_code, raw_h, raw_w)
-                }
+            // Always use `DesktopCoordinates` as the authoritative upright desktop size and
+            // preserve `desc.Rotation`: on Windows 10/11, `dupl.GetDesc().ModeDesc` often
+            // reports the post-rotation desktop size (matching `DesktopCoordinates`) even while
+            // `AcquireNextFrame()` still delivers an unrotated panel-oriented GPU texture!
+            // `stage_desktop_copy()` checks the actual acquired `src_tex` dimensions to decide
+            // whether GPU rotation is needed.
+            let (oriented_w, oriented_h) = if desk_w > 0 && desk_h > 0 {
+                (desk_w, desk_h)
+            } else if rot_code == 1 || rot_code == 3 {
+                (raw_h, raw_w)
             } else {
-                (rot_code, raw_w, raw_h)
+                (raw_w, raw_h)
             };
-            self.rotation = eff_rot;
+            self.rotation = rot_code;
             self.width = oriented_w;
             self.height = oriented_h;
             let (ow, oh) = compute_scaled_dimensions(self.width, self.height, self.max_height);
@@ -825,9 +826,16 @@ impl DxgiDuplicator {
             self.src_copy_tex = None;
             self.prev_cursor_rect = None;
             self.pointer = PointerState::default();
-            // 12-texture ring pool ensures Async HW MFTs (NVENC AV1/HEVC/QSV/AMF) even at
-            // 120 FPS never collide with VideoProcessorBlt while previous frames encode.
-            for _ in 0..12 {
+            // Size NV12/P010 ring pool to target FPS: cuts 4K/HDR VRAM footprint by 33%-50%
+            // at 30/60 FPS while keeping full 12-surface headroom for 120 FPS async HW encoders.
+            let pool_len = if self.target_fps <= 30 {
+                6
+            } else if self.target_fps <= 60 {
+                8
+            } else {
+                12
+            };
+            for _ in 0..pool_len {
                 let mut tex = None;
                 self.device
                     .CreateTexture2D(&tex_desc, None, Some(&mut tex))?;
@@ -1114,6 +1122,8 @@ impl DxgiDuplicator {
                         .ok_or_else(|| anyhow::anyhow!("raw_tex CreateShaderResourceView null"))?;
                     self.raw_tex = Some((raw_w, raw_h, frame_fmt, rtex, rsrv));
                 }
+            } else if self.raw_tex.is_some() {
+                self.raw_tex = None;
             }
 
             let need_rebuild = match &self.src_copy_tex {
@@ -1505,6 +1515,158 @@ mod tests {
             assert_eq!(comp.cursor_h, 16);
             comp.draw(&context, &bg_srv, &dst_rtv, 128, 128, 120, 120, true);
             context.Flush();
+        }
+    }
+
+    #[test]
+    fn gpu_rotate_shader_maps_corners_accurately_for_90_180_270() {
+        use windows::Win32::Graphics::Direct3D11::{
+            D3D11_CPU_ACCESS_READ, D3D11_MAP_READ, D3D11_MAPPED_SUBRESOURCE,
+            D3D11_SUBRESOURCE_DATA, D3D11_USAGE_STAGING,
+        };
+        unsafe {
+            let mut device = None;
+            let mut context = None;
+            if D3D11CreateDevice(
+                None,
+                D3D_DRIVER_TYPE_HARDWARE,
+                HMODULE::default(),
+                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                None,
+                D3D11_SDK_VERSION,
+                Some(&mut device),
+                None,
+                Some(&mut context),
+            )
+            .is_err()
+            {
+                return;
+            }
+            let device = device.unwrap();
+            let context = context.unwrap();
+            let comp = GpuCursorCompositor::new(&device).expect("shader compile");
+
+            // 4x2 raw landscape texture with 4 distinct BGRA corners:
+            // (0,0)=TL=Red, (3,0)=TR=Green, (0,1)=BL=Blue, (3,1)=BR=Yellow
+            const RED: [u8; 4] = [0, 0, 255, 255];
+            const GREEN: [u8; 4] = [0, 255, 0, 255];
+            const BLUE: [u8; 4] = [255, 0, 0, 255];
+            const YELLOW: [u8; 4] = [0, 255, 255, 255];
+            const GRAY: [u8; 4] = [128, 128, 128, 255];
+            let mut raw_pixels = Vec::with_capacity(4 * 2 * 4);
+            for p in [RED, GRAY, GRAY, GREEN, BLUE, GRAY, GRAY, YELLOW] {
+                raw_pixels.extend_from_slice(&p);
+            }
+            let raw_desc = D3D11_TEXTURE2D_DESC {
+                Width: 4,
+                Height: 2,
+                MipLevels: 1,
+                ArraySize: 1,
+                Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                SampleDesc: DXGI_SAMPLE_DESC {
+                    Count: 1,
+                    Quality: 0,
+                },
+                Usage: D3D11_USAGE_DEFAULT,
+                BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+                CPUAccessFlags: 0,
+                MiscFlags: 0,
+            };
+            let init = D3D11_SUBRESOURCE_DATA {
+                pSysMem: raw_pixels.as_ptr().cast(),
+                SysMemPitch: 16,
+                SysMemSlicePitch: 0,
+            };
+            let mut raw_tex = None;
+            device
+                .CreateTexture2D(&raw_desc, Some(&init), Some(&mut raw_tex))
+                .unwrap();
+            let raw_tex = raw_tex.unwrap();
+            let mut raw_srv = None;
+            device
+                .CreateShaderResourceView(&raw_tex, None, Some(&mut raw_srv))
+                .unwrap();
+            let raw_srv = raw_srv.unwrap();
+
+            let run_rot = |rot_mode: u32, dst_w: u32, dst_h: u32| -> Vec<[u8; 4]> {
+                let dst_desc = D3D11_TEXTURE2D_DESC {
+                    Width: dst_w,
+                    Height: dst_h,
+                    MipLevels: 1,
+                    ArraySize: 1,
+                    Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                    SampleDesc: DXGI_SAMPLE_DESC {
+                        Count: 1,
+                        Quality: 0,
+                    },
+                    Usage: D3D11_USAGE_DEFAULT,
+                    BindFlags: D3D11_BIND_RENDER_TARGET.0 as u32,
+                    CPUAccessFlags: 0,
+                    MiscFlags: 0,
+                };
+                let mut dst_tex = None;
+                device
+                    .CreateTexture2D(&dst_desc, None, Some(&mut dst_tex))
+                    .unwrap();
+                let dst_tex = dst_tex.unwrap();
+                let mut dst_rtv = None;
+                device
+                    .CreateRenderTargetView(&dst_tex, None, Some(&mut dst_rtv))
+                    .unwrap();
+                let dst_rtv = dst_rtv.unwrap();
+
+                comp.rotate_into(&context, &raw_srv, &dst_rtv, 4, 2, dst_w, dst_h, rot_mode);
+
+                let stg_desc = D3D11_TEXTURE2D_DESC {
+                    Usage: D3D11_USAGE_STAGING,
+                    BindFlags: 0,
+                    CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
+                    ..dst_desc
+                };
+                let mut stg = None;
+                device
+                    .CreateTexture2D(&stg_desc, None, Some(&mut stg))
+                    .unwrap();
+                let stg = stg.unwrap();
+                context.CopyResource(&stg, &dst_tex);
+                let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+                context
+                    .Map(&stg, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
+                    .unwrap();
+                let mut out = Vec::with_capacity((dst_w * dst_h) as usize);
+                for y in 0..dst_h as usize {
+                    let row = std::slice::from_raw_parts(
+                        (mapped.pData as *const u8).add(y * mapped.RowPitch as usize),
+                        (dst_w * 4) as usize,
+                    );
+                    for x in 0..dst_w as usize {
+                        out.push([row[x * 4], row[x * 4 + 1], row[x * 4 + 2], row[x * 4 + 3]]);
+                    }
+                }
+                context.Unmap(&stg, 0);
+                out
+            };
+
+            // 90 deg CW -> 2x4: TL=BL(Blue), TR=TL(Red), BL=BR(Yellow), BR=TR(Green)
+            let r90 = run_rot(1, 2, 4);
+            assert_eq!(r90[0], BLUE, "90 CW TL");
+            assert_eq!(r90[1], RED, "90 CW TR");
+            assert_eq!(r90[3 * 2], YELLOW, "90 CW BL");
+            assert_eq!(r90[3 * 2 + 1], GREEN, "90 CW BR");
+
+            // 180 deg -> 4x2: TL=BR(Yellow), TR=BL(Blue), BL=TR(Green), BR=TL(Red)
+            let r180 = run_rot(2, 4, 2);
+            assert_eq!(r180[0], YELLOW, "180 TL");
+            assert_eq!(r180[3], BLUE, "180 TR");
+            assert_eq!(r180[4], GREEN, "180 BL");
+            assert_eq!(r180[7], RED, "180 BR");
+
+            // 270 deg CW -> 2x4: TL=TR(Green), TR=BR(Yellow), BL=TL(Red), BR=BL(Blue)
+            let r270 = run_rot(3, 2, 4);
+            assert_eq!(r270[0], GREEN, "270 CW TL");
+            assert_eq!(r270[1], YELLOW, "270 CW TR");
+            assert_eq!(r270[3 * 2], RED, "270 CW BL");
+            assert_eq!(r270[3 * 2 + 1], BLUE, "270 CW BR");
         }
     }
 }

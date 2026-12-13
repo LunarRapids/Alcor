@@ -442,24 +442,31 @@ fn run_wasapi_session(
                     && fmt_info.channels == TARGET_CHANNELS
                     && fmt_info.sample_rate == TARGET_SAMPLE_RATE
                 {
-                    // Fast path (~95% of Windows PCs): native 48kHz stereo f32 — single copy
-                    // directly from WASAPI buffer with zero intermediate Vec allocations.
+                    // Fast path (~95% of Windows PCs): native 48kHz stereo f32.
+                    // Detect pure digital silence before allocating (some drivers emit all-zero
+                    // floats without AUDCLNT_BUFFERFLAGS_SILENT), saving ~384 KB/s RAM & SSD I/O.
                     let total = (num_frames as usize) * (TARGET_CHANNELS as usize);
-                    let mut pcm =
-                        std::slice::from_raw_parts(data_ptr as *const f32, total).to_vec();
-                    let _ = cap_client.ReleaseBuffer(num_frames);
-                    if software_vol_endpoint && !loopback_pre_volume && loopback_gain > 1.01 {
-                        apply_loopback_gain_guarded(
-                            &mut pcm,
-                            loopback_gain,
-                            expected_atten,
-                            &mut loopback_pre_volume,
-                        );
+                    let src_slice = std::slice::from_raw_parts(data_ptr as *const f32, total);
+                    let digital_silence = !capture_mic && src_slice.iter().all(|&s| s.abs() < 1e-6);
+                    if digital_silence {
+                        let _ = cap_client.ReleaseBuffer(num_frames);
+                        Err(num_frames)
+                    } else {
+                        let mut pcm = src_slice.to_vec();
+                        let _ = cap_client.ReleaseBuffer(num_frames);
+                        if software_vol_endpoint && !loopback_pre_volume && loopback_gain > 1.01 {
+                            apply_loopback_gain_guarded(
+                                &mut pcm,
+                                loopback_gain,
+                                expected_atten,
+                                &mut loopback_pre_volume,
+                            );
+                        }
+                        if capture_mic {
+                            mix_from_ring(&mut pcm, mic_ring);
+                        }
+                        Ok(pcm)
                     }
-                    if capture_mic {
-                        mix_from_ring(&mut pcm, mic_ring);
-                    }
-                    Ok(pcm)
                 } else {
                     let raw = extract_f32_pcm(data_ptr, num_frames, &fmt_info);
                     let _ = cap_client.ReleaseBuffer(num_frames);
