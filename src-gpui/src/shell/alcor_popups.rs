@@ -266,6 +266,7 @@ impl AlcorPopupsHandle {
     }
 
     /// Dismisses any currently visible status / interactive notification popup.
+    #[allow(dead_code)]
     pub fn dismiss_status(&self) {
         let raw = self.hwnd.load(Ordering::Acquire);
         if raw != 0 {

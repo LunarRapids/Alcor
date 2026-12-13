@@ -43,7 +43,7 @@ static REPLAY_SUSPENDED_BY_POWER: AtomicBool = AtomicBool::new(false);
 static LID_CLOSED: AtomicBool = AtomicBool::new(false);
 static POWER_RESUME_GEN: AtomicU64 = AtomicU64::new(0);
 static DISPLAY_CHANGE_GEN: AtomicU64 = AtomicU64::new(0);
-static LAST_PROMPTED_DISPLAY_PAIR: Mutex<Option<(String, String)>> = Mutex::new(None);
+static LAST_PRIMARY_DEVICE: Mutex<Option<String>> = Mutex::new(None);
 
 pub fn is_replay_active() -> bool {
     REPLAY_ACTIVE.load(Ordering::Acquire)
@@ -227,9 +227,6 @@ pub fn init(app: &Host, main_hwnd: HWND) {
             }
             ReplayNotice::Stopped => {
                 REPLAY_ACTIVE.store(false, Ordering::Release);
-                if let Ok(mut lp) = LAST_PROMPTED_DISPLAY_PAIR.lock() {
-                    *lp = None;
-                }
                 super::sync_tray_badge();
                 app_replay.emit(crate::native_runtime::HostEvent::AlcorSettingsChanged);
                 // Red indicator for "disabled"
@@ -258,9 +255,6 @@ pub fn init(app: &Host, main_hwnd: HWND) {
             ReplayNotice::Error(msg) => {
                 argus_core::diagnostics::warn("instant replay", &msg);
                 REPLAY_ACTIVE.store(false, Ordering::Release);
-                if let Ok(mut lp) = LAST_PROMPTED_DISPLAY_PAIR.lock() {
-                    *lp = None;
-                }
                 super::sync_tray_badge();
                 app_replay.emit(crate::native_runtime::HostEvent::AlcorSettingsChanged);
                 popups_replay.show_status(msg, StatusTone::Info, 4500);
@@ -285,6 +279,10 @@ pub fn init(app: &Host, main_hwnd: HWND) {
         active_replay_params: Mutex::new(None),
         cached_admission: Mutex::new(None),
     });
+
+    if let Ok(mut lp) = LAST_PRIMARY_DEVICE.lock() {
+        *lp = current_primary_device_name();
+    }
 
     sync_hotkeys_on_main_thread(main_hwnd, app, false);
 
@@ -456,11 +454,6 @@ pub fn apply_settings(app: &Host, alcor: &AlcorSettings) {
                     if let Ok(mut cur) = st.active_replay_params.lock() {
                         *cur = Some(next_params);
                     }
-                    if !preserve_device {
-                        if let Ok(mut lp) = LAST_PROMPTED_DISPLAY_PAIR.lock() {
-                            *lp = None;
-                        }
-                    }
                 }
             }
         }
@@ -500,20 +493,17 @@ pub fn on_taskbar_created(app: &Host) {
 
 /// Forwarded from main_wndproc on `WM_DISPLAYCHANGE`.
 ///
-/// When Instant Replay is actively recording and the user changes the Windows primary
-/// display, Replay stays locked to the originally captured display unless the user
-/// explicitly clicks the prompt shown on the new primary display.
+/// When the Windows primary display genuinely changes (e.g. `DISPLAY1` -> `DISPLAY2`):
+/// - Automatically turns off Desktop Monitor if currently enabled (avoiding stale overlay
+///   placement or cross-GPU overhead on the old monitor).
+/// - If Instant Replay is currently active, silently clears the old buffer and restarts
+///   recording from scratch on the new primary display without showing a prompt popup.
+/// - Same-display resolution/refresh/HDR changes leave Desktop Monitor untouched.
 pub fn on_display_change(app: &Host) {
     if let Some(st) = STATE.get() {
         if let Ok(mut cached) = st.cached_admission.lock() {
             *cached = None;
         }
-    }
-    if !is_replay_active() {
-        if let Ok(mut lp) = LAST_PROMPTED_DISPLAY_PAIR.lock() {
-            *lp = None;
-        }
-        return;
     }
     let generation = DISPLAY_CHANGE_GEN.fetch_add(1, Ordering::AcqRel) + 1;
     let app_c = app.clone();
@@ -522,95 +512,89 @@ pub fn on_display_change(app: &Host) {
         .spawn(move || {
             // Debounce multi-message WM_DISPLAYCHANGE bursts while Windows settles topology.
             std::thread::sleep(std::time::Duration::from_millis(450));
-            if DISPLAY_CHANGE_GEN.load(Ordering::Acquire) != generation || !is_replay_active() {
+            if DISPLAY_CHANGE_GEN.load(Ordering::Acquire) != generation {
                 return;
             }
-            let Some(st) = STATE.get() else { return };
-            let Some(captured) = st
-                .replay
-                .lock()
-                .ok()
-                .and_then(|rep| rep.captured_device_name())
-            else {
-                return;
-            };
             let Some(new_primary) = current_primary_device_name() else {
                 return;
             };
 
-            if captured.eq_ignore_ascii_case(&new_primary) {
-                if let Ok(mut lp) = LAST_PROMPTED_DISPLAY_PAIR.lock() {
-                    *lp = None;
+            let switched_primary = {
+                let mut lp = LAST_PRIMARY_DEVICE
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                match lp.as_deref() {
+                    Some(prev) if prev.eq_ignore_ascii_case(&new_primary) => false,
+                    Some(_) => {
+                        *lp = Some(new_primary.clone());
+                        true
+                    }
+                    None => {
+                        *lp = Some(new_primary.clone());
+                        false
+                    }
                 }
-                st.popups.dismiss_status();
+            };
+            if !switched_primary {
                 return;
             }
 
-            {
-                let mut lp = LAST_PROMPTED_DISPLAY_PAIR
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner());
-                if lp.as_ref().is_some_and(|(c, p)| {
-                    c.eq_ignore_ascii_case(&captured) && p.eq_ignore_ascii_case(&new_primary)
-                }) {
-                    return;
-                }
-                *lp = Some((captured, new_primary.clone()));
+            // 1. Automatically turn off Desktop Monitor when the primary display changes.
+            if app_c.settings().get().desktop_monitor.enabled {
+                argus_core::qos::set_gamebar_active(false);
+                let unsaved = app_c.settings().change(|s| {
+                    s.desktop_monitor.enabled = false;
+                });
+                let _ = app_c.settings().save(&unsaved);
+                app_c.emit(crate::native_runtime::HostEvent::AlcorSettingsChanged);
             }
 
-            let app_switch = app_c.clone();
-            let target_dev = new_primary;
-            st.popups.show_status_with_actions(
-                argus_core::tr!("alcor.status.primaryMonitorSwitched"),
-                StatusTone::Info,
-                10_000,
-                vec![
-                    PopupAction {
-                        label: argus_core::tr!("alcor.status.switchMonitorBtn"),
-                        primary: true,
-                        on_click: Arc::new(move || {
-                            if !is_replay_active() {
-                                return;
-                            }
-                            let Some(st2) = STATE.get() else { return };
-                            match probe_hardware_encoder_admission_for_device(&target_dev) {
-                                AdmissionResult::Supported { .. } => {
-                                    let replay_settings = app_switch.settings().get().alcor.replay;
-                                    let cfg = ReplayConfig::from(&replay_settings);
-                                    if let Ok(mut rep) = st2.replay.lock() {
-                                        if rep.is_active() {
-                                            rep.switch_to_device(cfg, target_dev.clone());
-                                        }
-                                    }
-                                    if let Ok(mut lp) = LAST_PROMPTED_DISPLAY_PAIR.lock() {
-                                        *lp = None;
-                                    }
-                                    st2.popups.show_status(
-                                        argus_core::tr!("alcor.status.monitorSwitched"),
-                                        StatusTone::Success,
-                                        2400,
-                                    );
-                                }
-                                AdmissionResult::Unsupported {
-                                    adapter_name,
-                                    reason,
-                                } => {
-                                    st2.popups.show_status(
-                                        format!("{adapter_name}: {reason}"),
-                                        StatusTone::Info,
-                                        4500,
-                                    );
-                                }
-                            }
-                        }),
-                    },
-                    PopupAction {
-                        label: argus_core::tr!("alcor.status.keepMonitorBtn"),
-                        primary: false,
-                        on_click: Arc::new(|| {}),
-                    },
-                ],
-            );
+            // 2. If Instant Replay was active, silently restart recording from scratch on the
+            //    new primary display (zero prompt popup).
+            if !is_replay_active() {
+                return;
+            }
+            let Some(st) = STATE.get() else { return };
+            let already_on_new = st
+                .replay
+                .lock()
+                .ok()
+                .and_then(|rep| rep.captured_device_name())
+                .is_some_and(|cur| cur.eq_ignore_ascii_case(&new_primary));
+            if already_on_new {
+                return;
+            }
+
+            match probe_hardware_encoder_admission_for_device(&new_primary) {
+                AdmissionResult::Supported { .. } => {
+                    let replay_settings = app_c.settings().get().alcor.replay;
+                    let cfg = ReplayConfig::from(&replay_settings);
+                    if let Ok(mut rep) = st.replay.lock() {
+                        if rep.is_active() {
+                            rep.switch_to_device(cfg, new_primary);
+                        }
+                    }
+                }
+                AdmissionResult::Unsupported {
+                    adapter_name,
+                    reason,
+                } => {
+                    if let Ok(mut rep) = st.replay.lock() {
+                        if rep.is_active() {
+                            rep.stop_silent();
+                        }
+                    }
+                    REPLAY_ACTIVE.store(false, Ordering::Release);
+                    persist_replay_enabled(&app_c, false);
+                    super::sync_tray_badge();
+                    app_c.emit(crate::native_runtime::HostEvent::AlcorSettingsChanged);
+                    st.popups.show_status(
+                        format!("{adapter_name}: {reason}"),
+                        StatusTone::Info,
+                        4500,
+                    );
+                }
+            }
         })
         .ok();
 }
@@ -722,9 +706,6 @@ pub fn toggle_replay(app: &Host) {
         return;
     };
     REPLAY_ACTIVE.store(now_active, Ordering::Release);
-    if let Ok(mut lp) = LAST_PROMPTED_DISPLAY_PAIR.lock() {
-        *lp = None;
-    }
     persist_replay_enabled(app, now_active);
     super::sync_tray_badge();
     app.emit(crate::native_runtime::HostEvent::AlcorSettingsChanged);

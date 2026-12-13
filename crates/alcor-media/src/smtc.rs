@@ -138,6 +138,7 @@ pub enum MediaCommand {
     ToggleRepeat,
     ToggleShuffle,
     SeekToMs(u64),
+    SyncTimeline,
     ActivatePlayer,
     UpdateBlockedApps(Vec<String>),
 }
@@ -367,11 +368,11 @@ fn run_smtc_loop(
                 on_change();
             }
         } else if need_timeline {
-            // Lightweight fast-path: ONLY reads synchronous GetTimelineProperties()
-            // without cross-process TryGetMediaPropertiesAsync or album art stream reads!
-            // Keep RAM state fresh silently; only wake the widget UI thread when the flyout is open.
-            if update_timeline_only(&active_session, &state)
-                && TIMELINE_NOTIFY.load(Ordering::Acquire)
+            // Skip WinRT GetTimelineProperties() COM calls completely while the above-taskbar
+            // flyout is closed (saves 60-600 RPC wakeups/min during music/video playback);
+            // opening the flyout sends `MediaCommand::SyncTimeline` for instant live sync.
+            if TIMELINE_NOTIFY.load(Ordering::Acquire)
+                && update_timeline_only(&active_session, &state)
             {
                 on_change();
             }
@@ -454,6 +455,11 @@ fn run_smtc_loop(
                             w.position_ms = pos;
                             w.last_timeline_update_ms = now_unix_ms();
                         }
+                        on_change();
+                    }
+                }
+                MediaCommand::SyncTimeline => {
+                    if update_timeline_only(&active_session, &state) {
                         on_change();
                     }
                 }

@@ -59,11 +59,7 @@
       "desktopOff": "桌面监控已关闭",
       "batteryReplay": "已切换电池供电 · 即时回放运行中",
       "stopReplayBtn": "关闭回放",
-      "dismissToday": "今日不再提示",
-      "primaryMonitorSwitched": "主显示器已切换，是否将即时回放切换至当前主显示器？",
-      "switchMonitorBtn": "切换至当前主屏",
-      "keepMonitorBtn": "保持原显示器",
-      "monitorSwitched": "已切换即时回放捕获显示器"
+      "dismissToday": "今日不再提示"
     }
   },
   "tray": {

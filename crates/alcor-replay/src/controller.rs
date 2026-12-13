@@ -582,7 +582,12 @@ impl ReplayController {
                             trailing,
                         );
 
-                        match duplicator.acquire_next_frame(500) {
+                        let idle_wait_ms = if argus_core::qos::is_on_ac_power() {
+                            500
+                        } else {
+                            1000
+                        };
+                        match duplicator.acquire_next_frame(idle_wait_ms) {
                             Ok(CaptureStep::Frame { texture, .. }) => {
                                 let now = qpc_now_us().max(last_encoded_qpc.saturating_add(1_000));
                                 in_static_idle = false;

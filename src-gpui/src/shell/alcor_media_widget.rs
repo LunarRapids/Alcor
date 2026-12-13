@@ -1746,6 +1746,7 @@ impl FlyoutCtx {
         // Pull fresh timeline position on demand since timeline wakeups are silenced while closed.
         self.media = self.smtc.snapshot();
         alcor_media::smtc::set_timeline_notify(true);
+        self.smtc.send(MediaCommand::SyncTimeline);
         let s = self.dpi_scale;
         let w = (340.0 * s).round() as i32;
         let h = if self.cfg.seekbar_enabled {

@@ -62,11 +62,7 @@
       "desktopOff": "Desktop Monitor Off",
       "batteryReplay": "On battery · Instant Replay active",
       "stopReplayBtn": "Turn off",
-      "dismissToday": "Dismiss today",
-      "primaryMonitorSwitched": "Primary display changed. Switch Instant Replay to it?",
-      "switchMonitorBtn": "Switch display",
-      "keepMonitorBtn": "Keep current",
-      "monitorSwitched": "Switched Instant Replay display"
+      "dismissToday": "Dismiss today"
     }
   },
   "tray": {
