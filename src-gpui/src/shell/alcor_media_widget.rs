@@ -33,7 +33,6 @@ use windows::Win32::Foundation::{
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow, ScreenToClient,
 };
-use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::{
     CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, CancelWaitableTimer, CreateWaitableTimerExW, INFINITE,
@@ -50,19 +49,18 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CS_HREDRAW, CS_VREDRAW, ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW,
     DestroyWindow, DispatchMessageW, EVENT_OBJECT_CREATE, EVENT_OBJECT_LOCATIONCHANGE,
     FindWindowExW, FindWindowW, GA_ROOT, GW_CHILD, GWL_EXSTYLE, GWL_STYLE, GWLP_USERDATA,
-    GetAncestor, GetCursorPos, GetParent, GetWindow, GetWindowLongPtrW, GetWindowRect,
+    GetAncestor, GetCursorPos, GetMessageW, GetParent, GetWindow, GetWindowLongPtrW, GetWindowRect,
     GetWindowThreadProcessId, HWND_TOP, HWND_TOPMOST, IDC_ARROW, IsWindow, KillTimer, LoadCursorW,
     MA_NOACTIVATE, MSG, MSGFLT_ALLOW, MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx,
     OBJID_WINDOW, PM_REMOVE, PeekMessageW, PostMessageW, PostQuitMessage, QS_ALLINPUT,
     RegisterClassW, RegisterWindowMessageW, SW_HIDE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
     SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetParent, SetTimer, SetWindowLongPtrW, SetWindowPos,
-    ShowWindow, TranslateMessage, WINDOWPOS, WINEVENT_OUTOFCONTEXT, WM_APP, WM_CAPTURECHANGED,
-    WM_CONTEXTMENU, WM_DESTROY, WM_DISPLAYCHANGE, WM_ERASEBKGND, WM_GETOBJECT, WM_IME_NOTIFY,
-    WM_IME_SETCONTEXT, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_NCCALCSIZE,
-    WM_PAINT, WM_QUIT, WM_RBUTTONDBLCLK, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETTINGCHANGE, WM_TIMER,
-    WM_WINDOWPOSCHANGING, WNDCLASSW, WS_CHILD, WS_CLIPSIBLINGS, WS_EX_LAYERED, WS_EX_NOACTIVATE,
-    WS_EX_NOPARENTNOTIFY, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_EX_TRANSPARENT, WS_POPUP,
+    ShowWindow, TranslateMessage, WINEVENT_OUTOFCONTEXT, WM_APP, WM_CAPTURECHANGED, WM_CONTEXTMENU,
+    WM_DESTROY, WM_DISPLAYCHANGE, WM_ERASEBKGND, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE,
+    WM_MOUSEMOVE, WM_PAINT, WM_QUIT, WM_RBUTTONDBLCLK, WM_RBUTTONDOWN, WM_RBUTTONUP,
+    WM_SETTINGCHANGE, WM_TIMER, WNDCLASSW, WS_CHILD, WS_CLIPSIBLINGS, WS_EX_LAYERED,
+    WS_EX_NOACTIVATE, WS_EX_NOPARENTNOTIFY, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 use windows::core::{PCWSTR, w};
 
@@ -72,6 +70,14 @@ const MSG_CLOSE_WIDGET: u32 = WM_APP + 203;
 const MSG_RELAYOUT_DEBOUNCED: u32 = WM_APP + 204;
 const MSG_TASKBAR_CREATED: u32 = WM_APP + 205;
 const MSG_WIDGET_DESTROYED: u32 = WM_APP + 206;
+const MSG_FLYOUT_STATE_CHANGED: u32 = WM_APP + 207;
+const MSG_FLYOUT_SCHEDULE_LEAVE: u32 = WM_APP + 208;
+const MSG_FLYOUT_CANCEL_LEAVE: u32 = WM_APP + 209;
+
+const MSG_FLYOUT_OPEN: u32 = WM_APP + 211;
+const MSG_FLYOUT_HIDE: u32 = WM_APP + 212;
+const MSG_FLYOUT_REFRESH: u32 = WM_APP + 213;
+const MSG_FLYOUT_CLOSE: u32 = WM_APP + 214;
 
 const TIMER_HOVER_OPEN: usize = 1;
 const TIMER_LEAVE_CLOSE: usize = 2;
@@ -276,6 +282,42 @@ impl MediaWidgetHandle {
     }
 }
 
+struct FlyoutInputs {
+    media: MediaState,
+    cfg: AlcorMediaSettings,
+    light_taskbar: bool,
+    widget_screen_rect: RECT,
+    tray_hwnd_raw: isize,
+    dpi_scale: f32,
+}
+
+struct FlyoutBridge {
+    flyout_hwnd: AtomicIsize,
+    control_hwnd: AtomicIsize,
+    flyout_open: AtomicBool,
+    inputs: Mutex<FlyoutInputs>,
+}
+
+impl FlyoutBridge {
+    fn post_to_flyout(&self, msg: u32) {
+        let raw = self.flyout_hwnd.load(Ordering::Acquire);
+        if raw != 0 {
+            unsafe {
+                let _ = PostMessageW(Some(HWND(raw as *mut _)), msg, WPARAM(0), LPARAM(0));
+            }
+        }
+    }
+
+    fn post_to_control(&self, msg: u32) {
+        let raw = self.control_hwnd.load(Ordering::Acquire);
+        if raw != 0 {
+            unsafe {
+                let _ = PostMessageW(Some(HWND(raw as *mut _)), msg, WPARAM(0), LPARAM(0));
+            }
+        }
+    }
+}
+
 struct MediaUiCtx {
     smtc: Arc<SmtcController>,
     shared: Arc<SharedState>,
@@ -287,12 +329,10 @@ struct MediaUiCtx {
     control_hwnd: HWND,
     tray_hwnd: HWND,
     widget_hwnd: HWND,
-    flyout_hwnd: HWND,
+    flyout_bridge: Arc<FlyoutBridge>,
     boot_settle_until: Option<Instant>,
     boot_timer_ms: u32,
     shutting_down: bool,
-    anim_timer: HANDLE,
-    anim_armed: bool,
     win_event_hook: Option<HWINEVENTHOOK>,
     explorer_pid: u32,
     dpi_scale: f32,
@@ -306,6 +346,26 @@ struct MediaUiCtx {
     widget_rects: WidgetHitRects,
     widget_surface: LayeredSurface,
     widget_canvas: Canvas,
+    last_track_rev: u64,
+    marquee_start: Option<Instant>,
+    marquee_offset: f32,
+    marquee_overflow: f32,
+    deferred_paint: bool,
+    media: MediaState,
+    cfg: AlcorMediaSettings,
+}
+
+struct FlyoutCtx {
+    smtc: Arc<SmtcController>,
+    bridge: Arc<FlyoutBridge>,
+    painter: Painter,
+    flyout_hwnd: HWND,
+    anim_timer: HANDLE,
+    anim_armed: bool,
+    dpi_scale: f32,
+    light_taskbar: bool,
+    widget_screen_rect: RECT,
+    tray_hwnd_raw: isize,
     flyout_open: bool,
     flyout_hovered: bool,
     flyout_hit_hover: FlyoutHit,
@@ -322,17 +382,13 @@ struct MediaUiCtx {
     flyout_base_x: i32,
     flyout_base_y: i32,
     flyout_last_dy: i32,
-    last_track_rev: u64,
-    marquee_start: Option<Instant>,
-    marquee_offset: f32,
-    marquee_overflow: f32,
-    deferred_paint: bool,
     media: MediaState,
     cfg: AlcorMediaSettings,
 }
 
 thread_local! {
     static CTX_PTR: RefCell<*mut MediaUiCtx> = const { RefCell::new(std::ptr::null_mut()) };
+    static FLYOUT_PTR: RefCell<*mut FlyoutCtx> = const { RefCell::new(std::ptr::null_mut()) };
 }
 
 fn with_ctx<R>(f: impl FnOnce(&mut MediaUiCtx) -> R) -> Option<R> {
@@ -346,6 +402,160 @@ fn with_ctx<R>(f: impl FnOnce(&mut MediaUiCtx) -> R) -> Option<R> {
     })
 }
 
+fn with_flyout_ctx<R>(f: impl FnOnce(&mut FlyoutCtx) -> R) -> Option<R> {
+    FLYOUT_PTR.with(|cell| {
+        let ptr = *cell.borrow();
+        if ptr.is_null() {
+            None
+        } else {
+            Some(f(unsafe { &mut *ptr }))
+        }
+    })
+}
+
+fn run_media_flyout_thread(smtc: Arc<SmtcController>, bridge: Arc<FlyoutBridge>) {
+    let Some(painter) = Painter::new(12, "") else {
+        return;
+    };
+    let hinst: HINSTANCE = unsafe { GetModuleHandleW(None).unwrap_or_default().into() };
+    unsafe {
+        let wc_f = WNDCLASSW {
+            style: CS_HREDRAW | CS_VREDRAW,
+            lpfnWndProc: Some(flyout_wndproc),
+            hInstance: hinst,
+            hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+            lpszClassName: FLYOUT_CLASS,
+            ..Default::default()
+        };
+        let _ = RegisterClassW(&wc_f);
+    }
+
+    // Independent top-level popup thread: NEVER parented to Shell_TrayWnd so D3D11/DComp,
+    // SetCapture, and WinRT accent queries NEVER touch explorer.exe's input queue!
+    let flyout_hwnd = unsafe {
+        CreateWindowExW(
+            WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            FLYOUT_CLASS,
+            w!("AlcorMediaFlyout"),
+            WS_POPUP,
+            0,
+            0,
+            340,
+            156,
+            None,
+            None,
+            Some(hinst),
+            None,
+        )
+        .unwrap_or_default()
+    };
+    if flyout_hwnd.0.is_null() {
+        return;
+    }
+
+    let anim_timer = unsafe {
+        CreateWaitableTimerExW(
+            None,
+            PCWSTR::null(),
+            CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+            0x001F0003,
+        )
+        .unwrap_or_default()
+    };
+
+    let init_snap = {
+        let g = bridge.inputs.lock().unwrap_or_else(|e| e.into_inner());
+        (
+            g.media.clone(),
+            g.cfg.clone(),
+            g.light_taskbar,
+            g.widget_screen_rect,
+            g.tray_hwnd_raw,
+            g.dpi_scale,
+        )
+    };
+
+    let mut ctx = Box::new(FlyoutCtx {
+        smtc,
+        bridge: bridge.clone(),
+        painter,
+        flyout_hwnd,
+        anim_timer,
+        anim_armed: false,
+        dpi_scale: init_snap.5,
+        light_taskbar: init_snap.2,
+        widget_screen_rect: init_snap.3,
+        tray_hwnd_raw: init_snap.4,
+        flyout_open: false,
+        flyout_hovered: false,
+        flyout_hit_hover: FlyoutHit::None,
+        flyout_rects: FlyoutHitRects::default(),
+        seek_dragging: false,
+        seek_preview_ms: None,
+        flyout_w: 340,
+        flyout_h: 156,
+        flyout_dcomp: None,
+        flyout_canvas: None,
+        flyout_scratch: Vec::new(),
+        flyout_anim_phase: 0,
+        flyout_anim_start: Instant::now(),
+        flyout_base_x: 0,
+        flyout_base_y: 0,
+        flyout_last_dy: i32::MIN,
+        media: init_snap.0,
+        cfg: init_snap.1,
+    });
+
+    let ctx_raw = &mut *ctx as *mut FlyoutCtx;
+    FLYOUT_PTR.with(|c| *c.borrow_mut() = ctx_raw);
+    unsafe {
+        SetWindowLongPtrW(flyout_hwnd, GWLP_USERDATA, ctx_raw as isize);
+    }
+    bridge
+        .flyout_hwnd
+        .store(flyout_hwnd.0 as isize, Ordering::Release);
+
+    let mut msg = MSG::default();
+    let handles = [anim_timer];
+    'flyout_loop: loop {
+        unsafe {
+            while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                if msg.message == WM_QUIT {
+                    break 'flyout_loop;
+                }
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+        let wait_res = if !anim_timer.is_invalid() {
+            unsafe {
+                MsgWaitForMultipleObjectsEx(
+                    Some(&handles),
+                    INFINITE,
+                    QS_ALLINPUT,
+                    MWMO_INPUTAVAILABLE,
+                )
+            }
+        } else {
+            unsafe { MsgWaitForMultipleObjectsEx(None, INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE) }
+        };
+        if wait_res == WAIT_OBJECT_0 {
+            ctx.tick_flyout_anim();
+        }
+    }
+
+    bridge.flyout_hwnd.store(0, Ordering::Release);
+    bridge.flyout_open.store(false, Ordering::Release);
+    FLYOUT_PTR.with(|c| *c.borrow_mut() = std::ptr::null_mut());
+    unsafe {
+        if !anim_timer.is_invalid() {
+            let _ = CancelWaitableTimer(anim_timer);
+            let _ = CloseHandle(anim_timer);
+        }
+        let _ = DestroyWindow(flyout_hwnd);
+    }
+}
+
 fn run_media_ui_thread(
     smtc: Arc<SmtcController>,
     shared: Arc<SharedState>,
@@ -353,12 +563,9 @@ fn run_media_ui_thread(
     on_open_settings: Arc<dyn Fn() + Send + Sync>,
     on_open_panel: Arc<dyn Fn(crate::tray_anchor::Anchor) + Send + Sync>,
 ) {
-    argus_core::qos::apply_background_eco_qos();
-    unsafe {
-        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-    }
+    // Keep normal thread priority and ZERO COM/D3D11/WS_POPUP on this thread so the
+    // Shell_TrayWnd child window never starves or destabilizes explorer.exe's input queue.
     let Some(painter) = Painter::new(12, "") else {
-        unsafe { CoUninitialize() };
         return;
     };
 
@@ -381,16 +588,6 @@ fn run_media_ui_thread(
             ..Default::default()
         };
         let _ = RegisterClassW(&wc_w);
-
-        let wc_f = WNDCLASSW {
-            style: CS_HREDRAW | CS_VREDRAW,
-            lpfnWndProc: Some(flyout_wndproc),
-            hInstance: hinst,
-            hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
-            lpszClassName: FLYOUT_CLASS,
-            ..Default::default()
-        };
-        let _ = RegisterClassW(&wc_f);
     }
 
     // Permanent hidden top-level control window: never parented to Shell_TrayWnd so Explorer
@@ -414,7 +611,6 @@ fn run_media_ui_thread(
         .unwrap_or_default()
     };
     if control_hwnd.0.is_null() {
-        unsafe { CoUninitialize() };
         return;
     }
 
@@ -427,44 +623,35 @@ fn run_media_ui_thread(
         }
     }
 
-    // Media flyout uses genuine Win11 DWM Acrylic via WS_EX_NOREDIRECTIONBITMAP + DirectComposition!
-    let flyout_hwnd = unsafe {
-        CreateWindowExW(
-            WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
-            FLYOUT_CLASS,
-            w!("AlcorMediaFlyout"),
-            WS_POPUP,
-            0,
-            0,
-            340,
-            156,
-            None,
-            None,
-            Some(hinst),
-            None,
-        )
-        .unwrap_or_default()
-    };
-    // Lazily initialize DirectComposition swapchain on first flyout open so idle startups
-    // allocate zero D3D11 device or GPU swapchain memory until actually hovered.
-    let flyout_dcomp: Option<DCompSurface> = None;
-
-    let anim_timer = unsafe {
-        CreateWaitableTimerExW(
-            None,
-            PCWSTR::null(),
-            CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
-            0x001F0003,
-        )
-        .unwrap_or_default()
-    };
-
     let initial_cfg = shared
         .config
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .clone();
     let initial_media = smtc.snapshot();
+    let initial_light = shared.light_taskbar.load(Ordering::Acquire);
+
+    let flyout_bridge = Arc::new(FlyoutBridge {
+        flyout_hwnd: AtomicIsize::new(0),
+        control_hwnd: AtomicIsize::new(control_hwnd.0 as isize),
+        flyout_open: AtomicBool::new(false),
+        inputs: Mutex::new(FlyoutInputs {
+            media: initial_media.clone(),
+            cfg: initial_cfg.clone(),
+            light_taskbar: initial_light,
+            widget_screen_rect: RECT::default(),
+            tray_hwnd_raw: 0,
+            dpi_scale: 1.0,
+        }),
+    });
+
+    {
+        let smtc_f = smtc.clone();
+        let bridge_f = flyout_bridge.clone();
+        let _ = std::thread::Builder::new()
+            .name("alcor-media-flyout".into())
+            .spawn(move || run_media_flyout_thread(smtc_f, bridge_f));
+    }
 
     let mut ctx = Box::new(MediaUiCtx {
         smtc,
@@ -477,12 +664,10 @@ fn run_media_ui_thread(
         control_hwnd,
         tray_hwnd: HWND::default(),
         widget_hwnd: HWND::default(),
-        flyout_hwnd,
+        flyout_bridge: flyout_bridge.clone(),
         boot_settle_until: None,
         boot_timer_ms: 0,
         shutting_down: false,
-        anim_timer,
-        anim_armed: false,
         win_event_hook: None,
         explorer_pid: 0,
         dpi_scale: 1.0,
@@ -496,22 +681,6 @@ fn run_media_ui_thread(
         widget_rects: WidgetHitRects::default(),
         widget_surface: LayeredSurface::default(),
         widget_canvas: Canvas::new(220, 40),
-        flyout_open: false,
-        flyout_hovered: false,
-        flyout_hit_hover: FlyoutHit::None,
-        flyout_rects: FlyoutHitRects::default(),
-        seek_dragging: false,
-        seek_preview_ms: None,
-        flyout_w: 340,
-        flyout_h: 156,
-        flyout_dcomp,
-        flyout_canvas: None,
-        flyout_scratch: Vec::new(),
-        flyout_anim_phase: 0,
-        flyout_anim_start: Instant::now(),
-        flyout_base_x: 0,
-        flyout_base_y: 0,
-        flyout_last_dy: i32::MIN,
         last_track_rev: initial_media.track_revision,
         marquee_start: None,
         marquee_offset: 0.0,
@@ -525,9 +694,6 @@ fn run_media_ui_thread(
     CTX_PTR.with(|c| *c.borrow_mut() = ctx_raw);
     unsafe {
         SetWindowLongPtrW(control_hwnd, GWLP_USERDATA, ctx_raw as isize);
-        if !flyout_hwnd.0.is_null() {
-            SetWindowLongPtrW(flyout_hwnd, GWLP_USERDATA, ctx_raw as isize);
-        }
     }
 
     CONTROL_HWND_GLOBAL.store(control_hwnd.0 as isize, Ordering::Release);
@@ -540,55 +706,28 @@ fn run_media_ui_thread(
 
     // Pure event-driven message loop: zero periodic health timers when idle!
     let mut msg = MSG::default();
-    let handles = [anim_timer];
-    'msg_loop: loop {
-        unsafe {
-            while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
-                if msg.message == WM_QUIT {
-                    break 'msg_loop;
-                }
-                let _ = TranslateMessage(&msg);
-                DispatchMessageW(&msg);
-            }
-        }
-        let wait_res = if !anim_timer.is_invalid() {
-            unsafe {
-                MsgWaitForMultipleObjectsEx(
-                    Some(&handles),
-                    INFINITE,
-                    QS_ALLINPUT,
-                    MWMO_INPUTAVAILABLE,
-                )
-            }
-        } else {
-            unsafe { MsgWaitForMultipleObjectsEx(None, INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE) }
-        };
-        if wait_res == WAIT_OBJECT_0 {
-            ctx.tick_flyout_anim();
+    unsafe {
+        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
         }
     }
 
     ctx.shutting_down = true;
     ctx.stop_boot_attach_timer();
     ctx.uninstall_win_event_hook();
+    flyout_bridge.post_to_flyout(MSG_FLYOUT_CLOSE);
+    flyout_bridge.control_hwnd.store(0, Ordering::Release);
     WIDGET_HWND_GLOBAL.store(0, Ordering::Release);
     TRAY_HWND_GLOBAL.store(0, Ordering::Release);
     CONTROL_HWND_GLOBAL.store(0, Ordering::Release);
     hwnd_out.store(0, Ordering::Release);
     CTX_PTR.with(|c| *c.borrow_mut() = std::ptr::null_mut());
     unsafe {
-        if !anim_timer.is_invalid() {
-            let _ = CancelWaitableTimer(anim_timer);
-            let _ = CloseHandle(anim_timer);
-        }
-        if !flyout_hwnd.0.is_null() {
-            let _ = DestroyWindow(flyout_hwnd);
-        }
         if !ctx.widget_hwnd.0.is_null() && IsWindow(Some(ctx.widget_hwnd)).as_bool() {
             let _ = DestroyWindow(ctx.widget_hwnd);
         }
         let _ = DestroyWindow(control_hwnd);
-        CoUninitialize();
     }
 }
 
@@ -692,7 +831,7 @@ impl MediaUiCtx {
         }
         let hwnd = unsafe {
             CreateWindowExW(
-                WS_EX_LAYERED | WS_EX_NOPARENTNOTIFY | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                WS_EX_LAYERED | WS_EX_NOPARENTNOTIFY,
                 WIDGET_CLASS,
                 w!("AlcorMediaWidget"),
                 WS_CHILD | WS_CLIPSIBLINGS,
@@ -1063,7 +1202,7 @@ impl MediaUiCtx {
 
         // Match left Taskbar Monitor (`taskbar_draw.rs`) hover surface 1:1 so left & right
         // taskbar widgets have identical light/dark tone and contrast.
-        if self.widget_hovered || self.flyout_open {
+        if self.widget_hovered || self.flyout_bridge.flyout_open.load(Ordering::Acquire) {
             if light {
                 canvas.fill_rounded_rect(rect, radius, rgb_hex(0x000000), 0.05);
             } else {
@@ -1389,7 +1528,117 @@ impl MediaUiCtx {
         self.paint_widget();
     }
 
+    fn sync_flyout_inputs(&self) {
+        let mut g = self
+            .flyout_bridge
+            .inputs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        g.media = self.media.clone();
+        g.cfg = self.cfg.clone();
+        g.light_taskbar = self.shared.light_taskbar.load(Ordering::Acquire);
+        g.widget_screen_rect = self.widget_screen_rect;
+        g.tray_hwnd_raw = self.tray_hwnd.0 as isize;
+        g.dpi_scale = self.dpi_scale;
+    }
+
     fn open_flyout(&mut self) {
+        if self.cfg.disable_hover_flyout {
+            return;
+        }
+        self.media = self.smtc.snapshot();
+        self.sync_flyout_inputs();
+        self.flyout_bridge.post_to_flyout(MSG_FLYOUT_OPEN);
+    }
+
+    fn hide_flyout(&mut self) {
+        if self.flyout_bridge.flyout_open.load(Ordering::Acquire) {
+            self.flyout_bridge.post_to_flyout(MSG_FLYOUT_HIDE);
+        }
+    }
+
+    fn refresh_flyout_if_open(&self) {
+        if self.flyout_bridge.flyout_open.load(Ordering::Acquire) {
+            self.sync_flyout_inputs();
+            self.flyout_bridge.post_to_flyout(MSG_FLYOUT_REFRESH);
+        }
+    }
+
+    fn hit_test_widget(&self, x: f32, y: f32) -> WidgetHit {
+        if hit_rect(self.widget_rects.prev, x, y) {
+            return WidgetHit::Prev;
+        }
+        if hit_rect(self.widget_rects.play_pause, x, y) {
+            return WidgetHit::PlayPause;
+        }
+        if hit_rect(self.widget_rects.next, x, y) {
+            return WidgetHit::Next;
+        }
+        if x >= 0.0 && y >= 0.0 && x <= self.widget_w as f32 && y <= self.widget_h as f32 {
+            WidgetHit::Body
+        } else {
+            WidgetHit::None
+        }
+    }
+
+    fn schedule_leave_close(&self) {
+        if !self.widget_hwnd.0.is_null() {
+            unsafe {
+                SetTimer(
+                    Some(self.widget_hwnd),
+                    TIMER_LEAVE_CLOSE,
+                    LEAVE_CLOSE_MS,
+                    None,
+                );
+            }
+        }
+    }
+
+    fn cancel_leave_close(&self) {
+        if !self.widget_hwnd.0.is_null() {
+            unsafe {
+                let _ = KillTimer(Some(self.widget_hwnd), TIMER_LEAVE_CLOSE);
+            }
+        }
+    }
+
+    fn is_cursor_inside_widget_or_flyout(&self) -> bool {
+        let mut pt = POINT::default();
+        if unsafe { GetCursorPos(&mut pt) }.is_err() {
+            return false;
+        }
+        let in_rect =
+            |r: RECT| pt.x >= r.left && pt.x <= r.right && pt.y >= r.top && pt.y <= r.bottom;
+        let mut rw = RECT::default();
+        if unsafe { GetWindowRect(self.widget_hwnd, &mut rw) }.is_ok() && in_rect(rw) {
+            return true;
+        }
+        if self.flyout_bridge.flyout_open.load(Ordering::Acquire) {
+            let fraw = self.flyout_bridge.flyout_hwnd.load(Ordering::Acquire);
+            if fraw != 0 {
+                let mut rf = RECT::default();
+                if unsafe { GetWindowRect(HWND(fraw as *mut _), &mut rf) }.is_ok() && in_rect(rf) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+}
+
+impl FlyoutCtx {
+    fn pull_inputs(&mut self) {
+        let g = self.bridge.inputs.lock().unwrap_or_else(|e| e.into_inner());
+        self.media = g.media.clone();
+        self.cfg = g.cfg.clone();
+        self.light_taskbar = g.light_taskbar;
+        self.widget_screen_rect = g.widget_screen_rect;
+        self.tray_hwnd_raw = g.tray_hwnd_raw;
+        self.dpi_scale = g.dpi_scale;
+    }
+
+    fn open_flyout(&mut self) {
+        self.pull_inputs();
         if self.flyout_hwnd.0.is_null() || self.cfg.disable_hover_flyout {
             return;
         }
@@ -1406,17 +1655,20 @@ impl MediaUiCtx {
         self.flyout_w = w;
         self.flyout_h = h;
 
-        let light = self.shared.light_taskbar.load(Ordering::Acquire);
+        let light = self.light_taskbar;
         apply_win11_acrylic_popup(self.flyout_hwnd, !light, self.cfg.acrylic_enabled);
 
-        // Position centered over taskbar widget with 12 DIP gap above taskbar, clamped to work area
+        // Position centered over taskbar widget with 10 DIP gap above taskbar, clamped to work area
         let mut mi = MONITORINFO {
             cbSize: std::mem::size_of::<MONITORINFO>() as u32,
             ..Default::default()
         };
+        let tray_hmon = unsafe {
+            let h = HWND(self.tray_hwnd_raw as *mut _);
+            MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST)
+        };
         let work = unsafe {
-            let hmon = MonitorFromWindow(self.tray_hwnd, MONITOR_DEFAULTTONEAREST);
-            if GetMonitorInfoW(hmon, &mut mi).as_bool() {
+            if GetMonitorInfoW(tray_hmon, &mut mi).as_bool() {
                 mi.rcWork
             } else {
                 RECT {
@@ -1433,7 +1685,21 @@ impl MediaUiCtx {
         let y = (work.bottom - h - gap).max(work.top + gap);
         let slide = (12.0 * s).round() as i32;
 
+        // Ensure DirectComposition surface is bound to the exact GPU driving the taskbar monitor.
+        if self
+            .flyout_dcomp
+            .as_ref()
+            .is_some_and(|d| !d.matches_monitor(tray_hmon))
+        {
+            self.flyout_dcomp = None;
+        }
+        if self.flyout_dcomp.is_none() {
+            self.flyout_dcomp =
+                DCompSurface::new_for_monitor(self.flyout_hwnd, tray_hmon, w, h).ok();
+        }
+
         self.flyout_open = true;
+        self.bridge.flyout_open.store(true, Ordering::Release);
         self.flyout_base_x = x;
         self.flyout_base_y = y;
         self.flyout_anim_phase = 1; // entering
@@ -1457,7 +1723,7 @@ impl MediaUiCtx {
             }
         }
         self.sync_flyout_anim_timer();
-        self.paint_widget();
+        self.bridge.post_to_control(MSG_FLYOUT_STATE_CHANGED);
     }
 
     fn sync_flyout_anim_timer(&mut self) {
@@ -1500,6 +1766,7 @@ impl MediaUiCtx {
 
     fn finish_hide_flyout(&mut self) {
         self.flyout_open = false;
+        self.bridge.flyout_open.store(false, Ordering::Release);
         self.flyout_anim_phase = 0;
         self.flyout_canvas = None;
         self.flyout_scratch.clear();
@@ -1513,7 +1780,7 @@ impl MediaUiCtx {
             let _ = KillTimer(Some(self.flyout_hwnd), TIMER_SEEKBAR);
             let _ = ShowWindow(self.flyout_hwnd, SW_HIDE);
         }
-        self.paint_widget();
+        self.bridge.post_to_control(MSG_FLYOUT_STATE_CHANGED);
     }
 
     fn tick_flyout_anim(&mut self) {
@@ -1592,7 +1859,7 @@ impl MediaUiCtx {
         let w = self.flyout_w;
         let h = self.flyout_h;
         let s = self.dpi_scale;
-        let light = self.shared.light_taskbar.load(Ordering::Acquire);
+        let light = self.light_taskbar;
         let active = self.media.is_active_unblocked();
         let mut canvas = Canvas::new(w, h);
 
@@ -1933,27 +2200,11 @@ impl MediaUiCtx {
         canvas.to_bgra_bytes_alpha_into(&mut self.flyout_scratch, false, alpha_scale);
         self.flyout_canvas = Some(canvas);
         if self.flyout_dcomp.is_none() && !self.flyout_hwnd.0.is_null() {
-            self.flyout_dcomp = DCompSurface::new(self.flyout_hwnd, w, h).ok();
+            let hmon = unsafe { MonitorFromWindow(self.flyout_hwnd, MONITOR_DEFAULTTONEAREST) };
+            self.flyout_dcomp = DCompSurface::new_for_monitor(self.flyout_hwnd, hmon, w, h).ok();
         }
         if let Some(ref mut dcomp) = self.flyout_dcomp {
             dcomp.present(w, h, &self.flyout_scratch);
-        }
-    }
-
-    fn hit_test_widget(&self, x: f32, y: f32) -> WidgetHit {
-        if hit_rect(self.widget_rects.prev, x, y) {
-            return WidgetHit::Prev;
-        }
-        if hit_rect(self.widget_rects.play_pause, x, y) {
-            return WidgetHit::PlayPause;
-        }
-        if hit_rect(self.widget_rects.next, x, y) {
-            return WidgetHit::Next;
-        }
-        if x >= 0.0 && y >= 0.0 && x <= self.widget_w as f32 && y <= self.widget_h as f32 {
-            WidgetHit::Body
-        } else {
-            WidgetHit::None
         }
     }
 
@@ -1980,44 +2231,11 @@ impl MediaUiCtx {
     }
 
     fn schedule_leave_close(&self) {
-        if !self.widget_hwnd.0.is_null() {
-            unsafe {
-                SetTimer(
-                    Some(self.widget_hwnd),
-                    TIMER_LEAVE_CLOSE,
-                    LEAVE_CLOSE_MS,
-                    None,
-                );
-            }
-        }
+        self.bridge.post_to_control(MSG_FLYOUT_SCHEDULE_LEAVE);
     }
 
     fn cancel_leave_close(&self) {
-        if !self.widget_hwnd.0.is_null() {
-            unsafe {
-                let _ = KillTimer(Some(self.widget_hwnd), TIMER_LEAVE_CLOSE);
-            }
-        }
-    }
-
-    fn is_cursor_inside_widget_or_flyout(&self) -> bool {
-        let mut pt = POINT::default();
-        if unsafe { GetCursorPos(&mut pt) }.is_err() {
-            return false;
-        }
-        let in_rect =
-            |r: RECT| pt.x >= r.left && pt.x <= r.right && pt.y >= r.top && pt.y <= r.bottom;
-        let mut rw = RECT::default();
-        if unsafe { GetWindowRect(self.widget_hwnd, &mut rw) }.is_ok() && in_rect(rw) {
-            return true;
-        }
-        if self.flyout_open {
-            let mut rf = RECT::default();
-            if unsafe { GetWindowRect(self.flyout_hwnd, &mut rf) }.is_ok() && in_rect(rf) {
-                return true;
-            }
-        }
-        false
+        self.bridge.post_to_control(MSG_FLYOUT_CANCEL_LEAVE);
     }
 }
 
@@ -2103,9 +2321,7 @@ unsafe extern "system" fn control_wndproc(
                 if track_changed && ctx.media.is_active_unblocked() {
                     ctx.start_marquee_3s();
                 }
-                if ctx.flyout_open {
-                    ctx.paint_flyout(None);
-                }
+                ctx.refresh_flyout_if_open();
                 Some(LRESULT(0))
             }
             MSG_UPDATE_CONFIG => {
@@ -2124,9 +2340,19 @@ unsafe extern "system" fn control_wndproc(
                     ctx.hide_flyout();
                 }
                 ctx.relayout_and_paint(true);
-                if ctx.flyout_open {
-                    ctx.paint_flyout(None);
-                }
+                ctx.refresh_flyout_if_open();
+                Some(LRESULT(0))
+            }
+            MSG_FLYOUT_STATE_CHANGED => {
+                ctx.paint_widget();
+                Some(LRESULT(0))
+            }
+            MSG_FLYOUT_SCHEDULE_LEAVE => {
+                ctx.schedule_leave_close();
+                Some(LRESULT(0))
+            }
+            MSG_FLYOUT_CANCEL_LEAVE => {
+                ctx.cancel_leave_close();
                 Some(LRESULT(0))
             }
             MSG_CLOSE_WIDGET => {
@@ -2199,18 +2425,8 @@ unsafe extern "system" fn widget_wndproc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    // Message swallowing required by spec §4.2 for flicker-free taskbar coexistence
-    match msg {
-        WM_GETOBJECT | WM_IME_SETCONTEXT | WM_IME_NOTIFY => return LRESULT(0),
-        WM_NCCALCSIZE => return LRESULT(0),
-        WM_WINDOWPOSCHANGING => {
-            unsafe {
-                let wp = &mut *(lparam.0 as *mut WINDOWPOS);
-                wp.flags |= SWP_NOACTIVATE;
-            }
-            return LRESULT(0);
-        }
-        _ => {}
+    if msg == WM_MOUSEACTIVATE {
+        return LRESULT(MA_NOACTIVATE as isize);
     }
 
     let handled = with_ctx(|ctx| -> Option<LRESULT> {
@@ -2468,8 +2684,28 @@ unsafe extern "system" fn flyout_wndproc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    let handled = with_ctx(|ctx| -> Option<LRESULT> {
+    let handled = with_flyout_ctx(|ctx| -> Option<LRESULT> {
         match msg {
+            MSG_FLYOUT_OPEN => {
+                ctx.open_flyout();
+                Some(LRESULT(0))
+            }
+            MSG_FLYOUT_HIDE => {
+                ctx.hide_flyout();
+                Some(LRESULT(0))
+            }
+            MSG_FLYOUT_REFRESH => {
+                ctx.pull_inputs();
+                if ctx.flyout_open {
+                    ctx.paint_flyout(None);
+                }
+                Some(LRESULT(0))
+            }
+            MSG_FLYOUT_CLOSE => {
+                ctx.finish_hide_flyout();
+                unsafe { PostQuitMessage(0) };
+                Some(LRESULT(0))
+            }
             WM_ERASEBKGND => Some(LRESULT(1)),
             WM_MOUSEACTIVATE => Some(LRESULT(MA_NOACTIVATE as isize)),
             WM_PAINT => {

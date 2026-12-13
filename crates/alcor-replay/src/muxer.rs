@@ -18,7 +18,29 @@ use windows::Win32::Media::MediaFoundation::{
     MFVideoPrimaries_BT709, MFVideoPrimaries_BT2020, MFVideoTransFunc_709, MFVideoTransFunc_2084,
     MFVideoTransferMatrix_BT709, MFVideoTransferMatrix_BT2020_10,
 };
+use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
 use windows::core::PCWSTR;
+
+struct ComGuard {
+    initialized: bool,
+}
+
+impl ComGuard {
+    fn init_mta() -> Self {
+        let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        Self {
+            initialized: hr.is_ok(),
+        }
+    }
+}
+
+impl Drop for ComGuard {
+    fn drop(&mut self) {
+        if self.initialized {
+            unsafe { CoUninitialize() };
+        }
+    }
+}
 
 enum AudioPayload<'a> {
     Silence,
@@ -288,6 +310,7 @@ pub fn export_segments_to_mp4(
         .chain(std::iter::once(0))
         .collect();
 
+    let _com = ComGuard::init_mta();
     unsafe {
         MFStartup(MF_VERSION, MFSTARTUP_LITE)?;
         let write_res: anyhow::Result<()> = (|| {

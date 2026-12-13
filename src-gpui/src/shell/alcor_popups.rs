@@ -17,30 +17,35 @@ use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 use windows::Win32::Foundation::{
-    CloseHandle, HANDLE, HWND, LPARAM, LRESULT, RECT, WAIT_OBJECT_0, WPARAM,
+    CloseHandle, HANDLE, HWND, LPARAM, LRESULT, POINT, RECT, WAIT_OBJECT_0, WPARAM,
+};
+use windows::Win32::Graphics::Gdi::{
+    GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::{
     CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, CancelWaitableTimer, CreateWaitableTimerExW, INFINITE,
     SetWaitableTimer,
 };
-use windows::Win32::UI::HiDpi::GetDpiForWindow;
+use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::WindowsAndMessaging::{
     CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
-    GW_HWNDPREV, GWL_EXSTYLE, GetClassNameW, GetWindow, GetWindowLongPtrW, HWND_TOPMOST, IDC_ARROW,
-    IsWindowVisible, KillTimer, LoadCursorW, MSG, MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx,
-    PM_REMOVE, PeekMessageW, PostMessageW, PostQuitMessage, QS_ALLINPUT, RegisterClassW,
-    SPI_GETWORKAREA, SW_HIDE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
-    SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow, SystemParametersInfoW, TranslateMessage,
-    WM_APP, WM_ERASEBKGND, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_QUIT, WM_TIMER, WNDCLASSW,
-    WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_EX_TRANSPARENT, WS_POPUP,
+    GW_HWNDPREV, GWL_EXSTYLE, GetClassNameW, GetWindow, GetWindowLongPtrW, HTCLIENT, HTTRANSPARENT,
+    HWND_TOPMOST, IDC_ARROW, IsWindowVisible, KillTimer, LoadCursorW, MA_NOACTIVATE,
+    MA_NOACTIVATEANDEAT, MSG, MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx, PM_REMOVE,
+    PeekMessageW, PostMessageW, PostQuitMessage, QS_ALLINPUT, RegisterClassW, SPI_GETWORKAREA,
+    SW_HIDE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER,
+    SWP_SHOWWINDOW, SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow, SystemParametersInfoW,
+    TranslateMessage, WM_APP, WM_ERASEBKGND, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE,
+    WM_NCHITTEST, WM_PAINT, WM_QUIT, WM_TIMER, WNDCLASSW, WS_EX_NOACTIVATE,
+    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 use windows::core::{PCWSTR, w};
 
 const MSG_SHOW_LOCK: u32 = WM_APP + 221;
 const MSG_SHOW_STATUS: u32 = WM_APP + 222;
 const MSG_CLOSE_POPUPS: u32 = WM_APP + 223;
+const MSG_HIDE_STATUS: u32 = WM_APP + 224;
 
 const TIMER_HIDE_LOCK: usize = 11;
 const TIMER_HIDE_STATUS: usize = 12;
@@ -260,6 +265,21 @@ impl AlcorPopupsHandle {
         }
     }
 
+    /// Dismisses any currently visible status / interactive notification popup.
+    pub fn dismiss_status(&self) {
+        let raw = self.hwnd.load(Ordering::Acquire);
+        if raw != 0 {
+            unsafe {
+                let _ = PostMessageW(
+                    Some(HWND(raw as *mut _)),
+                    MSG_HIDE_STATUS,
+                    WPARAM(0),
+                    LPARAM(0),
+                );
+            }
+        }
+    }
+
     pub fn close(&self) {
         let raw = self.hwnd.swap(0, Ordering::AcqRel);
         if raw != 0 {
@@ -327,6 +347,7 @@ struct PopupsCtx {
     status_active: Option<StatusPayload>,
     status_btn_rects: Vec<[f32; 4]>,
     status_hover_btn: Option<usize>,
+    status_fullscreen_quiet: bool,
 }
 
 thread_local! {
@@ -345,7 +366,6 @@ fn with_popups<R>(f: impl FnOnce(&mut PopupsCtx) -> R) -> Option<R> {
 }
 
 fn run_popups_thread(shared: Arc<SharedPopups>, hwnd_out: Arc<AtomicIsize>) {
-    argus_core::qos::apply_background_eco_qos();
     let Some(painter) = Painter::new(14, "") else {
         return;
     };
@@ -446,6 +466,7 @@ fn run_popups_thread(shared: Arc<SharedPopups>, hwnd_out: Arc<AtomicIsize>) {
         status_active: None,
         status_btn_rects: Vec::new(),
         status_hover_btn: None,
+        status_fullscreen_quiet: false,
     });
     let raw = &mut *ctx as *mut PopupsCtx;
     POPUPS_PTR.with(|c| *c.borrow_mut() = raw);
@@ -494,22 +515,44 @@ fn run_popups_thread(shared: Arc<SharedPopups>, hwnd_out: Arc<AtomicIsize>) {
     }
 }
 
-fn work_area() -> RECT {
-    let mut r = RECT {
-        left: 0,
-        top: 0,
-        right: 1920,
-        bottom: 1040,
-    };
+/// Returns `(primary_hmonitor, work_area, dpi_scale)` for the CURRENT primary display
+/// (always anchored at virtual desktop origin `(0, 0)`), so popups immediately follow
+/// primary monitor switches with the exact DPI and GPU of the new primary display.
+fn primary_monitor_info() -> (HMONITOR, RECT, f32) {
     unsafe {
-        let _ = SystemParametersInfoW(
-            SPI_GETWORKAREA,
-            0,
-            Some((&mut r as *mut RECT).cast()),
-            windows::Win32::UI::WindowsAndMessaging::SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
-        );
+        let hmon = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
+        let mut mi = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        let wa = if GetMonitorInfoW(hmon, &mut mi).as_bool() {
+            mi.rcWork
+        } else {
+            let mut r = RECT {
+                left: 0,
+                top: 0,
+                right: 1920,
+                bottom: 1040,
+            };
+            let _ = SystemParametersInfoW(
+                SPI_GETWORKAREA,
+                0,
+                Some((&mut r as *mut RECT).cast()),
+                windows::Win32::UI::WindowsAndMessaging::SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+            );
+            r
+        };
+        let mut dpi_x = 96u32;
+        let mut dpi_y = 96u32;
+        let s = if GetDpiForMonitor(hmon, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y).is_ok()
+            && dpi_x >= 96
+        {
+            dpi_x as f32 / 96.0
+        } else {
+            1.0
+        };
+        (hmon, wa, s)
     }
-    r
 }
 
 fn ease_out_cubic(t: f32) -> f32 {
@@ -528,8 +571,7 @@ impl PopupsCtx {
         let acrylic = self.shared.lock_acrylic.load(Ordering::Acquire);
         let dur = self.shared.lock_duration_ms.load(Ordering::Acquire);
 
-        let dpi = unsafe { GetDpiForWindow(self.lock_hwnd) };
-        let s = if dpi >= 96 { dpi as f32 / 96.0 } else { 1.0 };
+        let (primary_hmon, wa, s) = primary_monitor_info();
 
         let label = match ev.key {
             LockKeyKind::CapsLock => "Caps Lock",
@@ -608,7 +650,6 @@ impl PopupsCtx {
 
         self.lock_canvas = Some(canvas);
 
-        let wa = work_area();
         let x = wa.left + (wa.right - wa.left - w) / 2;
         let y = wa.bottom - h - (44.0 * s).round() as i32;
         let slide = (12.0 * s).round() as i32;
@@ -631,12 +672,21 @@ impl PopupsCtx {
             last_dy: start_dy,
         };
 
+        // Ensure DComp surface is bound directly to the GPU driving the current primary monitor.
+        if self
+            .lock_dcomp
+            .as_ref()
+            .is_some_and(|d| !d.matches_monitor(primary_hmon))
+        {
+            self.lock_dcomp = None;
+        }
         if self.lock_dcomp.is_none() && !self.lock_hwnd.0.is_null() {
             self.lock_dcomp = self
                 .status_dcomp
                 .as_ref()
+                .filter(|base| base.matches_monitor(primary_hmon))
                 .and_then(|base| base.share_for_hwnd(self.lock_hwnd, w, h).ok())
-                .or_else(|| DCompSurface::new(self.lock_hwnd, w, h).ok());
+                .or_else(|| DCompSurface::new_for_monitor(self.lock_hwnd, primary_hmon, w, h).ok());
         }
         if let (Some(dcomp), Some(c)) = (&mut self.lock_dcomp, &self.lock_canvas) {
             c.to_bgra_bytes_alpha_into(
@@ -654,7 +704,7 @@ impl PopupsCtx {
                 y + start_dy,
                 w,
                 h,
-                SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOOWNERZORDER,
             );
             SetTimer(Some(self.lock_hwnd), TIMER_HIDE_LOCK, dur, None);
             SetTimer(Some(self.lock_hwnd), TIMER_KEEP_TOPMOST, 250, None);
@@ -816,8 +866,9 @@ impl PopupsCtx {
             return;
         };
         let dark = self.shared.dark_mode.load(Ordering::Acquire);
-        let dpi = unsafe { GetDpiForWindow(self.status_hwnd) };
-        let s = if dpi >= 96 { dpi as f32 / 96.0 } else { 1.0 };
+        let (primary_hmon, wa, s) = primary_monitor_info();
+        let fs_quiet = payload.actions.is_empty() && argus_core::qos::is_fullscreen_active();
+        self.status_fullscreen_quiet = fs_quiet;
 
         let font_sz = (13.0 * s).round() as i32;
         let btn_font_sz = (12.0 * s).round() as i32;
@@ -835,7 +886,6 @@ impl PopupsCtx {
             btns_total_w += 8.0 * s;
         }
 
-        let wa = work_area();
         let max_w = ((wa.right - wa.left) as f32 * 0.92).max(260.0 * s);
         let dot_cx = 15.0 * s;
         let text_x = 26.0 * s;
@@ -851,7 +901,9 @@ impl PopupsCtx {
 
         self.status_w = w;
         self.status_h = h;
-        apply_win11_acrylic_popup(self.status_hwnd, dark, true);
+        // Over fullscreen games, disable DWM Acrylic backdrop readback for non-interactive status
+        // toasts so DWM never stalls game flip/DirectFlip presentation.
+        apply_win11_acrylic_popup(self.status_hwnd, dark, !fs_quiet);
 
         let mut canvas = Canvas::new(w, h);
         let bg = if dark {
@@ -859,7 +911,12 @@ impl PopupsCtx {
         } else {
             rgb_hex(0xFAFAFC)
         };
-        canvas.fill_rounded_rect([0.0, 0.0, w as f32, h as f32], 0.0, bg, 0.94);
+        canvas.fill_rounded_rect(
+            [0.0, 0.0, w as f32, h as f32],
+            0.0,
+            bg,
+            if fs_quiet { 0.96 } else { 0.94 },
+        );
 
         let ink = if dark {
             rgb_hex(0xFFFFFF)
@@ -932,7 +989,13 @@ impl PopupsCtx {
 
         let x = wa.left + (wa.right - wa.left - w) / 2;
         let y = wa.top + (24.0 * s).round() as i32;
-        let slide = (12.0 * s).round() as i32;
+        // Zero window-position movement over fullscreen games (opacity-only fade via DComp)
+        // to avoid 125 Hz SetWindowPos / DWM recomposition spikes while gaming.
+        let slide = if fs_quiet {
+            0
+        } else {
+            (12.0 * s).round() as i32
+        };
 
         if animate_enter {
             self.status_anim = AnimState {
@@ -945,12 +1008,23 @@ impl PopupsCtx {
             };
         }
 
+        // Bind directly to the GPU driving the current primary monitor (zero cross-GPU copy).
+        if self
+            .status_dcomp
+            .as_ref()
+            .is_some_and(|d| !d.matches_monitor(primary_hmon))
+        {
+            self.status_dcomp = None;
+        }
         if self.status_dcomp.is_none() && !self.status_hwnd.0.is_null() {
             self.status_dcomp = self
                 .lock_dcomp
                 .as_ref()
+                .filter(|base| base.matches_monitor(primary_hmon))
                 .and_then(|base| base.share_for_hwnd(self.status_hwnd, w, h).ok())
-                .or_else(|| DCompSurface::new(self.status_hwnd, w, h).ok());
+                .or_else(|| {
+                    DCompSurface::new_for_monitor(self.status_hwnd, primary_hmon, w, h).ok()
+                });
         }
         if let (Some(dcomp), Some(c)) = (&mut self.status_dcomp, &self.status_canvas) {
             let alpha = if animate_enter { 0.15 } else { 1.0 };
@@ -967,12 +1041,14 @@ impl PopupsCtx {
                     y - slide,
                     w,
                     h,
-                    SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                    SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOOWNERZORDER,
                 );
-                SetTimer(Some(self.lock_hwnd), TIMER_KEEP_TOPMOST, 250, None);
+                if !fs_quiet {
+                    SetTimer(Some(self.lock_hwnd), TIMER_KEEP_TOPMOST, 250, None);
+                }
             }
             self.sync_anim_timer();
-        } else {
+        } else if !fs_quiet {
             unsafe { reassert_topmost_if_obscured(self.status_hwnd) };
         }
     }
@@ -1070,6 +1146,30 @@ unsafe extern "system" fn popups_wndproc(
     let handled = with_popups(|ctx| -> Option<LRESULT> {
         match msg {
             WM_ERASEBKGND => Some(LRESULT(1)),
+            WM_MOUSEACTIVATE => {
+                let interactive = hwnd == ctx.status_hwnd
+                    && ctx
+                        .status_active
+                        .as_ref()
+                        .is_some_and(|p| !p.actions.is_empty());
+                Some(LRESULT(if interactive {
+                    MA_NOACTIVATE as isize
+                } else {
+                    MA_NOACTIVATEANDEAT as isize
+                }))
+            }
+            WM_NCHITTEST => {
+                let interactive = hwnd == ctx.status_hwnd
+                    && ctx
+                        .status_active
+                        .as_ref()
+                        .is_some_and(|p| !p.actions.is_empty());
+                Some(LRESULT(if interactive {
+                    HTCLIENT as isize
+                } else {
+                    HTTRANSPARENT as isize
+                }))
+            }
             WM_PAINT => {
                 // Validate update rect immediately so Windows does not infinitely re-synthesize
                 // WM_PAINT and starve WM_TIMER animations and auto-hide timers!
@@ -1134,6 +1234,10 @@ unsafe extern "system" fn popups_wndproc(
                 }
                 Some(LRESULT(0))
             }
+            MSG_HIDE_STATUS => {
+                ctx.begin_hide_status();
+                Some(LRESULT(0))
+            }
             MSG_CLOSE_POPUPS => {
                 unsafe { PostQuitMessage(0) };
                 Some(LRESULT(0))
@@ -1163,7 +1267,7 @@ unsafe extern "system" fn popups_wndproc(
                             if !lock_hidden {
                                 reassert_topmost_if_obscured(ctx.lock_hwnd);
                             }
-                            if !status_hidden {
+                            if !status_hidden && !ctx.status_fullscreen_quiet {
                                 reassert_topmost_if_obscured(ctx.status_hwnd);
                             }
                         }

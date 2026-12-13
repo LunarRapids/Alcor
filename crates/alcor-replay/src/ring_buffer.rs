@@ -165,31 +165,43 @@ pub struct DualModeRingBuffer {
 
 pub enum ExportSource {
     Memory(Arc<ReplaySegment>),
-    DiskFile {
-        file: Option<fs::File>,
-        cleanup_path: Option<PathBuf>,
+    /// Deferred disk segment path: opened and read on the background muxer thread so
+    /// `save_replay()` performs ZERO synchronous file I/O on the calling UI thread.
+    DiskPath {
+        path: PathBuf,
+        delete_after: bool,
     },
 }
 
 impl Drop for ExportSource {
     fn drop(&mut self) {
-        if let Self::DiskFile { file, cleanup_path } = self {
-            // Drop file handle BEFORE deleting on Windows so removal succeeds immediately.
-            let _ = file.take();
-            if let Some(path) = cleanup_path.take() {
-                let _ = fs::remove_file(path);
-            }
+        if let Self::DiskPath { path, delete_after } = self
+            && *delete_after
+        {
+            *delete_after = false;
+            let _ = fs::remove_file(path);
         }
     }
 }
 
 impl ExportSource {
     pub fn materialize(mut self) -> Option<Arc<ReplaySegment>> {
+        const SHARE_ALL: u32 = 0x1 | 0x2 | 0x4;
         match &mut self {
             Self::Memory(seg) => Some(seg.clone()),
-            Self::DiskFile { file, .. } => {
-                let f = file.take()?;
-                read_segment_from_file(f).ok().map(Arc::new)
+            Self::DiskPath { path, delete_after } => {
+                let res = OpenOptions::new()
+                    .read(true)
+                    .share_mode(SHARE_ALL)
+                    .open(&*path)
+                    .ok()
+                    .and_then(|f| read_segment_from_file(f).ok())
+                    .map(Arc::new);
+                if *delete_after {
+                    *delete_after = false;
+                    let _ = fs::remove_file(&*path);
+                }
+                res
             }
         }
     }
@@ -422,10 +434,8 @@ impl DualModeRingBuffer {
     }
 
     /// Lightweight non-blocking export snapshot: bumps `Arc` refcounts for memory slots and
-    /// opens disk segment handles with `FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE`
-    /// (sub-millisecond) so the ring mutex never stalls audio/video capture during export.
+    /// collects disk segment paths (zero synchronous disk I/O on the caller thread).
     pub fn snapshot_sources_for_export(&self) -> Vec<ExportSource> {
-        const SHARE_ALL: u32 = 0x1 | 0x2 | 0x4;
         let mut out = Vec::with_capacity(self.slots.len() + 1);
         for slot in &self.slots {
             match slot {
@@ -437,31 +447,19 @@ impl DualModeRingBuffer {
                     ..
                 } => {
                     if ready.load(Ordering::Acquire) {
-                        if let Ok(file) = OpenOptions::new()
-                            .read(true)
-                            .share_mode(SHARE_ALL)
-                            .open(path)
-                        {
-                            out.push(ExportSource::DiskFile {
-                                file: Some(file),
-                                cleanup_path: None,
-                            });
-                            continue;
-                        }
+                        out.push(ExportSource::DiskPath {
+                            path: path.clone(),
+                            delete_after: false,
+                        });
+                    } else {
+                        out.push(ExportSource::Memory(fallback.clone()));
                     }
-                    out.push(ExportSource::Memory(fallback.clone()));
                 }
                 StorageSlot::Disk { path, .. } => {
-                    if let Ok(file) = OpenOptions::new()
-                        .read(true)
-                        .share_mode(SHARE_ALL)
-                        .open(path)
-                    {
-                        out.push(ExportSource::DiskFile {
-                            file: Some(file),
-                            cleanup_path: None,
-                        });
-                    }
+                    out.push(ExportSource::DiskPath {
+                        path: path.clone(),
+                        delete_after: false,
+                    });
                 }
             }
         }
@@ -495,7 +493,6 @@ impl DualModeRingBuffer {
     /// Returns an empty `Vec` (leaving buffered audio untouched) if no video packets have
     /// been recorded since the last cut point.
     pub fn take_sources_for_export(&mut self) -> Vec<ExportSource> {
-        const SHARE_ALL: u32 = 0x1 | 0x2 | 0x4;
         if self.slots.is_empty() && self.current_video.is_empty() {
             return Vec::new();
         }
@@ -530,18 +527,12 @@ impl DualModeRingBuffer {
                     out.push(ExportSource::Memory(fallback));
                 }
                 StorageSlot::Disk { path, .. } => {
-                    if let Ok(file) = OpenOptions::new()
-                        .read(true)
-                        .share_mode(SHARE_ALL)
-                        .open(&path)
-                    {
-                        out.push(ExportSource::DiskFile {
-                            file: Some(file),
-                            cleanup_path: Some(path),
-                        });
-                    } else {
-                        let _ = fs::remove_file(path);
-                    }
+                    // Hand ownership of the already-flushed disk segment directly to the
+                    // background muxer thread (ZERO file opens on the calling UI thread).
+                    out.push(ExportSource::DiskPath {
+                        path,
+                        delete_after: true,
+                    });
                 }
             }
         }

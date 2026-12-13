@@ -4,7 +4,7 @@
 
 use super::taskbar_draw::Painter;
 use alcor_media::smtc::DecodedBitmap;
-use windows::Win32::Foundation::{HWND, POINT, SIZE};
+use windows::Win32::Foundation::{HWND, LUID, POINT, SIZE};
 use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_UNKNOWN};
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION, D3D11CreateDevice, ID3D11Device,
@@ -22,14 +22,14 @@ use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC,
 };
 use windows::Win32::Graphics::Dxgi::{
-    CreateDXGIFactory1, DXGI_GPU_PREFERENCE_MINIMUM_POWER, DXGI_SWAP_CHAIN_DESC1,
+    CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, DXGI_SWAP_CHAIN_DESC1,
     DXGI_SWAP_EFFECT_FLIP_DISCARD, DXGI_USAGE_RENDER_TARGET_OUTPUT, IDXGIAdapter1, IDXGIDevice,
-    IDXGIDevice3, IDXGIFactory1, IDXGIFactory2, IDXGIFactory6, IDXGISwapChain1,
+    IDXGIDevice3, IDXGIFactory1, IDXGIFactory2, IDXGISwapChain1,
 };
 use windows::Win32::Graphics::Gdi::{
     AC_SRC_ALPHA, AC_SRC_OVER, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION,
     CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, HBITMAP,
-    HDC, HGDIOBJ, ReleaseDC, SelectObject,
+    HDC, HGDIOBJ, HMONITOR, MONITOR_DEFAULTTONEAREST, MonitorFromWindow, ReleaseDC, SelectObject,
 };
 use windows::Win32::UI::WindowsAndMessaging::{ULW_ALPHA, UpdateLayeredWindow};
 use windows::core::Interface;
@@ -904,23 +904,42 @@ pub fn apply_win11_acrylic_popup(hwnd: HWND, dark: bool, acrylic: bool) {
     }
 }
 
-/// Picks the lowest-power hardware GPU (iGPU on Hybrid/Optimus laptops) via
-/// `IDXGIFactory6::EnumAdapterByGpuPreference(DXGI_GPU_PREFERENCE_MINIMUM_POWER)` so UI popups
-/// and DirectComposition surfaces NEVER wake a sleeping discrete GPU out of D3cold.
-unsafe fn pick_minimum_power_adapter() -> Option<IDXGIAdapter1> {
-    let factory: IDXGIFactory1 = unsafe { CreateDXGIFactory1().ok()? };
-    if let Ok(factory6) = factory.cast::<IDXGIFactory6>() {
-        if let Ok(adapter) = unsafe {
-            factory6
-                .EnumAdapterByGpuPreference::<IDXGIAdapter1>(0, DXGI_GPU_PREFERENCE_MINIMUM_POWER)
-        } {
-            return Some(adapter);
-        }
-    }
-    None
+/// Finds the exact hardware DXGI adapter physically driving `hmon` (zero cross-GPU copy:
+/// dGPU-connected displays use that dGPU directly; iGPU-connected laptop panels use the iGPU).
+pub fn adapter_luid_for_monitor(hmon: HMONITOR) -> Option<LUID> {
+    unsafe { pick_adapter_for_monitor(hmon) }.map(|(_, luid)| luid)
 }
 
-/// DirectComposition + DXGI premultiplied alpha SwapChain presenter for genuine Win11 Acrylic popups.
+unsafe fn pick_adapter_for_monitor(hmon: HMONITOR) -> Option<(IDXGIAdapter1, LUID)> {
+    let factory: IDXGIFactory1 = unsafe { CreateDXGIFactory1().ok()? };
+    let mut fallback: Option<(IDXGIAdapter1, LUID)> = None;
+    let mut adapter_idx = 0u32;
+    while let Ok(adapter) = unsafe { factory.EnumAdapters1(adapter_idx) } {
+        adapter_idx += 1;
+        let Ok(desc) = (unsafe { adapter.GetDesc1() }) else {
+            continue;
+        };
+        if (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32) != 0 {
+            continue;
+        }
+        let mut out_idx = 0u32;
+        while let Ok(output) = unsafe { adapter.EnumOutputs(out_idx) } {
+            out_idx += 1;
+            if let Ok(odesc) = unsafe { output.GetDesc() } {
+                if odesc.Monitor == hmon {
+                    return Some((adapter, desc.AdapterLuid));
+                }
+                if fallback.is_none() {
+                    fallback = Some((adapter.clone(), desc.AdapterLuid));
+                }
+            }
+        }
+    }
+    fallback
+}
+
+/// DirectComposition + DXGI premultiplied alpha SwapChain presenter for genuine Win11 Acrylic popups,
+/// always bound directly to the GPU driving the monitor where the popup is displayed (zero cross-GPU).
 pub struct DCompSurface {
     _d3d_device: ID3D11Device,
     d3d_context: ID3D11DeviceContext,
@@ -928,19 +947,31 @@ pub struct DCompSurface {
     _target: IDCompositionTarget,
     _visual: IDCompositionVisual,
     swap_chain: IDXGISwapChain1,
+    adapter_luid: LUID,
     width: i32,
     height: i32,
 }
 
 impl DCompSurface {
     pub fn new(hwnd: HWND, width: i32, height: i32) -> anyhow::Result<Self> {
+        let hmon = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
+        Self::new_for_monitor(hwnd, hmon, width, height)
+    }
+
+    pub fn new_for_monitor(
+        hwnd: HWND,
+        hmon: HMONITOR,
+        width: i32,
+        height: i32,
+    ) -> anyhow::Result<Self> {
         let w = width.max(1) as u32;
         let h = height.max(1) as u32;
         unsafe {
             let mut device = None;
             let mut context = None;
-            let min_power = pick_minimum_power_adapter();
-            let create_res = if let Some(ref adapter) = min_power {
+            let chosen = pick_adapter_for_monitor(hmon);
+            let mut chosen_luid = chosen.as_ref().map(|(_, l)| *l).unwrap_or_default();
+            let create_res = if let Some((ref adapter, _)) = chosen {
                 D3D11CreateDevice(
                     adapter,
                     D3D_DRIVER_TYPE_UNKNOWN,
@@ -974,6 +1005,9 @@ impl DCompSurface {
             let d3d_context = context.ok_or_else(|| anyhow::anyhow!("D3D11 context null"))?;
             let dxgi_device: IDXGIDevice = d3d_device.cast()?;
             let adapter = dxgi_device.GetAdapter()?;
+            if let Ok(desc) = adapter.GetDesc() {
+                chosen_luid = desc.AdapterLuid;
+            }
             let factory: IDXGIFactory2 = adapter.GetParent()?;
 
             let desc = DXGI_SWAP_CHAIN_DESC1 {
@@ -1007,15 +1041,22 @@ impl DCompSurface {
                 _target: target,
                 _visual: visual,
                 swap_chain,
+                adapter_luid: chosen_luid,
                 width: w as i32,
                 height: h as i32,
             })
         }
     }
 
+    pub fn matches_monitor(&self, hmon: HMONITOR) -> bool {
+        let Some(target) = adapter_luid_for_monitor(hmon) else {
+            return true;
+        };
+        self.adapter_luid.LowPart == target.LowPart && self.adapter_luid.HighPart == target.HighPart
+    }
+
     /// Creates a second `DCompSurface` sharing this surface's `ID3D11Device`,
-    /// `ID3D11DeviceContext`, and `IDCompositionDevice` (halves GPU memory & device contexts
-    /// for sibling popups on the same UI thread).
+    /// `ID3D11DeviceContext`, and `IDCompositionDevice` (only when targeting the same GPU).
     pub fn share_for_hwnd(&self, hwnd: HWND, width: i32, height: i32) -> anyhow::Result<Self> {
         let w = width.max(1) as u32;
         let h = height.max(1) as u32;
@@ -1054,6 +1095,7 @@ impl DCompSurface {
                 _target: target,
                 _visual: visual,
                 swap_chain,
+                adapter_luid: self.adapter_luid,
                 width: w as i32,
                 height: h as i32,
             })

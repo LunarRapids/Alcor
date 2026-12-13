@@ -292,7 +292,8 @@ impl Monitor {
         std::thread::Builder::new()
             .name("argus-taskbar".into())
             .spawn(move || {
-                argus_core::qos::apply_background_eco_qos();
+                // Keep normal thread priority on the Shell_TrayWnd-attached UI thread so
+                // heavy foreground workloads never priority-invert Explorer's input queue.
                 run(worker.clone(), HWND(main as _), test);
                 LIVE.store(false, Ordering::Relaxed);
                 *SHOWN.lock().unwrap() = None;
