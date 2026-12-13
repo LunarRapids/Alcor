@@ -2,17 +2,18 @@ use crate::audio::{TARGET_CHANNELS, TARGET_SAMPLE_RATE};
 use crate::capability::VideoCodec;
 use crate::ring_buffer::ReplaySegment;
 use std::path::Path;
-use windows::core::PCWSTR;
+use std::sync::Arc;
 use windows::Win32::Media::MediaFoundation::{
-    IMFAttributes, IMFSinkWriter, MFAudioFormat_AAC, MFAudioFormat_Float, MFCreateAttributes,
-    MFCreateMediaType, MFCreateMemoryBuffer, MFCreateSample, MFCreateSinkWriterFromURL,
-    MFMediaType_Audio, MFMediaType_Video, MFShutdown, MFStartup, MFVideoFormat_AV1,
-    MFVideoFormat_H264, MFVideoFormat_HEVC, MFVideoInterlace_Progressive, MFSTARTUP_LITE,
-    MF_MT_AUDIO_AVG_BYTES_PER_SECOND, MF_MT_AUDIO_BITS_PER_SAMPLE, MF_MT_AUDIO_BLOCK_ALIGNMENT,
-    MF_MT_AUDIO_NUM_CHANNELS, MF_MT_AUDIO_SAMPLES_PER_SECOND, MF_MT_AVG_BITRATE,
-    MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE, MF_MT_SUBTYPE,
-    MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, MF_SINK_WRITER_DISABLE_THROTTLING, MF_VERSION,
+    IMFAttributes, IMFSinkWriter, MF_MT_AUDIO_AVG_BYTES_PER_SECOND, MF_MT_AUDIO_BITS_PER_SAMPLE,
+    MF_MT_AUDIO_BLOCK_ALIGNMENT, MF_MT_AUDIO_NUM_CHANNELS, MF_MT_AUDIO_SAMPLES_PER_SECOND,
+    MF_MT_AVG_BITRATE, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE,
+    MF_MT_SUBTYPE, MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, MF_SINK_WRITER_DISABLE_THROTTLING,
+    MF_VERSION, MFAudioFormat_AAC, MFAudioFormat_Float, MFCreateAttributes, MFCreateMediaType,
+    MFCreateMemoryBuffer, MFCreateSample, MFCreateSinkWriterFromURL, MFMediaType_Audio,
+    MFMediaType_Video, MFSTARTUP_LITE, MFShutdown, MFStartup, MFVideoFormat_AV1,
+    MFVideoFormat_H264, MFVideoFormat_HEVC, MFVideoInterlace_Progressive,
 };
+use windows::core::PCWSTR;
 
 unsafe fn write_pcm_audio_sample(
     writer: &IMFSinkWriter,
@@ -88,7 +89,7 @@ unsafe fn write_silence_frames(
 /// AAC track never loses audio or drifts out of sync with video.
 pub fn export_segments_to_mp4(
     output_path: &Path,
-    segments: &[ReplaySegment],
+    segments: &[Arc<ReplaySegment>],
     codec: VideoCodec,
     width: u32,
     height: u32,
@@ -187,16 +188,31 @@ pub fn export_segments_to_mp4(
 
             writer.BeginWriting()?;
 
-            // Write video packets starting at first keyframe
+            // Write video packets starting at first keyframe with strictly monotonic PTS and
+            // exact gapless durations (`pts[i] + dur[i] == pts[i+1]`).
             let slice_v = &all_video[first_kf_idx..];
+            let nominal_frame_us = (1_000_000u64 / fps.max(1) as u64).max(1_000);
+            let mut mono_pts: Vec<u64> = Vec::with_capacity(slice_v.len());
+            let mut prev_pts: Option<u64> = None;
+            for pkt in slice_v {
+                let raw_rel = pkt.qpc_us.saturating_sub(origin_qpc_us);
+                let pts = match prev_pts {
+                    Some(prev) => raw_rel.max(prev.saturating_add(1_000)),
+                    None => 0,
+                };
+                mono_pts.push(pts);
+                prev_pts = Some(pts);
+            }
+
             let mut video_end_us = 0u64;
             for (i, pkt) in slice_v.iter().enumerate() {
-                let rel_us = pkt.qpc_us.saturating_sub(origin_qpc_us);
-                let next_rel_us = slice_v
-                    .get(i + 1)
-                    .map(|n| n.qpc_us.saturating_sub(origin_qpc_us))
-                    .unwrap_or_else(|| rel_us + pkt.duration_us.max(16_666));
-                let dur_us = next_rel_us.saturating_sub(rel_us).max(1_000);
+                let rel_us = mono_pts[i];
+                let dur_us = if let Some(&next_pts) = mono_pts.get(i + 1) {
+                    next_pts.saturating_sub(rel_us).max(1_000)
+                } else {
+                    pkt.duration_us
+                        .clamp(1_000, nominal_frame_us.saturating_mul(2))
+                };
                 video_end_us = video_end_us.max(rel_us.saturating_add(dur_us));
 
                 let buf = MFCreateMemoryBuffer(pkt.data.len() as u32)?;
@@ -264,7 +280,14 @@ pub fn export_segments_to_mp4(
 
                     if target_frame > written_frames.saturating_add(tolerance_frames) {
                         let gap = target_frame - written_frames;
-                        write_silence_frames(&writer, a_idx, sr, ch_usize, &mut written_frames, gap)?;
+                        write_silence_frames(
+                            &writer,
+                            a_idx,
+                            sr,
+                            ch_usize,
+                            &mut written_frames,
+                            gap,
+                        )?;
                     } else if written_frames > target_frame.saturating_add(tolerance_frames) {
                         let overlap = (written_frames - target_frame) as usize;
                         if start_frame + overlap >= total_frames {

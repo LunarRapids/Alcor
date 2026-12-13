@@ -1,22 +1,32 @@
 use crate::capability::{GpuVendor, VideoCodec, enumerate_vendor_hw_mfts};
+use parking_lot::{Condvar, Mutex};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+use windows::Win32::Foundation::E_NOTIMPL;
 use windows::Win32::Graphics::Direct3D11::{ID3D11Device, ID3D11Texture2D};
 use windows::Win32::Media::MediaFoundation::{
-    IMFActivate, IMFDXGIDeviceManager, IMFMediaBuffer, IMFMediaEventGenerator, IMFSample,
-    IMFTransform, METransformHaveOutput, METransformNeedInput, MF_E_NO_EVENTS_AVAILABLE,
-    MF_E_TRANSFORM_NEED_MORE_INPUT, MF_E_TRANSFORM_STREAM_CHANGE, MF_EVENT_FLAG_NO_WAIT,
-    MF_MT_AVG_BITRATE, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE,
-    MF_MT_MAJOR_TYPE, MF_MT_MPEG2_PROFILE, MF_MT_PIXEL_ASPECT_RATIO, MF_MT_SUBTYPE,
-    MF_SA_D3D11_AWARE, MF_TRANSFORM_ASYNC, MF_TRANSFORM_ASYNC_UNLOCK, MFCreateDXGIDeviceManager,
-    MFCreateDXGISurfaceBuffer, MFCreateMediaType, MFCreateMemoryBuffer, MFCreateSample,
-    MFMediaType_Video, MFShutdown, MFStartup, MFSTARTUP_LITE, MFVideoFormat_AV1,
+    CODECAPI_AVEncCommonLowLatency, CODECAPI_AVEncCommonMaxBitRate,
+    CODECAPI_AVEncCommonMeanBitRate, CODECAPI_AVEncCommonQualityVsSpeed,
+    CODECAPI_AVEncCommonRateControlMode, CODECAPI_AVEncMPVDefaultBPictureCount,
+    CODECAPI_AVEncMPVGOPSize, ICodecAPI, IMFActivate, IMFAsyncCallback, IMFAsyncCallback_Impl,
+    IMFAsyncResult, IMFDXGIDeviceManager, IMFMediaBuffer, IMFMediaEventGenerator, IMFSample,
+    IMFTransform, MEError, METransformHaveOutput, METransformNeedInput,
+    MF_E_TRANSFORM_NEED_MORE_INPUT, MF_E_TRANSFORM_STREAM_CHANGE, MF_MT_AVG_BITRATE,
+    MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE,
+    MF_MT_MPEG2_PROFILE, MF_MT_PIXEL_ASPECT_RATIO, MF_MT_SUBTYPE, MF_SA_D3D11_AWARE,
+    MF_TRANSFORM_ASYNC, MF_TRANSFORM_ASYNC_UNLOCK, MF_VERSION, MFCreateDXGIDeviceManager,
+    MFCreateMediaType, MFCreateMemoryBuffer, MFCreateSample, MFMediaType_Video, MFSTARTUP_LITE,
+    MFShutdown, MFStartup, MFT_MESSAGE_COMMAND_FLUSH, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING,
+    MFT_MESSAGE_NOTIFY_START_OF_STREAM, MFT_MESSAGE_SET_D3D_MANAGER, MFT_OUTPUT_DATA_BUFFER,
+    MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES, MFT_OUTPUT_STREAM_PROVIDES_SAMPLES, MFVideoFormat_AV1,
     MFVideoFormat_H264, MFVideoFormat_HEVC, MFVideoFormat_NV12, MFVideoFormat_P010,
-    MFVideoInterlace_Progressive, MF_VERSION, MFT_MESSAGE_COMMAND_FLUSH,
-    MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, MFT_MESSAGE_NOTIFY_START_OF_STREAM,
-    MFT_MESSAGE_SET_D3D_MANAGER, MFT_OUTPUT_DATA_BUFFER,
-    MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES, MFT_OUTPUT_STREAM_PROVIDES_SAMPLES,
+    MFVideoInterlace_Progressive, eAVEncCommonRateControlMode_PeakConstrainedVBR,
+    eAVEncCommonRateControlMode_UnconstrainedVBR,
 };
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
-use windows::core::Interface;
+use windows::Win32::System::Variant::VARIANT;
+use windows::core::{GUID, Interface, Ref, Result as WinResult};
 
 #[derive(Debug, Clone)]
 pub struct EncodedVideoPacket {
@@ -26,15 +36,109 @@ pub struct EncodedVideoPacket {
     pub data: Vec<u8>,
 }
 
+#[derive(Default)]
+struct AsyncCounts {
+    need_input: u32,
+    have_output: u32,
+    errored: bool,
+}
+
+/// MTA COM wrapper for free-threaded Media Foundation interfaces shared with MF work queues.
+struct SendCom<T>(T);
+unsafe impl<T> Send for SendCom<T> {}
+unsafe impl<T> Sync for SendCom<T> {}
+
+struct AsyncEventHub {
+    counts: Mutex<AsyncCounts>,
+    cvar: Condvar,
+    stopping: AtomicBool,
+    ev_gen: Mutex<Option<SendCom<IMFMediaEventGenerator>>>,
+    callback: Mutex<Option<SendCom<IMFAsyncCallback>>>,
+}
+
+impl AsyncEventHub {
+    fn new(ev_gen: IMFMediaEventGenerator) -> Arc<Self> {
+        Arc::new(Self {
+            counts: Mutex::new(AsyncCounts::default()),
+            cvar: Condvar::new(),
+            stopping: AtomicBool::new(false),
+            ev_gen: Mutex::new(Some(SendCom(ev_gen))),
+            callback: Mutex::new(None),
+        })
+    }
+
+    fn shutdown(&self) {
+        self.stopping.store(true, Ordering::Release);
+        *self.ev_gen.lock() = None;
+        *self.callback.lock() = None;
+        self.cvar.notify_all();
+    }
+}
+
+#[windows_core::implement(IMFAsyncCallback)]
+struct MftEventCallback {
+    hub: Arc<AsyncEventHub>,
+}
+
+impl IMFAsyncCallback_Impl for MftEventCallback_Impl {
+    fn GetParameters(&self, _pdwflags: *mut u32, _pdwqueue: *mut u32) -> WinResult<()> {
+        // E_NOTIMPL tells Media Foundation to dispatch Invoke on its default multithreaded work queue.
+        Err(E_NOTIMPL.into())
+    }
+
+    fn Invoke(&self, pasyncresult: Ref<'_, IMFAsyncResult>) -> WinResult<()> {
+        if self.hub.stopping.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        let ev_gen = match self.hub.ev_gen.lock().as_ref().map(|g| g.0.clone()) {
+            Some(g) => g,
+            None => return Ok(()),
+        };
+        let Some(ar) = pasyncresult.as_ref() else {
+            return Ok(());
+        };
+        let ev = match unsafe { ev_gen.EndGetEvent(ar) } {
+            Ok(ev) => ev,
+            Err(_) => {
+                let mut c = self.hub.counts.lock();
+                c.errored = true;
+                self.hub.cvar.notify_all();
+                return Ok(());
+            }
+        };
+        let ev_type = unsafe { ev.GetType().unwrap_or(0) };
+        {
+            let mut c = self.hub.counts.lock();
+            if ev_type == METransformNeedInput.0 as u32 {
+                c.need_input = c.need_input.saturating_add(1);
+            } else if ev_type == METransformHaveOutput.0 as u32 {
+                c.have_output = c.have_output.saturating_add(1);
+            } else if ev_type == MEError.0 as u32 {
+                c.errored = true;
+            }
+            self.hub.cvar.notify_all();
+        }
+        if !self.hub.stopping.load(Ordering::Acquire) {
+            if let Some(cb) = self.hub.callback.lock().as_ref().map(|c| c.0.clone()) {
+                unsafe {
+                    let _ = ev_gen.BeginGetEvent(&cb, None);
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
 /// Hardware-only zero-copy video encoder using Media Foundation Hardware MFTs
 /// (`NVIDIA NVENC` / `Intel QSV` / `AMD AMF`) bound via `IMFDXGIDeviceManager` to the
-/// capture D3D11 device. Supports Async Hardware MFTs (`MF_TRANSFORM_ASYNC_UNLOCK` +
-/// `IMFMediaEventGenerator`) cleanly with zero software encoder fallback.
+/// capture D3D11 device.
+///
+/// Configured via `ICodecAPI` for low-latency, zero B-frame reordering (strictly monotonic PTS),
+/// 2-second GOP keyframes, and driven via `IMFAsyncCallback` + `Condvar` (zero polling sleeps).
 pub struct HardwareVideoEncoder {
     mft: Option<IMFTransform>,
-    event_gen: Option<IMFMediaEventGenerator>,
+    async_hub: Option<Arc<AsyncEventHub>>,
     activate: Option<IMFActivate>,
-    need_input_tokens: std::sync::atomic::AtomicU32,
     _dxgi_mgr: Option<IMFDXGIDeviceManager>,
     pub codec: VideoCodec,
     pub width: u32,
@@ -43,6 +147,7 @@ pub struct HardwareVideoEncoder {
 }
 
 impl HardwareVideoEncoder {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         device: &ID3D11Device,
         vendor: GpuVendor,
@@ -98,7 +203,7 @@ impl HardwareVideoEncoder {
 
     #[allow(clippy::too_many_arguments)]
     unsafe fn try_init_activate(
-        activate: &windows::Win32::Media::MediaFoundation::IMFActivate,
+        activate: &IMFActivate,
         dxgi_mgr: &IMFDXGIDeviceManager,
         codec: VideoCodec,
         width: u32,
@@ -110,7 +215,7 @@ impl HardwareVideoEncoder {
         unsafe {
             let mft: IMFTransform = activate.ActivateObject()?;
 
-            // Async HMFTs (NVENC / Intel QSV / AMD AMF) MUST be unlocked before configuring types!
+            // Async HMFTs (NVENC / Intel QSV / AMD AMF) MUST be unlocked before configuring types.
             let mut is_async = false;
             if let Ok(attrs) = mft.GetAttributes() {
                 if attrs.GetUINT32(&MF_TRANSFORM_ASYNC).unwrap_or(0) != 0 {
@@ -118,7 +223,8 @@ impl HardwareVideoEncoder {
                     is_async = true;
                 }
                 if attrs.GetUINT32(&MF_SA_D3D11_AWARE).unwrap_or(0) != 0 {
-                    let _ = mft.ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, dxgi_mgr.as_raw() as usize);
+                    let _ =
+                        mft.ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, dxgi_mgr.as_raw() as usize);
                 }
             } else {
                 let _ = mft.ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, dxgi_mgr.as_raw() as usize);
@@ -135,24 +241,28 @@ impl HardwareVideoEncoder {
                 VideoCodec::H264 => MFVideoFormat_H264,
             };
 
+            let bitrate_bps = bitrate_mbps.saturating_mul(1_000_000);
             let packed_size = ((width as u64) << 32) | (height as u64);
             let packed_fps = ((fps as u64) << 32) | 1u64;
             let packed_par = (1u64 << 32) | 1u64;
 
-            let out_type = mft.GetOutputAvailableType(0, 0).unwrap_or_else(|_| MFCreateMediaType().unwrap());
+            let out_type = mft
+                .GetOutputAvailableType(0, 0)
+                .unwrap_or_else(|_| MFCreateMediaType().unwrap());
             out_type.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
             out_type.SetGUID(&MF_MT_SUBTYPE, &out_subtype)?;
-            out_type.SetUINT32(&MF_MT_AVG_BITRATE, bitrate_mbps.saturating_mul(1_000_000))?;
+            out_type.SetUINT32(&MF_MT_AVG_BITRATE, bitrate_bps)?;
             out_type.SetUINT64(&MF_MT_FRAME_SIZE, packed_size)?;
             out_type.SetUINT64(&MF_MT_FRAME_RATE, packed_fps)?;
             out_type.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, packed_par)?;
             out_type.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
             match codec {
                 VideoCodec::H264 => {
-                    let _ = out_type.SetUINT32(&MF_MT_MPEG2_PROFILE, 100); // eAVEncH264VProfile_High
+                    let _ = out_type.SetUINT32(&MF_MT_MPEG2_PROFILE, 100); // High
                 }
                 VideoCodec::Hevc => {
-                    let _ = out_type.SetUINT32(&MF_MT_MPEG2_PROFILE, if is_10bit_p010 { 2 } else { 1 });
+                    let _ =
+                        out_type.SetUINT32(&MF_MT_MPEG2_PROFILE, if is_10bit_p010 { 2 } else { 1 });
                 }
                 VideoCodec::Av1 => {}
             }
@@ -167,20 +277,33 @@ impl HardwareVideoEncoder {
             in_type.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
             mft.SetInputType(0, &in_type, 0)?;
 
-            mft.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0)?;
-            mft.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0)?;
+            // Configure low-latency, zero B-frames (strictly monotonic PTS == DTS), and 2-second GOP
+            // so NVENC / AMF / QSV never buffer lookahead frames or reorder timestamps.
+            Self::configure_codec_api(&mft, fps, bitrate_bps);
 
-            let event_gen = if is_async {
-                mft.cast::<IMFMediaEventGenerator>().ok()
+            // Start async event subscription BEFORE NotifyStartOfStream so the initial
+            // METransformNeedInput events are captured immediately with zero polling delay.
+            let async_hub = if is_async {
+                if let Ok(ev_gen) = mft.cast::<IMFMediaEventGenerator>() {
+                    let hub = AsyncEventHub::new(ev_gen.clone());
+                    let cb: IMFAsyncCallback = MftEventCallback { hub: hub.clone() }.into();
+                    *hub.callback.lock() = Some(SendCom(cb.clone()));
+                    ev_gen.BeginGetEvent(&cb, None)?;
+                    Some(hub)
+                } else {
+                    None
+                }
             } else {
                 None
             };
 
+            mft.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0)?;
+            mft.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0)?;
+
             Ok(Self {
                 mft: Some(mft),
-                event_gen,
+                async_hub,
                 activate: Some(activate.clone()),
-                need_input_tokens: std::sync::atomic::AtomicU32::new(if is_async { 0 } else { 1 }),
                 _dxgi_mgr: Some(dxgi_mgr.clone()),
                 codec,
                 width,
@@ -190,6 +313,43 @@ impl HardwareVideoEncoder {
         }
     }
 
+    unsafe fn configure_codec_api(mft: &IMFTransform, fps: u32, bitrate_bps: u32) {
+        let Ok(api) = mft.cast::<ICodecAPI>() else {
+            return;
+        };
+        let set_prop = |guid: &GUID, val: VARIANT| unsafe {
+            let _ = api.SetValue(guid, &val);
+        };
+        // 1. Low latency disables multi-frame lookahead stalls in NVENC / QSV / AMF.
+        set_prop(&CODECAPI_AVEncCommonLowLatency, VARIANT::from(true));
+        // 2. Zero B-frames guarantees decode order == presentation order (no PTS inversion stutter).
+        set_prop(&CODECAPI_AVEncMPVDefaultBPictureCount, VARIANT::from(0u32));
+        // 3. 2-second keyframe interval aligns cleanly with 2–5s ring buffer segments.
+        let gop = fps.saturating_mul(2).clamp(30, 240);
+        set_prop(&CODECAPI_AVEncMPVGOPSize, VARIANT::from(gop));
+        // 4. Peak-constrained VBR prevents frame drops on sudden motion spikes.
+        if unsafe {
+            api.SetValue(
+                &CODECAPI_AVEncCommonRateControlMode,
+                &VARIANT::from(eAVEncCommonRateControlMode_PeakConstrainedVBR.0 as u32),
+            )
+        }
+        .is_err()
+        {
+            set_prop(
+                &CODECAPI_AVEncCommonRateControlMode,
+                VARIANT::from(eAVEncCommonRateControlMode_UnconstrainedVBR.0 as u32),
+            );
+        }
+        set_prop(&CODECAPI_AVEncCommonMeanBitRate, VARIANT::from(bitrate_bps));
+        let max_bps = ((bitrate_bps as u64).saturating_mul(3) / 2).min(u32::MAX as u64) as u32;
+        set_prop(&CODECAPI_AVEncCommonMaxBitRate, VARIANT::from(max_bps));
+        // 5. Real-time speed bias (33/100) keeps 4K60/120fps comfortably inside budget.
+        set_prop(&CODECAPI_AVEncCommonQualityVsSpeed, VARIANT::from(33u32));
+    }
+
+    /// Submits a D3D11 NV12/P010 texture directly to the hardware encoder (zero CPU copy)
+    /// and collects any ready encoded packets without ever calling `std::thread::sleep`.
     pub fn encode_texture(
         &self,
         texture: &ID3D11Texture2D,
@@ -197,48 +357,76 @@ impl HardwareVideoEncoder {
         duration_us: u64,
     ) -> anyhow::Result<Vec<EncodedVideoPacket>> {
         let mut packets = Vec::new();
-        let mft = self.mft.as_ref().ok_or_else(|| anyhow::anyhow!("encoder dropped"))?;
+        let mft = self
+            .mft
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("encoder dropped"))?;
         unsafe {
             let buffer: IMFMediaBuffer =
-                MFCreateDXGISurfaceBuffer(&ID3D11Texture2D::IID, texture, 0, false)?;
+                windows::Win32::Media::MediaFoundation::MFCreateDXGISurfaceBuffer(
+                    &ID3D11Texture2D::IID,
+                    texture,
+                    0,
+                    false,
+                )?;
             let sample: IMFSample = MFCreateSample()?;
             sample.AddBuffer(&buffer)?;
             sample.SetSampleTime((qpc_us as i64) * 10)?;
             sample.SetSampleDuration((duration_us as i64) * 10)?;
 
-            if let Some(ref ev_gen) = self.event_gen {
-                // Bounded non-blocking event-driven polling so worker thread can NEVER deadlock on stop()
-                let mut tries = 0;
-                while self
-                    .need_input_tokens
-                    .load(std::sync::atomic::Ordering::Acquire)
-                    == 0
-                    && tries < 15
-                {
-                    self.pump_async_events(ev_gen, true, qpc_us, duration_us, &mut packets)?;
-                    if self
-                        .need_input_tokens
-                        .load(std::sync::atomic::Ordering::Acquire)
-                        > 0
-                    {
+            if let Some(ref hub) = self.async_hub {
+                // Drain any pending output first so the MFT output queue never backpressures NeedInput.
+                self.drain_async_outputs(hub, qpc_us, duration_us, &mut packets)?;
+
+                // Wait via Condvar (microsecond kernel wake, zero 15.6ms Windows sleep tick)
+                // up to 45ms for a NeedInput token, draining outputs immediately as they arrive.
+                let deadline = Instant::now() + Duration::from_millis(45);
+                let mut got_token = false;
+                loop {
+                    let (need, have, errored) = {
+                        let mut c = hub.counts.lock();
+                        if c.need_input > 0 {
+                            c.need_input -= 1;
+                            (true, c.have_output, c.errored)
+                        } else if c.have_output > 0 || c.errored {
+                            (false, c.have_output, c.errored)
+                        } else {
+                            let now = Instant::now();
+                            if now >= deadline || hub.stopping.load(Ordering::Acquire) {
+                                break;
+                            }
+                            let _ = hub.cvar.wait_for(&mut c, deadline - now);
+                            if c.need_input > 0 {
+                                c.need_input -= 1;
+                                (true, c.have_output, c.errored)
+                            } else {
+                                (false, c.have_output, c.errored)
+                            }
+                        }
+                    };
+                    if have > 0 {
+                        self.drain_async_outputs(hub, qpc_us, duration_us, &mut packets)?;
+                    }
+                    if need {
+                        got_token = true;
                         break;
                     }
-                    tries += 1;
-                    std::thread::sleep(std::time::Duration::from_millis(2));
-                }
-
-                if self
-                    .need_input_tokens
-                    .load(std::sync::atomic::Ordering::Acquire)
-                    > 0
-                {
-                    if mft.ProcessInput(0, &sample, 0).is_ok() {
-                        self.need_input_tokens
-                            .fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+                    if errored {
+                        return Err(anyhow::anyhow!("Hardware encoder signaled MEError"));
                     }
                 }
-                // Non-blocking drain of any generated output frames & new NeedInput tokens
-                self.pump_async_events(ev_gen, true, qpc_us, duration_us, &mut packets)?;
+
+                if got_token {
+                    if let Err(e) = mft.ProcessInput(0, &sample, 0) {
+                        // Return token if MFT rejected temporarily so we never starve future frames.
+                        let mut c = hub.counts.lock();
+                        c.need_input = c.need_input.saturating_add(1);
+                        log::warn!("Hardware MFT ProcessInput error: {e}");
+                    }
+                }
+
+                // Immediately drain any output produced by this or previous frames.
+                self.drain_async_outputs(hub, qpc_us, duration_us, &mut packets)?;
             } else {
                 mft.ProcessInput(0, &sample, 0)?;
                 self.drain_sync_output(qpc_us, duration_us, &mut packets)?;
@@ -247,52 +435,47 @@ impl HardwareVideoEncoder {
         Ok(packets)
     }
 
-    unsafe fn pump_async_events(
+    /// Non-blocking drain of any packets that finished encoding since the last `encode_texture` call.
+    pub fn drain_ready_packets(
         &self,
-        ev_gen: &IMFMediaEventGenerator,
-        no_wait: bool,
+        fallback_qpc_us: u64,
+        fallback_dur_us: u64,
+    ) -> Vec<EncodedVideoPacket> {
+        let mut packets = Vec::new();
+        if let Some(ref hub) = self.async_hub {
+            unsafe {
+                let _ =
+                    self.drain_async_outputs(hub, fallback_qpc_us, fallback_dur_us, &mut packets);
+            }
+        }
+        packets
+    }
+
+    unsafe fn drain_async_outputs(
+        &self,
+        hub: &AsyncEventHub,
         fallback_qpc_us: u64,
         fallback_dur_us: u64,
         packets: &mut Vec<EncodedVideoPacket>,
     ) -> anyhow::Result<()> {
-        unsafe {
-            let flag = if no_wait {
-                MF_EVENT_FLAG_NO_WAIT
-            } else {
-                windows::Win32::Media::MediaFoundation::MEDIA_EVENT_GENERATOR_GET_EVENT_FLAGS(0)
-            };
-            loop {
-                match ev_gen.GetEvent(flag) {
-                    Ok(ev) => {
-                        let ev_type = ev.GetType().unwrap_or(0);
-                        if ev_type == METransformNeedInput.0 as u32 {
-                            self.need_input_tokens
-                                .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
-                        } else if ev_type == METransformHaveOutput.0 as u32 {
-                            let _ = self.pull_one_output(fallback_qpc_us, fallback_dur_us, packets);
-                        }
-                        if !no_wait
-                            && self
-                                .need_input_tokens
-                                .load(std::sync::atomic::Ordering::Acquire)
-                                > 0
-                        {
-                            // Switch to no_wait to drain any immediately queued follow-ups without blocking
-                            return self.pump_async_events(
-                                ev_gen,
-                                true,
-                                fallback_qpc_us,
-                                fallback_dur_us,
-                                packets,
-                            );
-                        }
-                    }
-                    Err(e) if e.code() == MF_E_NO_EVENTS_AVAILABLE => break,
-                    Err(_) => break,
+        loop {
+            let take = {
+                let mut c = hub.counts.lock();
+                if c.have_output > 0 {
+                    c.have_output -= 1;
+                    true
+                } else {
+                    false
                 }
+            };
+            if !take {
+                break;
             }
-            Ok(())
+            if !unsafe { self.pull_one_output(fallback_qpc_us, fallback_dur_us, packets) }? {
+                break;
+            }
         }
+        Ok(())
     }
 
     unsafe fn pull_one_output(
@@ -361,12 +544,13 @@ impl HardwareVideoEncoder {
                         .GetSampleDuration()
                         .map(|d| (d / 10).max(0) as u64)
                         .unwrap_or(fallback_dur_us);
-                    let is_key = out_sample
+                    let clean_point = out_sample
                         .GetUINT32(
                             &windows::Win32::Media::MediaFoundation::MFSampleExtension_CleanPoint,
                         )
                         .unwrap_or(0)
                         != 0;
+                    let is_key = clean_point || detect_keyframe_bitstream(self.codec, &data);
 
                     packets.push(EncodedVideoPacket {
                         qpc_us: ts_us,
@@ -409,12 +593,61 @@ impl HardwareVideoEncoder {
     }
 }
 
+/// Fast Annex-B keyframe fallback for drivers that omit `MFSampleExtension_CleanPoint`.
+fn detect_keyframe_bitstream(codec: VideoCodec, data: &[u8]) -> bool {
+    if data.len() < 5 {
+        return false;
+    }
+    let mut i = 0usize;
+    let limit = data.len().saturating_sub(4).min(512);
+    while i < limit {
+        let start_len = if data[i] == 0 && data[i + 1] == 0 {
+            if data[i + 2] == 1 {
+                3
+            } else if i + 3 < data.len() && data[i + 2] == 0 && data[i + 3] == 1 {
+                4
+            } else {
+                0
+            }
+        } else {
+            0
+        };
+        if start_len > 0 {
+            let nal_pos = i + start_len;
+            if nal_pos < data.len() {
+                match codec {
+                    VideoCodec::H264 => {
+                        let nal_type = data[nal_pos] & 0x1F;
+                        if nal_type == 5 {
+                            return true;
+                        }
+                    }
+                    VideoCodec::Hevc => {
+                        let nal_type = (data[nal_pos] >> 1) & 0x3F;
+                        if matches!(nal_type, 19..=21) {
+                            return true;
+                        }
+                    }
+                    VideoCodec::Av1 => return false,
+                }
+            }
+            i += start_len;
+        } else {
+            i += 1;
+        }
+    }
+    false
+}
+
 impl Drop for HardwareVideoEncoder {
     fn drop(&mut self) {
+        if let Some(ref hub) = self.async_hub {
+            hub.shutdown();
+        }
         self.flush();
-        // Crucial: release MFT, event generator, shutdown IMFActivate, and release DXGI
-        // device manager BEFORE MFShutdown() so NVENC/QSV/AMF never deadlock or AV on teardown!
-        self.event_gen = None;
+        // Release async hub, MFT, shutdown IMFActivate, and release DXGI device manager
+        // BEFORE MFShutdown() so NVENC/QSV/AMF never deadlock or AV on teardown.
+        self.async_hub = None;
         self.mft = None;
         if let Some(act) = self.activate.take() {
             unsafe {

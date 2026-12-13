@@ -1,28 +1,81 @@
-use crate::audio::{qpc_now_us, WasapiAudioCapturer};
+use crate::audio::{WasapiAudioCapturer, qpc_now_us};
 use crate::capability::{
-    probe_hardware_encoder_admission, AdmissionResult, VideoCodec, UNSUPPORTED_GPU_MESSAGE,
+    AdmissionResult, UNSUPPORTED_GPU_MESSAGE, VideoCodec, probe_hardware_encoder_admission,
 };
 use crate::capture::{CaptureStep, DxgiDuplicator};
 use crate::encoder::HardwareVideoEncoder;
 use crate::muxer::export_segments_to_mp4;
 use crate::ring_buffer::{
-    resolve_effective_buffer_mode, sweep_orphan_disk_segments, DualModeRingBuffer,
+    DualModeRingBuffer, resolve_effective_buffer_mode, sweep_orphan_disk_segments,
 };
-use crate::toast::{should_show_dc_toast, show_dc_power_toast, today_local_date_string, DcToastAction};
+use crate::toast::{
+    DcToastAction, should_show_dc_toast, show_dc_power_toast, today_local_date_string,
+};
 use crate::{
-    resolve_effective_bitrate_mbps, resolve_replay_tmp_dir, BufferMode, HdrMode, ReplayConfig,
-    ReplayMonitorTarget,
+    BufferMode, HdrMode, ReplayConfig, ReplayMonitorTarget, resolve_effective_bitrate_mbps,
+    resolve_replay_tmp_dir,
 };
+use libloading::Library;
 use parking_lot::Mutex;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use windows::Win32::Foundation::{CloseHandle, HANDLE};
 use windows::Win32::System::SystemInformation::GetLocalTime;
 use windows::Win32::System::Threading::{
-    CreateWaitableTimerExW, SetWaitableTimer, WaitForSingleObject,
-    CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS,
+    CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, CreateWaitableTimerExW, GetCurrentThread,
+    SetThreadPriority, SetWaitableTimer, THREAD_PRIORITY_ABOVE_NORMAL, TIMER_ALL_ACCESS,
+    WaitForSingleObject,
 };
+
+/// Raises capture thread priority and registers with Windows MMCSS ("Capture") while active
+/// so demanding 3D games never preempt frame pacing. Zero power impact while sleeping.
+struct CapturePriorityGuard {
+    _avrt: Option<Library>,
+    avrt_handle: isize,
+}
+
+impl CapturePriorityGuard {
+    fn enter() -> Self {
+        unsafe {
+            let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+        }
+        let mut avrt_handle = 0isize;
+        let avrt = unsafe { Library::new("avrt.dll").ok() };
+        if let Some(ref lib) = avrt {
+            type SetCharFn = unsafe extern "system" fn(*const u16, *mut u32) -> isize;
+            if let Ok(func) = unsafe { lib.get::<SetCharFn>(b"AvSetMmThreadCharacteristicsW\0") } {
+                let name: Vec<u16> = "Capture\0".encode_utf16().collect();
+                let mut task_idx = 0u32;
+                let h = unsafe { func(name.as_ptr(), &mut task_idx) };
+                if h != 0 {
+                    avrt_handle = h;
+                }
+            }
+        }
+        Self {
+            _avrt: avrt,
+            avrt_handle,
+        }
+    }
+}
+
+impl Drop for CapturePriorityGuard {
+    fn drop(&mut self) {
+        if self.avrt_handle != 0 {
+            if let Some(ref lib) = self._avrt {
+                type RevertFn = unsafe extern "system" fn(isize) -> i32;
+                if let Ok(func) =
+                    unsafe { lib.get::<RevertFn>(b"AvRevertMmThreadCharacteristics\0") }
+                {
+                    unsafe {
+                        let _ = func(self.avrt_handle);
+                    }
+                }
+            }
+        }
+    }
+}
 
 /// High-resolution frame-pacing timer so 144Hz/165Hz/240Hz displays do not spin-drop
 /// DXGI frames between target FPS slots (60fps/30fps), cutting DXGI/DWM wakeups 3x–4x.
@@ -43,7 +96,7 @@ impl PaceTimer {
     }
 
     fn sleep_us(&self, us: u64) {
-        if us < 1000 {
+        if us < 400 {
             return;
         }
         if !self.0.is_invalid() {
@@ -175,7 +228,10 @@ impl ReplayController {
                         codec,
                         backend_label,
                     } => (target, codec, backend_label),
-                    AdmissionResult::Unsupported { adapter_name, reason } => {
+                    AdmissionResult::Unsupported {
+                        adapter_name,
+                        reason,
+                    } => {
                         if is_current() {
                             active_flag.store(false, Ordering::Release);
                         }
@@ -195,12 +251,14 @@ impl ReplayController {
                     return;
                 }
 
+                let _priority_guard = CapturePriorityGuard::enter();
                 let native_pq = cfg.hdr_mode == HdrMode::Native10BitPq;
                 let vendor = target.vendor;
                 let mut duplicator = match DxgiDuplicator::new(
                     target,
                     native_pq,
                     cfg.resolution.max_height(),
+                    cfg.fps,
                 ) {
                     Ok(d) => d,
                     Err(e) => {
@@ -319,62 +377,198 @@ impl ReplayController {
                     buffer_mode: eff_mode,
                 });
 
-                let frame_interval_us = 1_000_000u64 / cfg.fps.max(1) as u64;
-                // 85% pacing threshold: avoids dropping 60Hz VSync frames due to minor jitter while
-                // cleanly capping 144Hz/165Hz/240Hz monitors to the configured 30/60 FPS!
-                let min_pace_us = (frame_interval_us * 85) / 100;
-                let mut last_frame_qpc = qpc_now_us().saturating_sub(frame_interval_us);
-                let mut has_encoded_first = false;
+                let target_fps = cfg.fps.clamp(15, 120) as u64;
+                let frame_interval_us = 1_000_000u64 / target_fps;
+                // Wait up to half a frame slot when DXGI has no immediate frame yet (aligns
+                // cleanly to 60Hz VBlank without adding latency on 120/144/165/240Hz displays).
+                let active_wait_ms = ((frame_interval_us / 2) / 1_000).clamp(3, 8) as u32;
+                // After ~0.5s of a completely static screen, drop into zero-GPU idle wait
+                // with a lightweight 1fps cached-surface heartbeat.
+                let static_idle_threshold = (target_fps / 2).max(15) as u32;
+
+                let mut cadence_origin_us = qpc_now_us();
+                let mut cadence_frame_idx: u64 = 0;
+                let mut last_encoded_qpc: u64 = 0;
+                let mut idle_slots: u32 = 0;
+                let mut in_static_idle = false;
+
+                let push_packets =
+                    |ring_arc: &Arc<Mutex<Option<DualModeRingBuffer>>>,
+                     pkts: Vec<crate::encoder::EncodedVideoPacket>| {
+                        if !pkts.is_empty() {
+                            if let Some(ref mut r) = *ring_arc.lock() {
+                                for pkt in pkts {
+                                    r.push_video(pkt);
+                                }
+                            }
+                        }
+                    };
 
                 let pace_timer = PaceTimer::new();
                 while !stop_flag.load(Ordering::Acquire) {
-                    // Sleep precisely until just before the next target FPS slot so high-refresh
-                    // monitors (144Hz–240Hz) do not spin-acquire and drop intermediate DXGI frames.
-                    if has_encoded_first {
-                        let elapsed = qpc_now_us().saturating_sub(last_frame_qpc);
-                        if elapsed + 1_500 < min_pace_us {
-                            pace_timer.sleep_us(min_pace_us - elapsed - 1_000);
-                            if stop_flag.load(Ordering::Acquire) {
-                                break;
+                    if in_static_idle {
+                        // Drain any trailing async packets before sleeping.
+                        let trailing = encoder.drain_ready_packets(
+                            last_encoded_qpc.max(qpc_now_us()),
+                            frame_interval_us,
+                        );
+                        push_packets(&ring_arc, trailing);
+
+                        match duplicator.acquire_next_frame(500) {
+                            Ok(CaptureStep::Frame { texture, .. }) => {
+                                let now = qpc_now_us().max(last_encoded_qpc.saturating_add(1_000));
+                                in_static_idle = false;
+                                idle_slots = 0;
+                                cadence_origin_us = now;
+                                cadence_frame_idx = 1;
+                                last_encoded_qpc = now;
+                                if let Ok(pkts) =
+                                    encoder.encode_texture(&texture, now, frame_interval_us)
+                                {
+                                    push_packets(&ring_arc, pkts);
+                                }
                             }
-                        }
-                    }
-                    let acquire_timeout_ms = if duplicator.has_pending_cursor_update() {
-                        16
-                    } else {
-                        500
-                    };
-                    let step = duplicator.acquire_next_frame(acquire_timeout_ms, || {
-                        if !has_encoded_first {
-                            return true;
-                        }
-                        qpc_now_us().saturating_sub(last_frame_qpc) >= min_pace_us
-                    });
-                    match step {
-                        Ok(CaptureStep::Frame(tex)) => {
-                            let now_qpc = qpc_now_us();
-                            let dur = if has_encoded_first {
-                                now_qpc.saturating_sub(last_frame_qpc).max(frame_interval_us)
-                            } else {
-                                frame_interval_us
-                            };
-                            last_frame_qpc = now_qpc;
-                            has_encoded_first = true;
-                            if let Ok(pkts) = encoder.encode_texture(&tex, now_qpc, dur) {
-                                if !pkts.is_empty() {
-                                    if let Some(ref mut r) = *ring_arc.lock() {
-                                        for pkt in pkts {
-                                            r.push_video(pkt);
+                            Ok(CaptureStep::StaticIdle) => {
+                                let now = qpc_now_us();
+                                // 1 FPS lightweight cached-surface keepalive keeps ring expiration
+                                // and MP4 seeking healthy at near-zero GPU cost.
+                                if now.saturating_sub(last_encoded_qpc) >= 1_000_000 {
+                                    if let Some(cached) = duplicator.last_surface() {
+                                        let dur =
+                                            now.saturating_sub(last_encoded_qpc).min(1_000_000);
+                                        last_encoded_qpc = now;
+                                        if let Ok(pkts) = encoder.encode_texture(&cached, now, dur)
+                                        {
+                                            push_packets(&ring_arc, pkts);
                                         }
                                     }
                                 }
                             }
+                            Ok(CaptureStep::Reconnected) => {
+                                in_static_idle = false;
+                                idle_slots = 0;
+                                cadence_origin_us = qpc_now_us();
+                                cadence_frame_idx = 0;
+                                if duplicator.out_width != encoder.width
+                                    || duplicator.out_height != encoder.height
+                                {
+                                    eff_bitrate = resolve_effective_bitrate_mbps(
+                                        cfg.bitrate_mbps,
+                                        cfg.resolution,
+                                        Some(duplicator.out_height),
+                                        cfg.fps,
+                                        cfg.hdr_mode,
+                                    );
+                                    let is_10bit = duplicator.is_hdr_display
+                                        && native_pq
+                                        && chosen_codec != VideoCodec::H264;
+                                    if let Ok(new_enc) = HardwareVideoEncoder::new(
+                                        &duplicator.device,
+                                        vendor,
+                                        chosen_codec,
+                                        duplicator.out_width,
+                                        duplicator.out_height,
+                                        cfg.fps,
+                                        eff_bitrate,
+                                        is_10bit,
+                                    ) {
+                                        encoder = new_enc;
+                                        *meta_arc.lock() = Some((
+                                            chosen_codec,
+                                            duplicator.out_width,
+                                            duplicator.out_height,
+                                            cfg.fps,
+                                            eff_bitrate,
+                                        ));
+                                        if let Some(ref mut r) = *ring_arc.lock() {
+                                            r.clear_all();
+                                        }
+                                    }
+                                }
+                            }
+                            Err(e) => {
+                                log::warn!("Replay capture error: {e}");
+                                std::thread::sleep(std::time::Duration::from_millis(100));
+                            }
+                        }
+                        continue;
+                    }
+
+                    // Active motion / gaming mode: phase-locked exact rational CFR pacing.
+                    let mut target_slot_us =
+                        cadence_origin_us + (cadence_frame_idx * 1_000_000) / target_fps;
+                    let now = qpc_now_us();
+                    if now + 450 < target_slot_us {
+                        pace_timer.sleep_us(target_slot_us - now);
+                        if stop_flag.load(Ordering::Acquire) {
+                            break;
+                        }
+                    } else if now > target_slot_us.saturating_add(frame_interval_us * 2) {
+                        // Recover cleanly after an OS stall or UAC switch without burst-catching up.
+                        cadence_origin_us = now;
+                        cadence_frame_idx = 0;
+                        target_slot_us = now;
+                    }
+
+                    // Step 1: non-blocking grab of the freshest DXGI desktop frame already presented
+                    // (ideal for 120/144/165/240Hz displays: DXGI coalesces intermediate frames for free).
+                    let mut step = duplicator.acquire_next_frame(0);
+                    let mut waited_for_vblank = false;
+                    if matches!(step, Ok(CaptureStep::StaticIdle)) {
+                        // Step 2: if no frame arrived yet (e.g. 60Hz VBlank is 1–4ms ahead),
+                        // wait up to half a frame slot for DWM to flip.
+                        waited_for_vblank = true;
+                        step = duplicator.acquire_next_frame(active_wait_ms);
+                    }
+
+                    match step {
+                        Ok(CaptureStep::Frame { texture, .. }) => {
+                            let arrived = qpc_now_us();
+                            if waited_for_vblank && arrived > target_slot_us {
+                                // Soft VSync phase lock: nudge cadence gently toward DWM VBlank
+                                // so subsequent slots wake right after VBlank instead of waiting.
+                                let nudge =
+                                    ((arrived - target_slot_us) / 2).min(frame_interval_us / 2);
+                                cadence_origin_us = cadence_origin_us.saturating_add(nudge);
+                            }
+                            let frame_qpc = arrived.max(last_encoded_qpc.saturating_add(1_000));
+                            let dur = if last_encoded_qpc > 0 {
+                                frame_qpc
+                                    .saturating_sub(last_encoded_qpc)
+                                    .clamp(frame_interval_us / 2, frame_interval_us * 2)
+                            } else {
+                                frame_interval_us
+                            };
+                            last_encoded_qpc = frame_qpc;
+                            idle_slots = 0;
+                            cadence_frame_idx = cadence_frame_idx.saturating_add(1);
+                            if let Ok(pkts) = encoder.encode_texture(&texture, frame_qpc, dur) {
+                                push_packets(&ring_arc, pkts);
+                            }
                         }
                         Ok(CaptureStep::StaticIdle) => {
-                            // Zero-encoding idle sleep when screen has no updates or frame paced out
+                            idle_slots = idle_slots.saturating_add(1);
+                            cadence_frame_idx = cadence_frame_idx.saturating_add(1);
+                            if idle_slots >= static_idle_threshold {
+                                in_static_idle = true;
+                            } else if let Some(cached) = duplicator.last_surface() {
+                                // Keep active-motion streams strictly CFR during momentary game
+                                // FPS dips by repeating the cached NV12 surface at the exact slot
+                                // timestamp (zero VP Blt cost; HW encoder emits a tiny ~300B P-skip).
+                                let frame_qpc =
+                                    target_slot_us.max(last_encoded_qpc.saturating_add(1_000));
+                                last_encoded_qpc = frame_qpc;
+                                if let Ok(pkts) =
+                                    encoder.encode_texture(&cached, frame_qpc, frame_interval_us)
+                                {
+                                    push_packets(&ring_arc, pkts);
+                                }
+                            }
                         }
                         Ok(CaptureStep::Reconnected) => {
-                            last_frame_qpc = qpc_now_us();
+                            cadence_origin_us = qpc_now_us();
+                            cadence_frame_idx = 0;
+                            idle_slots = 0;
                             // If display resolution changed while Replay was running, rebuild encoder
                             if duplicator.out_width != encoder.width
                                 || duplicator.out_height != encoder.height
@@ -415,10 +609,15 @@ impl ReplayController {
                         }
                         Err(e) => {
                             log::warn!("Replay capture error: {e}");
-                            std::thread::sleep(std::time::Duration::from_millis(120));
+                            std::thread::sleep(std::time::Duration::from_millis(100));
                         }
                     }
                 }
+
+                // Drain any final async packets before teardown.
+                let final_pkts = encoder
+                    .drain_ready_packets(last_encoded_qpc.max(qpc_now_us()), frame_interval_us);
+                push_packets(&ring_arc, final_pkts);
 
                 audio.stop();
                 drop(encoder);

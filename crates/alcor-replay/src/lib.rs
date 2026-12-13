@@ -205,3 +205,206 @@ pub fn resolve_replay_export_dir(custom: &str) -> PathBuf {
     );
     PathBuf::from(resolved)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::capability::{
+        AdmissionResult, VideoCodec, get_adapter_by_index, probe_hardware_encoder_admission,
+    };
+    use crate::encoder::HardwareVideoEncoder;
+    use crate::muxer::export_segments_to_mp4;
+    use crate::ring_buffer::DualModeRingBuffer;
+    use std::time::Instant;
+    use windows::Win32::Foundation::HMODULE;
+    use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_UNKNOWN;
+    use windows::Win32::Graphics::Direct3D11::{
+        D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+        D3D11_CREATE_DEVICE_VIDEO_SUPPORT, D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC,
+        D3D11_USAGE_DEFAULT, D3D11CreateDevice, ID3D11Multithread,
+    };
+    use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_NV12, DXGI_SAMPLE_DESC};
+    use windows::core::Interface;
+
+    #[test]
+    fn offscreen_hw_encode_1080p60_monotonic_and_zero_drop() {
+        let AdmissionResult::Supported {
+            target,
+            codec,
+            backend_label,
+        } = probe_hardware_encoder_admission(false)
+        else {
+            // Skip cleanly on headless CI runners without a hardware encoder.
+            return;
+        };
+
+        let adapter = get_adapter_by_index(target.adapter_index).unwrap();
+        let (device, _context) = unsafe {
+            let mut dev = None;
+            let mut ctx = None;
+            D3D11CreateDevice(
+                &adapter,
+                D3D_DRIVER_TYPE_UNKNOWN,
+                HMODULE::default(),
+                D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
+                None,
+                D3D11_SDK_VERSION,
+                Some(&mut dev),
+                None,
+                Some(&mut ctx),
+            )
+            .unwrap();
+            let dev = dev.unwrap();
+            if let Ok(mt) = dev.cast::<ID3D11Multithread>() {
+                let _ = mt.SetMultithreadProtected(true);
+            }
+            (dev, ctx.unwrap())
+        };
+
+        let width = 1920u32;
+        let height = 1080u32;
+        let fps = 60u32;
+        let bitrate = 22u32;
+
+        let mut pool = Vec::new();
+        let desc = D3D11_TEXTURE2D_DESC {
+            Width: width,
+            Height: height,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: DXGI_FORMAT_NV12,
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            Usage: D3D11_USAGE_DEFAULT,
+            BindFlags: (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32,
+            CPUAccessFlags: 0,
+            MiscFlags: 0,
+        };
+        for _ in 0..12 {
+            let mut tex = None;
+            unsafe {
+                device.CreateTexture2D(&desc, None, Some(&mut tex)).unwrap();
+            }
+            pool.push(tex.unwrap());
+        }
+
+        let mut candidates = vec![codec];
+        if !candidates.contains(&VideoCodec::Hevc) {
+            candidates.push(VideoCodec::Hevc);
+        }
+        if !candidates.contains(&VideoCodec::H264) {
+            candidates.push(VideoCodec::H264);
+        }
+        let mut chosen = codec;
+        let mut encoder = None;
+        for cand in candidates {
+            if let Ok(enc) = HardwareVideoEncoder::new(
+                &device,
+                target.vendor,
+                cand,
+                width,
+                height,
+                fps,
+                bitrate,
+                false,
+            ) {
+                chosen = cand;
+                encoder = Some(enc);
+                break;
+            }
+        }
+        let encoder = encoder.expect("HardwareVideoEncoder should initialize on supported GPU");
+
+        let tmp_dir =
+            std::env::temp_dir().join(format!("alcor-replay-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        let mut ring =
+            DualModeRingBuffer::new(BufferMode::DiskSegments, 15, 2, bitrate, tmp_dir.clone());
+
+        let total_frames = 180u64; // 3 seconds @ 60fps
+        let frame_us = 1_000_000u64 / fps as u64;
+        let mut latencies_us = Vec::with_capacity(total_frames as usize);
+        let mut all_packets = Vec::with_capacity(total_frames as usize);
+
+        let wall_start = Instant::now();
+        for i in 0..total_frames {
+            let tex = &pool[(i as usize) % pool.len()];
+            let qpc_us = 1_000_000 + (i * 1_000_000) / fps as u64;
+            let t0 = Instant::now();
+            let pkts = encoder
+                .encode_texture(tex, qpc_us, frame_us)
+                .expect("encode_texture should succeed");
+            latencies_us.push(t0.elapsed().as_micros() as u64);
+            for p in pkts {
+                all_packets.push(p.clone());
+                ring.push_video(p);
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(40));
+        for p in encoder.drain_ready_packets(1_000_000 + total_frames * frame_us, frame_us) {
+            all_packets.push(p.clone());
+            ring.push_video(p);
+        }
+        let total_wall_ms = wall_start.elapsed().as_millis();
+
+        latencies_us.sort_unstable();
+        let p50_us = latencies_us[latencies_us.len() / 2];
+        let p95_us = latencies_us[(latencies_us.len() * 95) / 100];
+        let max_us = *latencies_us.last().unwrap_or(&0);
+        let keyframes = all_packets.iter().filter(|p| p.is_keyframe).count();
+
+        let mut inversions = 0usize;
+        for w in all_packets.windows(2) {
+            if w[1].qpc_us <= w[0].qpc_us {
+                inversions += 1;
+            }
+        }
+
+        println!(
+            "[HW ENCODE TEST] backend={backend_label} chosen={chosen:?} in={total_frames} out={} keyframes={keyframes} inversions={inversions} wall={total_wall_ms}ms latency_us(p50={p50_us}, p95={p95_us}, max={max_us})",
+            all_packets.len()
+        );
+
+        assert!(
+            all_packets.len() >= (total_frames as usize - 4),
+            "expected near-zero frame loss, got {} of {total_frames}",
+            all_packets.len()
+        );
+        assert_eq!(
+            inversions, 0,
+            "PTS must be strictly monotonic (zero B-frame inversion)"
+        );
+        assert!(keyframes >= 1, "expected at least 1 keyframe");
+
+        // Export to MP4 via async DiskSegments ring snapshot
+        let mp4_path = tmp_dir.join("test_out.mp4");
+        let segs = ring.snapshot_for_export();
+        export_segments_to_mp4(&mp4_path, &segs, chosen, width, height, fps, bitrate)
+            .expect("MP4 export should succeed");
+        let mp4_bytes = std::fs::read(&mp4_path).expect("exported MP4 should exist");
+        assert!(
+            mp4_bytes.len() > 8192,
+            "exported MP4 unexpectedly tiny: {}",
+            mp4_bytes.len()
+        );
+        assert!(
+            mp4_bytes.windows(4).any(|w| w == b"ftyp"),
+            "MP4 missing ftyp box"
+        );
+        assert!(
+            mp4_bytes.windows(4).any(|w| w == b"moov"),
+            "MP4 missing moov box"
+        );
+        println!(
+            "[MP4 EXPORT TEST] wrote {} bytes to {}",
+            mp4_bytes.len(),
+            mp4_path.display()
+        );
+
+        drop(ring);
+        drop(encoder);
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+}

@@ -1,14 +1,16 @@
+use crate::BufferMode;
 use crate::audio::AudioChunk;
 use crate::encoder::EncodedVideoPacket;
-use crate::BufferMode;
 use std::collections::VecDeque;
 use std::fs::{self, OpenOptions};
 use std::io::{BufReader, BufWriter, Read, Write};
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
-use windows::core::PCWSTR;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
 use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
 use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+use windows::core::PCWSTR;
 
 #[derive(Debug, Clone)]
 pub struct ReplaySegment {
@@ -22,7 +24,11 @@ pub struct ReplaySegment {
 impl ReplaySegment {
     pub fn approx_bytes(&self) -> usize {
         let v: usize = self.video_packets.iter().map(|p| p.data.len() + 24).sum();
-        let a: usize = self.audio_chunks.iter().map(|c| c.pcm_f32.len() * 4 + 24).sum();
+        let a: usize = self
+            .audio_chunks
+            .iter()
+            .map(|c| c.pcm_f32.len() * 4 + 24)
+            .sum();
         v + a
     }
 }
@@ -77,14 +83,15 @@ pub fn resolve_effective_buffer_mode(
     }
 }
 
-/// Cleans any orphan `.alcorseg` files left over from abnormal power loss / crash on cold start.
+/// Cleans any orphan `.alcorseg` or `.alcorseg.tmp` files left over from abnormal power loss.
 pub fn sweep_orphan_disk_segments(tmp_dir: &Path) {
     let Ok(entries) = fs::read_dir(tmp_dir) else {
         return;
     };
     for entry in entries.flatten() {
         let path = entry.path();
-        if path.extension().and_then(|s| s.to_str()) == Some("alcorseg") {
+        let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
+        if name.ends_with(".alcorseg") || name.ends_with(".alcorseg.tmp") {
             let _ = fs::remove_file(path);
         }
     }
@@ -116,8 +123,26 @@ pub fn check_free_disk_bytes(dir: &Path) -> u64 {
     }
 }
 
+enum DiskIoCmd {
+    Write {
+        tmp_dir: PathBuf,
+        path: PathBuf,
+        seg: Arc<ReplaySegment>,
+        ready: Arc<AtomicBool>,
+        failed: Arc<AtomicBool>,
+    },
+    Delete(PathBuf),
+}
+
 enum StorageSlot {
-    Memory(ReplaySegment),
+    Memory(Arc<ReplaySegment>),
+    DiskPending {
+        end_qpc_us: u64,
+        path: PathBuf,
+        fallback: Arc<ReplaySegment>,
+        ready: Arc<AtomicBool>,
+        failed: Arc<AtomicBool>,
+    },
     Disk {
         end_qpc_us: u64,
         path: PathBuf,
@@ -134,19 +159,20 @@ pub struct DualModeRingBuffer {
     current_video: Vec<EncodedVideoPacket>,
     current_audio: VecDeque<AudioChunk>,
     current_start_qpc: Option<u64>,
-    low_disk_warned: bool,
+    disk_tx: Option<mpsc::Sender<DiskIoCmd>>,
+    disk_worker: Option<std::thread::JoinHandle<()>>,
 }
 
 pub enum ExportSource {
-    Memory(ReplaySegment),
+    Memory(Arc<ReplaySegment>),
     DiskFile(fs::File),
 }
 
 impl ExportSource {
-    pub fn materialize(self) -> Option<ReplaySegment> {
+    pub fn materialize(self) -> Option<Arc<ReplaySegment>> {
         match self {
             Self::Memory(seg) => Some(seg),
-            Self::DiskFile(file) => read_segment_from_file(file).ok(),
+            Self::DiskFile(file) => read_segment_from_file(file).ok().map(Arc::new),
         }
     }
 }
@@ -161,10 +187,56 @@ impl DualModeRingBuffer {
     ) -> Self {
         let seg_secs = segment_secs.clamp(2, 5) as u64;
         let slot_count = ((duration_secs as u64) / seg_secs + 2) as usize;
-        if mode == BufferMode::DiskSegments {
+        let (disk_tx, disk_worker) = if mode == BufferMode::DiskSegments {
             let _ = fs::create_dir_all(&tmp_dir);
             sweep_orphan_disk_segments(&tmp_dir);
-        }
+            let (tx, rx) = mpsc::channel::<DiskIoCmd>();
+            let worker = std::thread::Builder::new()
+                .name("alcor-seg-io".to_string())
+                .spawn(move || {
+                    argus_core::qos::apply_background_eco_qos();
+                    let mut low_disk_warned = false;
+                    while let Ok(cmd) = rx.recv() {
+                        match cmd {
+                            DiskIoCmd::Write {
+                                tmp_dir,
+                                path,
+                                seg,
+                                ready,
+                                failed,
+                            } => {
+                                let free = check_free_disk_bytes(&tmp_dir);
+                                if free < 2 * 1024 * 1024 * 1024 {
+                                    if !low_disk_warned {
+                                        low_disk_warned = true;
+                                        log::warn!("可用磁盘空间不足 2GB，暂停写入硬盘环形切片");
+                                    }
+                                    failed.store(true, Ordering::Release);
+                                    continue;
+                                }
+                                low_disk_warned = false;
+                                let tmp_path = path.with_extension("alcorseg.tmp");
+                                if write_segment_file(&tmp_path, &seg).is_ok()
+                                    && fs::rename(&tmp_path, &path).is_ok()
+                                {
+                                    ready.store(true, Ordering::Release);
+                                } else {
+                                    let _ = fs::remove_file(&tmp_path);
+                                    failed.store(true, Ordering::Release);
+                                }
+                            }
+                            DiskIoCmd::Delete(path) => {
+                                let _ = fs::remove_file(&path);
+                                let _ = fs::remove_file(path.with_extension("alcorseg.tmp"));
+                            }
+                        }
+                    }
+                })
+                .ok();
+            (Some(tx), worker)
+        } else {
+            (None, None)
+        };
 
         Self {
             mode,
@@ -176,7 +248,8 @@ impl DualModeRingBuffer {
             current_video: Vec::with_capacity(300),
             current_audio: VecDeque::with_capacity(120),
             current_start_qpc: None,
-            low_disk_warned: false,
+            disk_tx,
+            disk_worker,
         }
     }
 
@@ -220,40 +293,83 @@ impl DualModeRingBuffer {
         }
     }
 
+    fn promote_completed_disk_slots(&mut self) {
+        for slot in &mut self.slots {
+            let promote = match slot {
+                StorageSlot::DiskPending {
+                    end_qpc_us,
+                    path,
+                    ready,
+                    failed,
+                    ..
+                } => {
+                    if ready.load(Ordering::Acquire) {
+                        Some((*end_qpc_us, path.clone(), true))
+                    } else if failed.load(Ordering::Acquire) {
+                        Some((*end_qpc_us, path.clone(), false))
+                    } else {
+                        None
+                    }
+                }
+                _ => None,
+            };
+            if let Some((end_qpc_us, path, ok)) = promote {
+                if ok {
+                    *slot = StorageSlot::Disk { end_qpc_us, path };
+                } else if let StorageSlot::DiskPending { fallback, .. } = slot {
+                    // Disk full/error: keep segment safely in memory rather than losing data.
+                    *slot = StorageSlot::Memory(fallback.clone());
+                }
+            }
+        }
+    }
+
     fn seal_current_segment(&mut self, end_qpc_us: u64) {
+        self.promote_completed_disk_slots();
+
         let start_qpc_us = self.current_start_qpc.unwrap_or(end_qpc_us);
         let id = self.next_segment_id;
         self.next_segment_id += 1;
 
-        let seg = ReplaySegment {
+        let seg = Arc::new(ReplaySegment {
             id,
             start_qpc_us,
             end_qpc_us,
             video_packets: std::mem::take(&mut self.current_video),
             audio_chunks: self.current_audio.drain(..).collect(),
-        };
+        });
 
         match self.mode {
             BufferMode::MemoryRing | BufferMode::Auto => {
                 self.slots.push_back(StorageSlot::Memory(seg));
             }
             BufferMode::DiskSegments => {
-                // Low disk space guard (< 2 GiB free)
-                let free = check_free_disk_bytes(&self.tmp_dir);
-                if free < 2 * 1024 * 1024 * 1024 {
-                    if !self.low_disk_warned {
-                        self.low_disk_warned = true;
-                        log::warn!("可用磁盘空间不足 2GB，暂停写入硬盘环形切片");
-                    }
-                    return;
-                }
-                self.low_disk_warned = false;
                 let path = self.tmp_dir.join(format!("seg_{:08}.alcorseg", id));
-                if write_segment_file(&path, &seg).is_ok() {
-                    self.slots.push_back(StorageSlot::Disk {
-                        end_qpc_us,
-                        path,
-                    });
+                if let Some(ref tx) = self.disk_tx {
+                    let ready = Arc::new(AtomicBool::new(false));
+                    let failed = Arc::new(AtomicBool::new(false));
+                    if tx
+                        .send(DiskIoCmd::Write {
+                            tmp_dir: self.tmp_dir.clone(),
+                            path: path.clone(),
+                            seg: seg.clone(),
+                            ready: ready.clone(),
+                            failed: failed.clone(),
+                        })
+                        .is_ok()
+                    {
+                        self.slots.push_back(StorageSlot::DiskPending {
+                            end_qpc_us,
+                            path,
+                            fallback: seg,
+                            ready,
+                            failed,
+                        });
+                    } else {
+                        self.slots.push_back(StorageSlot::Memory(seg));
+                    }
+                } else {
+                    self.slots.push_back(StorageSlot::Memory(seg));
                 }
             }
         }
@@ -266,30 +382,59 @@ impl DualModeRingBuffer {
         while let Some(front) = self.slots.front() {
             let front_end = match front {
                 StorageSlot::Memory(s) => s.end_qpc_us,
-                StorageSlot::Disk { end_qpc_us, .. } => *end_qpc_us,
+                StorageSlot::DiskPending { end_qpc_us, .. }
+                | StorageSlot::Disk { end_qpc_us, .. } => *end_qpc_us,
             };
             if front_end >= cutoff || self.slots.len() <= 1 {
                 break;
             }
             if let Some(evicted) = self.slots.pop_front() {
-                if let StorageSlot::Disk { path, .. } = evicted {
-                    let _ = fs::remove_file(path);
+                match evicted {
+                    StorageSlot::Disk { path, .. } | StorageSlot::DiskPending { path, .. } => {
+                        if let Some(ref tx) = self.disk_tx {
+                            let _ = tx.send(DiskIoCmd::Delete(path));
+                        } else {
+                            let _ = fs::remove_file(path);
+                        }
+                    }
+                    StorageSlot::Memory(_) => {}
                 }
             }
         }
     }
 
-    /// Lightweight non-blocking export snapshot: opens disk segment handles with
-    /// `FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE` (sub-millisecond) so the
-    /// ring mutex is released immediately without stalling audio/video capture during export.
+    /// Lightweight non-blocking export snapshot: bumps `Arc` refcounts for memory slots and
+    /// opens disk segment handles with `FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE`
+    /// (sub-millisecond) so the ring mutex never stalls audio/video capture during export.
     pub fn snapshot_sources_for_export(&self) -> Vec<ExportSource> {
         const SHARE_ALL: u32 = 0x1 | 0x2 | 0x4;
         let mut out = Vec::with_capacity(self.slots.len() + 1);
         for slot in &self.slots {
             match slot {
                 StorageSlot::Memory(s) => out.push(ExportSource::Memory(s.clone())),
+                StorageSlot::DiskPending {
+                    path,
+                    fallback,
+                    ready,
+                    ..
+                } => {
+                    if ready.load(Ordering::Acquire) {
+                        if let Ok(file) = OpenOptions::new()
+                            .read(true)
+                            .share_mode(SHARE_ALL)
+                            .open(path)
+                        {
+                            out.push(ExportSource::DiskFile(file));
+                            continue;
+                        }
+                    }
+                    out.push(ExportSource::Memory(fallback.clone()));
+                }
                 StorageSlot::Disk { path, .. } => {
-                    if let Ok(file) = OpenOptions::new().read(true).share_mode(SHARE_ALL).open(path)
+                    if let Ok(file) = OpenOptions::new()
+                        .read(true)
+                        .share_mode(SHARE_ALL)
+                        .open(path)
                     {
                         out.push(ExportSource::DiskFile(file));
                     }
@@ -308,19 +453,19 @@ impl DualModeRingBuffer {
                 .map(|p| p.qpc_us + p.duration_us)
                 .or_else(|| self.current_audio.back().map(|a| a.qpc_us))
                 .unwrap_or(start);
-            out.push(ExportSource::Memory(ReplaySegment {
+            out.push(ExportSource::Memory(Arc::new(ReplaySegment {
                 id: self.next_segment_id,
                 start_qpc_us: start,
                 end_qpc_us: end,
                 video_packets: self.current_video.clone(),
                 audio_chunks: self.current_audio.iter().cloned().collect(),
-            }));
+            })));
         }
         out
     }
 
     /// Snapshots all buffered segments plus current in-progress packets for MP4 export.
-    pub fn snapshot_for_export(&self) -> Vec<ReplaySegment> {
+    pub fn snapshot_for_export(&self) -> Vec<Arc<ReplaySegment>> {
         self.snapshot_sources_for_export()
             .into_iter()
             .filter_map(ExportSource::materialize)
@@ -332,8 +477,15 @@ impl DualModeRingBuffer {
         self.current_audio.clear();
         self.current_start_qpc = None;
         while let Some(slot) = self.slots.pop_front() {
-            if let StorageSlot::Disk { path, .. } = slot {
-                let _ = fs::remove_file(path);
+            match slot {
+                StorageSlot::Disk { path, .. } | StorageSlot::DiskPending { path, .. } => {
+                    if let Some(ref tx) = self.disk_tx {
+                        let _ = tx.send(DiskIoCmd::Delete(path));
+                    } else {
+                        let _ = fs::remove_file(path);
+                    }
+                }
+                StorageSlot::Memory(_) => {}
             }
         }
     }
@@ -342,6 +494,10 @@ impl DualModeRingBuffer {
 impl Drop for DualModeRingBuffer {
     fn drop(&mut self) {
         self.clear_all();
+        self.disk_tx = None;
+        if let Some(h) = self.disk_worker.take() {
+            let _ = h.join();
+        }
     }
 }
 

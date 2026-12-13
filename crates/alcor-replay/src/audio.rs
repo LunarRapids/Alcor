@@ -1,7 +1,6 @@
 use parking_lot::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use windows::core::GUID;
+use std::sync::atomic::{AtomicBool, Ordering};
 use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
 use windows::Win32::Media::Audio::{
     AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
@@ -17,6 +16,7 @@ use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerforma
 use windows::Win32::System::Threading::{
     CreateEventW, SetEvent, WaitForMultipleObjects, WaitForSingleObject,
 };
+use windows::core::GUID;
 
 /// Canonical audio stream format fed to Media Foundation AAC encoder (guaranteed supported
 /// on every Windows 10/11 PC regardless of 5.1/7.1 spatial sound or 96/192 kHz DACs).
@@ -73,11 +73,17 @@ impl WasapiAudioCapturer {
                 .unwrap_or(0)
         };
 
-        // Keep WASAPI audio capture at normal thread priority (NOT EcoQoS) so heavy 3D game
-        // CPU loads never starve audio wakeups or cause WASAPI ring buffer dropouts.
+        // Raise WASAPI capture thread priority slightly so heavy 3D game CPU loads
+        // never starve audio wakeups or cause loopback ring buffer dropouts.
         let handle = std::thread::Builder::new()
             .name("alcor-wasapi".to_string())
             .spawn(move || {
+                unsafe {
+                    use windows::Win32::System::Threading::{
+                        GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_ABOVE_NORMAL,
+                    };
+                    let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+                }
                 run_wasapi_supervisor(stop_clone, stop_event_raw, capture_mic, on_chunk);
             })
             .ok();
@@ -142,7 +148,9 @@ unsafe fn get_device_id(dev: &IMMDevice) -> Option<String> {
     id
 }
 
-unsafe fn query_default_render_device(enumerator: &IMMDeviceEnumerator) -> Option<(IMMDevice, String)> {
+unsafe fn query_default_render_device(
+    enumerator: &IMMDeviceEnumerator,
+) -> Option<(IMMDevice, String)> {
     // Games, browsers, and media players follow `eMultimedia`; fall back to `eConsole`.
     let dev = unsafe {
         enumerator
@@ -287,11 +295,9 @@ fn run_wasapi_session(
     last_audio_qpc_us: &mut u64,
 ) -> bool {
     unsafe {
-        let Ok(enumerator) = CoCreateInstance::<_, IMMDeviceEnumerator>(
-            &MMDeviceEnumerator,
-            None,
-            CLSCTX_ALL,
-        ) else {
+        let Ok(enumerator) =
+            CoCreateInstance::<_, IMMDeviceEnumerator>(&MMDeviceEnumerator, None, CLSCTX_ALL)
+        else {
             return false;
         };
 
@@ -386,8 +392,8 @@ fn run_wasapi_session(
                 }
 
                 got_packet = true;
-                let is_silent = (flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32) != 0
-                    || data_ptr.is_null();
+                let is_silent =
+                    (flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32) != 0 || data_ptr.is_null();
 
                 // Extract raw PCM and normalize immediately to 48kHz stereo float32
                 let pcm_stereo_48k = if is_silent {
@@ -396,8 +402,7 @@ fn run_wasapi_session(
                         as u32;
                     let _ = cap_client.ReleaseBuffer(num_frames);
                     if capture_mic {
-                        let mut pcm =
-                            vec![0.0f32; out_frames as usize * TARGET_CHANNELS as usize];
+                        let mut pcm = vec![0.0f32; out_frames as usize * TARGET_CHANNELS as usize];
                         mix_from_ring(&mut pcm, mic_ring);
                         Ok(pcm)
                     } else {
@@ -525,13 +530,15 @@ fn run_mic_capture(stop: Arc<AtomicBool>, stop_event_raw: isize, ring: Arc<Mutex
     }
 }
 
-fn run_mic_session(stop: &Arc<AtomicBool>, stop_event_raw: isize, ring: &Arc<Mutex<Vec<f32>>>) -> bool {
+fn run_mic_session(
+    stop: &Arc<AtomicBool>,
+    stop_event_raw: isize,
+    ring: &Arc<Mutex<Vec<f32>>>,
+) -> bool {
     unsafe {
-        let Ok(enumerator) = CoCreateInstance::<_, IMMDeviceEnumerator>(
-            &MMDeviceEnumerator,
-            None,
-            CLSCTX_ALL,
-        ) else {
+        let Ok(enumerator) =
+            CoCreateInstance::<_, IMMDeviceEnumerator>(&MMDeviceEnumerator, None, CLSCTX_ALL)
+        else {
             return false;
         };
         let Ok(cap_dev) = enumerator
@@ -654,18 +661,17 @@ fn run_mic_session(stop: &Arc<AtomicBool>, stop_event_raw: isize, ring: &Arc<Mut
                     failed = true;
                     break;
                 }
-                let mut pcm = if (flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32) != 0
-                    || data_ptr.is_null()
-                {
-                    let out_frames = ((num_frames as u64 * TARGET_SAMPLE_RATE as u64)
-                        / fmt_info.sample_rate.max(1) as u64)
-                        as usize;
-                    vec![0.0f32; out_frames * TARGET_CHANNELS as usize]
-                } else {
-                    let raw = extract_f32_pcm(data_ptr, num_frames, &fmt_info);
-                    let stereo = downmix_to_stereo(&raw, fmt_info.channels);
-                    resample_stereo(&stereo, fmt_info.sample_rate, TARGET_SAMPLE_RATE)
-                };
+                let mut pcm =
+                    if (flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32) != 0 || data_ptr.is_null() {
+                        let out_frames = ((num_frames as u64 * TARGET_SAMPLE_RATE as u64)
+                            / fmt_info.sample_rate.max(1) as u64)
+                            as usize;
+                        vec![0.0f32; out_frames * TARGET_CHANNELS as usize]
+                    } else {
+                        let raw = extract_f32_pcm(data_ptr, num_frames, &fmt_info);
+                        let stereo = downmix_to_stereo(&raw, fmt_info.channels);
+                        resample_stereo(&stereo, fmt_info.sample_rate, TARGET_SAMPLE_RATE)
+                    };
                 let _ = cap_client.ReleaseBuffer(num_frames);
 
                 let mut guard = ring.lock();
@@ -726,9 +732,8 @@ unsafe fn extract_f32_pcm(ptr: *const u8, frames: u32, fmt: &ParsedFormat) -> Ve
             let bytes = std::slice::from_raw_parts(ptr, total * 3);
             let mut out = Vec::with_capacity(total);
             for chunk in bytes.chunks_exact(3) {
-                let raw = ((chunk[2] as i8 as i32) << 16)
-                    | ((chunk[1] as i32) << 8)
-                    | (chunk[0] as i32);
+                let raw =
+                    ((chunk[2] as i8 as i32) << 16) | ((chunk[1] as i32) << 8) | (chunk[0] as i32);
                 out.push(raw as f32 / 8_388_608.0);
             }
             out
@@ -826,7 +831,7 @@ mod tests {
         let src_frames = 960usize;
         let mut src_6ch = vec![0.0f32; src_frames * 6];
         for f in 0..src_frames {
-            src_6ch[f * 6] = 0.25;     // FL
+            src_6ch[f * 6] = 0.25; // FL
             src_6ch[f * 6 + 1] = 0.50; // FR
             src_6ch[f * 6 + 2] = 0.10; // FC
         }
