@@ -6,7 +6,7 @@
 use std::collections::HashSet;
 use std::mem::size_of;
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CpuVendor {
@@ -381,12 +381,16 @@ pub fn apply_process_low_power_policy() {}
 /// Explicitly excludes Windows shell desktop/taskbar classes (`WorkerW`, `Progman`,
 /// `Shell_TrayWnd`, `Shell_SecondaryTrayWnd`) so clicking the desktop wallpaper on Windows 11
 /// never falsely activates fullscreen suppression.
+///
+/// Results are cached lock-free for 250 ms so high-frequency callers (marquee, taskbar,
+/// media widget, sampler) avoid repeated `SHQueryUserNotificationState` shell RPCs.
 #[cfg(windows)]
 pub fn is_fullscreen_active() -> bool {
     use windows::Win32::Foundation::RECT;
     use windows::Win32::Graphics::Gdi::{
         GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
     };
+    use windows::Win32::System::SystemInformation::GetTickCount64;
     use windows::Win32::UI::Shell::{
         QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN,
         SHQueryUserNotificationState,
@@ -395,51 +399,74 @@ pub fn is_fullscreen_active() -> bool {
         GetClassNameW, GetForegroundWindow, GetWindowRect, IsWindowVisible,
     };
 
-    unsafe {
+    // Packed `(tick_ms << 1) | result_bit`.
+    static CACHE: AtomicU64 = AtomicU64::new(0);
+    let now_ms = unsafe { GetTickCount64() };
+    let cached = CACHE.load(Ordering::Relaxed);
+    if cached != 0 {
+        let cached_ms = cached >> 1;
+        if now_ms.saturating_sub(cached_ms) < 250 {
+            return (cached & 1) != 0;
+        }
+    }
+
+    #[inline]
+    fn eq_ascii(slice: &[u16], ascii: &[u8]) -> bool {
+        slice.len() == ascii.len()
+            && slice
+                .iter()
+                .zip(ascii.iter())
+                .all(|(&w, &b)| w == u16::from(b))
+    }
+
+    let result = unsafe {
         let fg = GetForegroundWindow();
         let is_shell_desktop = if !fg.0.is_null() {
             let mut cls = [0u16; 64];
             let len = GetClassNameW(fg, &mut cls) as usize;
-            let name = String::from_utf16_lossy(&cls[..len]);
-            matches!(
-                name.as_str(),
-                "WorkerW" | "Progman" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd"
-            )
+            let name = &cls[..len];
+            eq_ascii(name, b"WorkerW")
+                || eq_ascii(name, b"Progman")
+                || eq_ascii(name, b"Shell_TrayWnd")
+                || eq_ascii(name, b"Shell_SecondaryTrayWnd")
         } else {
             false
         };
         if is_shell_desktop {
-            return false;
-        }
-        if let Ok(state) = SHQueryUserNotificationState() {
-            if state == QUNS_RUNNING_D3D_FULL_SCREEN
+            false
+        } else if let Ok(state) = SHQueryUserNotificationState()
+            && (state == QUNS_RUNNING_D3D_FULL_SCREEN
                 || state == QUNS_PRESENTATION_MODE
-                || state == QUNS_BUSY
-            {
-                return true;
+                || state == QUNS_BUSY)
+        {
+            true
+        } else if fg.0.is_null() || !IsWindowVisible(fg).as_bool() {
+            false
+        } else {
+            let mut win_rect = RECT::default();
+            if GetWindowRect(fg, &mut win_rect).is_err() {
+                false
+            } else {
+                let hmon = MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST);
+                let mut mi = MONITORINFO {
+                    cbSize: size_of::<MONITORINFO>() as u32,
+                    ..Default::default()
+                };
+                if GetMonitorInfoW(hmon, &mut mi).as_bool() {
+                    let mr = mi.rcMonitor;
+                    win_rect.left <= mr.left
+                        && win_rect.top <= mr.top
+                        && win_rect.right >= mr.right
+                        && win_rect.bottom >= mr.bottom
+                } else {
+                    false
+                }
             }
         }
-        if fg.0.is_null() || !IsWindowVisible(fg).as_bool() {
-            return false;
-        }
-        let mut win_rect = RECT::default();
-        if GetWindowRect(fg, &mut win_rect).is_err() {
-            return false;
-        }
-        let hmon = MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST);
-        let mut mi = MONITORINFO {
-            cbSize: size_of::<MONITORINFO>() as u32,
-            ..Default::default()
-        };
-        if GetMonitorInfoW(hmon, &mut mi).as_bool() {
-            let mr = mi.rcMonitor;
-            return win_rect.left <= mr.left
-                && win_rect.top <= mr.top
-                && win_rect.right >= mr.right
-                && win_rect.bottom >= mr.bottom;
-        }
-    }
-    false
+    };
+
+    CACHE.store((now_ms << 1) | u64::from(result), Ordering::Relaxed);
+    result
 }
 
 /// Checks live AC/DC status via GetSystemPowerStatus (zero polling cost).

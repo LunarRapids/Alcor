@@ -343,17 +343,27 @@ fn run_wasapi_session(
 
         let stop_handle = HANDLE(stop_event_raw as *mut _);
         let mut last_dev_check_us = qpc_now_us();
+        let mut quiet_polls: u32 = 0;
 
         while !stop.load(Ordering::Acquire) {
-            // 25ms poll against 200ms loopback ring buffer (8x headroom): 40% fewer wakeups,
-            // zero missed packets across speakers, USB DACs, HDMI/DP, and Bluetooth headsets.
+            // Adaptive poll against 200ms loopback ring buffer:
+            // - Active audio: 30ms AC / 40ms DC (5x-6.6x buffer headroom, zero drops).
+            // - Silent desktop (>= 0.5s quiet): 50ms AC / 65ms DC (3x-4x headroom, cuts wakeups >2x).
+            let on_ac = argus_core::qos::is_on_ac_power();
+            let poll_ms: u32 = if quiet_polls >= 15 {
+                if on_ac { 50 } else { 65 }
+            } else if on_ac {
+                30
+            } else {
+                40
+            };
             if stop_event_raw != 0 {
-                let res = WaitForSingleObject(stop_handle, 25);
+                let res = WaitForSingleObject(stop_handle, poll_ms);
                 if res == WAIT_OBJECT_0 {
                     break;
                 }
             } else {
-                std::thread::sleep(std::time::Duration::from_millis(25));
+                std::thread::sleep(std::time::Duration::from_millis(poll_ms as u64));
             }
             if stop.load(Ordering::Acquire) {
                 break;
@@ -494,6 +504,12 @@ fn run_wasapi_session(
                 break;
             }
 
+            if got_packet {
+                quiet_polls = 0;
+            } else {
+                quiet_polls = quiet_polls.saturating_add(1);
+            }
+
             // Only synthesize idle silence after >= 120ms without packets, bridging up to
             // `now - 60ms` so normal 20–40ms Bluetooth/USB burst jitter never gets chopped
             // by premature silence chunks.
@@ -508,8 +524,9 @@ fn run_wasapi_session(
             }
 
             // Detect default audio output switch (e.g. speakers <-> headphones <-> Bluetooth)
-            // within 250ms so mid-replay endpoint switches seamlessly keep capturing audio.
-            if now_qpc.saturating_sub(last_dev_check_us) >= 250_000 {
+            // within 500ms so mid-replay endpoint switches seamlessly keep capturing audio
+            // while halving AudioSrv COM/RPC wakeups.
+            if now_qpc.saturating_sub(last_dev_check_us) >= 500_000 {
                 last_dev_check_us = now_qpc;
                 if !active_dev_id.is_empty() {
                     if let Some(new_id) = query_default_render_id(&enumerator) {

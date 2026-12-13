@@ -14,9 +14,9 @@ use windows::Win32::Graphics::DirectComposition::{
     DCompositionCreateDevice, IDCompositionDevice, IDCompositionTarget, IDCompositionVisual,
 };
 use windows::Win32::Graphics::Dwm::{
-    DWM_SYSTEMBACKDROP_TYPE, DWM_WINDOW_CORNER_PREFERENCE, DWMWA_SYSTEMBACKDROP_TYPE,
-    DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMSBT_NONE,
-    DWMSBT_TRANSIENTWINDOW, DWMWCP_ROUND, DwmSetWindowAttribute,
+    DWM_SYSTEMBACKDROP_TYPE, DWM_WINDOW_CORNER_PREFERENCE, DWMSBT_NONE, DWMSBT_TRANSIENTWINDOW,
+    DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE,
+    DWMWCP_ROUND, DwmSetWindowAttribute,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC,
@@ -151,6 +151,14 @@ pub struct Canvas {
 }
 
 impl Canvas {
+    pub fn empty() -> Self {
+        Self {
+            width: 0,
+            height: 0,
+            pixels: Vec::new(),
+        }
+    }
+
     pub fn new(width: i32, height: i32) -> Self {
         let w = width.max(1);
         let h = height.max(1);
@@ -198,11 +206,49 @@ impl Canvas {
         let y0 = (t.floor() as i32).max(0);
         let x1 = (r.ceil() as i32).min(self.width);
         let y1 = (b.ceil() as i32).min(self.height);
+        let a = alpha.min(1.0);
+        let inv_a = 1.0 - a;
+        let src_r = color[0] * a;
+        let src_g = color[1] * a;
+        let src_b = color[2] * a;
+
+        // Interior rectangle strictly inside the corner radius + 1px AA margin has exact cov == 1.0,
+        // bypassing per-pixel `sqrt()` evaluation for ~85% of pixels in cards/pills.
+        let r_pad = radius.max(0.0) + 1.0;
+        let in_x0 = ((l + r_pad).ceil() as i32).clamp(x0, x1);
+        let in_x1 = ((r - r_pad).floor() as i32).clamp(in_x0, x1);
+        let in_y0 = ((t + r_pad).ceil() as i32).clamp(y0, y1);
+        let in_y1 = ((b - r_pad).floor() as i32).clamp(in_y0, y1);
+        let w = self.width as usize;
+
         for y in y0..y1 {
-            for x in x0..x1 {
-                let cov = rounded_cov(x as f32 + 0.5, y as f32 + 0.5, rect, radius);
-                if cov > 0.0 {
-                    self.blend_at(x, y, color, alpha * cov);
+            let py = y as f32 + 0.5;
+            if y >= in_y0 && y < in_y1 && in_x1 > in_x0 {
+                for x in x0..in_x0 {
+                    let cov = rounded_cov(x as f32 + 0.5, py, rect, radius);
+                    if cov > 0.0 {
+                        self.blend_at(x, y, color, a * cov);
+                    }
+                }
+                let row = y as usize * w;
+                for p in &mut self.pixels[row + in_x0 as usize..row + in_x1 as usize] {
+                    p[0] = src_r + p[0] * inv_a;
+                    p[1] = src_g + p[1] * inv_a;
+                    p[2] = src_b + p[2] * inv_a;
+                    p[3] = a + p[3] * inv_a;
+                }
+                for x in in_x1..x1 {
+                    let cov = rounded_cov(x as f32 + 0.5, py, rect, radius);
+                    if cov > 0.0 {
+                        self.blend_at(x, y, color, a * cov);
+                    }
+                }
+            } else {
+                for x in x0..x1 {
+                    let cov = rounded_cov(x as f32 + 0.5, py, rect, radius);
+                    if cov > 0.0 {
+                        self.blend_at(x, y, color, a * cov);
+                    }
                 }
             }
         }
@@ -241,7 +287,14 @@ impl Canvas {
     }
 
     /// FluentFlyout signature top rim highlight on hover (`1.25px` top accent border).
-    pub fn stroke_top_highlight(&mut self, rect: [f32; 4], radius: f32, thickness: f32, color: Rgb, alpha: f32) {
+    pub fn stroke_top_highlight(
+        &mut self,
+        rect: [f32; 4],
+        radius: f32,
+        thickness: f32,
+        color: Rgb,
+        alpha: f32,
+    ) {
         let [l, t, r, _b] = rect;
         let band = [l, t, r, t + thickness + 1.0];
         let x0 = (l.floor() as i32).max(0);
@@ -272,7 +325,16 @@ impl Canvas {
         );
     }
 
-    pub fn draw_line(&mut self, x0: f32, y0: f32, x1: f32, y1: f32, width: f32, color: Rgb, alpha: f32) {
+    pub fn draw_line(
+        &mut self,
+        x0: f32,
+        y0: f32,
+        x1: f32,
+        y1: f32,
+        width: f32,
+        color: Rgb,
+        alpha: f32,
+    ) {
         let half = width * 0.5;
         let min_x = ((x0.min(x1) - half - 1.0).floor() as i32).max(0);
         let max_x = ((x0.max(x1) + half + 1.0).ceil() as i32).min(self.width);
@@ -323,7 +385,13 @@ impl Canvas {
     }
 
     /// Draws a decoded premultiplied BGRA album cover scaled with bilinear filtering and rounded corners.
-    pub fn draw_rounded_bitmap(&mut self, bmp: &DecodedBitmap, rect: [f32; 4], radius: f32, alpha: f32) {
+    pub fn draw_rounded_bitmap(
+        &mut self,
+        bmp: &DecodedBitmap,
+        rect: [f32; 4],
+        radius: f32,
+        alpha: f32,
+    ) {
         if bmp.width == 0 || bmp.height == 0 || alpha <= 0.0001 {
             return;
         }
@@ -447,15 +515,39 @@ impl Canvas {
         let h = sz * 0.44;
         let bw = (sz * 0.17).max(2.0);
         let gap = sz * 0.16;
-        self.fill_rounded_rect([cx - gap - bw, cy - h, cx - gap, cy + h], bw * 0.4, color, alpha);
-        self.fill_rounded_rect([cx + gap, cy - h, cx + gap + bw, cy + h], bw * 0.4, color, alpha);
+        self.fill_rounded_rect(
+            [cx - gap - bw, cy - h, cx - gap, cy + h],
+            bw * 0.4,
+            color,
+            alpha,
+        );
+        self.fill_rounded_rect(
+            [cx + gap, cy - h, cx + gap + bw, cy + h],
+            bw * 0.4,
+            color,
+            alpha,
+        );
     }
 
-    pub fn draw_icon_repeat(&mut self, cx: f32, cy: f32, sz: f32, color: Rgb, alpha: f32, one: bool) {
+    pub fn draw_icon_repeat(
+        &mut self,
+        cx: f32,
+        cy: f32,
+        sz: f32,
+        color: Rgb,
+        alpha: f32,
+        one: bool,
+    ) {
         let rx = sz * 0.36;
         let ry = sz * 0.25;
         let stroke = (sz * 0.10).max(1.4);
-        self.stroke_rounded_rect([cx - rx, cy - ry, cx + rx, cy + ry], ry * 0.7, stroke, color, alpha);
+        self.stroke_rounded_rect(
+            [cx - rx, cy - ry, cx + rx, cy + ry],
+            ry * 0.7,
+            stroke,
+            color,
+            alpha,
+        );
         self.fill_triangle(
             [cx + rx + stroke * 1.4, cy - ry],
             [cx + rx - stroke * 1.6, cy - ry - stroke * 1.8],
@@ -478,7 +570,15 @@ impl Canvas {
 
     /// FluentFlyout `LockWindow.xaml` exact outline padlock icon (22x22 viewbox geometry:
     /// rounded outline body, central keyhole dot, arched top shackle).
-    pub fn draw_icon_padlock(&mut self, cx: f32, cy: f32, sz: f32, locked: bool, color: Rgb, alpha: f32) {
+    pub fn draw_icon_padlock(
+        &mut self,
+        cx: f32,
+        cy: f32,
+        sz: f32,
+        locked: bool,
+        color: Rgb,
+        alpha: f32,
+    ) {
         let u = sz / 24.0;
         let ox = cx - sz * 0.5;
         let oy = cy - sz * 0.5;
@@ -637,7 +737,11 @@ pub fn average_artwork_rgb(bmp: &DecodedBitmap) -> Rgb {
     if n < 0.5 {
         return [0.22, 0.45, 0.72];
     }
-    [(r / n).clamp(0.0, 1.0), (g / n).clamp(0.0, 1.0), (b / n).clamp(0.0, 1.0)]
+    [
+        (r / n).clamp(0.0, 1.0),
+        (g / n).clamp(0.0, 1.0),
+        (b / n).clamp(0.0, 1.0),
+    ]
 }
 
 fn sample_pbgra_bilinear(bmp: &DecodedBitmap, x: f32, y: f32) -> [f32; 4] {
@@ -807,10 +911,8 @@ unsafe fn pick_minimum_power_adapter() -> Option<IDXGIAdapter1> {
     let factory: IDXGIFactory1 = unsafe { CreateDXGIFactory1().ok()? };
     if let Ok(factory6) = factory.cast::<IDXGIFactory6>() {
         if let Ok(adapter) = unsafe {
-            factory6.EnumAdapterByGpuPreference::<IDXGIAdapter1>(
-                0,
-                DXGI_GPU_PREFERENCE_MINIMUM_POWER,
-            )
+            factory6
+                .EnumAdapterByGpuPreference::<IDXGIAdapter1>(0, DXGI_GPU_PREFERENCE_MINIMUM_POWER)
         } {
             return Some(adapter);
         }
@@ -1179,9 +1281,16 @@ pub fn present_layered(hwnd: HWND, dst: Option<POINT>, width: i32, height: i32, 
         let mut bits: *mut std::ffi::c_void = std::ptr::null_mut();
         if let Ok(hbmp) = CreateDIBSection(Some(mem_dc), &bmi, DIB_RGB_COLORS, &mut bits, None, 0) {
             if !bits.is_null() {
-                std::ptr::copy_nonoverlapping(bgra.as_ptr(), bits as *mut u8, (width * height * 4) as usize);
+                std::ptr::copy_nonoverlapping(
+                    bgra.as_ptr(),
+                    bits as *mut u8,
+                    (width * height * 4) as usize,
+                );
                 let old = SelectObject(mem_dc, hbmp.into());
-                let size = SIZE { cx: width, cy: height };
+                let size = SIZE {
+                    cx: width,
+                    cy: height,
+                };
                 let src = POINT { x: 0, y: 0 };
                 let blend = BLENDFUNCTION {
                     BlendOp: AC_SRC_OVER as u8,

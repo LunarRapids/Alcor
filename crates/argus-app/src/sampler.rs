@@ -621,7 +621,12 @@ impl Sampler {
                     if !snapshot.processes.is_empty() {
                         rules.observe(&snapshot.processes);
                     }
-                    if now.saturating_duration_since(last_cache_sweep) >= Duration::from_secs(15) {
+                    let sweep_interval = if background {
+                        Duration::from_secs(60)
+                    } else {
+                        Duration::from_secs(15)
+                    };
+                    if now.saturating_duration_since(last_cache_sweep) >= sweep_interval {
                         last_cache_sweep = now;
                         argus_core::services::sweep_caches();
                     }
