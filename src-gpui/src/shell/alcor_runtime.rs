@@ -11,7 +11,10 @@ use crate::hotkey::parse as parse_hotkey;
 use crate::native_runtime::Host;
 use alcor_media::lock_keys::{LlHotkey, LockKeysHook};
 use alcor_media::smtc::{MediaCommand, SmtcController};
-use alcor_replay::capability::{AdmissionResult, probe_hardware_encoder_admission};
+use alcor_replay::capability::{
+    AdmissionResult, current_primary_device_name, probe_hardware_encoder_admission,
+    probe_hardware_encoder_admission_for_device,
+};
 use alcor_replay::controller::{ReplayController, ReplayNotice};
 use alcor_replay::{ReplayConfig, resolve_replay_tmp_dir};
 use argus_app::settings::AlcorSettings;
@@ -39,6 +42,8 @@ static REPLAY_ACTIVE: AtomicBool = AtomicBool::new(false);
 static REPLAY_SUSPENDED_BY_POWER: AtomicBool = AtomicBool::new(false);
 static LID_CLOSED: AtomicBool = AtomicBool::new(false);
 static POWER_RESUME_GEN: AtomicU64 = AtomicU64::new(0);
+static DISPLAY_CHANGE_GEN: AtomicU64 = AtomicU64::new(0);
+static LAST_PROMPTED_DISPLAY_PAIR: Mutex<Option<(String, String)>> = Mutex::new(None);
 
 pub fn is_replay_active() -> bool {
     REPLAY_ACTIVE.load(Ordering::Acquire)
@@ -222,6 +227,9 @@ pub fn init(app: &Host, main_hwnd: HWND) {
             }
             ReplayNotice::Stopped => {
                 REPLAY_ACTIVE.store(false, Ordering::Release);
+                if let Ok(mut lp) = LAST_PROMPTED_DISPLAY_PAIR.lock() {
+                    *lp = None;
+                }
                 super::sync_tray_badge();
                 app_replay.emit(crate::native_runtime::HostEvent::AlcorSettingsChanged);
                 // Red indicator for "disabled"
@@ -250,6 +258,9 @@ pub fn init(app: &Host, main_hwnd: HWND) {
             ReplayNotice::Error(msg) => {
                 argus_core::diagnostics::warn("instant replay", &msg);
                 REPLAY_ACTIVE.store(false, Ordering::Release);
+                if let Ok(mut lp) = LAST_PROMPTED_DISPLAY_PAIR.lock() {
+                    *lp = None;
+                }
                 super::sync_tray_badge();
                 app_replay.emit(crate::native_runtime::HostEvent::AlcorSettingsChanged);
                 popups_replay.show_status(msg, StatusTone::Info, 4500);
@@ -422,21 +433,33 @@ pub fn apply_settings(app: &Host, alcor: &AlcorSettings) {
         // (FPS, resolution, bitrate, HDR, duration, mic, buffer mode, or monitor), seamlessly
         // restart the session so the new settings take effect immediately.
         let next_params = ReplayLiveParams::from_settings(&alcor.replay);
-        let should_restart = if is_replay_active() {
+        let (should_restart, preserve_device) = if is_replay_active() {
             st.active_replay_params
                 .lock()
                 .ok()
-                .is_some_and(|cur| cur.as_ref() != Some(&next_params))
+                .map(|cur| {
+                    let changed = cur.as_ref() != Some(&next_params);
+                    let same_target = cur
+                        .as_ref()
+                        .is_some_and(|p| p.target_monitor == next_params.target_monitor);
+                    (changed, same_target)
+                })
+                .unwrap_or((false, true))
         } else {
-            false
+            (false, true)
         };
         if should_restart {
             let cfg = ReplayConfig::from(&alcor.replay);
             if let Ok(mut rep) = st.replay.lock() {
                 if rep.is_active() {
-                    rep.restart_with_config(cfg);
+                    rep.restart_with_config(cfg, preserve_device);
                     if let Ok(mut cur) = st.active_replay_params.lock() {
                         *cur = Some(next_params);
+                    }
+                    if !preserve_device {
+                        if let Ok(mut lp) = LAST_PROMPTED_DISPLAY_PAIR.lock() {
+                            *lp = None;
+                        }
                     }
                 }
             }
@@ -475,8 +498,129 @@ pub fn on_taskbar_created(app: &Host) {
     }
 }
 
+/// Forwarded from main_wndproc on `WM_DISPLAYCHANGE`.
+///
+/// When Instant Replay is actively recording and the user changes the Windows primary
+/// display, Replay stays locked to the originally captured display unless the user
+/// explicitly clicks the prompt shown on the new primary display.
+pub fn on_display_change(app: &Host) {
+    if let Some(st) = STATE.get() {
+        if let Ok(mut cached) = st.cached_admission.lock() {
+            *cached = None;
+        }
+    }
+    if !is_replay_active() {
+        if let Ok(mut lp) = LAST_PROMPTED_DISPLAY_PAIR.lock() {
+            *lp = None;
+        }
+        return;
+    }
+    let generation = DISPLAY_CHANGE_GEN.fetch_add(1, Ordering::AcqRel) + 1;
+    let app_c = app.clone();
+    std::thread::Builder::new()
+        .name("alcor-display-check".into())
+        .spawn(move || {
+            // Debounce multi-message WM_DISPLAYCHANGE bursts while Windows settles topology.
+            std::thread::sleep(std::time::Duration::from_millis(450));
+            if DISPLAY_CHANGE_GEN.load(Ordering::Acquire) != generation || !is_replay_active() {
+                return;
+            }
+            let Some(st) = STATE.get() else { return };
+            let Some(captured) = st
+                .replay
+                .lock()
+                .ok()
+                .and_then(|rep| rep.captured_device_name())
+            else {
+                return;
+            };
+            let Some(new_primary) = current_primary_device_name() else {
+                return;
+            };
+
+            if captured.eq_ignore_ascii_case(&new_primary) {
+                if let Ok(mut lp) = LAST_PROMPTED_DISPLAY_PAIR.lock() {
+                    *lp = None;
+                }
+                st.popups.dismiss_status();
+                return;
+            }
+
+            {
+                let mut lp = LAST_PROMPTED_DISPLAY_PAIR
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                if lp.as_ref().is_some_and(|(c, p)| {
+                    c.eq_ignore_ascii_case(&captured) && p.eq_ignore_ascii_case(&new_primary)
+                }) {
+                    return;
+                }
+                *lp = Some((captured, new_primary.clone()));
+            }
+
+            let app_switch = app_c.clone();
+            let target_dev = new_primary;
+            st.popups.show_status_with_actions(
+                argus_core::tr!("alcor.status.primaryMonitorSwitched"),
+                StatusTone::Info,
+                10_000,
+                vec![
+                    PopupAction {
+                        label: argus_core::tr!("alcor.status.switchMonitorBtn"),
+                        primary: true,
+                        on_click: Arc::new(move || {
+                            if !is_replay_active() {
+                                return;
+                            }
+                            let Some(st2) = STATE.get() else { return };
+                            match probe_hardware_encoder_admission_for_device(&target_dev) {
+                                AdmissionResult::Supported { .. } => {
+                                    let replay_settings = app_switch.settings().get().alcor.replay;
+                                    let cfg = ReplayConfig::from(&replay_settings);
+                                    if let Ok(mut rep) = st2.replay.lock() {
+                                        if rep.is_active() {
+                                            rep.switch_to_device(cfg, target_dev.clone());
+                                        }
+                                    }
+                                    if let Ok(mut lp) = LAST_PROMPTED_DISPLAY_PAIR.lock() {
+                                        *lp = None;
+                                    }
+                                    st2.popups.show_status(
+                                        argus_core::tr!("alcor.status.monitorSwitched"),
+                                        StatusTone::Success,
+                                        2400,
+                                    );
+                                }
+                                AdmissionResult::Unsupported {
+                                    adapter_name,
+                                    reason,
+                                } => {
+                                    st2.popups.show_status(
+                                        format!("{adapter_name}: {reason}"),
+                                        StatusTone::Info,
+                                        4500,
+                                    );
+                                }
+                            }
+                        }),
+                    },
+                    PopupAction {
+                        label: argus_core::tr!("alcor.status.keepMonitorBtn"),
+                        primary: false,
+                        on_click: Arc::new(|| {}),
+                    },
+                ],
+            );
+        })
+        .ok();
+}
+
 pub(super) fn sync_hotkeys_on_main_thread(main_hwnd: HWND, app: &Host, notify_conflict: bool) {
     let alcor = app.settings().get().alcor;
+    let has_ll_hook = STATE
+        .get()
+        .and_then(|st| st._lock_hook.lock().ok().map(|g| g.is_some()))
+        .unwrap_or(false);
     let mut ll_list = Vec::new();
     let mut reg = |id: i32, combo: &str, name: &str| {
         unsafe {
@@ -488,32 +632,39 @@ pub(super) fn sync_hotkeys_on_main_thread(main_hwnd: HWND, app: &Host, notify_co
         }
         match parse_hotkey(trimmed) {
             Ok(acc) => {
-                // Always arm in WH_KEYBOARD_LL so hotkeys work reliably inside fullscreen games!
-                ll_list.push(LlHotkey {
-                    id,
-                    mods: acc.modifiers() & 0x0F,
-                    vk: u16::from(acc.virtual_key()),
-                });
-                let mods = HOT_KEY_MODIFIERS(acc.modifiers()) | MOD_NOREPEAT;
-                let res = unsafe {
-                    RegisterHotKey(Some(main_hwnd), id, mods, u32::from(acc.virtual_key()))
-                };
-                match res {
-                    Ok(()) => {
-                        log::info!("alcor hotkey registered: {name} = {trimmed}");
-                    }
-                    Err(e) => {
-                        let code = (e.code().0 as u32) & 0xFFFF;
-                        log::warn!(
-                            "alcor hotkey RegisterHotKey fallback to LL hook: {name} = {trimmed} (code={code})"
-                        );
-                        if notify_conflict && code == ERROR_HOTKEY_ALREADY_REGISTERED.0 {
-                            if let Some(st) = STATE.get() {
-                                st.popups.show_status(
-                                    argus_core::tr!("alcor.status.hotkeyBusy", key = trimmed),
-                                    StatusTone::Info,
-                                    3000,
-                                );
+                if has_ll_hook {
+                    // Use ONLY our dedicated WH_KEYBOARD_LL hook with paired key-down + key-up
+                    // suppression so games NEVER see an orphaned F10 key-up (which triggers
+                    // SC_KEYMENU and temporarily stalls game keyboard input).
+                    ll_list.push(LlHotkey {
+                        id,
+                        mods: acc.modifiers() & 0x0F,
+                        vk: u16::from(acc.virtual_key()),
+                        consume: true,
+                    });
+                    log::info!("alcor hotkey registered (LL): {name} = {trimmed}");
+                } else {
+                    let mods = HOT_KEY_MODIFIERS(acc.modifiers()) | MOD_NOREPEAT;
+                    let res = unsafe {
+                        RegisterHotKey(Some(main_hwnd), id, mods, u32::from(acc.virtual_key()))
+                    };
+                    match res {
+                        Ok(()) => {
+                            log::info!("alcor hotkey registered: {name} = {trimmed}");
+                        }
+                        Err(e) => {
+                            let code = (e.code().0 as u32) & 0xFFFF;
+                            log::warn!(
+                                "alcor hotkey RegisterHotKey failed: {name} = {trimmed} (code={code})"
+                            );
+                            if notify_conflict && code == ERROR_HOTKEY_ALREADY_REGISTERED.0 {
+                                if let Some(st) = STATE.get() {
+                                    st.popups.show_status(
+                                        argus_core::tr!("alcor.status.hotkeyBusy", key = trimmed),
+                                        StatusTone::Info,
+                                        3000,
+                                    );
+                                }
                             }
                         }
                     }
@@ -536,7 +687,12 @@ pub(super) fn sync_hotkeys_on_main_thread(main_hwnd: HWND, app: &Host, notify_co
         "gamebar_toggle",
     );
     if let Some((id, mods, vk)) = super::hotkey::active_ll_hotkey(app) {
-        ll_list.push(LlHotkey { id, mods, vk });
+        ll_list.push(LlHotkey {
+            id,
+            mods,
+            vk,
+            consume: false,
+        });
     }
     if let Some(st) = STATE.get() {
         if let Ok(hook_guard) = st._lock_hook.lock() {
@@ -566,6 +722,9 @@ pub fn toggle_replay(app: &Host) {
         return;
     };
     REPLAY_ACTIVE.store(now_active, Ordering::Release);
+    if let Ok(mut lp) = LAST_PROMPTED_DISPLAY_PAIR.lock() {
+        *lp = None;
+    }
     persist_replay_enabled(app, now_active);
     super::sync_tray_badge();
     app.emit(crate::native_runtime::HostEvent::AlcorSettingsChanged);

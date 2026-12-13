@@ -1,6 +1,7 @@
 use crate::audio::{WasapiAudioCapturer, qpc_now_us};
 use crate::capability::{
     AdmissionResult, UNSUPPORTED_GPU_MESSAGE, VideoCodec, probe_hardware_encoder_admission,
+    probe_hardware_encoder_admission_for_device,
 };
 use crate::capture::{CaptureStep, DxgiDuplicator};
 use crate::encoder::HardwareVideoEncoder;
@@ -160,6 +161,7 @@ pub struct ReplayController {
     stopped_emitted: Arc<AtomicBool>,
     worker: Option<std::thread::JoinHandle<()>>,
     active_meta: Arc<Mutex<Option<ActiveStreamMeta>>>,
+    captured_device: Arc<Mutex<Option<String>>>,
     on_notice: Arc<dyn Fn(ReplayNotice) + Send + Sync>,
 }
 
@@ -181,12 +183,18 @@ impl ReplayController {
             stopped_emitted: Arc::new(AtomicBool::new(false)),
             worker: None,
             active_meta: Arc::new(Mutex::new(None)),
+            captured_device: Arc::new(Mutex::new(None)),
             on_notice: Arc::new(on_notice),
         }
     }
 
     pub fn is_active(&self) -> bool {
         self.active.load(Ordering::Acquire)
+    }
+
+    /// Returns the GDI device name (e.g. `\\.\DISPLAY1`) of the display currently being captured.
+    pub fn captured_device_name(&self) -> Option<String> {
+        self.captured_device.lock().clone()
     }
 
     pub fn toggle(&mut self, cfg: &ReplayConfig) {
@@ -200,19 +208,39 @@ impl ReplayController {
     /// Seamlessly restarts an active Instant Replay session with updated recording parameters
     /// (FPS, resolution, bitrate, HDR, duration, mic, buffer mode, monitor) without emitting a
     /// spurious "stopped" or "started" popup.
-    pub fn restart_with_config(&mut self, cfg: ReplayConfig) {
+    pub fn restart_with_config(&mut self, cfg: ReplayConfig, preserve_device: bool) {
+        if !self.is_active() {
+            return;
+        }
+        let prev_device = if preserve_device {
+            self.captured_device_name()
+        } else {
+            None
+        };
+        self.stop_silent();
+        self.start_inner(cfg, true, prev_device);
+    }
+
+    /// Switches an active Instant Replay session to capture a specific display device
+    /// (e.g. after the user confirms switching to a newly selected primary display).
+    pub fn switch_to_device(&mut self, cfg: ReplayConfig, device_name: String) {
         if !self.is_active() {
             return;
         }
         self.stop_silent();
-        self.start_inner(cfg, true);
+        self.start_inner(cfg, true, Some(device_name));
     }
 
     pub fn start(&mut self, cfg: ReplayConfig) {
-        self.start_inner(cfg, false);
+        self.start_inner(cfg, false, None);
     }
 
-    fn start_inner(&mut self, cfg: ReplayConfig, silent_start: bool) {
+    fn start_inner(
+        &mut self,
+        cfg: ReplayConfig,
+        silent_start: bool,
+        forced_device: Option<String>,
+    ) {
         if self.is_active() {
             return;
         }
@@ -232,6 +260,7 @@ impl ReplayController {
         let session_gen = self.session_gen.clone();
         let ring_arc = self.ring.clone();
         let meta_arc = self.active_meta.clone();
+        let captured_dev_arc = self.captured_device.clone();
         let notice_cb = self.on_notice.clone();
 
         let handle = std::thread::Builder::new()
@@ -253,7 +282,11 @@ impl ReplayController {
                 }
 
                 let prefer_fg = cfg.target_monitor == ReplayMonitorTarget::ForegroundWindow;
-                let admission = probe_hardware_encoder_admission(prefer_fg);
+                let admission = if let Some(ref dev) = forced_device {
+                    probe_hardware_encoder_admission_for_device(dev)
+                } else {
+                    probe_hardware_encoder_admission(prefer_fg)
+                };
                 let (target, codec, backend_label) = match admission {
                     AdmissionResult::Supported {
                         target,
@@ -266,12 +299,14 @@ impl ReplayController {
                     } => {
                         if is_current() {
                             active_flag.store(false, Ordering::Release);
+                            *captured_dev_arc.lock() = None;
                         }
                         let msg = format!("{}: {}", adapter_name, reason);
                         notice_cb(ReplayNotice::Error(msg));
                         return;
                     }
                 };
+                let target_device_name = target.device_name.clone();
 
                 if stop_flag.load(Ordering::Acquire) || !is_current() {
                     if is_current() {
@@ -405,6 +440,11 @@ impl ReplayController {
                     is_10bit_hdr: chosen_10bit,
                     sequence_header: encoder.sequence_header(),
                 });
+                *captured_dev_arc.lock() = if target_device_name.is_empty() {
+                    None
+                } else {
+                    Some(target_device_name)
+                };
 
                 let ring_audio = ring_arc.clone();
                 let mut audio = WasapiAudioCapturer::start(cfg.capture_mic, move |chunk| {
@@ -782,6 +822,7 @@ impl ReplayController {
                 if is_current() {
                     active_flag.store(false, Ordering::Release);
                     *meta_arc.lock() = None;
+                    *captured_dev_arc.lock() = None;
                     *ring_arc.lock() = None;
                 }
                 if !stopped_emitted.swap(true, Ordering::AcqRel) {
@@ -798,6 +839,7 @@ impl ReplayController {
     pub fn stop(&mut self) {
         let was_active = self.active.swap(false, Ordering::AcqRel);
         self.stop_signal.store(true, Ordering::Release);
+        *self.captured_device.lock() = None;
         if was_active && !self.stopped_emitted.swap(true, Ordering::AcqRel) {
             (self.on_notice)(ReplayNotice::Stopped);
         }
@@ -810,6 +852,7 @@ impl ReplayController {
         self.active.store(false, Ordering::Release);
         self.stopped_emitted.store(true, Ordering::Release);
         self.stop_signal.store(true, Ordering::Release);
+        *self.captured_device.lock() = None;
     }
 
     pub fn save_replay(&self, export_dir: &str) {

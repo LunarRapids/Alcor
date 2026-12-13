@@ -1,4 +1,6 @@
-use crate::capability::{SelectedCaptureTarget, get_adapter_by_index, get_output_by_indices};
+use crate::capability::{
+    SelectedCaptureTarget, get_adapter_by_index, get_output_by_device_name, get_output_by_indices,
+};
 use libloading::Library;
 use windows::Win32::Foundation::HMODULE;
 use windows::Win32::Graphics::Direct3D::{
@@ -547,7 +549,22 @@ impl DxgiDuplicator {
 
     pub fn reacquire_duplication(&mut self) -> anyhow::Result<()> {
         self.dupl = None;
-        let output = get_output_by_indices(self.target.adapter_index, self.target.output_index)?;
+        // Look up the originally captured monitor by stable `(adapter_luid, device_name)` first
+        // so switching the Windows primary display NEVER silently swaps our capture target.
+        let output = if !self.target.device_name.is_empty() {
+            match get_output_by_device_name(self.target.adapter_luid, &self.target.device_name) {
+                Ok((out, a_idx, o_idx)) => {
+                    self.target.adapter_index = a_idx;
+                    self.target.output_index = o_idx;
+                    out
+                }
+                Err(_) => {
+                    get_output_by_indices(self.target.adapter_index, self.target.output_index)?
+                }
+            }
+        } else {
+            get_output_by_indices(self.target.adapter_index, self.target.output_index)?
+        };
         unsafe {
             let prev_dims = (
                 self.width,

@@ -1,10 +1,13 @@
 use libloading::Library;
-use windows::Win32::Foundation::{LUID, RECT};
+use windows::Win32::Foundation::{LUID, POINT, RECT};
 use windows::Win32::Graphics::Dxgi::{
     CreateDXGIFactory1, DXGI_ADAPTER_DESC1, DXGI_ADAPTER_FLAG_SOFTWARE, DXGI_OUTPUT_DESC,
     IDXGIAdapter1, IDXGIFactory1, IDXGIOutput,
 };
-use windows::Win32::Graphics::Gdi::{HMONITOR, MONITOR_DEFAULTTOPRIMARY, MonitorFromWindow};
+use windows::Win32::Graphics::Gdi::{
+    GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTOPRIMARY, MONITORINFOEXW, MonitorFromPoint,
+    MonitorFromWindow,
+};
 use windows::Win32::Media::MediaFoundation::{
     IMFActivate, MFT_CATEGORY_VIDEO_ENCODER, MFT_ENUM_FLAG_ASYNCMFT, MFT_ENUM_FLAG_HARDWARE,
     MFT_ENUM_FLAG_SORTANDFILTER, MFT_ENUM_HARDWARE_VENDOR_ID_Attribute, MFT_REGISTER_TYPE_INFO,
@@ -58,7 +61,29 @@ pub struct SelectedCaptureTarget {
     pub device_id: u32,
     pub output_index: u32,
     pub adapter_index: u32,
+    pub device_name: String,
     pub monitor_rect: RECT,
+}
+
+fn decode_wide_z(buf: &[u16]) -> String {
+    let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    String::from_utf16_lossy(&buf[..end])
+}
+
+/// Returns the Win32 GDI device name (e.g. `\\.\DISPLAY1`) of the current primary display.
+pub fn current_primary_device_name() -> Option<String> {
+    unsafe {
+        let hmon = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
+        let mut info = MONITORINFOEXW::default();
+        info.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
+        if GetMonitorInfoW(hmon, (&mut info as *mut MONITORINFOEXW).cast()).as_bool() {
+            let name = decode_wide_z(&info.szDevice);
+            if !name.is_empty() {
+                return Some(name);
+            }
+        }
+        None
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -78,23 +103,19 @@ pub const UNSUPPORTED_GPU_MESSAGE: &str = "当前显卡不支持低开销硬件�
 
 /// Finds the IDXGIOutput currently displaying the target monitor (foreground window or primary),
 /// and binds directly to its owning Adapter LUID (true zero-copy, never wakes dGPU on iGPU screen).
-pub fn resolve_capture_target(prefer_foreground_monitor: bool) -> anyhow::Result<SelectedCaptureTarget> {
+pub fn resolve_capture_target(
+    prefer_foreground_monitor: bool,
+) -> anyhow::Result<SelectedCaptureTarget> {
     unsafe {
         let target_hmon: HMONITOR = if prefer_foreground_monitor {
             let fg = GetForegroundWindow();
             if !fg.0.is_null() {
                 MonitorFromWindow(fg, MONITOR_DEFAULTTOPRIMARY)
             } else {
-                MonitorFromWindow(
-                    windows::Win32::Foundation::HWND(std::ptr::null_mut()),
-                    MONITOR_DEFAULTTOPRIMARY,
-                )
+                MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY)
             }
         } else {
-            MonitorFromWindow(
-                windows::Win32::Foundation::HWND(std::ptr::null_mut()),
-                MONITOR_DEFAULTTOPRIMARY,
-            )
+            MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY)
         };
 
         let factory: IDXGIFactory1 = CreateDXGIFactory1()?;
@@ -107,12 +128,7 @@ pub fn resolve_capture_target(prefer_foreground_monitor: bool) -> anyhow::Result
                 adapter_idx += 1;
                 continue;
             }
-            let end = desc
-                .Description
-                .iter()
-                .position(|&c| c == 0)
-                .unwrap_or(desc.Description.len());
-            let name = String::from_utf16_lossy(&desc.Description[..end]);
+            let name = decode_wide_z(&desc.Description);
             let vendor = match desc.VendorId {
                 0x8086 => GpuVendor::Intel,
                 0x10DE => GpuVendor::Nvidia,
@@ -131,6 +147,7 @@ pub fn resolve_capture_target(prefer_foreground_monitor: bool) -> anyhow::Result
                         device_id: desc.DeviceId,
                         output_index: out_idx,
                         adapter_index: adapter_idx,
+                        device_name: decode_wide_z(&odesc.DeviceName),
                         monitor_rect: odesc.DesktopCoordinates,
                     };
                     if odesc.Monitor == target_hmon {
@@ -149,6 +166,66 @@ pub fn resolve_capture_target(prefer_foreground_monitor: bool) -> anyhow::Result
     }
 }
 
+/// Resolves the DXGI capture target matching a specific GDI display device name
+/// (e.g. `\\.\DISPLAY2`), binding directly to the GPU driving that display.
+pub fn resolve_capture_target_by_device(
+    device_name: &str,
+) -> anyhow::Result<SelectedCaptureTarget> {
+    unsafe {
+        let factory: IDXGIFactory1 = CreateDXGIFactory1()?;
+        let mut adapter_idx = 0u32;
+        while let Ok(adapter) = factory.EnumAdapters1(adapter_idx) {
+            let desc: DXGI_ADAPTER_DESC1 = adapter.GetDesc1()?;
+            if (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32) != 0 {
+                adapter_idx += 1;
+                continue;
+            }
+            let name = decode_wide_z(&desc.Description);
+            let vendor = match desc.VendorId {
+                0x8086 => GpuVendor::Intel,
+                0x10DE => GpuVendor::Nvidia,
+                0x1002 => GpuVendor::Amd,
+                _ => GpuVendor::Other,
+            };
+            let mut out_idx = 0u32;
+            while let Ok(output) = adapter.EnumOutputs(out_idx) {
+                if let Ok(odesc) = output.GetDesc() {
+                    let out_dev = decode_wide_z(&odesc.DeviceName);
+                    if out_dev.eq_ignore_ascii_case(device_name) {
+                        return Ok(SelectedCaptureTarget {
+                            adapter_luid: desc.AdapterLuid,
+                            adapter_name: name,
+                            vendor,
+                            vendor_id: desc.VendorId,
+                            device_id: desc.DeviceId,
+                            output_index: out_idx,
+                            adapter_index: adapter_idx,
+                            device_name: out_dev,
+                            monitor_rect: odesc.DesktopCoordinates,
+                        });
+                    }
+                }
+                out_idx += 1;
+            }
+            adapter_idx += 1;
+        }
+        anyhow::bail!("未找到指定显示器: {device_name}")
+    }
+}
+
+pub fn probe_hardware_encoder_admission_for_device(device_name: &str) -> AdmissionResult {
+    let target = match resolve_capture_target_by_device(device_name) {
+        Ok(t) => t,
+        Err(e) => {
+            return AdmissionResult::Unsupported {
+                adapter_name: "Unknown".to_string(),
+                reason: format!("{} ({})", UNSUPPORTED_GPU_MESSAGE, e),
+            };
+        }
+    };
+    evaluate_target_admission(target)
+}
+
 pub fn probe_hardware_encoder_admission(prefer_foreground_monitor: bool) -> AdmissionResult {
     let target = match resolve_capture_target(prefer_foreground_monitor) {
         Ok(t) => t,
@@ -156,7 +233,7 @@ pub fn probe_hardware_encoder_admission(prefer_foreground_monitor: bool) -> Admi
             return AdmissionResult::Unsupported {
                 adapter_name: "Unknown".to_string(),
                 reason: format!("{} ({})", UNSUPPORTED_GPU_MESSAGE, e),
-            }
+            };
         }
     };
 
@@ -190,7 +267,9 @@ pub fn evaluate_target_admission(target: SelectedCaptureTarget) -> AdmissionResu
 
             let prefers_av1 = upper.contains("RTX 40")
                 || upper.contains("RTX 50")
-                || (target.device_id >= 0x2680 && !upper.contains("RTX 30") && !upper.contains("RTX 20"));
+                || (target.device_id >= 0x2680
+                    && !upper.contains("RTX 30")
+                    && !upper.contains("RTX 20"));
 
             if prefers_av1 && has_hw_mft_for_vendor(GpuVendor::Nvidia, VideoCodec::Av1) {
                 return AdmissionResult::Supported {
@@ -266,8 +345,8 @@ pub fn evaluate_target_admission(target: SelectedCaptureTarget) -> AdmissionResu
                 };
             }
 
-            let prefers_av1 = upper.contains("ARC")
-                || matches!(gen_prefix, 0x56 | 0x7D | 0x64 | 0xB0 | 0xE2);
+            let prefers_av1 =
+                upper.contains("ARC") || matches!(gen_prefix, 0x56 | 0x7D | 0x64 | 0xB0 | 0xE2);
 
             if prefers_av1 && has_hw_mft_for_vendor(GpuVendor::Intel, VideoCodec::Av1) {
                 return AdmissionResult::Supported {
@@ -388,6 +467,37 @@ pub fn get_adapter_by_index(adapter_index: u32) -> anyhow::Result<IDXGIAdapter1>
 pub fn get_output_by_indices(adapter_index: u32, output_index: u32) -> anyhow::Result<IDXGIOutput> {
     let adapter = get_adapter_by_index(adapter_index)?;
     unsafe { Ok(adapter.EnumOutputs(output_index)?) }
+}
+
+/// Re-resolves a DXGI output by stable `(adapter_luid, device_name)` so desktop duplication
+/// stays locked to the originally captured monitor even when Windows reindexes DXGI outputs
+/// after a primary-display switch.
+pub fn get_output_by_device_name(
+    adapter_luid: LUID,
+    device_name: &str,
+) -> anyhow::Result<(IDXGIOutput, u32, u32)> {
+    unsafe {
+        let factory: IDXGIFactory1 = CreateDXGIFactory1()?;
+        let mut adapter_idx = 0u32;
+        while let Ok(adapter) = factory.EnumAdapters1(adapter_idx) {
+            if let Ok(desc) = adapter.GetDesc1()
+                && desc.AdapterLuid.LowPart == adapter_luid.LowPart
+                && desc.AdapterLuid.HighPart == adapter_luid.HighPart
+            {
+                let mut out_idx = 0u32;
+                while let Ok(output) = adapter.EnumOutputs(out_idx) {
+                    if let Ok(odesc) = output.GetDesc()
+                        && decode_wide_z(&odesc.DeviceName).eq_ignore_ascii_case(device_name)
+                    {
+                        return Ok((output, adapter_idx, out_idx));
+                    }
+                    out_idx += 1;
+                }
+            }
+            adapter_idx += 1;
+        }
+        anyhow::bail!("未在原显卡上找到显示器 {device_name}")
+    }
 }
 
 use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;

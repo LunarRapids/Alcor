@@ -490,13 +490,18 @@ pub(super) unsafe extern "system" fn procedure(
         if message == WM_KILLFOCUS {
             app.emit(HostEvent::Blur);
         }
-        if message == WM_SETTINGCHANGE || message == 0x0320 /* WM_DWMCOLORIZATIONCOLORCHANGED */ {
+        if message == WM_SETTINGCHANGE || message == 0x0320
+        /* WM_DWMCOLORIZATIONCOLORCHANGED */
+        {
             sync_system_theme(app);
             // The taskbar's theme can change apart from the apps'.
             if let Some(worker) = RUNTIME.tray.lock().unwrap().clone() {
                 worker.taskbar(taskbar_light());
             }
             super::alcor_runtime::sync_theme(app);
+        }
+        if message == WM_DISPLAYCHANGE {
+            super::alcor_runtime::on_display_change(app);
         }
         if message == WM_POWERBROADCAST {
             super::alcor_runtime::handle_power_broadcast_event(app, w.0 as u32, l.0);

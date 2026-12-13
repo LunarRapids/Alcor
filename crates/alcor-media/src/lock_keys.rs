@@ -40,6 +40,10 @@ pub struct LlHotkey {
     /// 0x01 = Alt, 0x02 = Ctrl, 0x04 = Shift, 0x08 = Win.
     pub mods: u32,
     pub vk: u16,
+    /// When `true`, both the matched key-down (plus repeats) and its paired key-up are
+    /// swallowed by the LL hook so the target app/game never sees an orphaned `F10` / `Alt`
+    /// key-up that could trigger `SC_KEYMENU` or freeze keyboard focus.
+    pub consume: bool,
 }
 
 pub type LockKeyCallback = Arc<dyn Fn(LockKeyEvent) + Send + Sync>;
@@ -53,9 +57,12 @@ struct HookState {
     insert_on: AtomicBool,
     hotkeys: parking_lot::Mutex<Vec<LlHotkey>>,
     held_vks: parking_lot::Mutex<[bool; 256]>,
+    suppressed_vks: parking_lot::Mutex<[bool; 256]>,
 }
 
 static HOOK_STATE: parking_lot::Mutex<Option<Arc<HookState>>> = parking_lot::Mutex::new(None);
+/// Number of currently suppressed non-modifier keys awaiting their matching key-up.
+static SUPPRESSED_COUNT: AtomicU32 = AtomicU32::new(0);
 /// Lock-free 256-bit bitmap of currently registered hotkey virtual keys so normal typing
 /// and hardware volume/media keys bypass ALL mutexes and `GetAsyncKeyState` syscalls!
 static HOTKEY_VK_MASK: [AtomicU64; 4] = [
@@ -119,6 +126,7 @@ impl LockKeysHook {
             insert_on: AtomicBool::new(false),
             hotkeys: parking_lot::Mutex::new(Vec::new()),
             held_vks: parking_lot::Mutex::new([false; 256]),
+            suppressed_vks: parking_lot::Mutex::new([false; 256]),
         });
         *HOOK_STATE.lock() = Some(state);
 
@@ -180,6 +188,7 @@ impl Drop for LockKeysHook {
             let _ = join.join();
         }
         *HOOK_STATE.lock() = None;
+        SUPPRESSED_COUNT.store(0, Ordering::Release);
         update_hotkey_vk_mask(&[]);
     }
 }
@@ -233,12 +242,17 @@ unsafe extern "system" fn ll_keyboard_proc(code: i32, wparam: WPARAM, lparam: LP
             // Zero-overhead pass-through for hardware Volume / Media / Browser / Launch keys
             // (0xA6..=0xB7, including VK_VOLUME_MUTE/DOWN/UP) and any non-modifier, non-lock,
             // non-hotkey keystroke: zero mutex locks, zero GetAsyncKeyState syscalls.
+            let has_suppressed = SUPPRESSED_COUNT.load(Ordering::Relaxed) != 0;
             if (0xA6..=0xB7).contains(&vk)
-                || (!is_modifier_vk(vk) && !is_lock_key_vk(vk) && !is_registered_hotkey_vk(vk))
+                || (!has_suppressed
+                    && !is_modifier_vk(vk)
+                    && !is_lock_key_vk(vk)
+                    && !is_registered_hotkey_vk(vk))
             {
                 return CallNextHookEx(None, code, wparam, lparam);
             }
             if msg == WM_KEYUP || msg == WM_SYSKEYUP {
+                let mut consume_up = false;
                 if (vk as usize) < 256 {
                     if let Some(state) = HOOK_STATE.lock().as_ref() {
                         let mut held = state.held_vks.lock();
@@ -251,7 +265,23 @@ unsafe extern "system" fn ll_keyboard_proc(code: i32, wparam: WPARAM, lparam: LP
                         } else if vk == VK_LSHIFT.0 || vk == VK_RSHIFT.0 {
                             held[VK_SHIFT.0 as usize] = false;
                         }
+                        drop(held);
+                        if has_suppressed {
+                            let mut sup = state.suppressed_vks.lock();
+                            if sup[vk as usize] {
+                                sup[vk as usize] = false;
+                                let _ = SUPPRESSED_COUNT.try_update(
+                                    Ordering::AcqRel,
+                                    Ordering::Relaxed,
+                                    |c| Some(c.saturating_sub(1)),
+                                );
+                                consume_up = true;
+                            }
+                        }
                     }
+                }
+                if consume_up {
+                    return LRESULT(1);
                 }
             } else if msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN {
                 if let Some(state) = HOOK_STATE.lock().clone() {
@@ -292,15 +322,34 @@ unsafe extern "system" fn ll_keyboard_proc(code: i32, wparam: WPARAM, lparam: LP
                         };
                         (prev, mask)
                     };
-                    if !is_repeat && !is_modifier_vk(vk) {
-                        let matched_id = {
-                            let hks = state.hotkeys.lock();
-                            hks.iter()
-                                .find(|hk| hk.vk == vk && mod_mask == hk.mods)
-                                .map(|hk| hk.id)
-                        };
-                        if let Some(id) = matched_id {
-                            (state.on_hotkey)(id);
+                    if !is_modifier_vk(vk) {
+                        let mut should_consume = false;
+                        if !is_repeat {
+                            let matched = {
+                                let hks = state.hotkeys.lock();
+                                hks.iter()
+                                    .find(|hk| hk.vk == vk && mod_mask == hk.mods)
+                                    .map(|hk| (hk.id, hk.consume))
+                            };
+                            if let Some((id, consume)) = matched {
+                                (state.on_hotkey)(id);
+                                if consume && (vk as usize) < 256 {
+                                    let mut sup = state.suppressed_vks.lock();
+                                    if !sup[vk as usize] {
+                                        sup[vk as usize] = true;
+                                        SUPPRESSED_COUNT.fetch_add(1, Ordering::AcqRel);
+                                    }
+                                    should_consume = true;
+                                }
+                            }
+                        } else if has_suppressed
+                            && (vk as usize) < 256
+                            && state.suppressed_vks.lock()[vk as usize]
+                        {
+                            should_consume = true;
+                        }
+                        if should_consume {
+                            return LRESULT(1);
                         }
                     }
 
