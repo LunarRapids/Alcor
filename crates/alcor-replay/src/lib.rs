@@ -465,8 +465,19 @@ mod tests {
         // Export to MP4 via async DiskSegments ring snapshot
         let mp4_path = tmp_dir.join("test_out.mp4");
         let segs = ring.snapshot_for_export();
-        export_segments_to_mp4(&mp4_path, &segs, chosen, width, height, fps, bitrate, false)
-            .expect("MP4 export should succeed");
+        let seq_hdr = encoder.sequence_header();
+        export_segments_to_mp4(
+            &mp4_path,
+            &segs,
+            chosen,
+            width,
+            height,
+            fps,
+            bitrate,
+            false,
+            seq_hdr.as_deref(),
+        )
+        .expect("MP4 export should succeed");
         let mp4_bytes = std::fs::read(&mp4_path).expect("exported MP4 should exist");
         assert!(
             mp4_bytes.len() > 8192,

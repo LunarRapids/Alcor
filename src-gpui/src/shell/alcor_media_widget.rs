@@ -2566,7 +2566,14 @@ unsafe extern "system" fn flyout_wndproc(
                 Some(LRESULT(0))
             }
             WM_TIMER if wparam.0 == TIMER_SEEKBAR => {
-                if ctx.flyout_open && ctx.media.is_playing && !ctx.seek_dragging {
+                if !ctx.flyout_open
+                    || !ctx.media.is_playing
+                    || !argus_core::qos::is_display_on()
+                {
+                    unsafe {
+                        let _ = KillTimer(Some(ctx.flyout_hwnd), TIMER_SEEKBAR);
+                    }
+                } else if !ctx.seek_dragging {
                     ctx.paint_flyout(None);
                 }
                 Some(LRESULT(0))

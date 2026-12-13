@@ -224,7 +224,8 @@ fn a_file_unread_at_start_is_not_written_in_that_run() {
     let store = SettingsStore::load_waiting(path.clone(), Duration::ZERO);
     assert!(store.unread() && store.start_failure().is_some());
     let started = store.get();
-    assert!(started.history && started.close_to_tray);
+    assert_eq!(started.history, Settings::default().history);
+    assert_eq!(started.close_to_tray, Settings::default().close_to_tray);
     assert_eq!(started.theme, Settings::default().theme);
     let refused = |result: std::io::Result<()>| {
         assert_eq!(

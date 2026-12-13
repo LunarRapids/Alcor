@@ -9,23 +9,25 @@ use windows::Win32::Media::MediaFoundation::{
     CODECAPI_AVEncCommonBufferSize, CODECAPI_AVEncCommonLowLatency, CODECAPI_AVEncCommonMaxBitRate,
     CODECAPI_AVEncCommonMeanBitRate, CODECAPI_AVEncCommonQualityVsSpeed,
     CODECAPI_AVEncCommonRateControlMode, CODECAPI_AVEncH264CABACEnable,
-    CODECAPI_AVEncMPVDefaultBPictureCount, CODECAPI_AVEncMPVGOPSize, ICodecAPI, IMFActivate,
-    IMFAsyncCallback, IMFAsyncCallback_Impl, IMFAsyncResult, IMFDXGIDeviceManager, IMFMediaBuffer,
+    CODECAPI_AVEncMPVDefaultBPictureCount, CODECAPI_AVEncMPVGOPSize,
+    CODECAPI_AVEncVideoForceKeyFrame, ICodecAPI, IMFActivate, IMFAsyncCallback,
+    IMFAsyncCallback_Impl, IMFAsyncResult, IMFDXGIDeviceManager, IMFMediaBuffer,
     IMFMediaEventGenerator, IMFSample, IMFTransform, MEError, METransformHaveOutput,
     METransformNeedInput, MF_E_TRANSFORM_NEED_MORE_INPUT, MF_E_TRANSFORM_STREAM_CHANGE,
     MF_MT_AVG_BITRATE, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE,
-    MF_MT_MPEG2_PROFILE, MF_MT_PIXEL_ASPECT_RATIO, MF_MT_SUBTYPE, MF_MT_TRANSFER_FUNCTION,
-    MF_MT_VIDEO_NOMINAL_RANGE, MF_MT_VIDEO_PRIMARIES, MF_MT_YUV_MATRIX, MF_SA_D3D11_AWARE,
-    MF_TRANSFORM_ASYNC, MF_TRANSFORM_ASYNC_UNLOCK, MF_VERSION, MFCreateDXGIDeviceManager,
-    MFCreateMediaType, MFCreateMemoryBuffer, MFCreateSample, MFMediaType_Video,
-    MFNominalRange_16_235, MFSTARTUP_LITE, MFShutdown, MFStartup, MFT_MESSAGE_COMMAND_FLUSH,
-    MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, MFT_MESSAGE_NOTIFY_START_OF_STREAM,
-    MFT_MESSAGE_SET_D3D_MANAGER, MFT_OUTPUT_DATA_BUFFER, MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES,
-    MFT_OUTPUT_STREAM_PROVIDES_SAMPLES, MFVideoFormat_AV1, MFVideoFormat_H264, MFVideoFormat_HEVC,
-    MFVideoFormat_NV12, MFVideoFormat_P010, MFVideoInterlace_Progressive, MFVideoPrimaries_BT709,
-    MFVideoPrimaries_BT2020, MFVideoTransFunc_709, MFVideoTransFunc_2084,
-    MFVideoTransferMatrix_BT709, MFVideoTransferMatrix_BT2020_10,
-    eAVEncCommonRateControlMode_PeakConstrainedVBR, eAVEncCommonRateControlMode_UnconstrainedVBR,
+    MF_MT_MPEG_SEQUENCE_HEADER, MF_MT_MPEG2_PROFILE, MF_MT_PIXEL_ASPECT_RATIO, MF_MT_SUBTYPE,
+    MF_MT_TRANSFER_FUNCTION, MF_MT_VIDEO_NOMINAL_RANGE, MF_MT_VIDEO_PRIMARIES, MF_MT_YUV_MATRIX,
+    MF_SA_D3D11_AWARE, MF_TRANSFORM_ASYNC, MF_TRANSFORM_ASYNC_UNLOCK, MF_VERSION,
+    MFCreateDXGIDeviceManager, MFCreateMediaType, MFCreateMemoryBuffer, MFCreateSample,
+    MFMediaType_Video, MFNominalRange_16_235, MFSTARTUP_LITE, MFShutdown, MFStartup,
+    MFT_MESSAGE_COMMAND_FLUSH, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING,
+    MFT_MESSAGE_NOTIFY_START_OF_STREAM, MFT_MESSAGE_SET_D3D_MANAGER, MFT_OUTPUT_DATA_BUFFER,
+    MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES, MFT_OUTPUT_STREAM_PROVIDES_SAMPLES, MFVideoFormat_AV1,
+    MFVideoFormat_H264, MFVideoFormat_HEVC, MFVideoFormat_NV12, MFVideoFormat_P010,
+    MFVideoInterlace_Progressive, MFVideoPrimaries_BT709, MFVideoPrimaries_BT2020,
+    MFVideoTransFunc_709, MFVideoTransFunc_2084, MFVideoTransferMatrix_BT709,
+    MFVideoTransferMatrix_BT2020_10, eAVEncCommonRateControlMode_PeakConstrainedVBR,
+    eAVEncCommonRateControlMode_UnconstrainedVBR,
 };
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
 use windows::Win32::System::Variant::VARIANT;
@@ -487,6 +489,35 @@ impl HardwareVideoEncoder {
         Ok(packets)
     }
 
+    /// Requests an immediate IDR keyframe on the next encoded frame so ring segments and
+    /// post-idle wakeups always begin cleanly without trimming leading video on export.
+    pub fn force_keyframe(&self) {
+        if let Some(ref mft) = self.mft
+            && let Ok(api) = mft.cast::<ICodecAPI>()
+        {
+            unsafe {
+                let _ = api.SetValue(&CODECAPI_AVEncVideoForceKeyFrame, &VARIANT::from(1u32));
+            }
+        }
+    }
+
+    /// Reads the codec sequence header blob (`MF_MT_MPEG_SEQUENCE_HEADER` — SPS/PPS/VPS/AV1 SeqHdr)
+    /// exposed by the hardware MFT so `IMFSinkWriter` writes spec-compliant MP4 codec boxes.
+    pub fn sequence_header(&self) -> Option<Vec<u8>> {
+        let mft = self.mft.as_ref()?;
+        unsafe {
+            let mt = mft.GetOutputCurrentType(0).ok()?;
+            let size = mt.GetBlobSize(&MF_MT_MPEG_SEQUENCE_HEADER).ok()? as usize;
+            if size == 0 || size > 64 * 1024 {
+                return None;
+            }
+            let mut buf = vec![0u8; size];
+            mt.GetBlob(&MF_MT_MPEG_SEQUENCE_HEADER, &mut buf, None)
+                .ok()?;
+            Some(buf)
+        }
+    }
+
     /// Non-blocking drain of any packets that finished encoding since the last `encode_texture` call.
     pub fn drain_ready_packets(
         &self,
@@ -540,87 +571,93 @@ impl HardwareVideoEncoder {
             return Ok(false);
         };
         unsafe {
-            let out_info = mft.GetOutputStreamInfo(0)?;
-            let provides_samples = (out_info.dwFlags
-                & (MFT_OUTPUT_STREAM_PROVIDES_SAMPLES.0 as u32
-                    | MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES.0 as u32))
-                != 0;
-            let caller_sample = if provides_samples {
-                None
-            } else {
-                let s = MFCreateSample()?;
-                let alloc_size = out_info.cbSize.max(512 * 1024);
-                let b = MFCreateMemoryBuffer(alloc_size)?;
-                s.AddBuffer(&b)?;
-                Some(s)
-            };
+            for attempt in 0..2u8 {
+                let out_info = mft.GetOutputStreamInfo(0)?;
+                let provides_samples = (out_info.dwFlags
+                    & (MFT_OUTPUT_STREAM_PROVIDES_SAMPLES.0 as u32
+                        | MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES.0 as u32))
+                    != 0;
+                let caller_sample = if provides_samples {
+                    None
+                } else {
+                    let s = MFCreateSample()?;
+                    let alloc_size = out_info.cbSize.max(512 * 1024);
+                    let b = MFCreateMemoryBuffer(alloc_size)?;
+                    s.AddBuffer(&b)?;
+                    Some(s)
+                };
 
-            let mut buffers = [MFT_OUTPUT_DATA_BUFFER {
-                dwStreamID: 0,
-                pSample: std::mem::ManuallyDrop::new(caller_sample),
-                dwStatus: 0,
-                pEvents: std::mem::ManuallyDrop::new(None),
-            }];
+                let mut buffers = [MFT_OUTPUT_DATA_BUFFER {
+                    dwStreamID: 0,
+                    pSample: std::mem::ManuallyDrop::new(caller_sample),
+                    dwStatus: 0,
+                    pEvents: std::mem::ManuallyDrop::new(None),
+                }];
 
-            let mut status = 0u32;
-            let res = mft.ProcessOutput(0, &mut buffers, &mut status);
-            let returned_sample = std::mem::ManuallyDrop::take(&mut buffers[0].pSample);
-            let _returned_events = std::mem::ManuallyDrop::take(&mut buffers[0].pEvents);
+                let mut status = 0u32;
+                let res = mft.ProcessOutput(0, &mut buffers, &mut status);
+                let returned_sample = std::mem::ManuallyDrop::take(&mut buffers[0].pSample);
+                let _returned_events = std::mem::ManuallyDrop::take(&mut buffers[0].pEvents);
 
-            match res {
-                Ok(()) => {
-                    let Some(out_sample) = returned_sample else {
-                        return Ok(false);
-                    };
-                    let mb = out_sample.ConvertToContiguousBuffer()?;
-                    let mut ptr = std::ptr::null_mut();
-                    let mut max_len = 0u32;
-                    let mut cur_len = 0u32;
-                    mb.Lock(&mut ptr, Some(&mut max_len), Some(&mut cur_len))?;
-                    let data = if cur_len > 0 && !ptr.is_null() {
-                        std::slice::from_raw_parts(ptr, cur_len as usize).to_vec()
-                    } else {
-                        Vec::new()
-                    };
-                    mb.Unlock()?;
+                match res {
+                    Ok(()) => {
+                        let Some(out_sample) = returned_sample else {
+                            return Ok(false);
+                        };
+                        let mb = out_sample.ConvertToContiguousBuffer()?;
+                        let mut ptr = std::ptr::null_mut();
+                        let mut max_len = 0u32;
+                        let mut cur_len = 0u32;
+                        mb.Lock(&mut ptr, Some(&mut max_len), Some(&mut cur_len))?;
+                        let data = if cur_len > 0 && !ptr.is_null() {
+                            std::slice::from_raw_parts(ptr, cur_len as usize).to_vec()
+                        } else {
+                            Vec::new()
+                        };
+                        mb.Unlock()?;
 
-                    if data.is_empty() {
+                        if data.is_empty() {
+                            return Ok(true);
+                        }
+
+                        let ts_us = out_sample
+                            .GetSampleTime()
+                            .map(|t| (t / 10).max(0) as u64)
+                            .unwrap_or(fallback_qpc_us);
+                        let dur_us = out_sample
+                            .GetSampleDuration()
+                            .map(|d| (d / 10).max(0) as u64)
+                            .unwrap_or(fallback_dur_us);
+                        let clean_point = out_sample
+                            .GetUINT32(
+                                &windows::Win32::Media::MediaFoundation::MFSampleExtension_CleanPoint,
+                            )
+                            .unwrap_or(0)
+                            != 0;
+                        let is_key = clean_point || detect_keyframe_bitstream(self.codec, &data);
+
+                        packets.push(EncodedVideoPacket {
+                            qpc_us: ts_us,
+                            duration_us: dur_us,
+                            is_keyframe: is_key,
+                            data,
+                        });
                         return Ok(true);
                     }
-
-                    let ts_us = out_sample
-                        .GetSampleTime()
-                        .map(|t| (t / 10).max(0) as u64)
-                        .unwrap_or(fallback_qpc_us);
-                    let dur_us = out_sample
-                        .GetSampleDuration()
-                        .map(|d| (d / 10).max(0) as u64)
-                        .unwrap_or(fallback_dur_us);
-                    let clean_point = out_sample
-                        .GetUINT32(
-                            &windows::Win32::Media::MediaFoundation::MFSampleExtension_CleanPoint,
-                        )
-                        .unwrap_or(0)
-                        != 0;
-                    let is_key = clean_point || detect_keyframe_bitstream(self.codec, &data);
-
-                    packets.push(EncodedVideoPacket {
-                        qpc_us: ts_us,
-                        duration_us: dur_us,
-                        is_keyframe: is_key,
-                        data,
-                    });
-                    Ok(true)
-                }
-                Err(e) if e.code() == MF_E_TRANSFORM_NEED_MORE_INPUT => Ok(false),
-                Err(e) if e.code() == MF_E_TRANSFORM_STREAM_CHANGE => {
-                    if let Ok(new_type) = mft.GetOutputAvailableType(0, 0) {
-                        let _ = mft.SetOutputType(0, &new_type, 0);
+                    Err(e) if e.code() == MF_E_TRANSFORM_NEED_MORE_INPUT => return Ok(false),
+                    Err(e) if e.code() == MF_E_TRANSFORM_STREAM_CHANGE && attempt == 0 => {
+                        // Intel QSV / AMD AMF commonly signal STREAM_CHANGE before delivering
+                        // the first IDR keyframe; renegotiate and immediately pull the sample.
+                        if let Ok(new_type) = mft.GetOutputAvailableType(0, 0) {
+                            let _ = mft.SetOutputType(0, &new_type, 0);
+                        }
+                        continue;
                     }
-                    Ok(false)
+                    Err(e) if e.code() == MF_E_TRANSFORM_STREAM_CHANGE => return Ok(false),
+                    Err(e) => return Err(e.into()),
                 }
-                Err(e) => Err(e.into()),
             }
+            Ok(false)
         }
     }
 
@@ -645,8 +682,57 @@ impl HardwareVideoEncoder {
     }
 }
 
-/// Fast Annex-B keyframe fallback for drivers that omit `MFSampleExtension_CleanPoint`.
+/// Fast bitstream keyframe fallback (H.264/HEVC Annex-B IDR and AV1 OBU_SEQUENCE_HEADER)
+/// for drivers that occasionally omit `MFSampleExtension_CleanPoint`.
 fn detect_keyframe_bitstream(codec: VideoCodec, data: &[u8]) -> bool {
+    if codec == VideoCodec::Av1 {
+        // Parse up to 6 leading AV1 OBUs (temporal delimiter + sequence header + frame).
+        let mut pos = 0usize;
+        for _ in 0..6 {
+            if pos >= data.len() {
+                break;
+            }
+            let header = data[pos];
+            pos += 1;
+            if (header & 0x80) != 0 {
+                break;
+            }
+            let obu_type = (header >> 3) & 0x0F;
+            let has_ext = (header & 0x04) != 0;
+            let has_size = (header & 0x02) != 0;
+            if obu_type == 1 {
+                // OBU_SEQUENCE_HEADER always precedes an AV1 random-access keyframe.
+                return true;
+            }
+            if has_ext {
+                if pos >= data.len() {
+                    break;
+                }
+                pos += 1;
+            }
+            if !has_size {
+                break;
+            }
+            let mut size = 0usize;
+            let mut shift = 0u32;
+            let mut valid = false;
+            while pos < data.len() && shift < 28 {
+                let b = data[pos];
+                pos += 1;
+                size |= ((b & 0x7F) as usize) << shift;
+                if (b & 0x80) == 0 {
+                    valid = true;
+                    break;
+                }
+                shift += 7;
+            }
+            if !valid || pos.saturating_add(size) > data.len() {
+                break;
+            }
+            pos += size;
+        }
+        return false;
+    }
     if data.len() < 5 {
         return false;
     }
@@ -710,5 +796,42 @@ impl Drop for HardwareVideoEncoder {
         unsafe {
             let _ = MFShutdown();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detects_h264_hevc_and_av1_keyframes_from_bitstream() {
+        // H.264 Annex-B IDR (NAL type 5)
+        assert!(detect_keyframe_bitstream(
+            VideoCodec::H264,
+            &[0, 0, 0, 1, 0x65, 0x88]
+        ));
+        assert!(!detect_keyframe_bitstream(
+            VideoCodec::H264,
+            &[0, 0, 0, 1, 0x41, 0x9A]
+        ));
+        // HEVC Annex-B IDR_W_RADL (NAL type 19 => (19 << 1) = 0x26)
+        assert!(detect_keyframe_bitstream(
+            VideoCodec::Hevc,
+            &[0, 0, 1, 0x26, 0x01, 0xAF]
+        ));
+        assert!(!detect_keyframe_bitstream(
+            VideoCodec::Hevc,
+            &[0, 0, 1, 0x02, 0x01, 0xAF]
+        ));
+        // AV1 OBU_TEMPORAL_DELIMITER (type 2, size 0) followed by OBU_SEQUENCE_HEADER (type 1, size 4)
+        assert!(detect_keyframe_bitstream(
+            VideoCodec::Av1,
+            &[0x12, 0x00, 0x0A, 0x04, 0, 0, 0, 0]
+        ));
+        // AV1 OBU_TEMPORAL_DELIMITER followed by OBU_FRAME (type 6, no sequence header)
+        assert!(!detect_keyframe_bitstream(
+            VideoCodec::Av1,
+            &[0x12, 0x00, 0x32, 0x02, 0, 0]
+        ));
     }
 }

@@ -135,8 +135,7 @@ pub fn detect_cpu_vendor() -> CpuVendor {
 fn detect_topology_inner() -> CpuTopology {
     use windows::Win32::System::SystemInformation::{
         GetLogicalProcessorInformationEx, GetSystemCpuSetInformation, RelationAll, RelationCache,
-        RelationProcessorCore, SYSTEM_CPU_SET_INFORMATION,
-        SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX,
+        RelationProcessorCore, SYSTEM_CPU_SET_INFORMATION, SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX,
     };
 
     struct CoreInfo {
@@ -160,7 +159,10 @@ fn detect_topology_inner() -> CpuTopology {
             let mut buf = vec![0u8; len as usize];
             if GetLogicalProcessorInformationEx(
                 RelationAll,
-                Some(buf.as_mut_ptr().cast::<SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX>()),
+                Some(
+                    buf.as_mut_ptr()
+                        .cast::<SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX>(),
+                ),
                 &mut len,
             )
             .is_ok()
@@ -376,9 +378,12 @@ pub fn apply_process_low_power_policy() {
 pub fn apply_process_low_power_policy() {}
 
 /// Checks if a fullscreen game or presentation app currently covers the screen.
+/// Explicitly excludes Windows shell desktop/taskbar classes (`WorkerW`, `Progman`,
+/// `Shell_TrayWnd`, `Shell_SecondaryTrayWnd`) so clicking the desktop wallpaper on Windows 11
+/// never falsely activates fullscreen suppression.
 #[cfg(windows)]
 pub fn is_fullscreen_active() -> bool {
-    use windows::Win32::Foundation::{HWND, RECT};
+    use windows::Win32::Foundation::RECT;
     use windows::Win32::Graphics::Gdi::{
         GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
     };
@@ -387,10 +392,25 @@ pub fn is_fullscreen_active() -> bool {
         SHQueryUserNotificationState,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        FindWindowW, GetForegroundWindow, GetWindowRect, IsWindowVisible,
+        GetClassNameW, GetForegroundWindow, GetWindowRect, IsWindowVisible,
     };
 
     unsafe {
+        let fg = GetForegroundWindow();
+        let is_shell_desktop = if !fg.0.is_null() {
+            let mut cls = [0u16; 64];
+            let len = GetClassNameW(fg, &mut cls) as usize;
+            let name = String::from_utf16_lossy(&cls[..len]);
+            matches!(
+                name.as_str(),
+                "WorkerW" | "Progman" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd"
+            )
+        } else {
+            false
+        };
+        if is_shell_desktop {
+            return false;
+        }
         if let Ok(state) = SHQueryUserNotificationState() {
             if state == QUNS_RUNNING_D3D_FULL_SCREEN
                 || state == QUNS_PRESENTATION_MODE
@@ -399,15 +419,7 @@ pub fn is_fullscreen_active() -> bool {
                 return true;
             }
         }
-        let fg = GetForegroundWindow();
         if fg.0.is_null() || !IsWindowVisible(fg).as_bool() {
-            return false;
-        }
-        let tray =
-            FindWindowW(windows::core::w!("Shell_TrayWnd"), None).unwrap_or(HWND::default());
-        let progman =
-            FindWindowW(windows::core::w!("Progman"), None).unwrap_or(HWND::default());
-        if fg == tray || fg == progman {
             return false;
         }
         let mut win_rect = RECT::default();

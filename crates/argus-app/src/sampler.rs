@@ -510,7 +510,8 @@ impl Sampler {
                             continue;
                         }
                         Ok(Control::Watch(_, _, reply)) => {
-                            let _ = reply.send(Err(argus_core::watch::WatchError::UnsupportedPlatform));
+                            let _ =
+                                reply.send(Err(argus_core::watch::WatchError::UnsupportedPlatform));
                             continue;
                         }
                         Err(RecvTimeoutError::Timeout) => false,
@@ -522,12 +523,13 @@ impl Sampler {
                     let background = state != WindowState::Shown || !main_visible;
                     let mut period = cadence(state, paused, interval, minimized, tray);
                     if background {
-                        // On battery DC, automatically throttle background/monitor polling to >= 2s
+                        // On battery DC, automatically throttle background/monitor polling to >= 2.5s
+                        // to maximize laptop endurance while keeping taskbar/desktop monitors live.
                         let on_ac = argus_core::qos::is_on_ac_power();
                         let min_bg = if on_ac {
                             Duration::from_millis(1000)
                         } else {
-                            Duration::from_millis(2000)
+                            Duration::from_millis(2500)
                         };
                         if period < min_bg {
                             period = min_bg;
@@ -553,7 +555,8 @@ impl Sampler {
                     if !main_visible && !forced {
                         if !argus_core::qos::is_display_on() {
                             sensors.disable();
-                            schedule.tick(now, Duration::from_secs(30));
+                            // Woken instantaneously by WM_POWERBROADCAST on display wake.
+                            schedule.tick(now, Duration::from_secs(120));
                             continue;
                         }
                         if !flyout_open
@@ -563,14 +566,20 @@ impl Sampler {
                             && !argus_core::qos::is_gamebar_active()
                         {
                             sensors.disable();
-                            schedule.tick(now, Duration::from_secs(30));
+                            // Woken instantaneously by Control::Refresh / SetWindowState.
+                            schedule.tick(now, Duration::from_secs(120));
                             continue;
                         }
                         if argus_core::qos::is_fullscreen_active()
                             && !argus_core::qos::is_gamebar_active()
                         {
                             sensors.disable();
-                            schedule.tick(now, Duration::from_secs(3));
+                            let fs_sleep = if argus_core::qos::is_on_ac_power() {
+                                Duration::from_secs(3)
+                            } else {
+                                Duration::from_secs(5)
+                            };
+                            schedule.tick(now, fs_sleep);
                             continue;
                         }
                     }
@@ -587,9 +596,7 @@ impl Sampler {
 
                     let stale_after = schedule.taken(now, forced, period);
                     collector.set_background(background);
-                    let skip_procs = !main_visible
-                        && !flyout_open
-                        && !rules.has_active_rules();
+                    let skip_procs = !main_visible && !flyout_open && !rules.has_active_rules();
                     collector.set_skip_processes(skip_procs);
                     collector.set_hardware_mask(hw_mask);
                     let mut builder = collector.sample_unsealed();

@@ -130,7 +130,7 @@ mod tests {
         assert_eq!(ProcessView::saved("grid"), ProcessView::Apps);
         assert_eq!(ProcessView::saved("tree"), ProcessView::Tree);
         assert_eq!(ConnectionView::saved(""), ConnectionView::List);
-        assert_eq!(CpuMode::saved("numa"), CpuMode::Overall);
+        assert_eq!(CpuMode::saved("numa"), CpuMode::default());
         assert_eq!(DevicePage::saved("details"), DevicePage::Details);
     }
 }

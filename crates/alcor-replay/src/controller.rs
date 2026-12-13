@@ -139,6 +139,17 @@ pub enum ReplayNotice {
     DcSuppressedToday(String),
 }
 
+#[derive(Clone)]
+struct ActiveStreamMeta {
+    codec: VideoCodec,
+    width: u32,
+    height: u32,
+    fps: u32,
+    bitrate_mbps: u32,
+    is_10bit_hdr: bool,
+    sequence_header: Option<Vec<u8>>,
+}
+
 pub struct ReplayController {
     active: Arc<AtomicBool>,
     exporting: Arc<AtomicBool>,
@@ -147,7 +158,7 @@ pub struct ReplayController {
     stop_signal: Arc<AtomicBool>,
     stopped_emitted: Arc<AtomicBool>,
     worker: Option<std::thread::JoinHandle<()>>,
-    active_meta: Arc<Mutex<Option<(VideoCodec, u32, u32, u32, u32, bool)>>>,
+    active_meta: Arc<Mutex<Option<ActiveStreamMeta>>>,
     on_notice: Arc<dyn Fn(ReplayNotice) + Send + Sync>,
 }
 
@@ -381,14 +392,15 @@ impl ReplayController {
                     }
                 };
 
-                *meta_arc.lock() = Some((
-                    chosen_codec,
-                    duplicator.out_width,
-                    duplicator.out_height,
-                    cfg.fps,
-                    eff_bitrate,
-                    chosen_10bit,
-                ));
+                *meta_arc.lock() = Some(ActiveStreamMeta {
+                    codec: chosen_codec,
+                    width: duplicator.out_width,
+                    height: duplicator.out_height,
+                    fps: cfg.fps,
+                    bitrate_mbps: eff_bitrate,
+                    is_10bit_hdr: chosen_10bit,
+                    sequence_header: encoder.sequence_header(),
+                });
 
                 let ring_audio = ring_arc.clone();
                 let mut audio = WasapiAudioCapturer::start(cfg.capture_mic, move |chunk| {
@@ -412,9 +424,12 @@ impl ReplayController {
                 // with a lightweight 1fps cached-surface heartbeat.
                 let static_idle_threshold = (target_fps / 2).max(15) as u32;
 
+                let keyframe_interval_us = (cfg.disk_segment_secs.clamp(2, 5) as u64) * 1_000_000;
                 let mut cadence_origin_us = qpc_now_us();
                 let mut cadence_frame_idx: u64 = 0;
                 let mut last_encoded_qpc: u64 = 0;
+                let mut last_keyframe_qpc: u64 = 0;
+                let mut seq_header_captured = encoder.sequence_header().is_some();
                 let mut idle_slots: u32 = 0;
                 // Counts consecutive real desktop/cursor updates so 1Hz clocks or blinking text
                 // carets on an otherwise static desktop return immediately to zero-GPU idle
@@ -424,12 +439,26 @@ impl ReplayController {
 
                 let push_packets =
                     |ring_arc: &Arc<Mutex<Option<DualModeRingBuffer>>>,
+                     meta_arc: &Arc<Mutex<Option<ActiveStreamMeta>>>,
+                     encoder: &HardwareVideoEncoder,
+                     seq_header_captured: &mut bool,
+                     last_keyframe_qpc: &mut u64,
                      pkts: Vec<crate::encoder::EncodedVideoPacket>| {
-                        if !pkts.is_empty() {
-                            if let Some(ref mut r) = *ring_arc.lock() {
-                                for pkt in pkts {
-                                    r.push_video(pkt);
+                        if pkts.is_empty() {
+                            return;
+                        }
+                        if !*seq_header_captured && let Some(hdr) = encoder.sequence_header() {
+                            if let Some(ref mut m) = *meta_arc.lock() {
+                                m.sequence_header = Some(hdr);
+                            }
+                            *seq_header_captured = true;
+                        }
+                        if let Some(ref mut r) = *ring_arc.lock() {
+                            for pkt in pkts {
+                                if pkt.is_keyframe {
+                                    *last_keyframe_qpc = (*last_keyframe_qpc).max(pkt.qpc_us);
                                 }
+                                r.push_video(pkt);
                             }
                         }
                     };
@@ -437,7 +466,9 @@ impl ReplayController {
                 let rebuild_on_reconnect =
                     |duplicator: &DxgiDuplicator,
                      encoder: &mut HardwareVideoEncoder,
-                     eff_bitrate: &mut u32| {
+                     eff_bitrate: &mut u32,
+                     seq_header_captured: &mut bool,
+                     last_keyframe_qpc: &mut u64| {
                         let is_10bit = duplicator.is_hdr_display
                             && native_pq
                             && chosen_codec != VideoCodec::H264;
@@ -471,15 +502,19 @@ impl ReplayController {
                             next_br,
                             is_10bit,
                         ) {
+                            let hdr = new_enc.sequence_header();
+                            *seq_header_captured = hdr.is_some();
+                            *last_keyframe_qpc = 0;
                             *encoder = new_enc;
-                            *meta_arc.lock() = Some((
-                                chosen_codec,
-                                duplicator.out_width,
-                                duplicator.out_height,
-                                cfg.fps,
-                                next_br,
-                                is_10bit,
-                            ));
+                            *meta_arc.lock() = Some(ActiveStreamMeta {
+                                codec: chosen_codec,
+                                width: duplicator.out_width,
+                                height: duplicator.out_height,
+                                fps: cfg.fps,
+                                bitrate_mbps: next_br,
+                                is_10bit_hdr: is_10bit,
+                                sequence_header: hdr,
+                            });
                             if let Some(ref mut r) = *ring_arc.lock() {
                                 r.clear_all();
                             }
@@ -494,7 +529,14 @@ impl ReplayController {
                             last_encoded_qpc.max(qpc_now_us()),
                             frame_interval_us,
                         );
-                        push_packets(&ring_arc, trailing);
+                        push_packets(
+                            &ring_arc,
+                            &meta_arc,
+                            &encoder,
+                            &mut seq_header_captured,
+                            &mut last_keyframe_qpc,
+                            trailing,
+                        );
 
                         match duplicator.acquire_next_frame(500) {
                             Ok(CaptureStep::Frame { texture, .. }) => {
@@ -504,25 +546,53 @@ impl ReplayController {
                                 consecutive_active_frames = 1;
                                 cadence_origin_us = now;
                                 cadence_frame_idx = 1;
+                                if now.saturating_sub(last_keyframe_qpc) >= 2_000_000 {
+                                    encoder.force_keyframe();
+                                }
                                 last_encoded_qpc = now;
                                 if let Ok(pkts) =
                                     encoder.encode_texture(&texture, now, frame_interval_us)
                                 {
-                                    push_packets(&ring_arc, pkts);
+                                    push_packets(
+                                        &ring_arc,
+                                        &meta_arc,
+                                        &encoder,
+                                        &mut seq_header_captured,
+                                        &mut last_keyframe_qpc,
+                                        pkts,
+                                    );
                                 }
                             }
                             Ok(CaptureStep::StaticIdle) => {
                                 let now = qpc_now_us();
-                                // 1 FPS lightweight cached-surface keepalive keeps ring expiration
-                                // and MP4 seeking healthy at near-zero GPU cost.
-                                if now.saturating_sub(last_encoded_qpc) >= 1_000_000 {
+                                // Ultra-low-power static keepalive: 2s on AC, 4s on battery DC,
+                                // with periodic forced IDR keyframes so ring segments stay crisp
+                                // while cutting idle GPU video-engine wakeups 2x-4x.
+                                let keepalive_us = if argus_core::qos::is_on_ac_power() {
+                                    2_000_000u64
+                                } else {
+                                    4_000_000u64
+                                };
+                                if now.saturating_sub(last_encoded_qpc) >= keepalive_us {
                                     if let Some(cached) = duplicator.last_surface() {
                                         let dur =
-                                            now.saturating_sub(last_encoded_qpc).min(1_000_000);
+                                            now.saturating_sub(last_encoded_qpc).min(keepalive_us);
+                                        if now.saturating_sub(last_keyframe_qpc)
+                                            >= keyframe_interval_us.max(keepalive_us)
+                                        {
+                                            encoder.force_keyframe();
+                                        }
                                         last_encoded_qpc = now;
                                         if let Ok(pkts) = encoder.encode_texture(&cached, now, dur)
                                         {
-                                            push_packets(&ring_arc, pkts);
+                                            push_packets(
+                                                &ring_arc,
+                                                &meta_arc,
+                                                &encoder,
+                                                &mut seq_header_captured,
+                                                &mut last_keyframe_qpc,
+                                                pkts,
+                                            );
                                         }
                                     }
                                 }
@@ -533,7 +603,13 @@ impl ReplayController {
                                 consecutive_active_frames = 0;
                                 cadence_origin_us = qpc_now_us();
                                 cadence_frame_idx = 0;
-                                rebuild_on_reconnect(&duplicator, &mut encoder, &mut eff_bitrate);
+                                rebuild_on_reconnect(
+                                    &duplicator,
+                                    &mut encoder,
+                                    &mut eff_bitrate,
+                                    &mut seq_header_captured,
+                                    &mut last_keyframe_qpc,
+                                );
                             }
                             Err(e) => {
                                 log::warn!("Replay capture error: {e}");
@@ -595,12 +671,25 @@ impl ReplayController {
                             } else {
                                 frame_interval_us
                             };
+                            if last_keyframe_qpc > 0
+                                && frame_qpc.saturating_sub(last_keyframe_qpc)
+                                    >= keyframe_interval_us
+                            {
+                                encoder.force_keyframe();
+                            }
                             last_encoded_qpc = frame_qpc;
                             idle_slots = 0;
                             consecutive_active_frames = consecutive_active_frames.saturating_add(1);
                             cadence_frame_idx = cadence_frame_idx.saturating_add(1);
                             if let Ok(pkts) = encoder.encode_texture(&texture, frame_qpc, dur) {
-                                push_packets(&ring_arc, pkts);
+                                push_packets(
+                                    &ring_arc,
+                                    &meta_arc,
+                                    &encoder,
+                                    &mut seq_header_captured,
+                                    &mut last_keyframe_qpc,
+                                    pkts,
+                                );
                             }
                         }
                         Ok(CaptureStep::StaticIdle) => {
@@ -627,7 +716,14 @@ impl ReplayController {
                                 if let Ok(pkts) =
                                     encoder.encode_texture(&cached, frame_qpc, frame_interval_us)
                                 {
-                                    push_packets(&ring_arc, pkts);
+                                    push_packets(
+                                        &ring_arc,
+                                        &meta_arc,
+                                        &encoder,
+                                        &mut seq_header_captured,
+                                        &mut last_keyframe_qpc,
+                                        pkts,
+                                    );
                                 }
                             }
                         }
@@ -636,7 +732,13 @@ impl ReplayController {
                             cadence_frame_idx = 0;
                             idle_slots = 0;
                             consecutive_active_frames = 0;
-                            rebuild_on_reconnect(&duplicator, &mut encoder, &mut eff_bitrate);
+                            rebuild_on_reconnect(
+                                &duplicator,
+                                &mut encoder,
+                                &mut eff_bitrate,
+                                &mut seq_header_captured,
+                                &mut last_keyframe_qpc,
+                            );
                         }
                         Err(e) => {
                             log::warn!("Replay capture error: {e}");
@@ -648,7 +750,14 @@ impl ReplayController {
                 // Drain any final async packets before teardown.
                 let final_pkts = encoder
                     .drain_ready_packets(last_encoded_qpc.max(qpc_now_us()), frame_interval_us);
-                push_packets(&ring_arc, final_pkts);
+                push_packets(
+                    &ring_arc,
+                    &meta_arc,
+                    &encoder,
+                    &mut seq_header_captured,
+                    &mut last_keyframe_qpc,
+                    final_pkts,
+                );
 
                 audio.stop();
                 drop(encoder);
@@ -697,9 +806,7 @@ impl ReplayController {
             return;
         }
 
-        let Some((codec, width, height, fps, bitrate_mbps, is_10bit_hdr)) =
-            *self.active_meta.lock()
-        else {
+        let Some(meta) = self.active_meta.lock().clone() else {
             self.exporting.store(false, Ordering::Release);
             return;
         };
@@ -751,12 +858,13 @@ impl ReplayController {
                 match export_segments_to_mp4(
                     &out_path,
                     &segments,
-                    codec,
-                    width,
-                    height,
-                    fps,
-                    bitrate_mbps,
-                    is_10bit_hdr,
+                    meta.codec,
+                    meta.width,
+                    meta.height,
+                    meta.fps,
+                    meta.bitrate_mbps,
+                    meta.is_10bit_hdr,
+                    meta.sequence_header.as_deref(),
                 ) {
                     Ok(()) => notice_cb(ReplayNotice::Saved(out_path)),
                     Err(e) => notice_cb(ReplayNotice::SaveError(format!("保存回放失败: {e}"))),

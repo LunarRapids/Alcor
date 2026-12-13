@@ -503,19 +503,32 @@ impl Sought {
 
 thread_local! {
     static WORKER: RefCell<Option<Worker>> = const { RefCell::new(None) };
-    static FAST_BOOT_TIMER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static TIMER_INTERVAL_MS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
 fn sync_timer_cadence(control: HWND, worker: &Worker) {
     if worker.test {
         return;
     }
-    let needs_fast = worker.window.is_none() && !worker.shared.state.lock().unwrap().groups.is_empty();
-    let prev = FAST_BOOT_TIMER.with(|c| c.replace(needs_fast));
-    if prev != needs_fast {
-        let ms = if needs_fast { 150 } else { 6000 };
+    let needs_fast = worker.window.is_none()
+        && !worker
+            .shared
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .groups
+            .is_empty();
+    let desired_ms: u32 = if needs_fast {
+        150
+    } else if argus_core::qos::is_on_ac_power() {
+        6000
+    } else {
+        15_000
+    };
+    let prev = TIMER_INTERVAL_MS.with(|c| c.replace(desired_ms));
+    if prev != desired_ms {
         unsafe {
-            SetTimer(Some(control), TIMER, ms, None);
+            SetTimer(Some(control), TIMER, desired_ms, None);
         }
     }
 }
@@ -611,8 +624,8 @@ fn run(shared: Arc<Shared>, main: HWND, test: bool) {
     shared.control.store(control.0 as isize, Ordering::Release);
     WORKER.with(|worker| *worker.borrow_mut() = Some(Worker::new(shared.clone(), main, test)));
     // Closed before the control window existed to hear it.
-    if !shared.state.lock().unwrap().closed {
-        FAST_BOOT_TIMER.with(|c| c.set(false));
+    if !shared.state.lock().unwrap_or_else(|e| e.into_inner()).closed {
+        TIMER_INTERVAL_MS.with(|c| c.set(0));
         with_worker(|worker| {
             worker.refresh(Wake::Changed);
             sync_timer_cadence(control, worker);
