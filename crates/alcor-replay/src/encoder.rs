@@ -6,23 +6,26 @@ use std::time::{Duration, Instant};
 use windows::Win32::Foundation::E_NOTIMPL;
 use windows::Win32::Graphics::Direct3D11::{ID3D11Device, ID3D11Texture2D};
 use windows::Win32::Media::MediaFoundation::{
-    CODECAPI_AVEncCommonLowLatency, CODECAPI_AVEncCommonMaxBitRate,
+    CODECAPI_AVEncCommonBufferSize, CODECAPI_AVEncCommonLowLatency, CODECAPI_AVEncCommonMaxBitRate,
     CODECAPI_AVEncCommonMeanBitRate, CODECAPI_AVEncCommonQualityVsSpeed,
-    CODECAPI_AVEncCommonRateControlMode, CODECAPI_AVEncMPVDefaultBPictureCount,
-    CODECAPI_AVEncMPVGOPSize, ICodecAPI, IMFActivate, IMFAsyncCallback, IMFAsyncCallback_Impl,
-    IMFAsyncResult, IMFDXGIDeviceManager, IMFMediaBuffer, IMFMediaEventGenerator, IMFSample,
-    IMFTransform, MEError, METransformHaveOutput, METransformNeedInput,
-    MF_E_TRANSFORM_NEED_MORE_INPUT, MF_E_TRANSFORM_STREAM_CHANGE, MF_MT_AVG_BITRATE,
-    MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE,
-    MF_MT_MPEG2_PROFILE, MF_MT_PIXEL_ASPECT_RATIO, MF_MT_SUBTYPE, MF_SA_D3D11_AWARE,
+    CODECAPI_AVEncCommonRateControlMode, CODECAPI_AVEncH264CABACEnable,
+    CODECAPI_AVEncMPVDefaultBPictureCount, CODECAPI_AVEncMPVGOPSize, ICodecAPI, IMFActivate,
+    IMFAsyncCallback, IMFAsyncCallback_Impl, IMFAsyncResult, IMFDXGIDeviceManager, IMFMediaBuffer,
+    IMFMediaEventGenerator, IMFSample, IMFTransform, MEError, METransformHaveOutput,
+    METransformNeedInput, MF_E_TRANSFORM_NEED_MORE_INPUT, MF_E_TRANSFORM_STREAM_CHANGE,
+    MF_MT_AVG_BITRATE, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE,
+    MF_MT_MPEG2_PROFILE, MF_MT_PIXEL_ASPECT_RATIO, MF_MT_SUBTYPE, MF_MT_TRANSFER_FUNCTION,
+    MF_MT_VIDEO_NOMINAL_RANGE, MF_MT_VIDEO_PRIMARIES, MF_MT_YUV_MATRIX, MF_SA_D3D11_AWARE,
     MF_TRANSFORM_ASYNC, MF_TRANSFORM_ASYNC_UNLOCK, MF_VERSION, MFCreateDXGIDeviceManager,
-    MFCreateMediaType, MFCreateMemoryBuffer, MFCreateSample, MFMediaType_Video, MFSTARTUP_LITE,
-    MFShutdown, MFStartup, MFT_MESSAGE_COMMAND_FLUSH, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING,
-    MFT_MESSAGE_NOTIFY_START_OF_STREAM, MFT_MESSAGE_SET_D3D_MANAGER, MFT_OUTPUT_DATA_BUFFER,
-    MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES, MFT_OUTPUT_STREAM_PROVIDES_SAMPLES, MFVideoFormat_AV1,
-    MFVideoFormat_H264, MFVideoFormat_HEVC, MFVideoFormat_NV12, MFVideoFormat_P010,
-    MFVideoInterlace_Progressive, eAVEncCommonRateControlMode_PeakConstrainedVBR,
-    eAVEncCommonRateControlMode_UnconstrainedVBR,
+    MFCreateMediaType, MFCreateMemoryBuffer, MFCreateSample, MFMediaType_Video,
+    MFNominalRange_16_235, MFSTARTUP_LITE, MFShutdown, MFStartup, MFT_MESSAGE_COMMAND_FLUSH,
+    MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, MFT_MESSAGE_NOTIFY_START_OF_STREAM,
+    MFT_MESSAGE_SET_D3D_MANAGER, MFT_OUTPUT_DATA_BUFFER, MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES,
+    MFT_OUTPUT_STREAM_PROVIDES_SAMPLES, MFVideoFormat_AV1, MFVideoFormat_H264, MFVideoFormat_HEVC,
+    MFVideoFormat_NV12, MFVideoFormat_P010, MFVideoInterlace_Progressive, MFVideoPrimaries_BT709,
+    MFVideoPrimaries_BT2020, MFVideoTransFunc_709, MFVideoTransFunc_2084,
+    MFVideoTransferMatrix_BT709, MFVideoTransferMatrix_BT2020_10,
+    eAVEncCommonRateControlMode_PeakConstrainedVBR, eAVEncCommonRateControlMode_UnconstrainedVBR,
 };
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
 use windows::Win32::System::Variant::VARIANT;
@@ -144,6 +147,8 @@ pub struct HardwareVideoEncoder {
     pub width: u32,
     pub height: u32,
     pub fps: u32,
+    pub bitrate_mbps: u32,
+    pub is_10bit: bool,
 }
 
 impl HardwareVideoEncoder {
@@ -246,9 +251,14 @@ impl HardwareVideoEncoder {
             let packed_fps = ((fps as u64) << 32) | 1u64;
             let packed_par = (1u64 << 32) | 1u64;
 
-            let out_type = mft
-                .GetOutputAvailableType(0, 0)
-                .unwrap_or_else(|_| MFCreateMediaType().unwrap());
+            // Some vendor HMFTs read ICodecAPI properties before SetOutputType, while others
+            // apply them after SetInputType; configure at both stages for universal compliance.
+            Self::configure_codec_api(&mft, codec, width, height, fps, bitrate_bps);
+
+            let out_type = match mft.GetOutputAvailableType(0, 0) {
+                Ok(t) => t,
+                Err(_) => MFCreateMediaType()?,
+            };
             out_type.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
             out_type.SetGUID(&MF_MT_SUBTYPE, &out_subtype)?;
             out_type.SetUINT32(&MF_MT_AVG_BITRATE, bitrate_bps)?;
@@ -256,6 +266,20 @@ impl HardwareVideoEncoder {
             out_type.SetUINT64(&MF_MT_FRAME_RATE, packed_fps)?;
             out_type.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, packed_par)?;
             out_type.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
+            let set_color_tags = |mt: &windows::Win32::Media::MediaFoundation::IMFMediaType| {
+                if is_10bit_p010 && codec != VideoCodec::H264 {
+                    let _ = mt.SetUINT32(&MF_MT_VIDEO_PRIMARIES, MFVideoPrimaries_BT2020.0 as u32);
+                    let _ = mt.SetUINT32(&MF_MT_TRANSFER_FUNCTION, MFVideoTransFunc_2084.0 as u32);
+                    let _ =
+                        mt.SetUINT32(&MF_MT_YUV_MATRIX, MFVideoTransferMatrix_BT2020_10.0 as u32);
+                } else {
+                    let _ = mt.SetUINT32(&MF_MT_VIDEO_PRIMARIES, MFVideoPrimaries_BT709.0 as u32);
+                    let _ = mt.SetUINT32(&MF_MT_TRANSFER_FUNCTION, MFVideoTransFunc_709.0 as u32);
+                    let _ = mt.SetUINT32(&MF_MT_YUV_MATRIX, MFVideoTransferMatrix_BT709.0 as u32);
+                }
+                let _ = mt.SetUINT32(&MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_16_235.0 as u32);
+            };
+            set_color_tags(&out_type);
             match codec {
                 VideoCodec::H264 => {
                     let _ = out_type.SetUINT32(&MF_MT_MPEG2_PROFILE, 100); // High
@@ -275,11 +299,12 @@ impl HardwareVideoEncoder {
             in_type.SetUINT64(&MF_MT_FRAME_RATE, packed_fps)?;
             in_type.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, packed_par)?;
             in_type.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
+            set_color_tags(&in_type);
             mft.SetInputType(0, &in_type, 0)?;
 
-            // Configure low-latency, zero B-frames (strictly monotonic PTS == DTS), and 2-second GOP
-            // so NVENC / AMF / QSV never buffer lookahead frames or reorder timestamps.
-            Self::configure_codec_api(&mft, fps, bitrate_bps);
+            // Configure high-quality low-latency encoding (zero B-frames for monotonic PTS,
+            // 2s GOP keyframes, generous VBR peak headroom & VBV buffer for crisp motion).
+            Self::configure_codec_api(&mft, codec, width, height, fps, bitrate_bps);
 
             // Start async event subscription BEFORE NotifyStartOfStream so the initial
             // METransformNeedInput events are captured immediately with zero polling delay.
@@ -309,11 +334,20 @@ impl HardwareVideoEncoder {
                 width,
                 height,
                 fps,
+                bitrate_mbps,
+                is_10bit: is_10bit_p010 && codec != VideoCodec::H264,
             })
         }
     }
 
-    unsafe fn configure_codec_api(mft: &IMFTransform, fps: u32, bitrate_bps: u32) {
+    unsafe fn configure_codec_api(
+        mft: &IMFTransform,
+        codec: VideoCodec,
+        width: u32,
+        height: u32,
+        fps: u32,
+        bitrate_bps: u32,
+    ) {
         let Ok(api) = mft.cast::<ICodecAPI>() else {
             return;
         };
@@ -327,7 +361,8 @@ impl HardwareVideoEncoder {
         // 3. 2-second keyframe interval aligns cleanly with 2–5s ring buffer segments.
         let gop = fps.saturating_mul(2).clamp(30, 240);
         set_prop(&CODECAPI_AVEncMPVGOPSize, VARIANT::from(gop));
-        // 4. Peak-constrained VBR prevents frame drops on sudden motion spikes.
+        // 4. Peak-constrained VBR with 2x burst headroom & 2s VBV buffer preserves sharp detail
+        //    in high-motion 3D scenes (foliage, explosions, fast camera pans) without blockiness.
         if unsafe {
             api.SetValue(
                 &CODECAPI_AVEncCommonRateControlMode,
@@ -342,10 +377,27 @@ impl HardwareVideoEncoder {
             );
         }
         set_prop(&CODECAPI_AVEncCommonMeanBitRate, VARIANT::from(bitrate_bps));
-        let max_bps = ((bitrate_bps as u64).saturating_mul(3) / 2).min(u32::MAX as u64) as u32;
+        let max_bps = (bitrate_bps as u64).saturating_mul(2).min(u32::MAX as u64) as u32;
         set_prop(&CODECAPI_AVEncCommonMaxBitRate, VARIANT::from(max_bps));
-        // 5. Real-time speed bias (33/100) keeps 4K60/120fps comfortably inside budget.
-        set_prop(&CODECAPI_AVEncCommonQualityVsSpeed, VARIANT::from(33u32));
+        let vbv_bytes = ((bitrate_bps as u64) / 4).clamp(512 * 1024, 64 * 1024 * 1024) as u32;
+        set_prop(&CODECAPI_AVEncCommonBufferSize, VARIANT::from(vbv_bytes));
+        // 5. Prioritize visual quality (70/100 for standard loads; 55/100 for extreme 4K120 pixel rates)
+        //    while staying comfortably real-time on dedicated HW video silicon.
+        let pixels_per_sec = (width as u64)
+            .saturating_mul(height as u64)
+            .saturating_mul(fps as u64);
+        let quality_vs_speed: u32 = if pixels_per_sec >= 3840 * 2160 * 90 {
+            55
+        } else {
+            70
+        };
+        set_prop(
+            &CODECAPI_AVEncCommonQualityVsSpeed,
+            VARIANT::from(quality_vs_speed),
+        );
+        if codec == VideoCodec::H264 {
+            set_prop(&CODECAPI_AVEncH264CABACEnable, VARIANT::from(true));
+        }
     }
 
     /// Submits a D3D11 NV12/P010 texture directly to the hardware encoder (zero CPU copy)

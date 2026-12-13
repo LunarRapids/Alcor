@@ -14,8 +14,8 @@ use crate::shell::alcor_runtime;
 use alcor_replay::capability::AdmissionResult;
 use alcor_replay::ring_buffer::{estimate_buffer_mb, resolve_effective_buffer_mode};
 use alcor_replay::{
-    primary_monitor_height, recommended_bitrate_mbps, resolve_effective_bitrate_mbps, BufferMode,
-    HdrMode, ReplayResolution,
+    BufferMode, HdrMode, ReplayResolution, primary_monitor_height, recommended_bitrate_mbps,
+    resolve_effective_bitrate_mbps,
 };
 
 fn format_alcor_hotkey_key_down(event: &KeyDownEvent) -> Result<String, Option<String>> {
@@ -78,11 +78,7 @@ fn format_alcor_hotkey_key_down(event: &KeyDownEvent) -> Result<String, Option<S
         }
         Err(_) => false,
     };
-    if allowed {
-        Ok(canon)
-    } else {
-        Err(None)
-    }
+    if allowed { Ok(canon) } else { Err(None) }
 }
 
 impl Desktop {
@@ -131,14 +127,20 @@ impl Desktop {
 
         let capture_pill = div()
             .id(SharedString::from(format!("{id_prefix}-rec")))
-            .when(!disabled, |d| d.track_focus(&fh).focusable().cursor_pointer())
+            .when(!disabled, |d| {
+                d.track_focus(&fh).focusable().cursor_pointer()
+            })
             .h(px(30.))
             .min_w(px(148.))
             .px(px(12.))
             .rounded(px(5.))
             .border_1()
             .border_color(if focused { p.accent } else { p.stroke_strong })
-            .bg(if focused { p.accent.opacity(0.14) } else { p.control })
+            .bg(if focused {
+                p.accent.opacity(0.14)
+            } else {
+                p.control
+            })
             .when(!disabled, |d| d.hover(|d| d.bg(p.hover)))
             .flex()
             .items_center()
@@ -191,35 +193,34 @@ impl Desktop {
                             cx.notify();
                         }
                         Err(None) => {
-                            this.overlay.alcor_hotkey_hint = label("components.alcor.hotkey.invalid");
+                            this.overlay.alcor_hotkey_hint =
+                                label("components.alcor.hotkey.invalid");
                             cx.notify();
                         }
                     }
                 }))
-                .on_modifiers_changed(cx.listener(
-                    |this, event: &ModifiersChangedEvent, _, cx| {
-                        let m = event.modifiers;
-                        let mut mods = Vec::new();
-                        if m.control {
-                            mods.push("Ctrl");
-                        }
-                        if m.alt {
-                            mods.push("Alt");
-                        }
-                        if m.shift {
-                            mods.push("Shift");
-                        }
-                        if m.platform {
-                            mods.push("Win");
-                        }
-                        this.overlay.alcor_hotkey_hint = if mods.is_empty() {
-                            String::new()
-                        } else {
-                            format!("{}+...", mods.join("+"))
-                        };
-                        cx.notify();
-                    },
-                ))
+                .on_modifiers_changed(cx.listener(|this, event: &ModifiersChangedEvent, _, cx| {
+                    let m = event.modifiers;
+                    let mut mods = Vec::new();
+                    if m.control {
+                        mods.push("Ctrl");
+                    }
+                    if m.alt {
+                        mods.push("Alt");
+                    }
+                    if m.shift {
+                        mods.push("Shift");
+                    }
+                    if m.platform {
+                        mods.push("Win");
+                    }
+                    this.overlay.alcor_hotkey_hint = if mods.is_empty() {
+                        String::new()
+                    } else {
+                        format!("{}+...", mods.join("+"))
+                    };
+                    cx.notify();
+                }))
                 .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                     if this.overlay.alcor_hotkey_recording.is_some() {
                         this.overlay.alcor_hotkey_recording = None;
@@ -270,7 +271,12 @@ impl Desktop {
     }
 
     fn commit_alcor_bitrate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(input) = self.overlay.inputs.get("alcor-replay-bitrate-custom").cloned() else {
+        let Some(input) = self
+            .overlay
+            .inputs
+            .get("alcor-replay-bitrate-custom")
+            .cloned()
+        else {
             return;
         };
         let raw = input.read(cx).value().trim().to_string();
@@ -431,12 +437,7 @@ impl Desktop {
         let gpu_list: Vec<String> = self
             .snapshot
             .as_deref()
-            .map(|s| {
-                devices(Some(s), "gpu")
-                    .into_iter()
-                    .map(|d| d.key)
-                    .collect()
-            })
+            .map(|s| devices(Some(s), "gpu").into_iter().map(|d| d.key).collect())
             .unwrap_or_default();
         let multi_gpu = gpu_list.len() > 1;
         let main_gpu_key = self
@@ -624,7 +625,11 @@ impl Desktop {
                 None,
                 vec![bg_ctrl, opacity_ctrl, pure_cb],
             ),
-            [appearance_lbl, pure_lbl, label("components.alcor.desk.theme")],
+            [
+                appearance_lbl,
+                pure_lbl,
+                label("components.alcor.desk.theme"),
+            ],
         )
         .disabled(desk_off);
 
@@ -697,19 +702,19 @@ impl Desktop {
                     None,
                     Tone::Plain,
                 )
-                    .disabled(desk_off)
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.send_alcor_update(
-                            |a| {
-                                a.desktop_custom_width = None;
-                                a.desktop_custom_height = None;
-                                a.desktop_left_ratio_pct = 42;
-                            },
-                            window,
-                            cx,
-                        );
-                    }))
-                    .into_any_element(),
+                .disabled(desk_off)
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.send_alcor_update(
+                        |a| {
+                            a.desktop_custom_width = None;
+                            a.desktop_custom_height = None;
+                            a.desktop_left_ratio_pct = 42;
+                        },
+                        window,
+                        cx,
+                    );
+                }))
+                .into_any_element(),
             );
         }
         let ratio_scale_lbl = label("components.alcor.desk.ratioScale");
@@ -747,7 +752,13 @@ impl Desktop {
             [toggle_hk_lbl],
         );
 
-        vec![chart_card, appearance_card, size_card, behavior_card, hk_card]
+        vec![
+            chart_card,
+            appearance_card,
+            size_card,
+            behavior_card,
+            hk_card,
+        ]
     }
 
     /// Taskbar Monitor mouse interaction controls (merged into one compact card).
@@ -1129,7 +1140,11 @@ impl Desktop {
                     label("components.alcor.replay.start")
                 },
                 None,
-                if is_active { Tone::Danger } else { Tone::Accent },
+                if is_active {
+                    Tone::Danger
+                } else {
+                    Tone::Accent
+                },
             )
             .disabled(!hw_supported)
             .on_click(cx.listener(|this, _, window, cx| {
@@ -1170,11 +1185,7 @@ impl Desktop {
                 replay_title.clone(),
                 Some(status_desc.clone().into_any_element()),
                 None,
-                vec![
-                    self.state_pill(pill_text, pill_tone),
-                    toggle_btn,
-                    save_btn,
-                ],
+                vec![self.state_pill(pill_text, pill_tone), toggle_btn, save_btn],
             ),
             [replay_title, status_desc],
         );
@@ -1229,13 +1240,17 @@ impl Desktop {
             "native10BitPq" => HdrMode::Native10BitPq,
             _ => HdrMode::AutoToneMapSdr,
         };
-        let rec_height = res_enum.max_height().unwrap_or_else(primary_monitor_height);
+        let native_h = primary_monitor_height();
+        let rec_height = res_enum
+            .max_height()
+            .map(|cap| cap.min(native_h))
+            .unwrap_or(native_h);
         let rec_mbps =
             recommended_bitrate_mbps(rec_height, rep.fps, hdr_enum == HdrMode::Native10BitPq);
         let eff_mbps =
             resolve_effective_bitrate_mbps(rep.bitrate_mbps, res_enum, None, rep.fps, hdr_enum);
 
-        const BR_PRESETS: &[u32] = &[8, 16, 28, 40, 60, 80, 120];
+        const BR_PRESETS: &[u32] = &[12, 20, 32, 50, 80, 110, 150];
         let is_custom_val = rep.bitrate_mbps > 0 && !BR_PRESETS.contains(&rep.bitrate_mbps);
         let show_custom_input = self.overlay.alcor_custom_bitrate || is_custom_val;
         let custom_idx = 1 + BR_PRESETS.len();
@@ -1279,7 +1294,12 @@ impl Desktop {
                     } else {
                         eff_mbps
                     };
-                    if let Some(inp) = this.overlay.inputs.get("alcor-replay-bitrate-custom").cloned() {
+                    if let Some(inp) = this
+                        .overlay
+                        .inputs
+                        .get("alcor-replay-bitrate-custom")
+                        .cloned()
+                    {
                         inp.update(cx, |s, cx| s.set_value(seed.to_string(), window, cx));
                     }
                     if this.held.settings.alcor.replay.bitrate_mbps == 0 {
@@ -1302,7 +1322,12 @@ impl Desktop {
                 cx,
             );
             let br_apply = self
-                .btn_small("alcor-replay-br-apply", apply_lbl.clone(), None, Tone::Plain)
+                .btn_small(
+                    "alcor-replay-br-apply",
+                    apply_lbl.clone(),
+                    None,
+                    Tone::Plain,
+                )
                 .disabled(replay_off)
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.commit_alcor_bitrate(window, cx);
@@ -1562,7 +1587,12 @@ impl Desktop {
         };
         let change_lbl = label("components.alcor.replay.change");
         let export_btn = self
-            .btn_small("alcor-replay-export-dir", change_lbl.clone(), None, Tone::Plain)
+            .btn_small(
+                "alcor-replay-export-dir",
+                change_lbl.clone(),
+                None,
+                Tone::Plain,
+            )
             .disabled(replay_off)
             .on_click(cx.listener(|this, _, window, cx| {
                 this.request(
@@ -1603,8 +1633,18 @@ impl Desktop {
                         .flex()
                         .flex_col()
                         .gap(px(8.))
-                        .child(dir_row(export_dir_lbl.clone(), export_path, replay_off, export_btn))
-                        .child(dir_row(cache_dir_lbl.clone(), temp_path, temp_disabled, temp_btn))
+                        .child(dir_row(
+                            export_dir_lbl.clone(),
+                            export_path,
+                            replay_off,
+                            export_btn,
+                        ))
+                        .child(dir_row(
+                            cache_dir_lbl.clone(),
+                            temp_path,
+                            temp_disabled,
+                            temp_btn,
+                        ))
                         .into_any_element(),
                 ),
             ),

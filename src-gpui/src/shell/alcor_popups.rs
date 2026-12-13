@@ -157,7 +157,11 @@ impl AlcorPopupsHandle {
     }
 
     pub fn show_lock_key(&self, ev: LockKeyEvent) {
-        *self.shared.lock_payload.lock().unwrap() = Some(ev);
+        *self
+            .shared
+            .lock_payload
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(ev);
         let raw = self.hwnd.load(Ordering::Acquire);
         if raw != 0 {
             unsafe {
@@ -184,7 +188,11 @@ impl AlcorPopupsHandle {
         duration_ms: u32,
         actions: Vec<PopupAction>,
     ) {
-        *self.shared.status_payload.lock().unwrap() = Some(StatusPayload {
+        *self
+            .shared
+            .status_payload
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(StatusPayload {
             text: text.into(),
             tone,
             duration_ms: duration_ms.clamp(1200, 15_000),
@@ -1036,14 +1044,23 @@ unsafe extern "system" fn popups_wndproc(
                 Some(LRESULT(0))
             }
             MSG_SHOW_LOCK => {
-                let ev = *ctx.shared.lock_payload.lock().unwrap();
+                let ev = *ctx
+                    .shared
+                    .lock_payload
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
                 if let Some(ev) = ev {
                     ctx.show_lock(ev);
                 }
                 Some(LRESULT(0))
             }
             MSG_SHOW_STATUS => {
-                let payload = ctx.shared.status_payload.lock().unwrap().clone();
+                let payload = ctx
+                    .shared
+                    .status_payload
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone();
                 if let Some(payload) = payload {
                     ctx.show_status(payload);
                 }

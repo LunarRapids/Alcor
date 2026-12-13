@@ -118,52 +118,69 @@ impl From<&AlcorReplaySettings> for ReplayConfig {
     }
 }
 
-/// Returns the primary display's vertical pixel height (falls back to 1080).
+/// Returns the primary display's true physical vertical pixel height (immune to Windows DPI
+/// scaling via `EnumDisplaySettingsW`), falling back to `GetSystemMetrics` or 1080.
 pub fn primary_monitor_height() -> u32 {
     #[cfg(windows)]
     {
+        use windows::Win32::Graphics::Gdi::{
+            DEVMODEW, ENUM_CURRENT_SETTINGS, EnumDisplaySettingsW,
+        };
         use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CYSCREEN};
-        let h = unsafe { GetSystemMetrics(SM_CYSCREEN) };
-        if h >= 480 {
-            return h as u32;
+        unsafe {
+            let mut dm = DEVMODEW {
+                dmSize: std::mem::size_of::<DEVMODEW>() as u16,
+                ..Default::default()
+            };
+            if EnumDisplaySettingsW(None, ENUM_CURRENT_SETTINGS, &mut dm).as_bool()
+                && dm.dmPelsHeight >= 480
+            {
+                return dm.dmPelsHeight;
+            }
+            let h = GetSystemMetrics(SM_CYSCREEN);
+            if h >= 480 {
+                return h as u32;
+            }
         }
     }
     1080
 }
 
-/// Computes an optimal hardware-encoder bitrate (Mbps) from target vertical resolution,
+/// Computes a quality-first hardware-encoder bitrate (Mbps) from target vertical resolution,
 /// frame rate, and whether native 10-bit HDR PQ encoding is enabled.
+/// Paired with Peak-Constrained VBR (2x peak headroom), high-motion 3D scenes stay crisp
+/// while calm/static scenes use far less bandwidth and storage.
 pub fn recommended_bitrate_mbps(height: u32, fps: u32, native_hdr: bool) -> u32 {
     let base: u32 = if height >= 2000 {
         if fps >= 100 {
-            100
+            130
         } else if fps >= 50 {
-            65
+            85
         } else {
-            40
+            55
         }
     } else if height >= 1350 {
         if fps >= 100 {
-            56
+            75
         } else if fps >= 50 {
-            36
+            50
         } else {
-            24
+            32
         }
     } else if height >= 980 {
         if fps >= 100 {
-            36
+            50
         } else if fps >= 50 {
-            22
+            32
         } else {
-            14
+            20
         }
     } else if fps >= 100 {
-        20
+        28
     } else if fps >= 50 {
-        12
+        18
     } else {
-        8
+        12
     };
     let adjusted = if native_hdr {
         ((base as f32) * 1.2).round() as u32
@@ -173,7 +190,8 @@ pub fn recommended_bitrate_mbps(height: u32, fps: u32, native_hdr: bool) -> u32 
     adjusted.clamp(4, 200)
 }
 
-/// Resolves the effective replay bitrate in Mbps (`0` => recommended for resolution/fps/HDR).
+/// Resolves the effective replay bitrate in Mbps (`0` => auto-recommended for resolution/fps/HDR).
+/// Never assumes upscaling beyond the native monitor height when `actual_height` is `None`.
 pub fn resolve_effective_bitrate_mbps(
     configured_mbps: u32,
     resolution: ReplayResolution,
@@ -184,9 +202,13 @@ pub fn resolve_effective_bitrate_mbps(
     if configured_mbps > 0 {
         return configured_mbps.clamp(4, 200);
     }
-    let eff_height = actual_height
-        .or_else(|| resolution.max_height())
-        .unwrap_or_else(primary_monitor_height);
+    let eff_height = actual_height.unwrap_or_else(|| {
+        let native_h = primary_monitor_height();
+        resolution
+            .max_height()
+            .map(|cap| cap.min(native_h))
+            .unwrap_or(native_h)
+    });
     recommended_bitrate_mbps(eff_height, fps, hdr_mode == HdrMode::Native10BitPq)
 }
 
@@ -225,6 +247,54 @@ mod tests {
     };
     use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_NV12, DXGI_SAMPLE_DESC};
     use windows::core::Interface;
+
+    #[test]
+    fn auto_bitrate_tracks_resolution_fps_and_hdr() {
+        // Quality-first SDR tiers
+        assert_eq!(recommended_bitrate_mbps(720, 60, false), 18);
+        assert_eq!(recommended_bitrate_mbps(1080, 30, false), 20);
+        assert_eq!(recommended_bitrate_mbps(1080, 60, false), 32);
+        assert_eq!(recommended_bitrate_mbps(1080, 120, false), 50);
+        assert_eq!(recommended_bitrate_mbps(1440, 60, false), 50);
+        assert_eq!(recommended_bitrate_mbps(2160, 60, false), 85);
+        assert_eq!(recommended_bitrate_mbps(2160, 120, false), 130);
+        // Native 10-bit PQ HDR gets +20% boost
+        assert_eq!(recommended_bitrate_mbps(1080, 60, true), 38);
+        assert_eq!(recommended_bitrate_mbps(2160, 60, true), 102);
+
+        // Configured 0 = auto mode, switches dynamically with actual height / fps / HDR
+        assert_eq!(
+            resolve_effective_bitrate_mbps(
+                0,
+                ReplayResolution::Fhd1080,
+                Some(1080),
+                60,
+                HdrMode::AutoToneMapSdr
+            ),
+            32
+        );
+        assert_eq!(
+            resolve_effective_bitrate_mbps(
+                0,
+                ReplayResolution::Uhd2160,
+                Some(2160),
+                60,
+                HdrMode::Native10BitPq
+            ),
+            102
+        );
+        // Non-zero manual bitrate overrides auto
+        assert_eq!(
+            resolve_effective_bitrate_mbps(
+                64,
+                ReplayResolution::Uhd2160,
+                Some(2160),
+                120,
+                HdrMode::Native10BitPq
+            ),
+            64
+        );
+    }
 
     #[test]
     fn offscreen_hw_encode_1080p60_monotonic_and_zero_drop() {

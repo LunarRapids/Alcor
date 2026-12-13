@@ -128,6 +128,8 @@ pub enum ReplayNotice {
     Started {
         backend: String,
         buffer_mode: BufferMode,
+        /// True when restarted silently due to live config change (skip "Started" toast popup).
+        silent: bool,
     },
     Stopped,
     Saved(PathBuf),
@@ -184,16 +186,20 @@ impl ReplayController {
 
     /// Seamlessly restarts an active Instant Replay session with updated recording parameters
     /// (FPS, resolution, bitrate, HDR, duration, mic, buffer mode, monitor) without emitting a
-    /// spurious "stopped" popup.
+    /// spurious "stopped" or "started" popup.
     pub fn restart_with_config(&mut self, cfg: ReplayConfig) {
         if !self.is_active() {
             return;
         }
         self.stop_silent();
-        self.start(cfg);
+        self.start_inner(cfg, true);
     }
 
     pub fn start(&mut self, cfg: ReplayConfig) {
+        self.start_inner(cfg, false);
+    }
+
+    fn start_inner(&mut self, cfg: ReplayConfig, silent_start: bool) {
         if self.is_active() {
             return;
         }
@@ -282,12 +288,17 @@ impl ReplayController {
                     }
                 };
 
+                let actual_hdr_mode = if duplicator.is_hdr_display && native_pq {
+                    HdrMode::Native10BitPq
+                } else {
+                    HdrMode::AutoToneMapSdr
+                };
                 let mut eff_bitrate = resolve_effective_bitrate_mbps(
                     cfg.bitrate_mbps,
                     cfg.resolution,
                     Some(duplicator.out_height),
                     cfg.fps,
-                    cfg.hdr_mode,
+                    actual_hdr_mode,
                 );
                 let replay_tmp_dir = resolve_replay_tmp_dir(&cfg.temp_dir);
                 let eff_mode = resolve_effective_buffer_mode(
@@ -389,6 +400,7 @@ impl ReplayController {
                 notice_cb(ReplayNotice::Started {
                     backend: backend_label,
                     buffer_mode: eff_mode,
+                    silent: silent_start,
                 });
 
                 let target_fps = cfg.fps.clamp(15, 120) as u64;
@@ -418,6 +430,58 @@ impl ReplayController {
                                 for pkt in pkts {
                                     r.push_video(pkt);
                                 }
+                            }
+                        }
+                    };
+
+                let rebuild_on_reconnect =
+                    |duplicator: &DxgiDuplicator,
+                     encoder: &mut HardwareVideoEncoder,
+                     eff_bitrate: &mut u32| {
+                        let is_10bit = duplicator.is_hdr_display
+                            && native_pq
+                            && chosen_codec != VideoCodec::H264;
+                        let hdr_for_br = if is_10bit {
+                            HdrMode::Native10BitPq
+                        } else {
+                            HdrMode::AutoToneMapSdr
+                        };
+                        let next_br = resolve_effective_bitrate_mbps(
+                            cfg.bitrate_mbps,
+                            cfg.resolution,
+                            Some(duplicator.out_height),
+                            cfg.fps,
+                            hdr_for_br,
+                        );
+                        if duplicator.out_width == encoder.width
+                            && duplicator.out_height == encoder.height
+                            && is_10bit == encoder.is_10bit
+                            && next_br == encoder.bitrate_mbps
+                        {
+                            return;
+                        }
+                        *eff_bitrate = next_br;
+                        if let Ok(new_enc) = HardwareVideoEncoder::new(
+                            &duplicator.device,
+                            vendor,
+                            chosen_codec,
+                            duplicator.out_width,
+                            duplicator.out_height,
+                            cfg.fps,
+                            next_br,
+                            is_10bit,
+                        ) {
+                            *encoder = new_enc;
+                            *meta_arc.lock() = Some((
+                                chosen_codec,
+                                duplicator.out_width,
+                                duplicator.out_height,
+                                cfg.fps,
+                                next_br,
+                                is_10bit,
+                            ));
+                            if let Some(ref mut r) = *ring_arc.lock() {
+                                r.clear_all();
                             }
                         }
                     };
@@ -469,43 +533,7 @@ impl ReplayController {
                                 consecutive_active_frames = 0;
                                 cadence_origin_us = qpc_now_us();
                                 cadence_frame_idx = 0;
-                                if duplicator.out_width != encoder.width
-                                    || duplicator.out_height != encoder.height
-                                {
-                                    eff_bitrate = resolve_effective_bitrate_mbps(
-                                        cfg.bitrate_mbps,
-                                        cfg.resolution,
-                                        Some(duplicator.out_height),
-                                        cfg.fps,
-                                        cfg.hdr_mode,
-                                    );
-                                    let is_10bit = duplicator.is_hdr_display
-                                        && native_pq
-                                        && chosen_codec != VideoCodec::H264;
-                                    if let Ok(new_enc) = HardwareVideoEncoder::new(
-                                        &duplicator.device,
-                                        vendor,
-                                        chosen_codec,
-                                        duplicator.out_width,
-                                        duplicator.out_height,
-                                        cfg.fps,
-                                        eff_bitrate,
-                                        is_10bit,
-                                    ) {
-                                        encoder = new_enc;
-                                        *meta_arc.lock() = Some((
-                                            chosen_codec,
-                                            duplicator.out_width,
-                                            duplicator.out_height,
-                                            cfg.fps,
-                                            eff_bitrate,
-                                            is_10bit,
-                                        ));
-                                        if let Some(ref mut r) = *ring_arc.lock() {
-                                            r.clear_all();
-                                        }
-                                    }
-                                }
+                                rebuild_on_reconnect(&duplicator, &mut encoder, &mut eff_bitrate);
                             }
                             Err(e) => {
                                 log::warn!("Replay capture error: {e}");
@@ -608,44 +636,7 @@ impl ReplayController {
                             cadence_frame_idx = 0;
                             idle_slots = 0;
                             consecutive_active_frames = 0;
-                            // If display resolution changed while Replay was running, rebuild encoder
-                            if duplicator.out_width != encoder.width
-                                || duplicator.out_height != encoder.height
-                            {
-                                eff_bitrate = resolve_effective_bitrate_mbps(
-                                    cfg.bitrate_mbps,
-                                    cfg.resolution,
-                                    Some(duplicator.out_height),
-                                    cfg.fps,
-                                    cfg.hdr_mode,
-                                );
-                                let is_10bit = duplicator.is_hdr_display
-                                    && native_pq
-                                    && chosen_codec != VideoCodec::H264;
-                                if let Ok(new_enc) = HardwareVideoEncoder::new(
-                                    &duplicator.device,
-                                    vendor,
-                                    chosen_codec,
-                                    duplicator.out_width,
-                                    duplicator.out_height,
-                                    cfg.fps,
-                                    eff_bitrate,
-                                    is_10bit,
-                                ) {
-                                    encoder = new_enc;
-                                    *meta_arc.lock() = Some((
-                                        chosen_codec,
-                                        duplicator.out_width,
-                                        duplicator.out_height,
-                                        cfg.fps,
-                                        eff_bitrate,
-                                        is_10bit,
-                                    ));
-                                    if let Some(ref mut r) = *ring_arc.lock() {
-                                        r.clear_all();
-                                    }
-                                }
-                            }
+                            rebuild_on_reconnect(&duplicator, &mut encoder, &mut eff_bitrate);
                         }
                         Err(e) => {
                             log::warn!("Replay capture error: {e}");

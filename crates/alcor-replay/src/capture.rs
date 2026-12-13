@@ -11,15 +11,16 @@ use windows::Win32::Graphics::Direct3D11::{
     D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE, D3D11_VIDEO_PROCESSOR_COLOR_SPACE,
     D3D11_VIDEO_PROCESSOR_CONTENT_DESC, D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC,
     D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC, D3D11_VIDEO_PROCESSOR_STREAM,
-    D3D11_VIDEO_USAGE_PLAYBACK_NORMAL, D3D11_VIEWPORT, D3D11_VPIV_DIMENSION_TEXTURE2D,
+    D3D11_VIDEO_USAGE_OPTIMAL_QUALITY, D3D11_VIEWPORT, D3D11_VPIV_DIMENSION_TEXTURE2D,
     D3D11_VPOV_DIMENSION_TEXTURE2D, D3D11CreateDevice, ID3D11Buffer, ID3D11Device,
     ID3D11DeviceContext, ID3D11Multithread, ID3D11PixelShader, ID3D11RenderTargetView,
     ID3D11ShaderResourceView, ID3D11Texture2D, ID3D11VertexShader, ID3D11VideoContext,
-    ID3D11VideoDevice, ID3D11VideoProcessor, ID3D11VideoProcessorEnumerator,
+    ID3D11VideoContext1, ID3D11VideoDevice, ID3D11VideoProcessor, ID3D11VideoProcessorEnumerator,
     ID3D11VideoProcessorInputView, ID3D11VideoProcessorOutputView,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
-    DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020, DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709,
+    DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709, DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020,
+    DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709, DXGI_COLOR_SPACE_YCBCR_STUDIO_G2084_LEFT_P2020,
     DXGI_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_NV12, DXGI_FORMAT_P010,
     DXGI_FORMAT_R10G10B10A2_UNORM, DXGI_RATIONAL, DXGI_SAMPLE_DESC,
 };
@@ -62,9 +63,12 @@ float4 ps_main(float4 sv_pos : SV_Position) : SV_Target {
     float4 cur = g_cur.Load(int3(cpx, 0));
 
     if (mode == 0u) {
-        // Premultiplied BGRA color cursor
+        // Handle both premultiplied and straight-alpha Windows color cursors cleanly without halos.
         float3 fg = sdr_to_target(cur.rgb);
-        float3 rgb = saturate(fg + bg.rgb * (1.0 - cur.a));
+        float max_c = max(cur.r, max(cur.g, cur.b));
+        float3 rgb = (max_c > cur.a + 0.01)
+            ? lerp(bg.rgb, fg, cur.a)
+            : saturate(fg + bg.rgb * (1.0 - cur.a));
         return float4(rgb, 1.0);
     } else if (mode == 1u) {
         // Masked color cursor: alpha == 0 replaces, alpha != 0 XORs with background
@@ -668,10 +672,12 @@ impl DxgiDuplicator {
                 },
                 OutputWidth: self.out_width,
                 OutputHeight: self.out_height,
-                Usage: D3D11_VIDEO_USAGE_PLAYBACK_NORMAL,
+                Usage: D3D11_VIDEO_USAGE_OPTIMAL_QUALITY,
             };
             let vp_enum = vp_dev.CreateVideoProcessorEnumerator(&content)?;
             let vp = vp_dev.CreateVideoProcessor(&vp_enum, 0)?;
+            // Disable driver auto-enhancement filters so crisp game/desktop pixels stay untouched.
+            vp_ctx.VideoProcessorSetStreamAutoProcessingMode(&vp, 0, false);
 
             let out_desc = D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC {
                 ViewDimension: D3D11_VPOV_DIMENSION_TEXTURE2D,
@@ -695,11 +701,35 @@ impl DxgiDuplicator {
                 }
             }
 
-            let mut out_cs = D3D11_VIDEO_PROCESSOR_COLOR_SPACE::default();
-            // bit 0: Usage=0 (Playback), bit 1: RGB_Range=1 (Studio), bit 2..3: YCbCr_Matrix=1 (BT.709)
-            out_cs._bitfield = (1 << 1) | (1 << 2);
-            vp_ctx.VideoProcessorSetOutputColorSpace(&vp, &out_cs);
-            let _ = DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709;
+            let is_pq_hdr = self.is_hdr_display && self.native_10bit_pq;
+            if let Ok(vp_ctx1) = vp_ctx.cast::<ID3D11VideoContext1>() {
+                if is_pq_hdr {
+                    vp_ctx1.VideoProcessorSetStreamColorSpace1(
+                        &vp,
+                        0,
+                        DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020,
+                    );
+                    vp_ctx1.VideoProcessorSetOutputColorSpace1(
+                        &vp,
+                        DXGI_COLOR_SPACE_YCBCR_STUDIO_G2084_LEFT_P2020,
+                    );
+                } else {
+                    vp_ctx1.VideoProcessorSetStreamColorSpace1(
+                        &vp,
+                        0,
+                        DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709,
+                    );
+                    vp_ctx1.VideoProcessorSetOutputColorSpace1(
+                        &vp,
+                        DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709,
+                    );
+                }
+            } else {
+                let mut out_cs = D3D11_VIDEO_PROCESSOR_COLOR_SPACE::default();
+                // RGB_Range=1 (Studio), YCbCr_Matrix=1 (BT.709), Nominal_Range=1 (16-235)
+                out_cs._bitfield = (1 << 1) | (1 << 2) | (1 << 4);
+                vp_ctx.VideoProcessorSetOutputColorSpace(&vp, &out_cs);
+            }
 
             self.vp_device = Some(vp_dev);
             self.vp_context = Some(vp_ctx);

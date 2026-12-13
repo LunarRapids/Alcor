@@ -33,17 +33,13 @@ use windows::Win32::Foundation::{
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow, ScreenToClient,
 };
-use windows::Win32::System::Com::{
-    COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize,
-};
+use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::{
     CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, CancelWaitableTimer, CreateWaitableTimerExW, INFINITE,
     SetWaitableTimer,
 };
-use windows::Win32::UI::Accessibility::{
-    HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent,
-};
+use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -187,18 +183,30 @@ impl MediaWidgetHandle {
         let raw = self.hwnd.load(Ordering::Acquire);
         if raw != 0 {
             unsafe {
-                let _ = PostMessageW(Some(HWND(raw as *mut _)), MSG_REFRESH_STATE, WPARAM(0), LPARAM(0));
+                let _ = PostMessageW(
+                    Some(HWND(raw as *mut _)),
+                    MSG_REFRESH_STATE,
+                    WPARAM(0),
+                    LPARAM(0),
+                );
             }
         }
     }
 
     pub fn update_config(&self, cfg: AlcorMediaSettings, light_taskbar: bool) {
-        *self.shared.config.lock().unwrap() = cfg;
-        self.shared.light_taskbar.store(light_taskbar, Ordering::Release);
+        *self.shared.config.lock().unwrap_or_else(|e| e.into_inner()) = cfg;
+        self.shared
+            .light_taskbar
+            .store(light_taskbar, Ordering::Release);
         let raw = self.hwnd.load(Ordering::Acquire);
         if raw != 0 {
             unsafe {
-                let _ = PostMessageW(Some(HWND(raw as *mut _)), MSG_UPDATE_CONFIG, WPARAM(0), LPARAM(0));
+                let _ = PostMessageW(
+                    Some(HWND(raw as *mut _)),
+                    MSG_UPDATE_CONFIG,
+                    WPARAM(0),
+                    LPARAM(0),
+                );
             }
         }
     }
@@ -221,7 +229,12 @@ impl MediaWidgetHandle {
         let raw = self.hwnd.swap(0, Ordering::AcqRel);
         if raw != 0 {
             unsafe {
-                let _ = PostMessageW(Some(HWND(raw as *mut _)), MSG_CLOSE_WIDGET, WPARAM(0), LPARAM(0));
+                let _ = PostMessageW(
+                    Some(HWND(raw as *mut _)),
+                    MSG_CLOSE_WIDGET,
+                    WPARAM(0),
+                    LPARAM(0),
+                );
             }
         }
     }
@@ -410,7 +423,11 @@ fn run_media_ui_thread(
         .unwrap_or_default()
     };
 
-    let initial_cfg = shared.config.lock().unwrap().clone();
+    let initial_cfg = shared
+        .config
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
     let initial_media = smtc.snapshot();
 
     let mut ctx = Box::new(MediaUiCtx {
@@ -498,7 +515,12 @@ fn run_media_ui_thread(
         }
         let wait_res = if !anim_timer.is_invalid() {
             unsafe {
-                MsgWaitForMultipleObjectsEx(Some(&handles), INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE)
+                MsgWaitForMultipleObjectsEx(
+                    Some(&handles),
+                    INFINITE,
+                    QS_ALLINPUT,
+                    MWMO_INPUTAVAILABLE,
+                )
             }
         } else {
             unsafe { MsgWaitForMultipleObjectsEx(None, INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE) }
@@ -581,7 +603,12 @@ impl MediaUiCtx {
         if self.boot_timer_ms != interval_ms {
             self.boot_timer_ms = interval_ms;
             unsafe {
-                SetTimer(Some(self.control_hwnd), TIMER_BOOT_ATTACH, interval_ms, None);
+                SetTimer(
+                    Some(self.control_hwnd),
+                    TIMER_BOOT_ATTACH,
+                    interval_ms,
+                    None,
+                );
             }
         }
     }
@@ -709,8 +736,7 @@ impl MediaUiCtx {
                 .unwrap_or_default()
         };
         let mut start_rect = RECT::default();
-        if !start_hwnd.0.is_null()
-            && unsafe { GetWindowRect(start_hwnd, &mut start_rect) }.is_ok()
+        if !start_hwnd.0.is_null() && unsafe { GetWindowRect(start_hwnd, &mut start_rect) }.is_ok()
         {
             let offset_from_left = start_rect.left - tray_rect.left;
             let tray_w = tray_rect.right - tray_rect.left;
@@ -743,7 +769,11 @@ impl MediaUiCtx {
                     + art
                     + if art > 0.0 && text_w > 0.0 { gap } else { 0.0 }
                     + text_w
-                    + if ctrl_w > 0.0 && (art > 0.0 || text_w > 0.0) { 6.0 * s } else { 0.0 }
+                    + if ctrl_w > 0.0 && (art > 0.0 || text_w > 0.0) {
+                        6.0 * s
+                    } else {
+                        0.0
+                    }
                     + ctrl_w
             }
             1 => {
@@ -755,16 +785,31 @@ impl MediaUiCtx {
                 } else {
                     btn_w + 2.0 * s
                 };
-                pad_x * 2.0 + art + if art > 0.0 && text_w > 0.0 { gap } else { 0.0 } + text_w + if ctrl_w > 0.0 { 4.0 * s + ctrl_w } else { 0.0 }
+                pad_x * 2.0
+                    + art
+                    + if art > 0.0 && text_w > 0.0 { gap } else { 0.0 }
+                    + text_w
+                    + if ctrl_w > 0.0 { 4.0 * s + ctrl_w } else { 0.0 }
             }
             2 => {
                 let text_w = if has_text { 72.0 * s } else { 0.0 };
                 let ctrl_w = if cfg.controls_enabled { btn_w } else { 0.0 };
-                pad_x * 2.0 + art + if art > 0.0 && text_w > 0.0 { gap } else { 0.0 } + text_w + if ctrl_w > 0.0 { 4.0 * s + ctrl_w } else { 0.0 }
+                pad_x * 2.0
+                    + art
+                    + if art > 0.0 && text_w > 0.0 { gap } else { 0.0 }
+                    + text_w
+                    + if ctrl_w > 0.0 { 4.0 * s + ctrl_w } else { 0.0 }
             }
             3 => {
                 let ctrl_w = if cfg.controls_enabled { btn_w } else { 0.0 };
-                pad_x * 1.5 + art + if art > 0.0 && ctrl_w > 0.0 { 4.0 * s } else { 0.0 } + ctrl_w
+                pad_x * 1.5
+                    + art
+                    + if art > 0.0 && ctrl_w > 0.0 {
+                        4.0 * s
+                    } else {
+                        0.0
+                    }
+                    + ctrl_w
             }
             _ => pad_x + art.max(28.0 * s),
         };
@@ -831,8 +876,13 @@ impl MediaUiCtx {
         let s = self.dpi_scale;
 
         let notify_hwnd = unsafe {
-            FindWindowExW(Some(self.tray_hwnd), None, w!("TrayNotifyWnd"), PCWSTR::null())
-                .unwrap_or_default()
+            FindWindowExW(
+                Some(self.tray_hwnd),
+                None,
+                w!("TrayNotifyWnd"),
+                PCWSTR::null(),
+            )
+            .unwrap_or_default()
         };
         let mut notify_rect = RECT::default();
         let notify_left = if !notify_hwnd.0.is_null()
@@ -852,7 +902,8 @@ impl MediaUiCtx {
 
         let center_right = self.query_center_buttons_right_edge(tray_rect, notify_left);
         let safety_gap = (10.0 * s).round() as i32;
-        let max_left_room = (notify_left - tray_rect.left - safety_gap * 2).max((48.0 * s).round() as i32);
+        let max_left_room =
+            (notify_left - tray_rect.left - safety_gap * 2).max((48.0 * s).round() as i32);
         let available_w = ((notify_left - safety_gap) - (center_right + safety_gap))
             .max((140.0 * s).round() as i32)
             .min(max_left_room);
@@ -968,7 +1019,11 @@ impl MediaUiCtx {
             }
         }
 
-        let ink: Rgb = if light { rgb_hex(0x1A1A1A) } else { rgb_hex(0xFFFFFF) };
+        let ink: Rgb = if light {
+            rgb_hex(0x1A1A1A)
+        } else {
+            rgb_hex(0xFFFFFF)
+        };
         let active = self.media.is_active_unblocked();
         let pad_x = 8.0 * s;
         let mut cursor_x = pad_x;
@@ -983,11 +1038,23 @@ impl MediaUiCtx {
             if active {
                 if let Some(ref bmp) = self.media.artwork {
                     canvas.draw_rounded_bitmap(bmp, art_rect, art_r, 1.0);
-                    canvas.stroke_rounded_rect(art_rect, art_r, 1.0, ink, if light { 0.10 } else { 0.16 });
+                    canvas.stroke_rounded_rect(
+                        art_rect,
+                        art_r,
+                        1.0,
+                        ink,
+                        if light { 0.10 } else { 0.16 },
+                    );
                 } else {
                     // Clean frosted rounded square placeholder (no music note icon)
                     canvas.fill_rounded_rect(art_rect, art_r, ink, if light { 0.08 } else { 0.11 });
-                    canvas.stroke_rounded_rect(art_rect, art_r, 1.0, ink, if light { 0.12 } else { 0.16 });
+                    canvas.stroke_rounded_rect(
+                        art_rect,
+                        art_r,
+                        1.0,
+                        ink,
+                        if light { 0.12 } else { 0.16 },
+                    );
                 }
                 if self.cfg.show_pause_overlay && !self.media.is_playing {
                     // Dim the album art when paused without drawing a play icon overlay.
@@ -996,7 +1063,13 @@ impl MediaUiCtx {
             } else {
                 // Spec §4.2 Idle / Blocked: iOS-style rounded blank placeholder (NO music note!)
                 canvas.fill_rounded_rect(art_rect, art_r, ink, if light { 0.08 } else { 0.10 });
-                canvas.stroke_rounded_rect(art_rect, art_r, 1.0, ink, if light { 0.13 } else { 0.15 });
+                canvas.stroke_rounded_rect(
+                    art_rect,
+                    art_r,
+                    1.0,
+                    ink,
+                    if light { 0.13 } else { 0.15 },
+                );
             }
             cursor_x += art_sz + 8.0 * s;
         }
@@ -1043,7 +1116,8 @@ impl MediaUiCtx {
                     fallback_title = argus_core::tr!("alcor.media.idle");
                     fallback_title.as_str()
                 };
-                let artist_str = if active && self.cfg.show_artist && !self.media.artist.is_empty() {
+                let artist_str = if active && self.cfg.show_artist && !self.media.artist.is_empty()
+                {
                     Some(self.media.artist.as_str())
                 } else {
                     None
@@ -1095,7 +1169,11 @@ impl MediaUiCtx {
                         h as f32 * 0.5 + self.painter.cap_height(artist_sz) * 0.45
                     };
                     let measured = self.painter.measure_text(artist, artist_sz, false) as f32;
-                    let fade_r = if measured > text_w + 2.0 { 12.0 * s } else { 0.0 };
+                    let fade_r = if measured > text_w + 2.0 {
+                        12.0 * s
+                    } else {
+                        0.0
+                    };
                     canvas.draw_text_clipped(
                         &self.painter,
                         artist,
@@ -1332,7 +1410,14 @@ impl MediaUiCtx {
         if need && !self.anim_armed {
             let due: i64 = -(FLYOUT_ANIM_TICK_MS as i64) * 10_000;
             unsafe {
-                let _ = SetWaitableTimer(self.anim_timer, &due, FLYOUT_ANIM_TICK_MS, None, None, false);
+                let _ = SetWaitableTimer(
+                    self.anim_timer,
+                    &due,
+                    FLYOUT_ANIM_TICK_MS,
+                    None,
+                    None,
+                    false,
+                );
             }
             self.anim_armed = true;
         } else if !need && self.anim_armed {
@@ -1461,7 +1546,11 @@ impl MediaUiCtx {
         } else {
             0.99
         };
-        let base_rgb = if light { rgb_hex(0xFAFAFC) } else { rgb_hex(0x282930) };
+        let base_rgb = if light {
+            rgb_hex(0xFAFAFC)
+        } else {
+            rgb_hex(0x282930)
+        };
         canvas.fill_rounded_rect(rect, 0.0, base_rgb, tint_alpha);
 
         // Subtle album-art ambient glow (kept light so surface tone matches left monitor card)
@@ -1472,7 +1561,11 @@ impl MediaUiCtx {
             }
         }
 
-        let ink = if light { rgb_hex(0x1A1A1A) } else { rgb_hex(0xFFFFFF) };
+        let ink = if light {
+            rgb_hex(0x1A1A1A)
+        } else {
+            rgb_hex(0xFFFFFF)
+        };
         // Live Windows System Accent Color (replaces hardcoded blue!)
         let accent = system_accent_rgb(!light);
         let accent_luma = accent[0] * 0.299 + accent[1] * 0.587 + accent[2] * 0.114;
@@ -1533,7 +1626,10 @@ impl MediaUiCtx {
         // Reserve player badge width FIRST so title NEVER overlaps with player badge!
         let mut title_right = r_right;
         if self.cfg.player_info_enabled && active && !self.media.app_display_name.is_empty() {
-            let raw_w = self.painter.measure_text(&self.media.app_display_name, badge_sz, false) as f32;
+            let raw_w = self
+                .painter
+                .measure_text(&self.media.app_display_name, badge_sz, false)
+                as f32;
             let badge_w = (raw_w + 10.0 * s).min(96.0 * s);
             let px = (r_right - badge_w).max(rx + 88.0 * s);
             if r_right - px >= 28.0 * s {
@@ -1602,7 +1698,11 @@ impl MediaUiCtx {
             cy,
             13.0 * s,
             ink,
-            if active && self.media.can_previous { 0.92 } else { 0.28 },
+            if active && self.media.can_previous {
+                0.92
+            } else {
+                0.28
+            },
         );
         bx += sm_sz + 6.0 * s;
 
@@ -1610,7 +1710,11 @@ impl MediaUiCtx {
         self.flyout_rects.play_pause = Some(r_pp);
         let pp_enabled = active && self.media.can_play_pause;
         if pp_enabled {
-            let fill_a = if self.flyout_hit_hover == FlyoutHit::PlayPause { 0.90 } else { 1.0 };
+            let fill_a = if self.flyout_hit_hover == FlyoutHit::PlayPause {
+                0.90
+            } else {
+                1.0
+            };
             canvas.fill_rounded_rect(r_pp, 6.0 * s, accent, fill_a);
         } else {
             canvas.fill_rounded_rect(r_pp, 6.0 * s, ink, 0.10);
@@ -1634,7 +1738,11 @@ impl MediaUiCtx {
             cy,
             13.0 * s,
             ink,
-            if active && self.media.can_next { 0.92 } else { 0.28 },
+            if active && self.media.can_next {
+                0.92
+            } else {
+                0.28
+            },
         );
         bx += sm_sz + 8.0 * s;
 
@@ -1650,7 +1758,11 @@ impl MediaUiCtx {
                 cy,
                 13.0 * s,
                 if is_on { accent } else { ink },
-                if active && self.media.can_repeat { 0.90 } else { 0.28 },
+                if active && self.media.can_repeat {
+                    0.90
+                } else {
+                    0.28
+                },
                 self.media.repeat_mode == RepeatMode::Track,
             );
             bx += sm_sz + 4.0 * s;
@@ -1668,7 +1780,11 @@ impl MediaUiCtx {
                 cy,
                 13.0 * s,
                 if is_on { accent } else { ink },
-                if active && self.media.can_shuffle { 0.90 } else { 0.28 },
+                if active && self.media.can_shuffle {
+                    0.90
+                } else {
+                    0.28
+                },
             );
         }
 
@@ -1682,10 +1798,26 @@ impl MediaUiCtx {
                 0
             };
             let dur_ms = if active { self.media.duration_ms } else { 0 };
-            let pos_str = if active && dur_ms > 0 { format_mmss(pos_ms) } else { "-:-".into() };
-            let dur_str = if active && dur_ms > 0 { format_mmss(dur_ms) } else { "-:-".into() };
+            let pos_str = if active && dur_ms > 0 {
+                format_mmss(pos_ms)
+            } else {
+                "-:-".into()
+            };
+            let dur_str = if active && dur_ms > 0 {
+                format_mmss(dur_ms)
+            } else {
+                "-:-".into()
+            };
 
-            canvas.draw_text(&self.painter, &pos_str, time_sz, false, [pad, sy + 4.0 * s], ink, 0.72);
+            canvas.draw_text(
+                &self.painter,
+                &pos_str,
+                time_sz,
+                false,
+                [pad, sy + 4.0 * s],
+                ink,
+                0.72,
+            );
             let dur_w = self.painter.measure_text(&dur_str, time_sz, false) as f32;
             canvas.draw_text(
                 &self.painter,
@@ -1702,9 +1834,19 @@ impl MediaUiCtx {
             if bar_r > bar_l + 20.0 * s {
                 let bar_h = 3.5 * s;
                 let bar_rect = [bar_l, sy - bar_h * 0.5, bar_r, sy + bar_h * 0.5];
-                self.flyout_rects.seekbar = Some([bar_l - 8.0 * s, sy - 13.0 * s, bar_r + 8.0 * s, sy + 13.0 * s]);
+                self.flyout_rects.seekbar = Some([
+                    bar_l - 8.0 * s,
+                    sy - 13.0 * s,
+                    bar_r + 8.0 * s,
+                    sy + 13.0 * s,
+                ]);
                 self.flyout_rects.seekbar_track = Some([bar_l, bar_r]);
-                canvas.fill_rounded_rect(bar_rect, bar_h * 0.5, ink, if light { 0.16 } else { 0.20 });
+                canvas.fill_rounded_rect(
+                    bar_rect,
+                    bar_h * 0.5,
+                    ink,
+                    if light { 0.16 } else { 0.20 },
+                );
                 if active && dur_ms > 0 {
                     let frac = (pos_ms as f32 / dur_ms as f32).clamp(0.0, 1.0);
                     let fill_x = bar_l + (bar_r - bar_l) * frac;
@@ -1778,7 +1920,12 @@ impl MediaUiCtx {
     fn schedule_leave_close(&self) {
         if !self.widget_hwnd.0.is_null() {
             unsafe {
-                SetTimer(Some(self.widget_hwnd), TIMER_LEAVE_CLOSE, LEAVE_CLOSE_MS, None);
+                SetTimer(
+                    Some(self.widget_hwnd),
+                    TIMER_LEAVE_CLOSE,
+                    LEAVE_CLOSE_MS,
+                    None,
+                );
             }
         }
     }
@@ -1796,7 +1943,8 @@ impl MediaUiCtx {
         if unsafe { GetCursorPos(&mut pt) }.is_err() {
             return false;
         }
-        let in_rect = |r: RECT| pt.x >= r.left && pt.x <= r.right && pt.y >= r.top && pt.y <= r.bottom;
+        let in_rect =
+            |r: RECT| pt.x >= r.left && pt.x <= r.right && pt.y >= r.top && pt.y <= r.bottom;
         let mut rw = RECT::default();
         if unsafe { GetWindowRect(self.widget_hwnd, &mut rw) }.is_ok() && in_rect(rw) {
             return true;
@@ -1899,7 +2047,12 @@ unsafe extern "system" fn control_wndproc(
                 Some(LRESULT(0))
             }
             MSG_UPDATE_CONFIG => {
-                ctx.cfg = ctx.shared.config.lock().unwrap().clone();
+                ctx.cfg = ctx
+                    .shared
+                    .config
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone();
                 if !ctx.cfg.enabled || ctx.cfg.disable_hover_flyout {
                     if !ctx.widget_hwnd.0.is_null() {
                         unsafe {
@@ -2092,11 +2245,7 @@ unsafe extern "system" fn widget_wndproc(
                     unsafe {
                         let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
                         if (ex & WS_EX_TRANSPARENT.0 as isize) == 0 {
-                            SetWindowLongPtrW(
-                                hwnd,
-                                GWL_EXSTYLE,
-                                ex | WS_EX_TRANSPARENT.0 as isize,
-                            );
+                            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex | WS_EX_TRANSPARENT.0 as isize);
                             let _ = SetWindowPos(
                                 hwnd,
                                 None,
@@ -2150,8 +2299,18 @@ unsafe extern "system" fn widget_wndproc(
                         (mi.rcWork, mi.rcMonitor)
                     } else {
                         (
-                            RECT { left: 0, top: 0, right: 1920, bottom: 1040 },
-                            RECT { left: 0, top: 0, right: 1920, bottom: 1080 },
+                            RECT {
+                                left: 0,
+                                top: 0,
+                                right: 1920,
+                                bottom: 1040,
+                            },
+                            RECT {
+                                left: 0,
+                                top: 0,
+                                right: 1920,
+                                bottom: 1080,
+                            },
                         )
                     }
                 };
@@ -2201,32 +2360,30 @@ unsafe extern "system" fn widget_wndproc(
                         // Only reposition/repaint if taskbar bounds actually moved (or deferred update queued)
                         ctx.relayout_and_paint(force);
                     }
-                    TIMER_RESTORE_RCLICK => {
-                        unsafe {
-                            let _ = KillTimer(Some(hwnd), TIMER_RESTORE_RCLICK);
-                            let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-                            if (ex & WS_EX_TRANSPARENT.0 as isize) != 0 {
-                                SetWindowLongPtrW(
-                                    hwnd,
-                                    GWL_EXSTYLE,
-                                    ex & !(WS_EX_TRANSPARENT.0 as isize),
-                                );
-                                let _ = SetWindowPos(
-                                    hwnd,
-                                    None,
-                                    0,
-                                    0,
-                                    0,
-                                    0,
-                                    SWP_NOMOVE
-                                        | SWP_NOSIZE
-                                        | SWP_NOZORDER
-                                        | SWP_NOACTIVATE
-                                        | SWP_FRAMECHANGED,
-                                );
-                            }
+                    TIMER_RESTORE_RCLICK => unsafe {
+                        let _ = KillTimer(Some(hwnd), TIMER_RESTORE_RCLICK);
+                        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+                        if (ex & WS_EX_TRANSPARENT.0 as isize) != 0 {
+                            SetWindowLongPtrW(
+                                hwnd,
+                                GWL_EXSTYLE,
+                                ex & !(WS_EX_TRANSPARENT.0 as isize),
+                            );
+                            let _ = SetWindowPos(
+                                hwnd,
+                                None,
+                                0,
+                                0,
+                                0,
+                                0,
+                                SWP_NOMOVE
+                                    | SWP_NOSIZE
+                                    | SWP_NOZORDER
+                                    | SWP_NOACTIVATE
+                                    | SWP_FRAMECHANGED,
+                            );
                         }
-                    }
+                    },
                     _ => {}
                 }
                 Some(LRESULT(0))
@@ -2306,7 +2463,11 @@ unsafe extern "system" fn flyout_wndproc(
                 let (x, y) = unpack_xy(lparam);
                 let hit = ctx.hit_test_flyout(x, y);
                 let active = ctx.media.is_active_unblocked();
-                if hit == FlyoutHit::Seekbar && active && ctx.media.can_seek && ctx.media.duration_ms > 0 {
+                if hit == FlyoutHit::Seekbar
+                    && active
+                    && ctx.media.can_seek
+                    && ctx.media.duration_ms > 0
+                {
                     if let Some([l, r]) = ctx.flyout_rects.seekbar_track {
                         let frac = ((x - l) / (r - l).max(1.0)).clamp(0.0, 1.0);
                         ctx.seek_dragging = true;
@@ -2379,10 +2540,13 @@ unsafe extern "system" fn flyout_wndproc(
                     FlyoutHit::Shuffle if active && ctx.media.can_shuffle => {
                         ctx.smtc.send(MediaCommand::ToggleShuffle);
                     }
-                    FlyoutHit::Seekbar if active && ctx.media.can_seek && ctx.media.duration_ms > 0 => {
+                    FlyoutHit::Seekbar
+                        if active && ctx.media.can_seek && ctx.media.duration_ms > 0 =>
+                    {
                         if let Some([l, r]) = ctx.flyout_rects.seekbar_track {
                             let frac = ((x - l) / (r - l).max(1.0)).clamp(0.0, 1.0);
-                            let target_ms = (frac as f64 * ctx.media.duration_ms as f64).round() as u64;
+                            let target_ms =
+                                (frac as f64 * ctx.media.duration_ms as f64).round() as u64;
                             ctx.media.position_ms = target_ms;
                             ctx.smtc.send(MediaCommand::SeekToMs(target_ms));
                             ctx.paint_flyout(None);

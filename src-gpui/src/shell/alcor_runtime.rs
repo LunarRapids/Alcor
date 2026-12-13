@@ -153,7 +153,7 @@ pub fn init(app: &Host, main_hwnd: HWND) {
     let smtc = Arc::new(SmtcController::start(
         alcor.media.blocked_apps.clone(),
         move || {
-            if let Some(ref w) = *widget_slot_cb.lock().unwrap() {
+            if let Some(ref w) = *widget_slot_cb.lock().unwrap_or_else(|e| e.into_inner()) {
                 w.notify_media_changed();
             }
         },
@@ -172,7 +172,7 @@ pub fn init(app: &Host, main_hwnd: HWND) {
             app_panel.emit(crate::native_runtime::HostEvent::AlcorMediaPanel(anchor));
         }),
     ));
-    *widget_slot.lock().unwrap() = Some(media_widget.clone());
+    *widget_slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(media_widget.clone());
 
     // Lock Keys + fullscreen-safe global hotkeys low-level hook
     let lock_suppress_fs = Arc::new(AtomicBool::new(alcor.lock_keys.suppress_in_fullscreen));
@@ -206,17 +206,19 @@ pub fn init(app: &Host, main_hwnd: HWND) {
     let app_replay = app.clone();
     let replay = ReplayController::new(tmp_dir, move |notice| {
         match notice {
-            ReplayNotice::Started { .. } => {
+            ReplayNotice::Started { silent, .. } => {
                 REPLAY_ACTIVE.store(true, Ordering::Release);
                 persist_replay_enabled(&app_replay, true);
                 super::sync_tray_badge();
                 app_replay.emit(crate::native_runtime::HostEvent::AlcorSettingsChanged);
-                // Green indicator for "enabled"
-                popups_replay.show_status(
-                    argus_core::tr!("alcor.status.replayOn"),
-                    StatusTone::Success,
-                    2000,
-                );
+                if !silent {
+                    // Green indicator for "enabled"
+                    popups_replay.show_status(
+                        argus_core::tr!("alcor.status.replayOn"),
+                        StatusTone::Success,
+                        2000,
+                    );
+                }
             }
             ReplayNotice::Stopped => {
                 REPLAY_ACTIVE.store(false, Ordering::Release);
@@ -580,12 +582,18 @@ pub fn save_replay(app: &Host) {
 pub fn probe_replay_admission_cached(force_refresh: bool) -> AdmissionResult {
     if let Some(st) = STATE.get() {
         if !force_refresh {
-            if let Some(ref res) = *st.cached_admission.lock().unwrap() {
+            if let Some(ref res) = *st
+                .cached_admission
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+            {
                 return res.clone();
             }
         }
         let res = probe_hardware_encoder_admission(false);
-        *st.cached_admission.lock().unwrap() = Some(res.clone());
+        *st.cached_admission
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(res.clone());
         return res;
     }
     probe_hardware_encoder_admission(false)
