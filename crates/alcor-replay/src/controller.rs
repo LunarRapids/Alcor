@@ -153,6 +153,7 @@ struct ActiveStreamMeta {
 pub struct ReplayController {
     active: Arc<AtomicBool>,
     exporting: Arc<AtomicBool>,
+    force_kf_on_next: Arc<AtomicBool>,
     session_gen: Arc<AtomicU64>,
     ring: Arc<Mutex<Option<DualModeRingBuffer>>>,
     stop_signal: Arc<AtomicBool>,
@@ -173,6 +174,7 @@ impl ReplayController {
         Self {
             active: Arc::new(AtomicBool::new(false)),
             exporting: Arc::new(AtomicBool::new(false)),
+            force_kf_on_next: Arc::new(AtomicBool::new(false)),
             session_gen: Arc::new(AtomicU64::new(0)),
             ring: Arc::new(Mutex::new(None)),
             stop_signal: Arc::new(AtomicBool::new(false)),
@@ -223,8 +225,10 @@ impl ReplayController {
         self.stop_signal = stop_flag.clone();
         self.stopped_emitted = stopped_emitted.clone();
         self.active.store(true, Ordering::Release);
+        self.force_kf_on_next.store(false, Ordering::Release);
 
         let active_flag = self.active.clone();
+        let force_kf = self.force_kf_on_next.clone();
         let session_gen = self.session_gen.clone();
         let ring_arc = self.ring.clone();
         let meta_arc = self.active_meta.clone();
@@ -546,7 +550,9 @@ impl ReplayController {
                                 consecutive_active_frames = 1;
                                 cadence_origin_us = now;
                                 cadence_frame_idx = 1;
-                                if now.saturating_sub(last_keyframe_qpc) >= 2_000_000 {
+                                if force_kf.swap(false, Ordering::AcqRel)
+                                    || now.saturating_sub(last_keyframe_qpc) >= 2_000_000
+                                {
                                     encoder.force_keyframe();
                                 }
                                 last_encoded_qpc = now;
@@ -573,12 +579,18 @@ impl ReplayController {
                                 } else {
                                     4_000_000u64
                                 };
-                                if now.saturating_sub(last_encoded_qpc) >= keepalive_us {
+                                let forced_cut_kf = force_kf.load(Ordering::Acquire);
+                                if forced_cut_kf
+                                    || now.saturating_sub(last_encoded_qpc) >= keepalive_us
+                                {
                                     if let Some(cached) = duplicator.last_surface() {
-                                        let dur =
-                                            now.saturating_sub(last_encoded_qpc).min(keepalive_us);
-                                        if now.saturating_sub(last_keyframe_qpc)
-                                            >= keyframe_interval_us.max(keepalive_us)
+                                        let forced = force_kf.swap(false, Ordering::AcqRel);
+                                        let dur = now
+                                            .saturating_sub(last_encoded_qpc)
+                                            .clamp(frame_interval_us, keepalive_us);
+                                        if forced
+                                            || now.saturating_sub(last_keyframe_qpc)
+                                                >= keyframe_interval_us.max(keepalive_us)
                                         {
                                             encoder.force_keyframe();
                                         }
@@ -671,9 +683,10 @@ impl ReplayController {
                             } else {
                                 frame_interval_us
                             };
-                            if last_keyframe_qpc > 0
-                                && frame_qpc.saturating_sub(last_keyframe_qpc)
-                                    >= keyframe_interval_us
+                            if force_kf.swap(false, Ordering::AcqRel)
+                                || (last_keyframe_qpc > 0
+                                    && frame_qpc.saturating_sub(last_keyframe_qpc)
+                                        >= keyframe_interval_us)
                             {
                                 encoder.force_keyframe();
                             }
@@ -712,6 +725,9 @@ impl ReplayController {
                                 // timestamp (zero VP Blt cost; HW encoder emits a tiny ~300B P-skip).
                                 let frame_qpc =
                                     target_slot_us.max(last_encoded_qpc.saturating_add(1_000));
+                                if force_kf.swap(false, Ordering::AcqRel) {
+                                    encoder.force_keyframe();
+                                }
                                 last_encoded_qpc = frame_qpc;
                                 if let Ok(pkts) =
                                     encoder.encode_texture(&cached, frame_qpc, frame_interval_us)
@@ -811,13 +827,24 @@ impl ReplayController {
             return;
         };
         let sources = {
-            let guard = self.ring.lock();
-            let Some(ref r) = *guard else {
+            let mut guard = self.ring.lock();
+            let Some(ref mut r) = *guard else {
                 self.exporting.store(false, Ordering::Release);
                 return;
             };
-            r.snapshot_sources_for_export()
+            let taken = r.take_sources_for_export();
+            if !taken.is_empty() {
+                // Force an immediate IDR keyframe for the next post-cut-point frame so
+                // subsequent saves start cleanly right after this cut point.
+                self.force_kf_on_next.store(true, Ordering::Release);
+            }
+            taken
         };
+        if sources.is_empty() {
+            self.exporting.store(false, Ordering::Release);
+            (self.on_notice)(ReplayNotice::SaveError("暂无新的回放画面".to_string()));
+            return;
+        }
 
         let out_dir = crate::resolve_replay_export_dir(export_dir);
         let stem = unsafe {

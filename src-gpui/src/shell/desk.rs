@@ -52,8 +52,14 @@ pub(crate) fn set_layout_metrics(
     show_chart: bool,
 ) {
     LEFT_RATIO_PCT.store(left_ratio_pct.clamp(30, 72), Ordering::Release);
-    LIVE_WIDTH_LOGICAL_X10.store((width_logical * 10.0).round().max(0.0) as u32, Ordering::Release);
-    LIVE_HEIGHT_LOGICAL_X10.store((height_logical * 10.0).round().max(0.0) as u32, Ordering::Release);
+    LIVE_WIDTH_LOGICAL_X10.store(
+        (width_logical * 10.0).round().max(0.0) as u32,
+        Ordering::Release,
+    );
+    LIVE_HEIGHT_LOGICAL_X10.store(
+        (height_logical * 10.0).round().max(0.0) as u32,
+        Ordering::Release,
+    );
     SHOW_CHART.store(show_chart, Ordering::Release);
 }
 
@@ -95,7 +101,8 @@ fn hit_drag_kind(hwnd: HWND, local_x: i32, local_y: i32) -> DragKind {
     let s = if dpi >= 96 { dpi as f32 / 96.0 } else { 1.0 };
     let corner_margin = (14.0 * s).round() as i32;
     let edge_margin = (8.0 * s).round() as i32;
-    let split_x = (w as f32 * (LEFT_RATIO_PCT.load(Ordering::Acquire) as f32 / 100.0)).round() as i32;
+    let split_x =
+        (w as f32 * (LEFT_RATIO_PCT.load(Ordering::Acquire) as f32 / 100.0)).round() as i32;
 
     let near_r = local_x >= w - corner_margin && local_y >= h - corner_margin;
     if near_r {
@@ -107,9 +114,7 @@ fn hit_drag_kind(hwnd: HWND, local_x: i32, local_y: i32) -> DragKind {
     if local_y >= h - edge_margin {
         return DragKind::ResizeBottom;
     }
-    if SHOW_CHART.load(Ordering::Acquire)
-        && (local_x - split_x).abs() <= (6.0 * s).round() as i32
-    {
+    if SHOW_CHART.load(Ordering::Acquire) && (local_x - split_x).abs() <= (6.0 * s).round() as i32 {
         return DragKind::Split;
     }
     DragKind::Move
@@ -152,8 +157,8 @@ pub(crate) fn install(window: &gpui_kit::gpui::Window) -> super::WindowHandle {
     super::round_corners(hwnd);
     unsafe {
         use windows::Win32::Graphics::Dwm::{
-            DWM_SYSTEMBACKDROP_TYPE, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE,
-            DWMSBT_TRANSIENTWINDOW, DwmSetWindowAttribute,
+            DWM_SYSTEMBACKDROP_TYPE, DWMSBT_TRANSIENTWINDOW, DWMWA_SYSTEMBACKDROP_TYPE,
+            DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute,
         };
         let dark: i32 = 1;
         let _ = DwmSetWindowAttribute(
@@ -272,15 +277,19 @@ unsafe extern "system" fn procedure(
                         }
                         DragKind::Split => {
                             let delta_pct = (dx as f32 / press.start_w.max(1) as f32) * 100.0;
-                            let next_ratio =
-                                (press.start_ratio as f32 + delta_pct).round().clamp(30.0, 72.0) as u8;
+                            let next_ratio = (press.start_ratio as f32 + delta_pct)
+                                .round()
+                                .clamp(30.0, 72.0)
+                                as u8;
                             if next_ratio != LEFT_RATIO_PCT.load(Ordering::Acquire) {
                                 LEFT_RATIO_PCT.store(next_ratio, Ordering::Release);
                                 if let Some(app) = RUNTIME.host.get() {
                                     let _ = app.settings().change(move |st| {
                                         st.alcor.desktop_left_ratio_pct = next_ratio;
                                     });
-                                    app.emit(crate::native_runtime::HostEvent::AlcorSettingsChanged);
+                                    app.emit(
+                                        crate::native_runtime::HostEvent::AlcorSettingsChanged,
+                                    );
                                 }
                             }
                         }
@@ -352,7 +361,12 @@ unsafe extern "system" fn procedure(
                     // Genuine click (not a drag): replay down+up to GPUI so metric row switching works!
                     REPLAYING_CLICK.store(true, Ordering::Release);
                     unsafe {
-                        let _ = DefSubclassProc(hwnd, WM_LBUTTONDOWN, WPARAM(press.down_w), LPARAM(press.down_l));
+                        let _ = DefSubclassProc(
+                            hwnd,
+                            WM_LBUTTONDOWN,
+                            WPARAM(press.down_w),
+                            LPARAM(press.down_l),
+                        );
                         let _ = DefSubclassProc(hwnd, WM_LBUTTONUP, w, l);
                     }
                     REPLAYING_CLICK.store(false, Ordering::Release);
@@ -667,10 +681,10 @@ pub(crate) fn show(
     unsafe {
         use windows::Win32::Graphics::Dwm::{
             DWM_BB_ENABLE, DWM_BLURBEHIND, DWM_SYSTEMBACKDROP_TYPE, DWM_WINDOW_CORNER_PREFERENCE,
-            DWMNCRP_DISABLED, DWMNCRP_ENABLED, DWMWA_NCRENDERING_POLICY,
-            DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE,
-            DWMWA_WINDOW_CORNER_PREFERENCE, DWMSBT_NONE, DWMSBT_TRANSIENTWINDOW,
-            DWMWCP_DONOTROUND, DWMWCP_ROUND, DwmEnableBlurBehindWindow, DwmSetWindowAttribute,
+            DWMNCRP_DISABLED, DWMNCRP_ENABLED, DWMSBT_NONE, DWMSBT_TRANSIENTWINDOW,
+            DWMWA_NCRENDERING_POLICY, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE,
+            DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DWMWCP_ROUND,
+            DwmEnableBlurBehindWindow, DwmSetWindowAttribute,
         };
         let backdrop_key: u8 = 0x80
             | if backdrop_is_dark { 0x01 } else { 0 }
@@ -820,9 +834,19 @@ pub(crate) fn show(
     }
 }
 
-/// Returns `true` if any visible non-toast window sits higher in Z-order than `hwnd`
-/// (e.g. Windows Taskbar or a fullscreen game that pushed itself above Desktop Monitor).
+/// Returns `true` if any visible, uncloaked, overlapping non-shell-OSD window sits higher
+/// in Z-order than `hwnd` (e.g. a fullscreen game or taskbar overlapping Desktop Monitor).
+/// Deliberately ignores DWM-cloaked windows, non-overlapping windows, and Windows 11 native
+/// Volume/Brightness/Shell flyouts (`XamlExplorerHostIslandWindow`, `CoreWindow`, etc.) so
+/// periodic topmost verification never dismisses system OSDs or spams `SetWindowPos`.
 unsafe fn has_visible_window_above(hwnd: HWND) -> bool {
+    let mut my_rect = RECT::default();
+    if unsafe { GetWindowRect(hwnd, &mut my_rect) }.is_err()
+        || my_rect.right <= my_rect.left
+        || my_rect.bottom <= my_rect.top
+    {
+        return false;
+    }
     let mut cur = unsafe { GetWindow(hwnd, GW_HWNDPREV) }.ok();
     let mut steps = 0usize;
     while let Some(prev) = cur {
@@ -831,14 +855,50 @@ unsafe fn has_visible_window_above(hwnd: HWND) -> bool {
         }
         steps += 1;
         if unsafe { IsWindowVisible(prev).as_bool() } {
-            let mut cls = [0u16; 64];
-            let n = unsafe { GetClassNameW(prev, &mut cls) } as usize;
-            let name = String::from_utf16_lossy(&cls[..n]);
-            if !matches!(
-                name.as_str(),
-                "AlcorDCompPopupClass" | "AlcorMediaFlyoutPopup"
-            ) {
-                return true;
+            let mut cloaked: u32 = 0;
+            let _ = unsafe {
+                windows::Win32::Graphics::Dwm::DwmGetWindowAttribute(
+                    prev,
+                    windows::Win32::Graphics::Dwm::DWMWA_CLOAKED,
+                    (&mut cloaked as *mut u32).cast(),
+                    std::mem::size_of::<u32>() as u32,
+                )
+            };
+            if cloaked == 0 {
+                let mut prev_rect = RECT::default();
+                let overlaps = unsafe { GetWindowRect(prev, &mut prev_rect) }.is_ok()
+                    && prev_rect.right > prev_rect.left
+                    && prev_rect.bottom > prev_rect.top
+                    && prev_rect.left < my_rect.right
+                    && prev_rect.right > my_rect.left
+                    && prev_rect.top < my_rect.bottom
+                    && prev_rect.bottom > my_rect.top;
+                if overlaps {
+                    let mut cls = [0u16; 64];
+                    let n = unsafe { GetClassNameW(prev, &mut cls) } as usize;
+                    let name = String::from_utf16_lossy(&cls[..n]);
+                    if !matches!(
+                        name.as_str(),
+                        "AlcorDCompPopupClass"
+                            | "AlcorMediaFlyoutPopup"
+                            | "AlcorMediaTaskbarWidget"
+                            | "ArgusTaskbarMonitor"
+                            | "XamlExplorerHostIslandWindow"
+                            | "NativeHWNDHost"
+                            | "Windows.UI.Core.CoreWindow"
+                            | "ControlCenterWindow"
+                            | "Shell_InputSwitchTopLevelWindow"
+                            | "TopLevelWindowForOverflowXamlIsland"
+                            | "NotifyIconOverflowWindow"
+                            | "TaskListThumbnailWnd"
+                            | "EdgeUiInputTopWndClass"
+                            | "ForegroundStaging"
+                            | "IME"
+                            | "MSCTFIME UI"
+                    ) {
+                        return true;
+                    }
+                }
             }
         }
         cur = unsafe { GetWindow(prev, GW_HWNDPREV) }.ok();

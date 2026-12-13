@@ -146,44 +146,45 @@ pub fn primary_monitor_height() -> u32 {
     1080
 }
 
-/// Computes a quality-first hardware-encoder bitrate (Mbps) from target vertical resolution,
+/// Computes a balanced hardware-encoder bitrate (Mbps) aligned with NVIDIA App (ShadowPlay)
+/// visual quality and file-size targets for AV1 / HEVC / H.264 from target vertical resolution,
 /// frame rate, and whether native 10-bit HDR PQ encoding is enabled.
-/// Paired with Peak-Constrained VBR (2x peak headroom), high-motion 3D scenes stay crisp
-/// while calm/static scenes use far less bandwidth and storage.
+/// Paired with Peak-Constrained VBR (1.5x peak headroom), high-motion 3D scenes stay crisp
+/// while keeping 5-minute replay files compact.
 pub fn recommended_bitrate_mbps(height: u32, fps: u32, native_hdr: bool) -> u32 {
     let base: u32 = if height >= 2000 {
         if fps >= 100 {
-            130
+            72
         } else if fps >= 50 {
-            85
+            48
         } else {
-            55
+            30
         }
     } else if height >= 1350 {
         if fps >= 100 {
-            75
+            42
         } else if fps >= 50 {
-            50
+            28
         } else {
-            32
+            18
         }
     } else if height >= 980 {
         if fps >= 100 {
-            50
+            28
         } else if fps >= 50 {
-            32
+            18
         } else {
-            20
+            12
         }
     } else if fps >= 100 {
-        28
+        16
     } else if fps >= 50 {
-        18
+        10
     } else {
-        12
+        6
     };
     let adjusted = if native_hdr {
-        ((base as f32) * 1.2).round() as u32
+        ((base as f32) * 1.15).round() as u32
     } else {
         base
     };
@@ -250,17 +251,18 @@ mod tests {
 
     #[test]
     fn auto_bitrate_tracks_resolution_fps_and_hdr() {
-        // Quality-first SDR tiers
-        assert_eq!(recommended_bitrate_mbps(720, 60, false), 18);
-        assert_eq!(recommended_bitrate_mbps(1080, 30, false), 20);
-        assert_eq!(recommended_bitrate_mbps(1080, 60, false), 32);
-        assert_eq!(recommended_bitrate_mbps(1080, 120, false), 50);
-        assert_eq!(recommended_bitrate_mbps(1440, 60, false), 50);
-        assert_eq!(recommended_bitrate_mbps(2160, 60, false), 85);
-        assert_eq!(recommended_bitrate_mbps(2160, 120, false), 130);
-        // Native 10-bit PQ HDR gets +20% boost
-        assert_eq!(recommended_bitrate_mbps(1080, 60, true), 38);
-        assert_eq!(recommended_bitrate_mbps(2160, 60, true), 102);
+        // NVIDIA App-aligned compact high-quality SDR tiers
+        assert_eq!(recommended_bitrate_mbps(720, 30, false), 6);
+        assert_eq!(recommended_bitrate_mbps(720, 60, false), 10);
+        assert_eq!(recommended_bitrate_mbps(1080, 30, false), 12);
+        assert_eq!(recommended_bitrate_mbps(1080, 60, false), 18);
+        assert_eq!(recommended_bitrate_mbps(1080, 120, false), 28);
+        assert_eq!(recommended_bitrate_mbps(1440, 60, false), 28);
+        assert_eq!(recommended_bitrate_mbps(2160, 60, false), 48);
+        assert_eq!(recommended_bitrate_mbps(2160, 120, false), 72);
+        // Native 10-bit PQ HDR gets +15% boost
+        assert_eq!(recommended_bitrate_mbps(1080, 60, true), 21);
+        assert_eq!(recommended_bitrate_mbps(2160, 60, true), 55);
 
         // Configured 0 = auto mode, switches dynamically with actual height / fps / HDR
         assert_eq!(
@@ -271,7 +273,7 @@ mod tests {
                 60,
                 HdrMode::AutoToneMapSdr
             ),
-            32
+            18
         );
         assert_eq!(
             resolve_effective_bitrate_mbps(
@@ -281,7 +283,7 @@ mod tests {
                 60,
                 HdrMode::Native10BitPq
             ),
-            102
+            55
         );
         // Non-zero manual bitrate overrides auto
         assert_eq!(

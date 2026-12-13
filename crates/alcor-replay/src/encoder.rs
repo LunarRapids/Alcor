@@ -379,9 +379,12 @@ impl HardwareVideoEncoder {
             );
         }
         set_prop(&CODECAPI_AVEncCommonMeanBitRate, VARIANT::from(bitrate_bps));
-        let max_bps = (bitrate_bps as u64).saturating_mul(2).min(u32::MAX as u64) as u32;
+        // 1.5x VBR peak headroom keeps high-motion clarity crisp while aligning file size
+        // tightly with NVIDIA App (ShadowPlay) recordings instead of 2x bloat.
+        let max_bps = ((bitrate_bps as u64).saturating_mul(3) / 2).min(u32::MAX as u64) as u32;
         set_prop(&CODECAPI_AVEncCommonMaxBitRate, VARIANT::from(max_bps));
-        let vbv_bytes = ((bitrate_bps as u64) / 4).clamp(512 * 1024, 64 * 1024 * 1024) as u32;
+        let vbv_bytes =
+            (((bitrate_bps as u64) * 3) / 16).clamp(512 * 1024, 48 * 1024 * 1024) as u32;
         set_prop(&CODECAPI_AVEncCommonBufferSize, VARIANT::from(vbv_bytes));
         // 5. Prioritize visual quality (70/100 for standard loads; 55/100 for extreme 4K120 pixel rates)
         //    while staying comfortably real-time on dedicated HW video silicon.

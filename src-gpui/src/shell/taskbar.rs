@@ -614,17 +614,18 @@ fn run(shared: Arc<Shared>, main: HWND, test: bool) {
         ] {
             let _ = ChangeWindowMessageFilterEx(control, message, MSGFLT_ALLOW, None);
         }
-        let timer_ms = if test {
-            CHECK.as_millis() as u32
-        } else {
-            6000
-        };
+        let timer_ms = if test { CHECK.as_millis() as u32 } else { 6000 };
         SetTimer(Some(control), TIMER, timer_ms, None);
     }
     shared.control.store(control.0 as isize, Ordering::Release);
     WORKER.with(|worker| *worker.borrow_mut() = Some(Worker::new(shared.clone(), main, test)));
     // Closed before the control window existed to hear it.
-    if !shared.state.lock().unwrap_or_else(|e| e.into_inner()).closed {
+    if !shared
+        .state
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .closed
+    {
         TIMER_INTERVAL_MS.with(|c| c.set(0));
         with_worker(|worker| {
             worker.refresh(Wake::Changed);
@@ -826,11 +827,7 @@ unsafe extern "system" fn window_procedure(
                         0,
                         0,
                         0,
-                        SWP_NOMOVE
-                            | SWP_NOSIZE
-                            | SWP_NOZORDER
-                            | SWP_NOACTIVATE
-                            | SWP_FRAMECHANGED,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
                     );
                 }
             }
@@ -897,6 +894,35 @@ fn rect_of(window: HWND) -> Option<[i32; 4]> {
 
 fn alive(window: HWND) -> bool {
     unsafe { IsWindow(Some(window)) }.as_bool()
+}
+
+/// Returns `true` when `window` is already above all visible non-Alcor siblings inside
+/// `host` (`Shell_TrayWnd`), preventing Z-order ping-pong with `AlcorMediaTaskbarWidget`.
+unsafe fn is_above_shell_siblings(host: HWND, window: HWND) -> bool {
+    let mut cur = unsafe { GetWindow(host, GW_CHILD) }.ok();
+    let mut steps = 0usize;
+    while let Some(child) = cur {
+        if child == window {
+            return true;
+        }
+        if child.0.is_null() || steps >= 32 {
+            break;
+        }
+        steps += 1;
+        if unsafe { IsWindowVisible(child).as_bool() } {
+            let mut cls = [0u16; 64];
+            let n = unsafe { GetClassNameW(child, &mut cls) } as usize;
+            let name = String::from_utf16_lossy(&cls[..n]);
+            if !matches!(
+                name.as_str(),
+                "ArgusTaskbarMonitor" | "AlcorMediaTaskbarWidget"
+            ) {
+                return false;
+            }
+        }
+        cur = unsafe { GetWindow(child, GW_HWNDNEXT) }.ok();
+    }
+    false
 }
 
 impl Worker {
@@ -1407,7 +1433,7 @@ impl Worker {
                         .is_some_and(|painter| painter.locale_tag == locale_tag)
                     && !self.image.is_empty()
                 {
-                    let on_top = unsafe { GetWindow(host_hwnd, GW_CHILD) }.ok() == Some(window);
+                    let on_top = unsafe { is_above_shell_siblings(host_hwnd, window) };
                     if !on_top && let Some((x, y, width, height)) = self.placed {
                         unsafe {
                             let _ = SetWindowPos(
@@ -1544,7 +1570,7 @@ impl Worker {
         self.last_geometry = Some(geometry);
         let (x, y) = if vertical { (0, at) } else { (at, 0) };
         let placed = (x, y, layout.width, layout.height);
-        let on_top = unsafe { GetWindow(host, GW_CHILD) }.ok() == Some(window);
+        let on_top = unsafe { is_above_shell_siblings(host, window) };
         if self.placed != Some(placed) || !on_top {
             unsafe {
                 let _ = SetWindowPos(

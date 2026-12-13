@@ -50,6 +50,14 @@ unsafe fn reassert_topmost_if_obscured(hwnd: HWND) {
     if hwnd.0.is_null() || !unsafe { IsWindowVisible(hwnd).as_bool() } {
         return;
     }
+    let mut my_rect = RECT::default();
+    if unsafe { windows::Win32::UI::WindowsAndMessaging::GetWindowRect(hwnd, &mut my_rect) }
+        .is_err()
+        || my_rect.right <= my_rect.left
+        || my_rect.bottom <= my_rect.top
+    {
+        return;
+    }
     let mut cur = unsafe { GetWindow(hwnd, GW_HWNDPREV) }.ok();
     let mut steps = 0usize;
     let mut obscured = false;
@@ -59,12 +67,52 @@ unsafe fn reassert_topmost_if_obscured(hwnd: HWND) {
         }
         steps += 1;
         if unsafe { IsWindowVisible(prev).as_bool() } {
-            let mut cls = [0u16; 64];
-            let n = unsafe { GetClassNameW(prev, &mut cls) } as usize;
-            let name = String::from_utf16_lossy(&cls[..n]);
-            if name != "AlcorDCompPopupClass" {
-                obscured = true;
-                break;
+            let mut cloaked: u32 = 0;
+            let _ = unsafe {
+                windows::Win32::Graphics::Dwm::DwmGetWindowAttribute(
+                    prev,
+                    windows::Win32::Graphics::Dwm::DWMWA_CLOAKED,
+                    (&mut cloaked as *mut u32).cast(),
+                    std::mem::size_of::<u32>() as u32,
+                )
+            };
+            if cloaked == 0 {
+                let mut prev_rect = RECT::default();
+                let overlaps = unsafe {
+                    windows::Win32::UI::WindowsAndMessaging::GetWindowRect(prev, &mut prev_rect)
+                }
+                .is_ok()
+                    && prev_rect.right > prev_rect.left
+                    && prev_rect.bottom > prev_rect.top
+                    && prev_rect.left < my_rect.right
+                    && prev_rect.right > my_rect.left
+                    && prev_rect.top < my_rect.bottom
+                    && prev_rect.bottom > my_rect.top;
+                if overlaps {
+                    let mut cls = [0u16; 64];
+                    let n = unsafe { GetClassNameW(prev, &mut cls) } as usize;
+                    let name = String::from_utf16_lossy(&cls[..n]);
+                    if !matches!(
+                        name.as_str(),
+                        "AlcorDCompPopupClass"
+                            | "AlcorMediaFlyoutPopup"
+                            | "XamlExplorerHostIslandWindow"
+                            | "NativeHWNDHost"
+                            | "Windows.UI.Core.CoreWindow"
+                            | "ControlCenterWindow"
+                            | "Shell_InputSwitchTopLevelWindow"
+                            | "TopLevelWindowForOverflowXamlIsland"
+                            | "NotifyIconOverflowWindow"
+                            | "TaskListThumbnailWnd"
+                            | "EdgeUiInputTopWndClass"
+                            | "ForegroundStaging"
+                            | "IME"
+                            | "MSCTFIME UI"
+                    ) {
+                        obscured = true;
+                        break;
+                    }
+                }
             }
         }
         cur = unsafe { GetWindow(prev, GW_HWNDPREV) }.ok();

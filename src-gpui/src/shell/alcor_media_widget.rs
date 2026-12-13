@@ -102,6 +102,40 @@ const FLYOUT_CLASS: PCWSTR = w!("AlcorMediaFlyoutPopup");
 
 static CONTROL_HWND_GLOBAL: AtomicIsize = AtomicIsize::new(0);
 static TRAY_HWND_GLOBAL: AtomicIsize = AtomicIsize::new(0);
+static WIDGET_HWND_GLOBAL: AtomicIsize = AtomicIsize::new(0);
+
+/// Returns `true` when `widget` is already in front of every visible non-Alcor sibling
+/// inside `tray` (e.g. Explorer's `DesktopWindowContentBridge`), so Alcor's Media Widget
+/// and Taskbar Monitor never ping-pong `SetWindowPos(HWND_TOP)` against each other.
+unsafe fn is_above_shell_siblings(tray: HWND, widget: HWND) -> bool {
+    let mut cur = unsafe { GetWindow(tray, GW_CHILD) }.ok();
+    let mut steps = 0usize;
+    while let Some(child) = cur {
+        if child == widget {
+            return true;
+        }
+        if child.0.is_null() || steps >= 32 {
+            break;
+        }
+        steps += 1;
+        if unsafe { windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(child).as_bool() } {
+            let mut cls = [0u16; 64];
+            let n =
+                unsafe { windows::Win32::UI::WindowsAndMessaging::GetClassNameW(child, &mut cls) }
+                    as usize;
+            let name = String::from_utf16_lossy(&cls[..n]);
+            if !matches!(
+                name.as_str(),
+                "ArgusTaskbarMonitor" | "AlcorMediaTaskbarWidget"
+            ) {
+                return false;
+            }
+        }
+        cur =
+            unsafe { GetWindow(child, windows::Win32::UI::WindowsAndMessaging::GW_HWNDNEXT) }.ok();
+    }
+    false
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum WidgetHit {
@@ -537,6 +571,7 @@ fn run_media_ui_thread(
     ctx.shutting_down = true;
     ctx.stop_boot_attach_timer();
     ctx.uninstall_win_event_hook();
+    WIDGET_HWND_GLOBAL.store(0, Ordering::Release);
     TRAY_HWND_GLOBAL.store(0, Ordering::Release);
     CONTROL_HWND_GLOBAL.store(0, Ordering::Release);
     hwnd_out.store(0, Ordering::Release);
@@ -571,12 +606,23 @@ unsafe extern "system" fn explorer_win_event_proc(
     if id_object != OBJID_WINDOW.0 || hwnd.0.is_null() || !argus_core::qos::is_display_on() {
         return;
     }
+    let self_widget = WIDGET_HWND_GLOBAL.load(Ordering::Acquire);
+    if self_widget != 0 && hwnd == HWND(self_widget as *mut _) {
+        return;
+    }
     let tray_raw = TRAY_HWND_GLOBAL.load(Ordering::Acquire);
     if tray_raw != 0 {
         let tray = HWND(tray_raw as *mut _);
         if hwnd != tray {
             let root = unsafe { GetAncestor(hwnd, GA_ROOT) };
             if root != tray {
+                return;
+            }
+            let mut cls = [0u16; 48];
+            let n =
+                unsafe { windows::Win32::UI::WindowsAndMessaging::GetClassNameW(hwnd, &mut cls) }
+                    as usize;
+            if String::from_utf16_lossy(&cls[..n]) == "ArgusTaskbarMonitor" {
                 return;
             }
         }
@@ -665,6 +711,7 @@ impl MediaUiCtx {
             return false;
         }
         self.widget_hwnd = hwnd;
+        WIDGET_HWND_GLOBAL.store(hwnd.0 as isize, Ordering::Release);
         self.widget_visible = false;
         self.widget_hovered = false;
         self.widget_hit_hover = WidgetHit::None;
@@ -952,7 +999,7 @@ impl MediaUiCtx {
             || self.widget_screen_rect.right != new_rect.right
             || self.widget_screen_rect.bottom != new_rect.bottom;
 
-        let on_top = unsafe { GetWindow(self.tray_hwnd, GW_CHILD) }.ok() == Some(self.widget_hwnd);
+        let on_top = unsafe { is_above_shell_siblings(self.tray_hwnd, self.widget_hwnd) };
         if !geom_changed && !force_paint && on_top {
             return;
         }
@@ -980,7 +1027,7 @@ impl MediaUiCtx {
                     SWP_NOACTIVATE | SWP_SHOWWINDOW,
                 );
             }
-        } else if !on_top || force_paint {
+        } else if !on_top {
             unsafe {
                 let _ = SetWindowPos(
                     self.widget_hwnd,
@@ -1009,7 +1056,7 @@ impl MediaUiCtx {
         }
         let s = self.dpi_scale;
         let light = self.shared.light_taskbar.load(Ordering::Acquire);
-        let mut canvas = std::mem::replace(&mut self.widget_canvas, Canvas::new(1, 1));
+        let mut canvas = std::mem::replace(&mut self.widget_canvas, Canvas::empty());
         canvas.reset(w, h);
         let rect = [0.0, 0.0, w as f32, h as f32];
         let radius = 6.0 * s;
@@ -2171,6 +2218,7 @@ unsafe extern "system" fn widget_wndproc(
             WM_DESTROY => {
                 if !ctx.shutting_down && ctx.widget_hwnd == hwnd {
                     ctx.widget_hwnd = HWND::default();
+                    WIDGET_HWND_GLOBAL.store(0, Ordering::Release);
                     ctx.widget_visible = false;
                     unsafe {
                         let _ = PostMessageW(
@@ -2581,10 +2629,7 @@ unsafe extern "system" fn flyout_wndproc(
                 Some(LRESULT(0))
             }
             WM_TIMER if wparam.0 == TIMER_SEEKBAR => {
-                if !ctx.flyout_open
-                    || !ctx.media.is_playing
-                    || !argus_core::qos::is_display_on()
-                {
+                if !ctx.flyout_open || !ctx.media.is_playing || !argus_core::qos::is_display_on() {
                     unsafe {
                         let _ = KillTimer(Some(ctx.flyout_hwnd), TIMER_SEEKBAR);
                     }

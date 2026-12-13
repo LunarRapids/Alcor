@@ -165,14 +165,32 @@ pub struct DualModeRingBuffer {
 
 pub enum ExportSource {
     Memory(Arc<ReplaySegment>),
-    DiskFile(fs::File),
+    DiskFile {
+        file: Option<fs::File>,
+        cleanup_path: Option<PathBuf>,
+    },
+}
+
+impl Drop for ExportSource {
+    fn drop(&mut self) {
+        if let Self::DiskFile { file, cleanup_path } = self {
+            // Drop file handle BEFORE deleting on Windows so removal succeeds immediately.
+            let _ = file.take();
+            if let Some(path) = cleanup_path.take() {
+                let _ = fs::remove_file(path);
+            }
+        }
+    }
 }
 
 impl ExportSource {
-    pub fn materialize(self) -> Option<Arc<ReplaySegment>> {
-        match self {
-            Self::Memory(seg) => Some(seg),
-            Self::DiskFile(file) => read_segment_from_file(file).ok().map(Arc::new),
+    pub fn materialize(mut self) -> Option<Arc<ReplaySegment>> {
+        match &mut self {
+            Self::Memory(seg) => Some(seg.clone()),
+            Self::DiskFile { file, .. } => {
+                let f = file.take()?;
+                read_segment_from_file(f).ok().map(Arc::new)
+            }
         }
     }
 }
@@ -385,7 +403,7 @@ impl DualModeRingBuffer {
                 StorageSlot::DiskPending { end_qpc_us, .. }
                 | StorageSlot::Disk { end_qpc_us, .. } => *end_qpc_us,
             };
-            if front_end >= cutoff || self.slots.len() <= 1 {
+            if front_end > cutoff || self.slots.len() <= 1 {
                 break;
             }
             if let Some(evicted) = self.slots.pop_front() {
@@ -424,7 +442,10 @@ impl DualModeRingBuffer {
                             .share_mode(SHARE_ALL)
                             .open(path)
                         {
-                            out.push(ExportSource::DiskFile(file));
+                            out.push(ExportSource::DiskFile {
+                                file: Some(file),
+                                cleanup_path: None,
+                            });
                             continue;
                         }
                     }
@@ -436,7 +457,10 @@ impl DualModeRingBuffer {
                         .share_mode(SHARE_ALL)
                         .open(path)
                     {
-                        out.push(ExportSource::DiskFile(file));
+                        out.push(ExportSource::DiskFile {
+                            file: Some(file),
+                            cleanup_path: None,
+                        });
                     }
                 }
             }
@@ -461,6 +485,89 @@ impl DualModeRingBuffer {
                 audio_chunks: self.current_audio.iter().cloned().collect(),
             })));
         }
+        out
+    }
+
+    /// Cut-point export take: atomically drains all buffered segments and current packets
+    /// up to this instant so consecutive saves start fresh from the cut point (capped at
+    /// `duration_secs`) without ever re-exporting already-saved footage.
+    ///
+    /// Returns an empty `Vec` (leaving buffered audio untouched) if no video packets have
+    /// been recorded since the last cut point.
+    pub fn take_sources_for_export(&mut self) -> Vec<ExportSource> {
+        const SHARE_ALL: u32 = 0x1 | 0x2 | 0x4;
+        if self.slots.is_empty() && self.current_video.is_empty() {
+            return Vec::new();
+        }
+        self.promote_completed_disk_slots();
+        let newest_qpc = self
+            .current_video
+            .last()
+            .map(|p| p.qpc_us.saturating_add(p.duration_us))
+            .or_else(|| {
+                self.slots.back().map(|s| match s {
+                    StorageSlot::Memory(seg) => seg.end_qpc_us,
+                    StorageSlot::DiskPending { end_qpc_us, .. }
+                    | StorageSlot::Disk { end_qpc_us, .. } => *end_qpc_us,
+                })
+            })
+            .unwrap_or(0);
+        if newest_qpc > 0 {
+            self.evict_expired(newest_qpc);
+        }
+        let mut out = Vec::with_capacity(self.slots.len() + 1);
+        while let Some(slot) = self.slots.pop_front() {
+            match slot {
+                StorageSlot::Memory(s) => out.push(ExportSource::Memory(s)),
+                StorageSlot::DiskPending { path, fallback, .. } => {
+                    // Queue FIFO delete after any in-flight write on disk_worker and export
+                    // directly from the in-memory `Arc<ReplaySegment>` (zero disk I/O, zero race).
+                    if let Some(ref tx) = self.disk_tx {
+                        let _ = tx.send(DiskIoCmd::Delete(path));
+                    } else {
+                        let _ = fs::remove_file(path);
+                    }
+                    out.push(ExportSource::Memory(fallback));
+                }
+                StorageSlot::Disk { path, .. } => {
+                    if let Ok(file) = OpenOptions::new()
+                        .read(true)
+                        .share_mode(SHARE_ALL)
+                        .open(&path)
+                    {
+                        out.push(ExportSource::DiskFile {
+                            file: Some(file),
+                            cleanup_path: Some(path),
+                        });
+                    } else {
+                        let _ = fs::remove_file(path);
+                    }
+                }
+            }
+        }
+        if !self.current_video.is_empty() || !self.current_audio.is_empty() {
+            let start = self
+                .current_start_qpc
+                .or_else(|| self.current_video.first().map(|p| p.qpc_us))
+                .or_else(|| self.current_audio.front().map(|a| a.qpc_us))
+                .unwrap_or(0);
+            let end = self
+                .current_video
+                .last()
+                .map(|p| p.qpc_us + p.duration_us)
+                .or_else(|| self.current_audio.back().map(|a| a.qpc_us))
+                .unwrap_or(start);
+            let id = self.next_segment_id;
+            self.next_segment_id += 1;
+            out.push(ExportSource::Memory(Arc::new(ReplaySegment {
+                id,
+                start_qpc_us: start,
+                end_qpc_us: end,
+                video_packets: std::mem::take(&mut self.current_video),
+                audio_chunks: self.current_audio.drain(..).collect(),
+            })));
+        }
+        self.current_start_qpc = None;
         out
     }
 
@@ -609,4 +716,94 @@ fn read_segment_from_file(file: fs::File) -> std::io::Result<ReplaySegment> {
         video_packets,
         audio_chunks,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn make_pkt(sec: u64, is_kf: bool) -> EncodedVideoPacket {
+        EncodedVideoPacket {
+            qpc_us: sec * 1_000_000,
+            duration_us: 1_000_000,
+            is_keyframe: is_kf,
+            data: vec![0xAA; 64],
+        }
+    }
+
+    #[test]
+    fn cut_point_consecutive_saves_reset_window_and_respect_cap() {
+        // Configured 300s window, 5s segments. Feed 8 minutes (0..=480s).
+        let mut ring = DualModeRingBuffer::new(
+            BufferMode::MemoryRing,
+            300,
+            5,
+            18,
+            std::env::temp_dir().join("alcor_test_cut_mem"),
+        );
+        for sec in 0..=480u64 {
+            ring.push_video(make_pkt(sec, sec % 5 == 0));
+        }
+
+        // 1st save at 8:00 -> capped to ~300s (starts around 180s, ends at 480s).
+        let first: Vec<_> = ring
+            .take_sources_for_export()
+            .into_iter()
+            .filter_map(ExportSource::materialize)
+            .collect();
+        let first_pkts: Vec<_> = first.iter().flat_map(|s| s.video_packets.iter()).collect();
+        let first_start_s = first_pkts.first().unwrap().qpc_us / 1_000_000;
+        let first_end_s = first_pkts.last().unwrap().qpc_us / 1_000_000;
+        assert_eq!(first_end_s, 480);
+        assert!(
+            (175..=185).contains(&first_start_s),
+            "expected ~300s clip starting near 180s, got {first_start_s}..={first_end_s}"
+        );
+
+        // Immediate save right after cut point with zero new frames -> empty.
+        assert!(ring.take_sources_for_export().is_empty());
+
+        // 10 seconds later (481..=490s, starting with forced IDR keyframe at 481s).
+        for sec in 481..=490u64 {
+            ring.push_video(make_pkt(sec, sec == 481 || sec % 5 == 0));
+        }
+        let second: Vec<_> = ring
+            .take_sources_for_export()
+            .into_iter()
+            .filter_map(ExportSource::materialize)
+            .collect();
+        let second_pkts: Vec<_> = second.iter().flat_map(|s| s.video_packets.iter()).collect();
+        assert_eq!(second_pkts.first().unwrap().qpc_us / 1_000_000, 481);
+        assert_eq!(second_pkts.last().unwrap().qpc_us / 1_000_000, 490);
+        assert_eq!(second_pkts.len(), 10);
+    }
+
+    #[test]
+    fn disk_segments_take_cleans_up_files_after_materialize() {
+        let dir = std::env::temp_dir().join(format!("alcor_test_cut_disk_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let mut ring = DualModeRingBuffer::new(BufferMode::DiskSegments, 30, 2, 18, dir.clone());
+        for sec in 0..=10u64 {
+            ring.push_video(make_pkt(sec, sec % 2 == 0));
+        }
+        // Let background writer flush disk segments.
+        std::thread::sleep(std::time::Duration::from_millis(80));
+
+        let sources = ring.take_sources_for_export();
+        let segs: Vec<_> = sources
+            .into_iter()
+            .filter_map(ExportSource::materialize)
+            .collect();
+        let total_pkts: usize = segs.iter().map(|s| s.video_packets.len()).sum();
+        assert_eq!(total_pkts, 11);
+
+        // Wait briefly for any queued FIFO deletes on disk_worker.
+        drop(ring);
+        let remaining: Vec<_> = fs::read_dir(&dir).into_iter().flatten().flatten().collect();
+        let _ = fs::remove_dir_all(&dir);
+        assert!(
+            remaining.is_empty(),
+            "expected all cut disk segments cleaned up, found {remaining:?}"
+        );
+    }
 }

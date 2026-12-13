@@ -1,7 +1,7 @@
 use argus_core::qos::is_fullscreen_active;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::mpsc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::mpsc;
 use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::Threading::{
     GetCurrentThread, GetCurrentThreadId, SetThreadPriority, THREAD_PRIORITY_HIGHEST,
@@ -12,9 +12,9 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, DispatchMessageW, GetMessageW, MSG, PostThreadMessageW, SetWindowsHookExW,
-    TranslateMessage, UnhookWindowsHookEx, HHOOK, KBDLLHOOKSTRUCT, WH_KEYBOARD_LL, WM_KEYDOWN,
-    WM_KEYUP, WM_QUIT, WM_SYSKEYDOWN, WM_SYSKEYUP,
+    CallNextHookEx, DispatchMessageW, GetMessageW, HHOOK, KBDLLHOOKSTRUCT, MSG, PostThreadMessageW,
+    SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, WH_KEYBOARD_LL, WM_KEYDOWN, WM_KEYUP,
+    WM_QUIT, WM_SYSKEYDOWN, WM_SYSKEYUP,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -56,6 +56,42 @@ struct HookState {
 }
 
 static HOOK_STATE: parking_lot::Mutex<Option<Arc<HookState>>> = parking_lot::Mutex::new(None);
+/// Lock-free 256-bit bitmap of currently registered hotkey virtual keys so normal typing
+/// and hardware volume/media keys bypass ALL mutexes and `GetAsyncKeyState` syscalls!
+static HOTKEY_VK_MASK: [AtomicU64; 4] = [
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+];
+
+#[inline]
+fn is_registered_hotkey_vk(vk: u16) -> bool {
+    let idx = (vk as usize) >> 6;
+    if idx >= 4 {
+        return false;
+    }
+    let bit = 1u64 << (vk & 63);
+    (HOTKEY_VK_MASK[idx].load(Ordering::Relaxed) & bit) != 0
+}
+
+#[inline]
+fn is_lock_key_vk(vk: u16) -> bool {
+    vk == VK_CAPITAL.0 || vk == VK_NUMLOCK.0 || vk == VK_SCROLL.0 || vk == VK_INSERT.0
+}
+
+fn update_hotkey_vk_mask(list: &[LlHotkey]) {
+    let mut bits = [0u64; 4];
+    for hk in list {
+        let idx = (hk.vk as usize) >> 6;
+        if idx < 4 {
+            bits[idx] |= 1u64 << (hk.vk & 63);
+        }
+    }
+    for i in 0..4 {
+        HOTKEY_VK_MASK[i].store(bits[i], Ordering::Release);
+    }
+}
 
 pub struct LockKeysHook {
     thread_id: AtomicU32,
@@ -94,14 +130,15 @@ impl LockKeysHook {
                     let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
                 }
                 let tid = unsafe { GetCurrentThreadId() };
-                let hhook: HHOOK =
-                    match unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(ll_keyboard_proc), None, 0) } {
-                        Ok(h) => h,
-                        Err(e) => {
-                            let _ = tx.send(Err(format!("SetWindowsHookExW failed: {e}")));
-                            return;
-                        }
-                    };
+                let hhook: HHOOK = match unsafe {
+                    SetWindowsHookExW(WH_KEYBOARD_LL, Some(ll_keyboard_proc), None, 0)
+                } {
+                    Ok(h) => h,
+                    Err(e) => {
+                        let _ = tx.send(Err(format!("SetWindowsHookExW failed: {e}")));
+                        return;
+                    }
+                };
                 let _ = tx.send(Ok(tid));
                 let mut msg = MSG::default();
                 unsafe {
@@ -124,6 +161,7 @@ impl LockKeysHook {
     }
 
     pub fn set_hotkeys(&self, list: Vec<LlHotkey>) {
+        update_hotkey_vk_mask(&list);
         if let Some(state) = HOOK_STATE.lock().as_ref() {
             *state.hotkeys.lock() = list;
         }
@@ -142,6 +180,7 @@ impl Drop for LockKeysHook {
             let _ = join.join();
         }
         *HOOK_STATE.lock() = None;
+        update_hotkey_vk_mask(&[]);
     }
 }
 
@@ -185,16 +224,20 @@ fn is_modifier_vk(vk: u16) -> bool {
     )
 }
 
-unsafe extern "system" fn ll_keyboard_proc(
-    code: i32,
-    wparam: WPARAM,
-    lparam: LPARAM,
-) -> LRESULT {
+unsafe extern "system" fn ll_keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     unsafe {
         if code >= 0 {
             let msg = wparam.0 as u32;
             let kb = &*(lparam.0 as *const KBDLLHOOKSTRUCT);
             let vk = kb.vkCode as u16;
+            // Zero-overhead pass-through for hardware Volume / Media / Browser / Launch keys
+            // (0xA6..=0xB7, including VK_VOLUME_MUTE/DOWN/UP) and any non-modifier, non-lock,
+            // non-hotkey keystroke: zero mutex locks, zero GetAsyncKeyState syscalls.
+            if (0xA6..=0xB7).contains(&vk)
+                || (!is_modifier_vk(vk) && !is_lock_key_vk(vk) && !is_registered_hotkey_vk(vk))
+            {
+                return CallNextHookEx(None, code, wparam, lparam);
+            }
             if msg == WM_KEYUP || msg == WM_SYSKEYUP {
                 if (vk as usize) < 256 {
                     if let Some(state) = HOOK_STATE.lock().as_ref() {
@@ -275,10 +318,16 @@ unsafe extern "system" fn ll_keyboard_proc(
                                 || !is_fullscreen_active())
                         {
                             let is_on = match key {
-                                LockKeyKind::CapsLock => (GetKeyState(VK_CAPITAL.0 as i32) & 1) == 0,
+                                LockKeyKind::CapsLock => {
+                                    (GetKeyState(VK_CAPITAL.0 as i32) & 1) == 0
+                                }
                                 LockKeyKind::NumLock => (GetKeyState(VK_NUMLOCK.0 as i32) & 1) == 0,
-                                LockKeyKind::ScrollLock => (GetKeyState(VK_SCROLL.0 as i32) & 1) == 0,
-                                LockKeyKind::Insert => !state.insert_on.fetch_xor(true, Ordering::AcqRel),
+                                LockKeyKind::ScrollLock => {
+                                    (GetKeyState(VK_SCROLL.0 as i32) & 1) == 0
+                                }
+                                LockKeyKind::Insert => {
+                                    !state.insert_on.fetch_xor(true, Ordering::AcqRel)
+                                }
                             };
                             // Non-blocking PostMessageW inside callback: zero thread-spawn overhead!
                             (state.callback)(LockKeyEvent { key, is_on });

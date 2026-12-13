@@ -1250,7 +1250,7 @@ impl Desktop {
         let eff_mbps =
             resolve_effective_bitrate_mbps(rep.bitrate_mbps, res_enum, None, rep.fps, hdr_enum);
 
-        const BR_PRESETS: &[u32] = &[12, 20, 32, 50, 80, 110, 150];
+        const BR_PRESETS: &[u32] = &[8, 12, 18, 28, 42, 60, 90];
         let is_custom_val = rep.bitrate_mbps > 0 && !BR_PRESETS.contains(&rep.bitrate_mbps);
         let show_custom_input = self.overlay.alcor_custom_bitrate || is_custom_val;
         let custom_idx = 1 + BR_PRESETS.len();
