@@ -145,7 +145,7 @@ pub struct ReplayController {
     stop_signal: Arc<AtomicBool>,
     stopped_emitted: Arc<AtomicBool>,
     worker: Option<std::thread::JoinHandle<()>>,
-    active_meta: Arc<Mutex<Option<(VideoCodec, u32, u32, u32, u32)>>>,
+    active_meta: Arc<Mutex<Option<(VideoCodec, u32, u32, u32, u32, bool)>>>,
     on_notice: Arc<dyn Fn(ReplayNotice) + Send + Sync>,
 }
 
@@ -180,6 +180,17 @@ impl ReplayController {
         } else {
             self.start(cfg.clone());
         }
+    }
+
+    /// Seamlessly restarts an active Instant Replay session with updated recording parameters
+    /// (FPS, resolution, bitrate, HDR, duration, mic, buffer mode, monitor) without emitting a
+    /// spurious "stopped" popup.
+    pub fn restart_with_config(&mut self, cfg: ReplayConfig) {
+        if !self.is_active() {
+            return;
+        }
+        self.stop_silent();
+        self.start(cfg);
     }
 
     pub fn start(&mut self, cfg: ReplayConfig) {
@@ -303,6 +314,7 @@ impl ReplayController {
                 }
 
                 let mut chosen_codec = codec;
+                let mut chosen_10bit = false;
                 let mut enc_opt = None;
                 let mut last_enc_err = anyhow::anyhow!(UNSUPPORTED_GPU_MESSAGE);
                 for cand in &candidates {
@@ -323,6 +335,7 @@ impl ReplayController {
                     ) {
                         Ok(enc) => {
                             chosen_codec = *cand;
+                            chosen_10bit = is_10bit;
                             enc_opt = Some(enc);
                             break;
                         }
@@ -363,6 +376,7 @@ impl ReplayController {
                     duplicator.out_height,
                     cfg.fps,
                     eff_bitrate,
+                    chosen_10bit,
                 ));
 
                 let ring_audio = ring_arc.clone();
@@ -390,6 +404,10 @@ impl ReplayController {
                 let mut cadence_frame_idx: u64 = 0;
                 let mut last_encoded_qpc: u64 = 0;
                 let mut idle_slots: u32 = 0;
+                // Counts consecutive real desktop/cursor updates so 1Hz clocks or blinking text
+                // carets on an otherwise static desktop return immediately to zero-GPU idle
+                // instead of encoding 30 duplicate CFR frames per second.
+                let mut consecutive_active_frames: u32 = 0;
                 let mut in_static_idle = false;
 
                 let push_packets =
@@ -419,6 +437,7 @@ impl ReplayController {
                                 let now = qpc_now_us().max(last_encoded_qpc.saturating_add(1_000));
                                 in_static_idle = false;
                                 idle_slots = 0;
+                                consecutive_active_frames = 1;
                                 cadence_origin_us = now;
                                 cadence_frame_idx = 1;
                                 last_encoded_qpc = now;
@@ -447,6 +466,7 @@ impl ReplayController {
                             Ok(CaptureStep::Reconnected) => {
                                 in_static_idle = false;
                                 idle_slots = 0;
+                                consecutive_active_frames = 0;
                                 cadence_origin_us = qpc_now_us();
                                 cadence_frame_idx = 0;
                                 if duplicator.out_width != encoder.width
@@ -479,6 +499,7 @@ impl ReplayController {
                                             duplicator.out_height,
                                             cfg.fps,
                                             eff_bitrate,
+                                            is_10bit,
                                         ));
                                         if let Some(ref mut r) = *ring_arc.lock() {
                                             r.clear_all();
@@ -531,7 +552,14 @@ impl ReplayController {
                                     ((arrived - target_slot_us) / 2).min(frame_interval_us / 2);
                                 cadence_origin_us = cadence_origin_us.saturating_add(nudge);
                             }
-                            let frame_qpc = arrived.max(last_encoded_qpc.saturating_add(1_000));
+                            // Snap tiny timer jitter (<=2.5ms) onto the exact rational slot
+                            // so MP4 frame intervals remain rock-steady without A/V drift.
+                            let snapped = if arrived.abs_diff(target_slot_us) <= 2_500 {
+                                target_slot_us
+                            } else {
+                                arrived
+                            };
+                            let frame_qpc = snapped.max(last_encoded_qpc.saturating_add(1_000));
                             let dur = if last_encoded_qpc > 0 {
                                 frame_qpc
                                     .saturating_sub(last_encoded_qpc)
@@ -541,6 +569,7 @@ impl ReplayController {
                             };
                             last_encoded_qpc = frame_qpc;
                             idle_slots = 0;
+                            consecutive_active_frames = consecutive_active_frames.saturating_add(1);
                             cadence_frame_idx = cadence_frame_idx.saturating_add(1);
                             if let Ok(pkts) = encoder.encode_texture(&texture, frame_qpc, dur) {
                                 push_packets(&ring_arc, pkts);
@@ -549,9 +578,18 @@ impl ReplayController {
                         Ok(CaptureStep::StaticIdle) => {
                             idle_slots = idle_slots.saturating_add(1);
                             cadence_frame_idx = cadence_frame_idx.saturating_add(1);
-                            if idle_slots >= static_idle_threshold {
+                            // Isolated 1-2 frame updates (blinking caret / 1Hz clock) drop straight
+                            // back to zero-GPU static idle after 2 quiet slots with ZERO CFR
+                            // duplicate encodes (30x lower idle NVENC power).
+                            let sustained_motion = consecutive_active_frames >= 3;
+                            if (!sustained_motion && idle_slots >= 2)
+                                || idle_slots >= static_idle_threshold
+                            {
                                 in_static_idle = true;
-                            } else if let Some(cached) = duplicator.last_surface() {
+                                consecutive_active_frames = 0;
+                            } else if sustained_motion
+                                && let Some(cached) = duplicator.last_surface()
+                            {
                                 // Keep active-motion streams strictly CFR during momentary game
                                 // FPS dips by repeating the cached NV12 surface at the exact slot
                                 // timestamp (zero VP Blt cost; HW encoder emits a tiny ~300B P-skip).
@@ -569,6 +607,7 @@ impl ReplayController {
                             cadence_origin_us = qpc_now_us();
                             cadence_frame_idx = 0;
                             idle_slots = 0;
+                            consecutive_active_frames = 0;
                             // If display resolution changed while Replay was running, rebuild encoder
                             if duplicator.out_width != encoder.width
                                 || duplicator.out_height != encoder.height
@@ -600,6 +639,7 @@ impl ReplayController {
                                         duplicator.out_height,
                                         cfg.fps,
                                         eff_bitrate,
+                                        is_10bit,
                                     ));
                                     if let Some(ref mut r) = *ring_arc.lock() {
                                         r.clear_all();
@@ -666,7 +706,9 @@ impl ReplayController {
             return;
         }
 
-        let Some((codec, width, height, fps, bitrate_mbps)) = *self.active_meta.lock() else {
+        let Some((codec, width, height, fps, bitrate_mbps, is_10bit_hdr)) =
+            *self.active_meta.lock()
+        else {
             self.exporting.store(false, Ordering::Release);
             return;
         };
@@ -723,6 +765,7 @@ impl ReplayController {
                     height,
                     fps,
                     bitrate_mbps,
+                    is_10bit_hdr,
                 ) {
                     Ok(()) => notice_cb(ReplayNotice::Saved(out_path)),
                     Err(e) => notice_cb(ReplayNotice::SaveError(format!("保存回放失败: {e}"))),

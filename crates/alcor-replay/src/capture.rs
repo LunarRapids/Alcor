@@ -39,13 +39,20 @@ cbuffer CursorParams : register(b0) {
     int2 dst_origin;
     int2 src_origin;
     uint mode;
-    uint3 _pad;
+    uint is_hdr10;
+    uint2 _pad;
 };
 
 float4 vs_main(uint vid : SV_VertexID) : SV_Position {
     float x = (vid & 1u) ? 1.0 : -1.0;
     float y = (vid & 2u) ? -1.0 : 1.0;
     return float4(x, y, 0.0, 1.0);
+}
+
+float3 sdr_to_target(float3 c) {
+    // In native 10-bit PQ HDR10 (R10G10B10A2), map SDR cursor white to ~250 nits PQ (~0.58)
+    // instead of blinding 10,000-nit full code value 1.0.
+    return (is_hdr10 != 0u) ? (saturate(c) * 0.58) : saturate(c);
 }
 
 float4 ps_main(float4 sv_pos : SV_Position) : SV_Target {
@@ -56,18 +63,19 @@ float4 ps_main(float4 sv_pos : SV_Position) : SV_Target {
 
     if (mode == 0u) {
         // Premultiplied BGRA color cursor
-        float3 rgb = saturate(cur.rgb + bg.rgb * (1.0 - cur.a));
+        float3 fg = sdr_to_target(cur.rgb);
+        float3 rgb = saturate(fg + bg.rgb * (1.0 - cur.a));
         return float4(rgb, 1.0);
     } else if (mode == 1u) {
         // Masked color cursor: alpha == 0 replaces, alpha != 0 XORs with background
         if (cur.a < 0.5) {
-            return float4(cur.rgb, 1.0);
+            return float4(sdr_to_target(cur.rgb), 1.0);
         }
         uint3 b8 = uint3(round(saturate(bg.rgb) * 255.0));
         uint3 c8 = uint3(round(saturate(cur.rgb) * 255.0));
         return float4(float3(b8 ^ c8) / 255.0, 1.0);
     } else {
-        // Monochrome cursor packed in BGRA8: B=xor, G=and (or R=and, G=xor in float4)
+        // Monochrome cursor packed in BGRA8: R=and, G=xor
         bool and_bit = cur.r > 0.5;
         bool xor_bit = cur.g > 0.5;
         if (and_bit && !xor_bit) {
@@ -75,7 +83,8 @@ float4 ps_main(float4 sv_pos : SV_Position) : SV_Target {
         } else if (!and_bit && !xor_bit) {
             return float4(0.0, 0.0, 0.0, 1.0);
         } else if (!and_bit && xor_bit) {
-            return float4(1.0, 1.0, 1.0, 1.0);
+            float3 w = sdr_to_target(float3(1.0, 1.0, 1.0));
+            return float4(w, 1.0);
         } else {
             return float4(1.0 - saturate(bg.rgb), 1.0);
         }
@@ -88,7 +97,8 @@ struct CursorParamsCBuffer {
     dst_origin: [i32; 2],
     src_origin: [i32; 2],
     mode: u32,
-    _pad: [u32; 3],
+    is_hdr10: u32,
+    _pad: [u32; 2],
 }
 
 type D3DCompileFn = unsafe extern "system" fn(
@@ -321,6 +331,7 @@ impl GpuCursorCompositor {
     }
 
     /// Draws the cursor quad directly on GPU into `dst_rtv` reading background from `bg_srv`.
+    /// Returns the drawn pixel rect `(left, top, right, bottom)` for fast dirty-rect restore.
     #[allow(clippy::too_many_arguments)]
     unsafe fn draw(
         &self,
@@ -331,12 +342,13 @@ impl GpuCursorCompositor {
         frame_h: u32,
         px: i32,
         py: i32,
-    ) {
+        is_hdr10: bool,
+    ) -> Option<(u32, u32, u32, u32)> {
         if self.cursor_w <= 0 || self.cursor_h <= 0 {
-            return;
+            return None;
         }
         let Some((_, _, _, ref cur_srv)) = self.cursor_tex else {
-            return;
+            return None;
         };
 
         let clip_x0 = px.max(0);
@@ -344,14 +356,15 @@ impl GpuCursorCompositor {
         let clip_x1 = (px + self.cursor_w).min(frame_w as i32);
         let clip_y1 = (py + self.cursor_h).min(frame_h as i32);
         if clip_x1 <= clip_x0 || clip_y1 <= clip_y0 {
-            return;
+            return None;
         }
 
         let params = CursorParamsCBuffer {
             dst_origin: [clip_x0, clip_y0],
             src_origin: [clip_x0 - px, clip_y0 - py],
             mode: self.cursor_mode,
-            _pad: [0; 3],
+            is_hdr10: is_hdr10 as u32,
+            _pad: [0; 2],
         };
         let vp = D3D11_VIEWPORT {
             TopLeftX: clip_x0 as f32,
@@ -384,6 +397,12 @@ impl GpuCursorCompositor {
             context.PSSetShaderResources(0, Some(&[None, None]));
             context.OMSetRenderTargets(Some(&[None]), None);
         }
+        Some((
+            clip_x0 as u32,
+            clip_y0 as u32,
+            clip_x1 as u32,
+            clip_y1 as u32,
+        ))
     }
 }
 
@@ -434,6 +453,9 @@ pub struct DxgiDuplicator {
         ID3D11VideoProcessorInputView,
     )>,
     cursor_gpu: Option<GpuCursorCompositor>,
+    /// Previously drawn cursor rect on `src_copy_tex` so cursor-only moves restore just ~4 KB
+    /// via `CopySubresourceRegion` instead of copying an entire 4K texture.
+    prev_cursor_rect: Option<(u32, u32, u32, u32)>,
     pointer: PointerState,
     vp_device: Option<ID3D11VideoDevice>,
     vp_context: Option<ID3D11VideoContext>,
@@ -507,6 +529,7 @@ impl DxgiDuplicator {
                 has_desktop_frame: false,
                 src_copy_tex: None,
                 cursor_gpu,
+                prev_cursor_rect: None,
                 pointer: PointerState::default(),
                 vp_device: None,
                 vp_context: None,
@@ -522,6 +545,13 @@ impl DxgiDuplicator {
         self.dupl = None;
         let output = get_output_by_indices(self.target.adapter_index, self.target.output_index)?;
         unsafe {
+            let prev_dims = (
+                self.width,
+                self.height,
+                self.out_width,
+                self.out_height,
+                self.is_hdr_display,
+            );
             if let Ok(out6) = output.cast::<IDXGIOutput6>() {
                 if let Ok(desc1) = out6.GetDesc1() {
                     self.is_hdr_display =
@@ -559,7 +589,21 @@ impl DxgiDuplicator {
             self.out_width = ow;
             self.out_height = oh;
             self.dupl = Some(dupl);
-            self.setup_video_processor()?;
+            let new_dims = (
+                self.width,
+                self.height,
+                self.out_width,
+                self.out_height,
+                self.is_hdr_display,
+            );
+            // Reuse existing 12-texture NV12 pool & VideoProcessor on same-resolution Alt+Tab/UAC reconnects.
+            if self.vp.is_none() || self.nv12_pool.is_empty() || new_dims != prev_dims {
+                self.setup_video_processor()?;
+            } else {
+                self.has_desktop_frame = false;
+                self.prev_cursor_rect = None;
+                self.pointer.cursor_dirty = false;
+            }
         }
         Ok(())
     }
@@ -593,6 +637,7 @@ impl DxgiDuplicator {
             self.desktop_tex = None;
             self.has_desktop_frame = false;
             self.src_copy_tex = None;
+            self.prev_cursor_rect = None;
             self.pointer = PointerState::default();
             // 12-texture ring pool ensures Async HW MFTs (NVENC AV1/HEVC/QSV/AMF) even at
             // 120 FPS never collide with VideoProcessorBlt while previous frames encode.
@@ -892,6 +937,7 @@ impl DxgiDuplicator {
 
             let draw_cursor = self.pointer.visible && self.pointer.has_shape;
             if let Some(src) = fresh_src {
+                self.prev_cursor_rect = None;
                 if draw_cursor {
                     self.context.CopyResource(&desk_tex, src);
                     self.has_desktop_frame = true;
@@ -902,8 +948,33 @@ impl DxgiDuplicator {
                     self.has_desktop_frame = false;
                 }
             } else {
-                // Cursor-only update over static desktop: restore clean desktop before GPU cursor draw.
-                self.context.CopyResource(&copy_tex, &desk_tex);
+                // Cursor-only update over static desktop: erase only the previous tiny cursor rect
+                // (~4 KB) instead of copying an entire 4K texture (33 MB) on every mouse movement!
+                if let Some((l, t, r, b)) = self.prev_cursor_rect.take() {
+                    let restore_box = D3D11_BOX {
+                        left: l,
+                        top: t,
+                        front: 0,
+                        right: r.min(frame_w),
+                        bottom: b.min(frame_h),
+                        back: 1,
+                    };
+                    if restore_box.right > restore_box.left && restore_box.bottom > restore_box.top
+                    {
+                        self.context.CopySubresourceRegion(
+                            &copy_tex,
+                            0,
+                            restore_box.left,
+                            restore_box.top,
+                            0,
+                            &desk_tex,
+                            0,
+                            Some(&restore_box),
+                        );
+                    }
+                } else {
+                    self.context.CopyResource(&copy_tex, &desk_tex);
+                }
             }
             Ok((frame_w, frame_h))
         }
@@ -941,19 +1012,20 @@ impl DxgiDuplicator {
             .ok_or_else(|| anyhow::anyhow!("desktop_tex missing"))?
             .4
             .clone();
-        let (copy_rtv, in_view) = {
+        let (frame_fmt, copy_rtv, in_view) = {
             let entry = self
                 .src_copy_tex
                 .as_ref()
                 .ok_or_else(|| anyhow::anyhow!("src_copy_tex missing"))?;
-            (entry.4.clone(), entry.5.clone())
+            (entry.2, entry.4.clone(), entry.5.clone())
         };
 
         unsafe {
             let draw_cursor = self.pointer.visible && self.pointer.has_shape;
             if draw_cursor {
                 if let Some(ref gpu) = self.cursor_gpu {
-                    gpu.draw(
+                    let is_hdr10 = frame_fmt == DXGI_FORMAT_R10G10B10A2_UNORM;
+                    self.prev_cursor_rect = gpu.draw(
                         &self.context,
                         &desk_srv,
                         &copy_rtv,
@@ -961,6 +1033,7 @@ impl DxgiDuplicator {
                         frame_h,
                         self.pointer.x,
                         self.pointer.y,
+                        is_hdr10,
                     );
                 }
             }
@@ -1076,7 +1149,7 @@ mod tests {
             comp.upload_shape(&device, &context, &color_info, &color_pixels);
             assert_eq!(comp.cursor_w, 16);
             assert_eq!(comp.cursor_h, 16);
-            comp.draw(&context, &bg_srv, &dst_rtv, 128, 128, 32, 32);
+            comp.draw(&context, &bg_srv, &dst_rtv, 128, 128, 32, 32, false);
 
             // Monochrome cursor upload + draw
             let mono_info = DXGI_OUTDUPL_POINTER_SHAPE_INFO {
@@ -1089,7 +1162,7 @@ mod tests {
             let mono_bits = vec![0xAAu8; 64];
             comp.upload_shape(&device, &context, &mono_info, &mono_bits);
             assert_eq!(comp.cursor_h, 16);
-            comp.draw(&context, &bg_srv, &dst_rtv, 128, 128, 120, 120);
+            comp.draw(&context, &bg_srv, &dst_rtv, 128, 128, 120, 120, true);
             context.Flush();
         }
     }

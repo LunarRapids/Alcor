@@ -16,7 +16,9 @@ use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
-use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, LRESULT, RECT, WAIT_OBJECT_0, WPARAM};
+use windows::Win32::Foundation::{
+    CloseHandle, HANDLE, HWND, LPARAM, LRESULT, RECT, WAIT_OBJECT_0, WPARAM,
+};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::{
     CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, CancelWaitableTimer, CreateWaitableTimerExW, INFINITE,
@@ -25,14 +27,14 @@ use windows::Win32::System::Threading::{
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
     CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
-    GWL_EXSTYLE, GW_HWNDPREV, GetClassNameW, GetWindow, GetWindowLongPtrW, HWND_TOPMOST,
-    IDC_ARROW, IsWindowVisible, KillTimer, LoadCursorW, MSG, MWMO_INPUTAVAILABLE,
-    MsgWaitForMultipleObjectsEx, PM_REMOVE, PeekMessageW, PostMessageW, PostQuitMessage,
-    QS_ALLINPUT, RegisterClassW, SPI_GETWORKAREA, SW_HIDE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    SWP_NOZORDER, SWP_SHOWWINDOW, SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow,
-    SystemParametersInfoW, TranslateMessage, WM_APP, WM_ERASEBKGND, WM_LBUTTONUP, WM_MOUSEMOVE,
-    WM_PAINT, WM_QUIT, WM_TIMER, WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    GW_HWNDPREV, GWL_EXSTYLE, GetClassNameW, GetWindow, GetWindowLongPtrW, HWND_TOPMOST, IDC_ARROW,
+    IsWindowVisible, KillTimer, LoadCursorW, MSG, MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx,
+    PM_REMOVE, PeekMessageW, PostMessageW, PostQuitMessage, QS_ALLINPUT, RegisterClassW,
+    SPI_GETWORKAREA, SW_HIDE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
+    SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow, SystemParametersInfoW, TranslateMessage,
+    WM_APP, WM_ERASEBKGND, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_QUIT, WM_TIMER, WNDCLASSW,
+    WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_EX_TRANSPARENT, WS_POPUP,
 };
 use windows::core::{PCWSTR, w};
 
@@ -159,7 +161,12 @@ impl AlcorPopupsHandle {
         let raw = self.hwnd.load(Ordering::Acquire);
         if raw != 0 {
             unsafe {
-                let _ = PostMessageW(Some(HWND(raw as *mut _)), MSG_SHOW_LOCK, WPARAM(0), LPARAM(0));
+                let _ = PostMessageW(
+                    Some(HWND(raw as *mut _)),
+                    MSG_SHOW_LOCK,
+                    WPARAM(0),
+                    LPARAM(0),
+                );
             }
         }
     }
@@ -186,7 +193,12 @@ impl AlcorPopupsHandle {
         let raw = self.hwnd.load(Ordering::Acquire);
         if raw != 0 {
             unsafe {
-                let _ = PostMessageW(Some(HWND(raw as *mut _)), MSG_SHOW_STATUS, WPARAM(0), LPARAM(0));
+                let _ = PostMessageW(
+                    Some(HWND(raw as *mut _)),
+                    MSG_SHOW_STATUS,
+                    WPARAM(0),
+                    LPARAM(0),
+                );
             }
         }
     }
@@ -195,7 +207,12 @@ impl AlcorPopupsHandle {
         let raw = self.hwnd.swap(0, Ordering::AcqRel);
         if raw != 0 {
             unsafe {
-                let _ = PostMessageW(Some(HWND(raw as *mut _)), MSG_CLOSE_POPUPS, WPARAM(0), LPARAM(0));
+                let _ = PostMessageW(
+                    Some(HWND(raw as *mut _)),
+                    MSG_CLOSE_POPUPS,
+                    WPARAM(0),
+                    LPARAM(0),
+                );
             }
         }
     }
@@ -396,7 +413,12 @@ fn run_popups_thread(shared: Arc<SharedPopups>, hwnd_out: Arc<AtomicIsize>) {
         }
         let wait_res = if !anim_timer.is_invalid() {
             unsafe {
-                MsgWaitForMultipleObjectsEx(Some(&handles), INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE)
+                MsgWaitForMultipleObjectsEx(
+                    Some(&handles),
+                    INFINITE,
+                    QS_ALLINPUT,
+                    MWMO_INPUTAVAILABLE,
+                )
             }
         } else {
             unsafe { MsgWaitForMultipleObjectsEx(None, INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE) }
@@ -466,7 +488,9 @@ impl PopupsCtx {
         let font_sz = (14.0 * s).round() as i32;
         let text_w = self.painter.measure_text(label, font_sz, false) as f32;
 
-        let w = (46.0 * s + text_w + 22.0 * s).clamp(124.0 * s, 184.0 * s).round() as i32;
+        let w = (46.0 * s + text_w + 22.0 * s)
+            .clamp(124.0 * s, 184.0 * s)
+            .round() as i32;
         let h = (50.0 * s).round() as i32;
         self.lock_w = w;
         self.lock_h = h;
@@ -474,7 +498,11 @@ impl PopupsCtx {
 
         let mut canvas = Canvas::new(w, h);
         // Match left Taskbar Monitor / Win11 flyout surface (#FAFAFC light / #282930 dark)
-        let bg = if dark { rgb_hex(0x282930) } else { rgb_hex(0xFAFAFC) };
+        let bg = if dark {
+            rgb_hex(0x282930)
+        } else {
+            rgb_hex(0xFAFAFC)
+        };
         canvas.fill_rounded_rect(
             [0.0, 0.0, w as f32, h as f32],
             0.0,
@@ -482,14 +510,25 @@ impl PopupsCtx {
             if acrylic { 0.92 } else { 0.99 },
         );
 
-        let ink = if dark { rgb_hex(0xFFFFFF) } else { rgb_hex(0x1A1A1A) };
+        let ink = if dark {
+            rgb_hex(0xFFFFFF)
+        } else {
+            rgb_hex(0x1A1A1A)
+        };
         let accent = system_accent_rgb(dark);
 
         // Exact LockWindow.xaml visual proportions: 20px outline padlock left + centered 14px text + 60x3 bottom accent bar
         let icon_sz = 20.0 * s;
         let icon_cx = 16.0 * s + icon_sz * 0.5;
         let cy = h as f32 * 0.43;
-        canvas.draw_icon_padlock(icon_cx, cy, icon_sz, ev.is_on, ink, if ev.is_on { 0.94 } else { 0.62 });
+        canvas.draw_icon_padlock(
+            icon_cx,
+            cy,
+            icon_sz,
+            ev.is_on,
+            ink,
+            if ev.is_on { 0.94 } else { 0.62 },
+        );
 
         let text_area_l = 38.0 * s;
         let text_area_r = w as f32 - 12.0 * s;
@@ -522,10 +561,17 @@ impl PopupsCtx {
         let y = wa.bottom - h - (44.0 * s).round() as i32;
         let slide = (12.0 * s).round() as i32;
 
-        let already_visible = matches!(self.lock_anim.phase, AnimPhase::Visible | AnimPhase::Entering);
+        let already_visible = matches!(
+            self.lock_anim.phase,
+            AnimPhase::Visible | AnimPhase::Entering
+        );
         let start_dy = if already_visible { 0 } else { slide };
         self.lock_anim = AnimState {
-            phase: if already_visible { AnimPhase::Visible } else { AnimPhase::Entering },
+            phase: if already_visible {
+                AnimPhase::Visible
+            } else {
+                AnimPhase::Entering
+            },
             started: Instant::now(),
             base_x: x,
             base_y: y,
@@ -561,8 +607,13 @@ impl PopupsCtx {
         if self.anim_timer.is_invalid() {
             return;
         }
-        let need = matches!(self.lock_anim.phase, AnimPhase::Entering | AnimPhase::Exiting)
-            || matches!(self.status_anim.phase, AnimPhase::Entering | AnimPhase::Exiting);
+        let need = matches!(
+            self.lock_anim.phase,
+            AnimPhase::Entering | AnimPhase::Exiting
+        ) || matches!(
+            self.status_anim.phase,
+            AnimPhase::Entering | AnimPhase::Exiting
+        );
         if need && !self.anim_armed {
             let due: i64 = -(ANIM_TICK_MS as i64) * 10_000;
             unsafe {
@@ -585,10 +636,16 @@ impl PopupsCtx {
     }
 
     fn tick_all_anims(&mut self) {
-        if matches!(self.lock_anim.phase, AnimPhase::Entering | AnimPhase::Exiting) {
+        if matches!(
+            self.lock_anim.phase,
+            AnimPhase::Entering | AnimPhase::Exiting
+        ) {
             self.tick_lock_anim();
         }
-        if matches!(self.status_anim.phase, AnimPhase::Entering | AnimPhase::Exiting) {
+        if matches!(
+            self.status_anim.phase,
+            AnimPhase::Entering | AnimPhase::Exiting
+        ) {
             self.tick_status_anim();
         }
         self.sync_anim_timer();
@@ -667,7 +724,11 @@ impl PopupsCtx {
         unsafe {
             let ex = GetWindowLongPtrW(self.status_hwnd, GWL_EXSTYLE);
             let through = WS_EX_TRANSPARENT.0 as isize;
-            let wanted = if has_actions { ex & !through } else { ex | through };
+            let wanted = if has_actions {
+                ex & !through
+            } else {
+                ex | through
+            };
             if wanted != ex {
                 SetWindowLongPtrW(self.status_hwnd, GWL_EXSTYLE, wanted);
             }
@@ -724,13 +785,25 @@ impl PopupsCtx {
         apply_win11_acrylic_popup(self.status_hwnd, dark, true);
 
         let mut canvas = Canvas::new(w, h);
-        let bg = if dark { rgb_hex(0x282930) } else { rgb_hex(0xFAFAFC) };
+        let bg = if dark {
+            rgb_hex(0x282930)
+        } else {
+            rgb_hex(0xFAFAFC)
+        };
         canvas.fill_rounded_rect([0.0, 0.0, w as f32, h as f32], 0.0, bg, 0.94);
 
-        let ink = if dark { rgb_hex(0xFFFFFF) } else { rgb_hex(0x1A1A1A) };
+        let ink = if dark {
+            rgb_hex(0xFFFFFF)
+        } else {
+            rgb_hex(0x1A1A1A)
+        };
         let accent = system_accent_rgb(dark);
         let accent_luma = accent[0] * 0.299 + accent[1] * 0.587 + accent[2] * 0.114;
-        let accent_ink = if accent_luma > 0.58 { rgb_hex(0x101318) } else { rgb_hex(0xFFFFFF) };
+        let accent_ink = if accent_luma > 0.58 {
+            rgb_hex(0x101318)
+        } else {
+            rgb_hex(0xFFFFFF)
+        };
 
         let dot_rgb = match payload.tone {
             StatusTone::Info => accent,
@@ -745,7 +818,10 @@ impl PopupsCtx {
             &payload.text,
             font_sz,
             true,
-            [text_x, h as f32 * 0.5 + self.painter.cap_height(font_sz) * 0.44],
+            [
+                text_x,
+                h as f32 * 0.5 + self.painter.cap_height(font_sz) * 0.44,
+            ],
             [text_x - 2.0 * s, 0.0, text_right, h as f32],
             0.0,
             if truncated { 6.0 * s } else { 0.0 },
@@ -765,12 +841,7 @@ impl PopupsCtx {
                 if act.primary {
                     canvas.fill_rounded_rect(r, 5.0 * s, accent, if hovered { 0.88 } else { 1.0 });
                 } else {
-                    canvas.fill_rounded_rect(
-                        r,
-                        5.0 * s,
-                        ink,
-                        if hovered { 0.18 } else { 0.11 },
-                    );
+                    canvas.fill_rounded_rect(r, 5.0 * s, ink, if hovered { 0.18 } else { 0.11 });
                 }
                 let tw = self.painter.measure_text(&act.label, btn_font_sz, true) as f32;
                 let tx = bx + (*bw - tw) * 0.5;
@@ -899,7 +970,10 @@ impl PopupsCtx {
     }
 
     fn begin_hide_status(&mut self) {
-        if matches!(self.status_anim.phase, AnimPhase::Hidden | AnimPhase::Exiting) {
+        if matches!(
+            self.status_anim.phase,
+            AnimPhase::Hidden | AnimPhase::Exiting
+        ) {
             return;
         }
         self.status_anim.phase = AnimPhase::Exiting;
@@ -985,7 +1059,10 @@ unsafe extern "system" fn popups_wndproc(
                         unsafe {
                             let _ = KillTimer(Some(ctx.lock_hwnd), TIMER_HIDE_LOCK);
                         }
-                        if matches!(ctx.lock_anim.phase, AnimPhase::Visible | AnimPhase::Entering) {
+                        if matches!(
+                            ctx.lock_anim.phase,
+                            AnimPhase::Visible | AnimPhase::Entering
+                        ) {
                             ctx.lock_anim.phase = AnimPhase::Exiting;
                             ctx.lock_anim.started = Instant::now();
                             ctx.sync_anim_timer();
@@ -993,11 +1070,17 @@ unsafe extern "system" fn popups_wndproc(
                     }
                     TIMER_HIDE_STATUS => ctx.begin_hide_status(),
                     TIMER_KEEP_TOPMOST => unsafe {
-                        if !matches!(ctx.lock_anim.phase, AnimPhase::Hidden) {
-                            reassert_topmost_if_obscured(ctx.lock_hwnd);
-                        }
-                        if !matches!(ctx.status_anim.phase, AnimPhase::Hidden) {
-                            reassert_topmost_if_obscured(ctx.status_hwnd);
+                        let lock_hidden = matches!(ctx.lock_anim.phase, AnimPhase::Hidden);
+                        let status_hidden = matches!(ctx.status_anim.phase, AnimPhase::Hidden);
+                        if lock_hidden && status_hidden {
+                            let _ = KillTimer(Some(ctx.lock_hwnd), TIMER_KEEP_TOPMOST);
+                        } else if argus_core::qos::is_display_on() {
+                            if !lock_hidden {
+                                reassert_topmost_if_obscured(ctx.lock_hwnd);
+                            }
+                            if !status_hidden {
+                                reassert_topmost_if_obscured(ctx.status_hwnd);
+                            }
                         }
                     },
                     _ => {}

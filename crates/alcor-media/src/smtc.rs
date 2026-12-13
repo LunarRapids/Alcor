@@ -14,7 +14,6 @@ pub fn set_timeline_notify(enabled: bool) {
 }
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
-use windows::core::{BOOL, HSTRING, Interface, PCWSTR, PWSTR};
 use windows::Foundation::TypedEventHandler;
 use windows::Media::Control::{
     GlobalSystemMediaTransportControlsSession, GlobalSystemMediaTransportControlsSessionManager,
@@ -30,19 +29,22 @@ use windows::Win32::Graphics::Imaging::{
     WICDecodeMetadataCacheOnDemand,
 };
 use windows::Win32::System::Com::{
-    CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
+    CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
 };
 use windows::Win32::System::Threading::{
     GetCurrentProcessId, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
     QueryFullProcessImageNameW,
 };
-use windows::Win32::System::WinRT::{RoInitialize, RoUninitialize, RO_INIT_MULTITHREADED};
-use windows::Win32::UI::Shell::{ApplicationActivationManager, IApplicationActivationManager, AO_NONE};
+use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize, RoUninitialize};
+use windows::Win32::UI::Shell::{
+    AO_NONE, ApplicationActivationManager, IApplicationActivationManager,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GW_OWNER, GWL_EXSTYLE, GetClassNameW, GetForegroundWindow, GetWindow,
     GetWindowLongW, GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
     SW_MINIMIZE, SW_RESTORE, SetForegroundWindow, ShowWindow, WS_EX_TOOLWINDOW,
 };
+use windows::core::{BOOL, HSTRING, Interface, PCWSTR, PWSTR};
 
 #[derive(Debug, Clone)]
 pub struct DecodedBitmap {
@@ -208,6 +210,8 @@ fn run_smtc_loop(
         })
         .ok();
 
+    let mut blocked_apps = initial_blocked;
+
     // At early Windows logon (especially with Priority-1 autostart), WinRT media services
     // may not be online yet. Retry with gentle backoff instead of abandoning SMTC permanently.
     let manager = {
@@ -245,7 +249,7 @@ fn run_smtc_loop(
                         }
                         Ok(InternalEvent::Command(MediaCommand::UpdateBlockedApps(list))) => {
                             // Keep latest blocked list even while waiting for WinRT SMTC service.
-                            let _ = list;
+                            blocked_apps = list;
                         }
                         _ => {}
                     }
@@ -260,35 +264,34 @@ fn run_smtc_loop(
         Ok(())
     }));
 
-    let mut blocked_apps = initial_blocked;
     let mut active_session: Option<GlobalSystemMediaTransportControlsSession> = None;
     let mut session_tokens: (Option<i64>, Option<i64>, Option<i64>) = (None, None, None);
     let mut track_rev: u64 = 0;
     let mut last_track_key = String::new();
     let mut last_art_hash: u64 = 0;
     let mut cached_art: Option<Arc<DecodedBitmap>> = None;
-    let wic_factory: Option<IWICImagingFactory> = unsafe {
-        CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()
-    };
+    let wic_factory: Option<IWICImagingFactory> =
+        unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok() };
 
     let _ = ev_tx.send(InternalEvent::RefreshSession);
 
-    let detach_session = |sess: &Option<GlobalSystemMediaTransportControlsSession>,
-                          tokens: &mut (Option<i64>, Option<i64>, Option<i64>)| {
-        if let Some(ref s) = *sess {
-            if let Some(t) = tokens.0.take() {
-                let _ = s.RemoveMediaPropertiesChanged(t);
+    let detach_session =
+        |sess: &Option<GlobalSystemMediaTransportControlsSession>,
+         tokens: &mut (Option<i64>, Option<i64>, Option<i64>)| {
+            if let Some(ref s) = *sess {
+                if let Some(t) = tokens.0.take() {
+                    let _ = s.RemoveMediaPropertiesChanged(t);
+                }
+                if let Some(t) = tokens.1.take() {
+                    let _ = s.RemovePlaybackInfoChanged(t);
+                }
+                if let Some(t) = tokens.2.take() {
+                    let _ = s.RemoveTimelinePropertiesChanged(t);
+                }
+            } else {
+                *tokens = (None, None, None);
             }
-            if let Some(t) = tokens.1.take() {
-                let _ = s.RemovePlaybackInfoChanged(t);
-            }
-            if let Some(t) = tokens.2.take() {
-                let _ = s.RemoveTimelinePropertiesChanged(t);
-            }
-        } else {
-            *tokens = (None, None, None);
-        }
-    };
+        };
 
     while let Ok(first_ev) = ev_rx.recv() {
         // Coalesce burst refresh events from WinRT so a rapid track switch triggers one IPC roundtrip
@@ -625,15 +628,14 @@ fn update_state(
         return;
     }
 
-    let props = s
-        .TryGetMediaPropertiesAsync()
-        .and_then(|op| op.join())
-        .ok();
+    let props = s.TryGetMediaPropertiesAsync().and_then(|op| op.join()).ok();
     let (title, artist, album) = if let Some(ref p) = props {
         (
             p.Title().map(|h| h.to_string_lossy()).unwrap_or_default(),
             p.Artist().map(|h| h.to_string_lossy()).unwrap_or_default(),
-            p.AlbumTitle().map(|h| h.to_string_lossy()).unwrap_or_default(),
+            p.AlbumTitle()
+                .map(|h| h.to_string_lossy())
+                .unwrap_or_default(),
         )
     } else {
         (String::new(), String::new(), String::new())
@@ -695,7 +697,17 @@ fn update_state(
 
             (playing, pp, prev, next, seek, rep, shuf, rmode, shuf_active)
         } else {
-            (false, false, false, false, false, false, false, RepeatMode::None, false)
+            (
+                false,
+                false,
+                false,
+                false,
+                false,
+                false,
+                false,
+                RepeatMode::None,
+                false,
+            )
         };
 
     let (pos_ms, dur_ms) = if let Ok(tl) = s.GetTimelineProperties() {
@@ -813,7 +825,9 @@ fn decode_image_bytes_to_pbgra(
             .ok()?;
         let stride = out_w * 4;
         let mut pixels = vec![0u8; (stride * out_h) as usize];
-        converter.CopyPixels(std::ptr::null(), stride, &mut pixels).ok()?;
+        converter
+            .CopyPixels(std::ptr::null(), stride, &mut pixels)
+            .ok()?;
         Some(DecodedBitmap {
             width: out_w,
             height: out_h,
@@ -847,11 +861,7 @@ fn friendly_app_name(app_id: &str) -> String {
 }
 
 fn activate_player_app(app_id: &str) {
-    let exe_needle = app_id
-        .split('!')
-        .next()
-        .unwrap_or(app_id)
-        .to_lowercase();
+    let exe_needle = app_id.split('!').next().unwrap_or(app_id).to_lowercase();
 
     // First try finding an existing visible window matching the executable name
     struct FindCtx {
@@ -948,11 +958,7 @@ fn activate_player_app(app_id: &str) {
                     let _ = windows::Win32::Foundation::CloseHandle(proc);
                     if ok && len > 0 {
                         let full = String::from_utf16_lossy(&buf[..len as usize]);
-                        let base = full
-                            .rsplit('\\')
-                            .next()
-                            .unwrap_or(&full)
-                            .to_lowercase();
+                        let base = full.rsplit('\\').next().unwrap_or(&full).to_lowercase();
                         let target_base = ctx.needle.trim_end_matches(".exe");
                         if base.contains(target_base) {
                             ctx.found = hwnd;
@@ -995,11 +1001,7 @@ fn activate_player_app(app_id: &str) {
                 CLSCTX_INPROC_SERVER,
             ) {
                 let h_aumid = HSTRING::from(app_id);
-                let _ = mgr.ActivateApplication(
-                    PCWSTR(h_aumid.as_ptr()),
-                    PCWSTR::null(),
-                    AO_NONE,
-                );
+                let _ = mgr.ActivateApplication(PCWSTR(h_aumid.as_ptr()), PCWSTR::null(), AO_NONE);
             }
         }
     }

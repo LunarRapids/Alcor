@@ -328,6 +328,20 @@ mod tests {
         let mut latencies_us = Vec::with_capacity(total_frames as usize);
         let mut all_packets = Vec::with_capacity(total_frames as usize);
 
+        // Push matching 48kHz stereo audio chunks (100ms each) to exercise chronological A/V
+        // interleaving and AAC muxing end-to-end.
+        for s in 0..30u64 {
+            let chunk_qpc = 1_000_000 + s * 100_000;
+            let pcm = vec![0.01f32; 4800 * 2];
+            ring.push_audio(crate::audio::AudioChunk {
+                qpc_us: chunk_qpc,
+                sample_rate: crate::audio::TARGET_SAMPLE_RATE,
+                channels: crate::audio::TARGET_CHANNELS,
+                pcm_f32: pcm,
+                silent_frames: 0,
+            });
+        }
+
         let wall_start = Instant::now();
         for i in 0..total_frames {
             let tex = &pool[(i as usize) % pool.len()];
@@ -381,7 +395,7 @@ mod tests {
         // Export to MP4 via async DiskSegments ring snapshot
         let mp4_path = tmp_dir.join("test_out.mp4");
         let segs = ring.snapshot_for_export();
-        export_segments_to_mp4(&mp4_path, &segs, chosen, width, height, fps, bitrate)
+        export_segments_to_mp4(&mp4_path, &segs, chosen, width, height, fps, bitrate, false)
             .expect("MP4 export should succeed");
         let mp4_bytes = std::fs::read(&mp4_path).expect("exported MP4 should exist");
         assert!(

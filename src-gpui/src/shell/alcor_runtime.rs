@@ -44,6 +44,40 @@ pub fn is_replay_active() -> bool {
     REPLAY_ACTIVE.load(Ordering::Acquire)
 }
 
+/// Live capture parameters whose change requires restarting an active Instant Replay session.
+#[derive(Clone, PartialEq, Eq)]
+struct ReplayLiveParams {
+    temp_dir: String,
+    duration_secs: u32,
+    resolution: String,
+    fps: u32,
+    bitrate_mbps: u32,
+    hdr_mode: String,
+    capture_mic: bool,
+    buffer_mode: String,
+    memory_budget_mb: u32,
+    disk_segment_secs: u8,
+    target_monitor: String,
+}
+
+impl ReplayLiveParams {
+    fn from_settings(s: &argus_app::settings::AlcorReplaySettings) -> Self {
+        Self {
+            temp_dir: s.temp_dir.clone(),
+            duration_secs: s.duration_secs,
+            resolution: s.resolution.clone(),
+            fps: s.fps,
+            bitrate_mbps: s.bitrate_mbps,
+            hdr_mode: s.hdr_mode.clone(),
+            capture_mic: s.capture_mic,
+            buffer_mode: s.buffer_mode.clone(),
+            memory_budget_mb: s.memory_budget_mb,
+            disk_segment_secs: s.disk_segment_secs,
+            target_monitor: s.target_monitor.clone(),
+        }
+    }
+}
+
 struct AlcorState {
     smtc: Arc<SmtcController>,
     media_widget: Arc<MediaWidgetHandle>,
@@ -52,6 +86,7 @@ struct AlcorState {
     lock_enabled: Arc<AtomicBool>,
     _lock_hook: Mutex<Option<LockKeysHook>>,
     replay: Mutex<ReplayController>,
+    active_replay_params: Mutex<Option<ReplayLiveParams>>,
     cached_admission: Mutex<Option<AdmissionResult>>,
 }
 
@@ -115,11 +150,14 @@ pub fn init(app: &Host, main_hwnd: HWND) {
     let widget_slot: Arc<Mutex<Option<Arc<MediaWidgetHandle>>>> = Arc::new(Mutex::new(None));
     let widget_slot_cb = widget_slot.clone();
 
-    let smtc = Arc::new(SmtcController::start(alcor.media.blocked_apps.clone(), move || {
-        if let Some(ref w) = *widget_slot_cb.lock().unwrap() {
-            w.notify_media_changed();
-        }
-    }));
+    let smtc = Arc::new(SmtcController::start(
+        alcor.media.blocked_apps.clone(),
+        move || {
+            if let Some(ref w) = *widget_slot_cb.lock().unwrap() {
+                w.notify_media_changed();
+            }
+        },
+    ));
 
     let app_open = app.clone();
     let app_panel = app.clone();
@@ -174,14 +212,22 @@ pub fn init(app: &Host, main_hwnd: HWND) {
                 super::sync_tray_badge();
                 app_replay.emit(crate::native_runtime::HostEvent::AlcorSettingsChanged);
                 // Green indicator for "enabled"
-                popups_replay.show_status(argus_core::tr!("alcor.status.replayOn"), StatusTone::Success, 2000);
+                popups_replay.show_status(
+                    argus_core::tr!("alcor.status.replayOn"),
+                    StatusTone::Success,
+                    2000,
+                );
             }
             ReplayNotice::Stopped => {
                 REPLAY_ACTIVE.store(false, Ordering::Release);
                 super::sync_tray_badge();
                 app_replay.emit(crate::native_runtime::HostEvent::AlcorSettingsChanged);
                 // Red indicator for "disabled"
-                popups_replay.show_status(argus_core::tr!("alcor.status.replayOff"), StatusTone::Error, 2000);
+                popups_replay.show_status(
+                    argus_core::tr!("alcor.status.replayOff"),
+                    StatusTone::Error,
+                    2000,
+                );
             }
             ReplayNotice::Saved(path) => {
                 let fname = path
@@ -223,6 +269,7 @@ pub fn init(app: &Host, main_hwnd: HWND) {
         lock_enabled,
         _lock_hook: Mutex::new(lock_hook),
         replay: Mutex::new(replay),
+        active_replay_params: Mutex::new(None),
         cached_admission: Mutex::new(None),
     });
 
@@ -295,10 +342,15 @@ fn schedule_boot_replay_restore(app: &Host) {
                     return;
                 }
                 let Some(st) = STATE.get() else { return };
+                let live_params =
+                    ReplayLiveParams::from_settings(&app_boot.settings().get().alcor.replay);
                 let cfg = ReplayConfig::from(&app_boot.settings().get().alcor.replay);
                 let started = if let Ok(mut rep) = st.replay.lock() {
                     if !rep.is_active() {
                         rep.start(cfg);
+                        if let Ok(mut p) = st.active_replay_params.lock() {
+                            *p = Some(live_params);
+                        }
                         true
                     } else {
                         false
@@ -310,7 +362,10 @@ fn schedule_boot_replay_restore(app: &Host) {
                     REPLAY_ACTIVE.store(true, Ordering::Release);
                     super::sync_tray_badge();
                     app_boot.emit(crate::native_runtime::HostEvent::AlcorSettingsChanged);
-                    log::info!("Instant Replay auto-restored at startup (attempt {})", attempt + 1);
+                    log::info!(
+                        "Instant Replay auto-restored at startup (attempt {})",
+                        attempt + 1
+                    );
                 }
                 // Wait briefly to confirm initialization succeeded (did not fail early DXGI init).
                 std::thread::sleep(std::time::Duration::from_millis(2200));
@@ -347,10 +402,13 @@ pub fn apply_settings(app: &Host, alcor: &AlcorSettings) {
     if let Some(st) = STATE.get() {
         let is_light_tb = super::taskbar_light();
         let is_dark = super::dark(app.settings().get().theme);
-        st.media_widget.update_config(alcor.media.clone(), is_light_tb);
-        st.smtc
-            .send(MediaCommand::UpdateBlockedApps(alcor.media.blocked_apps.clone()));
-        st.lock_enabled.store(alcor.lock_keys.enabled, Ordering::Release);
+        st.media_widget
+            .update_config(alcor.media.clone(), is_light_tb);
+        st.smtc.send(MediaCommand::UpdateBlockedApps(
+            alcor.media.blocked_apps.clone(),
+        ));
+        st.lock_enabled
+            .store(alcor.lock_keys.enabled, Ordering::Release);
         st.lock_suppress_fs
             .store(alcor.lock_keys.suppress_in_fullscreen, Ordering::Release);
         st.popups.update_prefs(
@@ -358,17 +416,35 @@ pub fn apply_settings(app: &Host, alcor: &AlcorSettings) {
             alcor.lock_keys.acrylic_enabled,
             is_dark,
         );
+        // If Instant Replay is currently active and the user changed a live recording parameter
+        // (FPS, resolution, bitrate, HDR, duration, mic, buffer mode, or monitor), seamlessly
+        // restart the session so the new settings take effect immediately.
+        let next_params = ReplayLiveParams::from_settings(&alcor.replay);
+        let should_restart = if is_replay_active() {
+            st.active_replay_params
+                .lock()
+                .ok()
+                .is_some_and(|cur| cur.as_ref() != Some(&next_params))
+        } else {
+            false
+        };
+        if should_restart {
+            let cfg = ReplayConfig::from(&alcor.replay);
+            if let Ok(mut rep) = st.replay.lock() {
+                if rep.is_active() {
+                    rep.restart_with_config(cfg);
+                    if let Ok(mut cur) = st.active_replay_params.lock() {
+                        *cur = Some(next_params);
+                    }
+                }
+            }
+        }
     }
     if let Some(hwnd) = app.get_window("main").and_then(|w| w.hwnd().ok()) {
         // Marshal RegisterHotKey onto main_hwnd's owning UI thread: Win32 rejects
         // RegisterHotKey from worker threads with ERROR_WINDOW_OF_OTHER_THREAD (1408).
         unsafe {
-            let _ = PostMessageW(
-                Some(hwnd),
-                WM_APP_SYNC_ALCOR_HOTKEYS,
-                WPARAM(1),
-                LPARAM(0),
-            );
+            let _ = PostMessageW(Some(hwnd), WM_APP_SYNC_ALCOR_HOTKEYS, WPARAM(1), LPARAM(0));
         }
     }
 }
@@ -446,9 +522,17 @@ pub(super) fn sync_hotkeys_on_main_thread(main_hwnd: HWND, app: &Host, notify_co
             }
         }
     };
-    reg(HOTKEY_REPLAY_TOGGLE, &alcor.replay.hotkey_toggle, "replay_toggle");
+    reg(
+        HOTKEY_REPLAY_TOGGLE,
+        &alcor.replay.hotkey_toggle,
+        "replay_toggle",
+    );
     reg(HOTKEY_REPLAY_SAVE, &alcor.replay.hotkey_save, "replay_save");
-    reg(HOTKEY_GAMEBAR_TOGGLE, &alcor.gamebar_hotkey, "gamebar_toggle");
+    reg(
+        HOTKEY_GAMEBAR_TOGGLE,
+        &alcor.gamebar_hotkey,
+        "gamebar_toggle",
+    );
     if let Some((id, mods, vk)) = super::hotkey::active_ll_hotkey(app) {
         ll_list.push(LlHotkey { id, mods, vk });
     }
@@ -466,10 +550,16 @@ pub fn toggle_replay(app: &Host) {
     // Manual user toggle always overrides any pending power-suspend resume state
     REPLAY_SUSPENDED_BY_POWER.store(false, Ordering::Release);
     POWER_RESUME_GEN.fetch_add(1, Ordering::AcqRel);
-    let cfg = ReplayConfig::from(&app.settings().get().alcor.replay);
+    let replay_settings = app.settings().get().alcor.replay;
+    let live_params = ReplayLiveParams::from_settings(&replay_settings);
+    let cfg = ReplayConfig::from(&replay_settings);
     let now_active = if let Ok(mut rep) = st.replay.lock() {
         rep.toggle(&cfg);
-        rep.is_active()
+        let active = rep.is_active();
+        if let Ok(mut cur) = st.active_replay_params.lock() {
+            *cur = active.then_some(live_params);
+        }
+        active
     } else {
         return;
     };
@@ -544,7 +634,9 @@ pub fn handle_hotkey(app: &Host, id: i32) -> bool {
         let now = std::time::Instant::now();
         for (slot_id, at) in table.iter_mut() {
             if *slot_id == id {
-                if at.is_some_and(|prev| now.saturating_duration_since(prev) < std::time::Duration::from_millis(300)) {
+                if at.is_some_and(|prev| {
+                    now.saturating_duration_since(prev) < std::time::Duration::from_millis(300)
+                }) {
                     return true;
                 }
                 *at = Some(now);
@@ -617,10 +709,15 @@ fn try_resume_replay_after_power(app: &Host) {
                 return;
             }
             let Some(st) = STATE.get() else { return };
-            let cfg = ReplayConfig::from(&app_c.settings().get().alcor.replay);
+            let replay_settings = app_c.settings().get().alcor.replay;
+            let live_params = ReplayLiveParams::from_settings(&replay_settings);
+            let cfg = ReplayConfig::from(&replay_settings);
             let started = if let Ok(mut rep) = st.replay.lock() {
                 if !rep.is_active() {
                     rep.start(cfg);
+                    if let Ok(mut cur) = st.active_replay_params.lock() {
+                        *cur = Some(live_params);
+                    }
                     true
                 } else {
                     false
