@@ -4,6 +4,25 @@
 
 User-visible changes in each Argus release. Versions follow [Semantic Versioning](https://semver.org/). This file is translated from the [Simplified Chinese changelog](zh-CN.md), entry for entry.
 
+## [1.0.1](https://github.com/LunarRapids/Alcor/compare/v1.0.0...v1.0.1) - 2026-12-14
+
+### Features
+
+- **Automatic primary display switch handling**: Switching the Windows primary display no longer shows a prompt popup. If Instant Replay was active, it silently clears the previous buffer and starts recording the new primary display from scratch using its native GPU, aspect ratio, and orientation; if Desktop Monitor was enabled, it automatically turns off and releases its window and FPS trace session.
+
+### Fixes
+
+- **Instant Replay smoothness, aspect ratios, and rotation**: Reworked the DXGI capture and hardware encoding pipeline with a pure-GPU cursor pixel shader and event-driven async encoding to eliminate stutter and dropped frames. Added BT.709 / BT.2020 PQ color metadata, AV1/HEVC keyframe detection with sequence header passthrough, GPU upright rotation for 90°/180°/270° rotated monitors, and short-edge scaling to preserve portrait, ultrawide, and custom aspect ratios without stretching.
+- **Instant Replay audio volume, cut-point saves, and adaptive bitrate**: Added peak-guarded software endpoint volume compensation plus constant-gain clip loudness restoration on export so saved videos play back at normal volume without clipping or amplifying silence. Consecutive saves now drain up to the cut point and force an immediate keyframe so each clip only contains new footage (capped at the configured duration), with NVIDIA App-aligned recommended bitrates and fixed auto-bitrate updates.
+- **Game keyboard stall after saving Instant Replay**: Routed Alcor global hotkeys solely through the dedicated low-level keyboard hook with paired key-down and key-up suppression (preventing orphaned `F10` key-up `SC_KEYMENU` traps), deferred disk segment opens to the background muxer thread with explicit MTA COM initialization, and disabled fullscreen backdrop readback and high-frequency window moves on status toasts.
+- **Windows Volume OSD, Alt+Tab, taskbar anti-overlap, and ETW cleanup**: Moved the media flyout window and DirectComposition surface onto a dedicated thread detached from the taskbar input queue, removed EcoQoS and invalid top-level styles from taskbar child windows, filtered DWM-cloaked windows and native Windows 11 flyouts, and eliminated taskbar Z-order ping-pong. Coordinated Taskbar Monitor and Media Widget spans, removed forced minimum widths, and added post-`WM_DISPLAYCHANGE` settle windows so widgets never overlap taskbar app icons; also fixed desktop clicks falsely triggering fullscreen suppression and ETW FPS sessions staying active after closing Desktop Monitor.
+
+### Performance
+
+- **Instant Replay idle power and memory**: Static desktops restore only the small cursor rectangle and drop into low-frequency keepalive (2 s on AC, 4 s on battery, with 1 s idle DXGI wait on battery); the NV12/P010 capture ring pool scales with target FPS (6/8/12 surfaces for 30/60/120 FPS to cut 4K/HDR VRAM usage), WASAPI loopback polling adapts between active audio and silence while compressing all-zero digital silence without allocation, and disk ring segments write on a background EcoQoS thread.
+- **Per-monitor native GPU binding and VRAM trimming**: DirectComposition overlays bind directly to the GPU physically driving their target monitor (eliminating cross-GPU copies), initialize lazily on first open, and trim video memory on hide. Battery mode relaxes background sampling, taskbar health checks, and animation cadences, with deep sleep when hidden or when the display turns off.
+- **Media and overlay runtime overhead**: Skips background WinRT SMTC timeline COM queries while the media flyout is closed (syncing immediately on open), reuses the taskbar media widget's layered bitmap and canvas while caching taskbar alignment, fast-fills rounded rectangle interiors, and uses a lock-free fullscreen probe cache to minimize idle CPU and GPU usage.
+
 ## [0.8.0](https://github.com/Ray-lea/Argus/compare/v0.7.0...v0.8.0) - 2026-12-07
 
 v0.8.0 introduces AI access, disabled by default. When enabled, local AI clients can use MCP to query the process, performance, history, service and startup data collected by Argus. This read-only access can help identify the causes of slowdowns, high resource usage and heat. In-app updates now use a post-quantum ML-DSA-65 signature alongside Ed25519 to verify the origin and integrity of installers and release notes. In this release, the Ed25519 signature still determines whether an update is installed. Argus writes the post-quantum verification result to the diagnostic log. Future versions will require both signatures to pass, so even a quantum computer capable of breaking Ed25519 could not forge an update with that signature alone.
