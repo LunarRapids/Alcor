@@ -45,6 +45,10 @@ const OFFICIAL_DOWNLOADS: &str = "https://dl.argustask.com";
 pub use argus_app::config::PROXY_PRESETS;
 /// Passed to the app the installer relaunches.
 pub const UPDATED_ARG: &str = "--updated";
+/// Internal mode passed to the extracted portable binary so it can wait for the
+/// previous process to exit, replace `alcor.exe`, and relaunch without invoking
+/// `cmd.exe`, `tasklist`, or `findstr`.
+const APPLY_PORTABLE_UPDATE_ARG: &str = "--alcor-apply-update";
 /// Left by an update started while the window was hidden: the relaunched app
 /// stays in the tray.
 const RELAUNCH_HIDDEN: &str = "relaunch-hidden";
@@ -152,19 +156,24 @@ fn installed_image(
         })
 }
 
-/// Read-only package check, before single-instance routing or a window.
-/// Exit 0 means an installed image, 1 a portable one.
+/// Early non-UI modes run before single-instance routing or window creation:
+/// - `--argus-updater-check`: exit 0 for an installed image, 1 for portable.
+/// - `--alcor-apply-update`: wait for the previous portable PID, replace the
+///   target binary natively via Win32, clean update artifacts, and relaunch.
 pub fn run_mode() -> Option<i32> {
-    let args: Vec<_> = std::env::args().skip(1).collect();
-    args.first()
-        .is_some_and(|a| a == "--argus-updater-check")
-        .then(|| {
-            if args.len() == 1 {
-                i32::from(is_portable(argus_app::config::identifier()))
-            } else {
-                87
-            }
-        })
+    let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    let first = args.first()?;
+    if first == "--argus-updater-check" {
+        return Some(if args.len() == 1 {
+            i32::from(is_portable(argus_app::config::identifier()))
+        } else {
+            87
+        });
+    }
+    if first == APPLY_PORTABLE_UPDATE_ARG {
+        return Some(run_portable_apply(&args[1..]));
+    }
+    None
 }
 
 /// The updates of this run, and whether they are checked for (`start`).
@@ -1123,14 +1132,36 @@ fn write_new(path: &Path, bytes: &[u8]) -> Result<(), String> {
         })
 }
 
-/// Removes the kept installer. Right after an update the old installer may
-/// still be running for a moment; the next start tries again.
+/// Removes the kept installer or staged portable update. Right after an update
+/// the exiting staging process may still hold its image lock for a few dozen
+/// milliseconds, so retries briefly before logging a failure.
 fn discard(app: &Host) {
-    if let Some(dir) = updates_dir(app)
-        && let Err(error) = fs::remove_dir_all(&dir)
-        && error.kind() != std::io::ErrorKind::NotFound
-    {
+    cleanup_old_portable_backup();
+    let Some(dir) = updates_dir(app) else { return };
+    let mut last_err = None;
+    for attempt in 0..15 {
+        match fs::remove_dir_all(&dir) {
+            Ok(()) => return,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+            Err(error) => {
+                last_err = Some(error);
+                if attempt + 1 < 15 {
+                    std::thread::sleep(Duration::from_millis(200));
+                }
+            }
+        }
+    }
+    if let Some(error) = last_err {
         argus_core::diagnostics::file_failure("update cache cleanup", &dir, &error);
+    }
+}
+
+/// Removes any leftover `alcor.exe.old` created by the rename fallback during a
+/// portable self-update.
+fn cleanup_old_portable_backup() {
+    if let Ok(exe) = std::env::current_exe() {
+        let backup = exe.with_extension("exe.old");
+        let _ = fs::remove_file(&backup);
     }
 }
 
@@ -1174,6 +1205,7 @@ fn restorable(pending: &Pending, channel: UpdateChannel) -> bool {
 /// Offers an installer or portable ZIP kept from an earlier run after checking it again,
 /// or removes it once its version is installed or no longer belongs to the chosen channel.
 fn restore(app: &Host) {
+    cleanup_old_portable_backup();
     let Some(dir) = updates_dir(app) else { return };
     let generation = app.updates().0.lock().unwrap().generation;
     let Ok(text) = fs::read_to_string(dir.join(PENDING)) else {
@@ -1460,6 +1492,9 @@ fn extract_portable_zip(zip_path: &Path, stage_dir: &Path) -> Result<PathBuf, st
         .arg(zip_path)
         .arg("-C")
         .arg(stage_dir)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
         .creation_flags(CREATE_NO_WINDOW)
         .status()?;
     if !status.success() {
@@ -1502,74 +1537,140 @@ fn find_staged_alcor_exe(stage_dir: &Path) -> Option<PathBuf> {
     None
 }
 
-fn build_portable_apply_script(
-    pid: u32,
+/// Waits for `pid` to exit using Win32 `OpenProcess(PROCESS_SYNCHRONIZE)` and
+/// `WaitForSingleObject`, consuming zero CPU and never spawning console tools.
+fn wait_for_pid_exit(pid: u32, timeout: Duration) {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Threading::{
+        OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject,
+    };
+
+    if pid == 0 {
+        return;
+    }
+    let timeout_ms = timeout.as_millis().min(u32::MAX as u128) as u32;
+    unsafe {
+        if let Ok(handle) = OpenProcess(PROCESS_SYNCHRONIZE, false, pid) {
+            let _ = WaitForSingleObject(handle, timeout_ms);
+            let _ = CloseHandle(handle);
+        }
+    }
+}
+
+/// Replaces `target_exe` with `staged_exe`, retrying briefly in case Windows or
+/// antivirus holds a transient handle, and falling back to renaming `target_exe`
+/// to `*.exe.old` before copying when direct overwrite is blocked.
+fn replace_portable_binary(staged_exe: &Path, target_exe: &Path) -> Result<(), std::io::Error> {
+    let backup = target_exe.with_extension("exe.old");
+    let mut last_err = None;
+    for attempt in 0..40 {
+        if fs::copy(staged_exe, target_exe).is_ok() {
+            let _ = fs::remove_file(&backup);
+            return Ok(());
+        }
+        // Fallback: Windows allows renaming a read-locked executable image as
+        // long as no delete-deny share lock is held.
+        let _ = fs::remove_file(&backup);
+        if fs::rename(target_exe, &backup).is_ok() {
+            match fs::copy(staged_exe, target_exe) {
+                Ok(_) => {
+                    let _ = fs::remove_file(&backup);
+                    return Ok(());
+                }
+                Err(e) => {
+                    let _ = fs::rename(&backup, target_exe);
+                    last_err = Some(e);
+                }
+            }
+        } else {
+            last_err = fs::copy(staged_exe, target_exe).err();
+        }
+        if attempt + 1 < 40 {
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    }
+    Err(last_err.unwrap_or_else(|| std::io::Error::other("could not replace target executable")))
+}
+
+fn apply_portable_update(
     staged_exe: &Path,
-    stage_dir: &Path,
+    old_pid: u32,
     target_exe: &Path,
     zip_path: &Path,
     pending_path: &Path,
+    relaunch: bool,
     relaunch_hidden: bool,
-) -> String {
-    let target_dir = target_exe
-        .parent()
-        .map(Path::to_path_buf)
-        .unwrap_or_else(|| PathBuf::from("."));
-    let stage_parent = staged_exe
-        .parent()
-        .map(Path::to_path_buf)
-        .unwrap_or_else(|| stage_dir.to_path_buf());
-    let extra_arg = if relaunch_hidden { " --hidden" } else { "" };
-    format!(
-        "@echo off\r\n\
-chcp 65001 >nul\r\n\
-setlocal EnableExtensions\r\n\
-set \"OLD_PID={pid}\"\r\n\
-set \"STAGED_EXE={staged_exe}\"\r\n\
-set \"STAGE_PARENT={stage_parent}\"\r\n\
-set \"STAGE_DIR={stage_dir}\"\r\n\
-set \"TARGET_EXE={target_exe}\"\r\n\
-set \"TARGET_DIR={target_dir}\"\r\n\
-set \"ZIP_FILE={zip_path}\"\r\n\
-set \"PENDING_FILE={pending_path}\"\r\n\
-for /L %%I in (1,1,20) do (\r\n\
-    tasklist /FI \"PID eq %OLD_PID%\" /NH 2>nul | findstr /C:\"%OLD_PID%\" >nul\r\n\
-    if errorlevel 1 goto :apply\r\n\
-    ping -n 2 127.0.0.1 >nul\r\n\
-)\r\n\
-:apply\r\n\
-ping -n 2 127.0.0.1 >nul\r\n\
-for /L %%R in (1,1,15) do (\r\n\
-    copy /Y \"%STAGED_EXE%\" \"%TARGET_EXE%\" >nul 2>&1\r\n\
-    if not errorlevel 1 goto :scripts\r\n\
-    ping -n 2 127.0.0.1 >nul\r\n\
-)\r\n\
-goto :relaunch\r\n\
-:scripts\r\n\
-if exist \"%TARGET_DIR%\\uninstall-alcor.bat\" if exist \"%STAGE_PARENT%\\uninstall-alcor.bat\" copy /Y \"%STAGE_PARENT%\\uninstall-alcor.bat\" \"%TARGET_DIR%\\uninstall-alcor.bat\" >nul 2>&1\r\n\
-del /F /Q \"%ZIP_FILE%\" >nul 2>&1\r\n\
-del /F /Q \"%PENDING_FILE%\" >nul 2>&1\r\n\
-rmdir /S /Q \"%STAGE_DIR%\" >nul 2>&1\r\n\
-:relaunch\r\n\
-start \"\" /D \"%TARGET_DIR%\" \"%TARGET_EXE%\" {UPDATED_ARG}{extra_arg}\r\n\
-(goto) 2>nul & del /F /Q \"%~f0\"\r\n",
-        staged_exe = staged_exe.display(),
-        stage_parent = stage_parent.display(),
-        stage_dir = stage_dir.display(),
-        target_exe = target_exe.display(),
-        target_dir = target_dir.display(),
-        zip_path = zip_path.display(),
-        pending_path = pending_path.display(),
-    )
+) -> Result<(), std::io::Error> {
+    wait_for_pid_exit(old_pid, Duration::from_secs(30));
+    // Give the kernel a brief moment to release the mapped image section.
+    std::thread::sleep(Duration::from_millis(150));
+
+    let replaced = replace_portable_binary(staged_exe, target_exe);
+    if replaced.is_ok() {
+        if let (Some(stage_parent), Some(target_dir)) = (staged_exe.parent(), target_exe.parent()) {
+            let staged_bat = stage_parent.join("uninstall-alcor.bat");
+            let target_bat = target_dir.join("uninstall-alcor.bat");
+            if staged_bat.is_file() && target_bat.is_file() {
+                let _ = fs::copy(&staged_bat, &target_bat);
+            }
+        }
+        let _ = fs::remove_file(zip_path);
+        let _ = fs::remove_file(pending_path);
+    }
+
+    if relaunch {
+        let mut cmd = std::process::Command::new(target_exe);
+        cmd.arg(UPDATED_ARG);
+        if relaunch_hidden {
+            cmd.arg("--hidden");
+        }
+        if let Some(dir) = target_exe.parent() {
+            cmd.current_dir(dir);
+        }
+        cmd.stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        let _ = cmd.spawn();
+    }
+
+    replaced
 }
 
-/// Extracts the downloaded portable ZIP, spawns a hidden detached hot-swap helper
-/// to replace `alcor.exe` once this process exits, then exits cleanly to relaunch.
-fn launch_portable_zip(app: &Host, ready: &Ready) -> Failure {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    const DETACHED_PROCESS: u32 = 0x0000_0008;
+fn run_portable_apply(args: &[std::ffi::OsString]) -> i32 {
+    if args.len() < 4 || args.len() > 5 {
+        return 87;
+    }
+    let Some(old_pid) = args[0].to_str().and_then(|s| s.parse::<u32>().ok()) else {
+        return 87;
+    };
+    let target_exe = PathBuf::from(&args[1]);
+    let zip_path = PathBuf::from(&args[2]);
+    let pending_path = PathBuf::from(&args[3]);
+    let hidden = args.get(4).is_some_and(|a| a == "--hidden");
+    let Ok(self_exe) = std::env::current_exe() else {
+        return 1;
+    };
+    if apply_portable_update(
+        &self_exe,
+        old_pid,
+        &target_exe,
+        &zip_path,
+        &pending_path,
+        true,
+        hidden,
+    )
+    .is_ok()
+    {
+        0
+    } else {
+        1
+    }
+}
 
+/// Extracts the downloaded portable ZIP and launches the extracted `alcor.exe`
+/// in native `--alcor-apply-update` mode so it waits on our PID via Win32,
+/// replaces the target executable without `cmd.exe`/`findstr`, and relaunches.
+fn launch_portable_zip(app: &Host, ready: &Ready) -> Failure {
     let Ok(bytes) = fs::read(&ready.path) else {
         return Failure::Changed;
     };
@@ -1609,32 +1710,22 @@ fn launch_portable_zip(app: &Host, ready: &Ready) -> Failure {
     let hidden = app
         .get_window("main")
         .is_some_and(|w| !w.is_visible().unwrap_or(true));
-    let script_path = dir.join("apply-portable-update.cmd");
-    let script = build_portable_apply_script(
-        std::process::id(),
-        &staged_exe,
-        &stage_dir,
-        &target_exe,
-        &ready.path,
-        &dir.join(PENDING),
-        hidden,
-    );
-    if let Err(e) = fs::write(&script_path, script.as_bytes()) {
-        let _ = fs::remove_dir_all(&stage_dir);
-        return Failure::io(&e);
+    let mut cmd = std::process::Command::new(&staged_exe);
+    cmd.arg(APPLY_PORTABLE_UPDATE_ARG)
+        .arg(std::process::id().to_string())
+        .arg(&target_exe)
+        .arg(&ready.path)
+        .arg(dir.join(PENDING));
+    if hidden {
+        cmd.arg("--hidden");
     }
-
-    let sys_root = std::env::var_os("SystemRoot")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
-    let cmd_exe = sys_root.join(r"System32\cmd.exe");
-    if let Err(e) = std::process::Command::new(&cmd_exe)
-        .arg("/C")
-        .arg(&script_path)
-        .creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS)
-        .spawn()
-    {
-        let _ = fs::remove_file(&script_path);
+    if let Some(stage_parent) = staged_exe.parent() {
+        cmd.current_dir(stage_parent);
+    }
+    cmd.stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    if let Err(e) = cmd.spawn() {
         let _ = fs::remove_dir_all(&stage_dir);
         return Failure::io(&e);
     }
@@ -2679,20 +2770,26 @@ mod tests {
     }
 
     #[test]
-    fn portable_apply_script_quotes_paths_and_sets_flags() {
-        let script = build_portable_apply_script(
-            4242,
-            Path::new(r"C:\My Apps\Alcor\data\updates\stage-1.1.0\alcor.exe"),
-            Path::new(r"C:\My Apps\Alcor\data\updates\stage-1.1.0"),
-            Path::new(r"C:\My Apps\Alcor\alcor.exe"),
-            Path::new(r"C:\My Apps\Alcor\data\updates\Alcor_1.1.0_portable.zip"),
-            Path::new(r"C:\My Apps\Alcor\data\updates\pending.json"),
-            true,
-        );
-        assert!(script.contains(r#"set "OLD_PID=4242""#));
-        assert!(script.contains(r#"set "TARGET_EXE=C:\My Apps\Alcor\alcor.exe""#));
-        assert!(script.contains(r#"copy /Y "%STAGED_EXE%" "%TARGET_EXE%""#));
-        assert!(script.contains("--updated --hidden"));
+    fn replace_portable_binary_handles_read_locked_target() {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows::Win32::Storage::FileSystem::{FILE_SHARE_DELETE, FILE_SHARE_READ};
+
+        let scratch = Scratch::new("portable-locked");
+        let staged = scratch.0.join("staged.exe");
+        let target = scratch.0.join("alcor.exe");
+        fs::write(&staged, b"MZ_NEW_BINARY").unwrap();
+        fs::write(&target, b"MZ_OLD_BINARY").unwrap();
+
+        // Simulate a transient reader/AV scanner blocking overwrite but permitting rename.
+        let lock = fs::OpenOptions::new()
+            .read(true)
+            .share_mode((FILE_SHARE_READ | FILE_SHARE_DELETE).0)
+            .open(&target)
+            .unwrap();
+        replace_portable_binary(&staged, &target).unwrap();
+        drop(lock);
+
+        assert_eq!(fs::read(&target).unwrap(), b"MZ_NEW_BINARY");
     }
 
     #[test]
@@ -2701,7 +2798,9 @@ mod tests {
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
         let scratch = Scratch::new("portable-e2e");
-        let app_dir = scratch.0.join("Alcor 更新测试");
+        // Include Chinese characters, spaces, and '&' to prove native Win32 paths
+        // never suffer from cmd.exe quoting or code-page corruption.
+        let app_dir = scratch.0.join("Alcor 更新 & 测试");
         let updates_dir = app_dir.join("data").join("updates");
         let pkg_src = scratch.0.join("pkg-src");
         fs::create_dir_all(&updates_dir).unwrap();
@@ -2717,7 +2816,7 @@ mod tests {
         fs::write(&target_bat, b"OLD_UNINSTALL").unwrap();
         fs::write(&user_settings, br#"{"keep":true}"#).unwrap();
 
-        // Build a real ZIP archive containing the new v1.0.1 portable payload.
+        // Build a real ZIP archive containing the new portable payload.
         let mut new_pe = b"MZ_NEW_V101".to_vec();
         new_pe.resize(128, b'B');
         fs::write(pkg_src.join("alcor.exe"), &new_pe).unwrap();
@@ -2736,6 +2835,9 @@ mod tests {
             .arg("-C")
             .arg(&pkg_src)
             .args(["alcor.exe", "uninstall-alcor.bat"])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
             .creation_flags(CREATE_NO_WINDOW)
             .status()
             .unwrap();
@@ -2746,45 +2848,39 @@ mod tests {
         let staged_exe = extract_portable_zip(&zip_path, &stage_dir).unwrap();
         assert_eq!(fs::read(&staged_exe).unwrap(), new_pe);
 
-        // 2. Spawn a short-lived dummy process, run our generated hot-swap script against its PID
-        //    (with relaunch line stripped so it doesn't try to execute dummy MZ bytes).
+        // 2. Spawn a short-lived dummy process, wait on its PID via Win32
+        //    OpenProcess(SYNCHRONIZE) + WaitForSingleObject, and apply natively.
         let mut dummy = std::process::Command::new(sys_root.join(r"System32\ping.exe"))
-            .args(["-n", "3", "127.0.0.1"])
+            .args(["-n", "2", "127.0.0.1"])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
             .creation_flags(CREATE_NO_WINDOW)
             .spawn()
             .unwrap();
-        let script = build_portable_apply_script(
-            dummy.id(),
+        let dummy_pid = dummy.id();
+        let waiter = std::thread::spawn(move || {
+            let _ = dummy.wait();
+        });
+
+        apply_portable_update(
             &staged_exe,
-            &stage_dir,
+            dummy_pid,
             &target_exe,
             &zip_path,
             &pending_path,
             false,
+            false,
         )
-        .replace("start \"\"", "rem start \"\"");
-        let script_path = updates_dir.join("apply-portable-update.cmd");
-        fs::write(&script_path, script.as_bytes()).unwrap();
+        .unwrap();
+        waiter.join().unwrap();
 
-        let mut apply = std::process::Command::new(sys_root.join(r"System32\cmd.exe"))
-            .arg("/C")
-            .arg(&script_path)
-            .creation_flags(CREATE_NO_WINDOW)
-            .spawn()
-            .unwrap();
-
-        // Confirm dummy is still alive while script is waiting, then let dummy exit naturally.
-        let _ = dummy.wait();
-        let status = apply.wait().unwrap();
-        assert!(status.success());
-
-        // 3. Assert hot-swap succeeded cleanly with Chinese + space path & preserved user data!
+        // 3. Assert hot-swap succeeded cleanly with Chinese + space + '&' path
+        //    and preserved user data without spawning cmd.exe or findstr.
         assert_eq!(fs::read(&target_exe).unwrap(), new_pe);
         assert_eq!(fs::read(&target_bat).unwrap(), b"NEW_UNINSTALL");
         assert_eq!(fs::read(&user_settings).unwrap(), br#"{"keep":true}"#);
         assert!(!zip_path.exists());
         assert!(!pending_path.exists());
-        assert!(!stage_dir.exists());
-        assert!(!script_path.exists());
     }
 }
