@@ -70,13 +70,13 @@ impl RawRtssAppEntry {
         let dt_ms = self.time1.wrapping_sub(self.time0);
         if dt_ms > 0 && dt_ms < 10_000 && self.frames > 0 {
             let fps = (self.frames as f32) * 1000.0 / (dt_ms as f32);
-            if fps.is_finite() && (0.5..=2000.0).contains(&fps) {
+            if fps.is_finite() && (0.5..=10_000.0).contains(&fps) {
                 return Some(fps);
             }
         }
-        if self.frame_time_us >= 500 && self.frame_time_us <= 2_000_000 {
+        if self.frame_time_us >= 100 && self.frame_time_us <= 2_000_000 {
             let fps = 1_000_000.0 / (self.frame_time_us as f32);
-            if fps.is_finite() && (0.5..=2000.0).contains(&fps) {
+            if fps.is_finite() && (0.5..=10_000.0).contains(&fps) {
                 return Some(fps);
             }
         }
@@ -84,7 +84,7 @@ impl RawRtssAppEntry {
     }
 
     pub fn frametime_ms(self) -> Option<f32> {
-        if self.frame_time_us >= 200 && self.frame_time_us <= 2_000_000 {
+        if self.frame_time_us >= 100 && self.frame_time_us <= 2_000_000 {
             return Some(self.frame_time_us as f32 / 1000.0);
         }
         self.live_fps().map(|fps| 1000.0 / fps)
@@ -131,7 +131,10 @@ pub fn parse_rtss_shared_memory(buf: &[u8], now_tick_ms: u32) -> Option<Vec<RawR
         let time1 = read_u32(base + 272)?;
         let frames = read_u32(base + 276)?;
         let frame_time_us = read_u32(base + 280)?;
-        if time1 == 0 || now_tick_ms.wrapping_sub(time1) > RTSS_STALE_MS {
+        // Signed delta prevents unsigned underflow when RTSS advances `time1`
+        // a few milliseconds after our `GetTickCount()` call.
+        let age_ms = now_tick_ms.wrapping_sub(time1) as i32;
+        if time1 == 0 || age_ms > RTSS_STALE_MS as i32 || age_ms < -5_000 {
             continue;
         }
         out.push(RawRtssAppEntry {
@@ -232,6 +235,15 @@ impl Default for ManagerState {
 
 static STATE: Mutex<Option<ManagerState>> = Mutex::new(None);
 static CONNECTED_LIVE: AtomicBool = AtomicBool::new(false);
+/// Short 500 ms cache for header-only liveness probes used by UI repaints so
+/// rendering Settings/Components never maps shared memory repeatedly per frame.
+static LAST_ALIVE_PROBE: Mutex<Option<(Instant, bool)>> = Mutex::new(None);
+
+fn record_alive_probe(alive: bool) {
+    if let Ok(mut g) = LAST_ALIVE_PROBE.lock() {
+        *g = Some((Instant::now(), alive));
+    }
+}
 
 fn with_state<R>(f: impl FnOnce(&mut ManagerState) -> R) -> R {
     let mut guard = STATE.lock().unwrap_or_else(|e| e.into_inner());
@@ -416,15 +428,108 @@ fn read_shared_memory_live() -> (bool, Vec<RawRtssAppEntry>) {
     }
 }
 
-/// Checks whether RTSS shared memory is live right now.
+/// Lightweight 36-byte header-only liveness check for `RTSSSharedMemoryV2`
+/// (avoids mapping the full multi-MB view or scanning 256 slots on UI repaints).
+#[cfg(windows)]
+fn read_shared_memory_header_alive() -> bool {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Memory::{
+        FILE_MAP_READ, MapViewOfFile, OpenFileMappingW, UnmapViewOfFile,
+    };
+    use windows::core::w;
+
+    unsafe {
+        let Ok(handle) = OpenFileMappingW(FILE_MAP_READ.0, false, w!("RTSSSharedMemoryV2")) else {
+            return false;
+        };
+        let view = MapViewOfFile(handle, FILE_MAP_READ, 0, 0, 36);
+        let alive = if !view.Value.is_null() {
+            let hdr = std::slice::from_raw_parts(view.Value as *const u8, 36);
+            let sig = u32::from_le_bytes([hdr[0], hdr[1], hdr[2], hdr[3]]);
+            let ver = u32::from_le_bytes([hdr[4], hdr[5], hdr[6], hdr[7]]);
+            let entry_size = u32::from_le_bytes([hdr[8], hdr[9], hdr[10], hdr[11]]);
+            sig == RTSS_SIGNATURE && (ver >> 16) >= 2 && entry_size >= 284
+        } else {
+            false
+        };
+        if !view.Value.is_null() {
+            let _ = UnmapViewOfFile(view);
+        }
+        let _ = CloseHandle(handle);
+        alive
+    }
+}
+
+/// Checks whether RTSS shared memory is live right now (500 ms cached header probe).
 pub fn is_rtss_running() -> bool {
     #[cfg(windows)]
     {
-        read_shared_memory_live().0
+        if let Ok(g) = LAST_ALIVE_PROBE.lock()
+            && let Some((at, alive)) = *g
+            && at.elapsed() < Duration::from_millis(500)
+        {
+            return alive;
+        }
+        let alive = read_shared_memory_header_alive();
+        record_alive_probe(alive);
+        alive
     }
     #[cfg(not(windows))]
     {
         false
+    }
+}
+
+/// Resolves the foreground window's real process ID, unwrapping UWP
+/// `ApplicationFrameHost.exe` child `CoreWindow` containers when present.
+#[cfg(windows)]
+fn foreground_real_pid() -> u32 {
+    use windows::Win32::Foundation::{HWND, LPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        EnumChildWindows, GetForegroundWindow, GetWindowThreadProcessId,
+    };
+    use windows::core::BOOL;
+
+    unsafe {
+        let fg = GetForegroundWindow();
+        if fg.0.is_null() {
+            return 0;
+        }
+        let mut fg_pid = 0u32;
+        GetWindowThreadProcessId(fg, Some(&mut fg_pid));
+        if fg_pid == 0 {
+            return 0;
+        }
+        struct ChildProbe {
+            host_pid: u32,
+            child_pid: u32,
+        }
+        let mut probe = ChildProbe {
+            host_pid: fg_pid,
+            child_pid: 0,
+        };
+        unsafe extern "system" fn find_child(hwnd: HWND, lparam: LPARAM) -> BOOL {
+            let p = unsafe { &mut *(lparam.0 as *mut ChildProbe) };
+            let mut pid = 0u32;
+            unsafe {
+                GetWindowThreadProcessId(hwnd, Some(&mut pid));
+            }
+            if pid != 0 && pid != p.host_pid {
+                p.child_pid = pid;
+                return BOOL(0);
+            }
+            BOOL(1)
+        }
+        let _ = EnumChildWindows(
+            Some(fg),
+            Some(find_child),
+            LPARAM((&mut probe as *mut ChildProbe) as isize),
+        );
+        if probe.child_pid != 0 {
+            probe.child_pid
+        } else {
+            fg_pid
+        }
     }
 }
 
@@ -463,10 +568,8 @@ pub fn poll_sample(settings: &AlcorRtssSettings) -> Option<RtssSample> {
     }
     #[cfg(windows)]
     {
-        use windows::Win32::UI::WindowsAndMessaging::{
-            GetForegroundWindow, GetWindowThreadProcessId,
-        };
         let (alive, entries) = read_shared_memory_live();
+        record_alive_probe(alive);
         CONNECTED_LIVE.store(alive, Ordering::Release);
         if !alive {
             with_state(|st| {
@@ -488,17 +591,10 @@ pub fn poll_sample(settings: &AlcorRtssSettings) -> Option<RtssSample> {
                 }
             });
         }
-        let fg_pid = unsafe {
-            let fg = GetForegroundWindow();
-            let mut pid = 0u32;
-            if !fg.0.is_null() {
-                GetWindowThreadProcessId(fg, Some(&mut pid));
-            }
-            pid
-        };
+        let fg_pid = foreground_real_pid();
         let my_pid = std::process::id();
-        // Prefer the foreground window's PID if RTSS hooked it; otherwise pick the
-        // most recently updated 3D entry (excluding Alcor itself).
+        // Prefer the foreground window's real PID (including unwrapped UWP child PID) if RTSS
+        // hooked it; otherwise pick the most recently updated actively-rendering 3D entry.
         let chosen = entries
             .iter()
             .copied()
@@ -507,7 +603,7 @@ pub fn poll_sample(settings: &AlcorRtssSettings) -> Option<RtssSample> {
                 entries
                     .iter()
                     .copied()
-                    .filter(|e| e.pid != my_pid)
+                    .filter(|e| e.pid != my_pid && e.live_fps().is_some())
                     .max_by_key(|e| e.time1)
             })?;
         with_state(|st| {
@@ -609,7 +705,8 @@ fn launch_managed_rtss(exe: &Path) {
             // Wait up to 3s for RTSS shared memory to become ready.
             for _ in 0..15 {
                 std::thread::sleep(Duration::from_millis(200));
-                if is_rtss_running() {
+                if read_shared_memory_header_alive() {
+                    record_alive_probe(true);
                     CONNECTED_LIVE.store(true, Ordering::Release);
                     break;
                 }
@@ -678,7 +775,8 @@ fn stop_managed_rtss_sync() {
 
     for _ in 0..10 {
         std::thread::sleep(Duration::from_millis(200));
-        if !is_rtss_running() {
+        if !read_shared_memory_header_alive() {
+            record_alive_probe(false);
             return;
         }
     }
@@ -691,6 +789,7 @@ fn stop_managed_rtss_sync() {
                 terminate_pid(pid);
             }
         }
+        record_alive_probe(false);
     }
 }
 
@@ -818,6 +917,24 @@ mod tests {
         assert_eq!(parsed[0].api_name(), "D3D12");
         assert!((parsed[0].live_fps().unwrap() - 144.0).abs() < 0.1);
         assert!((parsed[0].frametime_ms().unwrap() - 6.944).abs() < 0.01);
+
+        // Regression test: slightly newer `time1` (written by RTSS right after GetTickCount)
+        // must NOT underflow unsigned subtraction and be discarded as stale.
+        let slightly_ahead = parse_rtss_shared_memory(&buf, 10_985).unwrap();
+        assert_eq!(slightly_ahead.len(), 1);
+        assert_eq!(slightly_ahead[0].pid, 4242);
+
+        // High-FPS loading/menu screen (>2000 FPS, e.g. 250 us = 4000 FPS) must remain valid.
+        let fast = RawRtssAppEntry {
+            pid: 5151,
+            flags: 0x0007,
+            time0: 1000,
+            time1: 1000,
+            frames: 0,
+            frame_time_us: 250,
+        };
+        assert!((fast.live_fps().unwrap() - 4000.0).abs() < 1.0);
+        assert!((fast.frametime_ms().unwrap() - 0.25).abs() < 0.01);
     }
 
     #[test]

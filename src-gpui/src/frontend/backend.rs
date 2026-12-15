@@ -1555,6 +1555,13 @@ impl Desktop {
             .focus_handle(cx)
             .is_focused(window);
         let section_searching = self.section_searching(window, cx);
+        if m.control && !m.alt && !m.shift && key.eq_ignore_ascii_case("z")
+            && self.monitors.desk_designer.is_some()
+        {
+            self.undo_desk_designer(cx);
+            cx.stop_propagation();
+            return;
+        }
         if key == "escape" {
             if self.monitors.desk_designer.is_some() {
                 self.request_close_desk_designer(cx);

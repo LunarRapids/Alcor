@@ -57,31 +57,21 @@ pub(in crate::frontend) struct XboxExtras {
     pub checked_reading_keys: BTreeSet<String>,
     /// Real dynamic Y-axis upper bound labels aligned 1:1 with `Drawn::gauges`.
     pub y_max_labels: Vec<String>,
-    pub selected_key: String,
-    pub featured_charts: Vec<String>,
     pub show_fps: bool,
     pub show_low_fps: bool,
     pub show_frametime: bool,
     pub show_low_01_fps: bool,
     pub show_avg_fps: bool,
     pub show_api: bool,
-    pub show_chart: bool,
-    pub chart_dock: crate::settings::ChartDock,
-    pub metrics_cols: u8,
     pub section_gap: u8,
-    pub edit_mode: bool,
-    pub drag_dock_target: Option<crate::settings::ChartDock>,
     /// When true, background & borders are 100% transparent without frost blur.
     pub pure_transparent: bool,
+    /// When true (and `pure_transparent` is on), paints a 1 px inverse shadow behind text.
+    pub text_shadow: bool,
     /// "system" | "dark" | "light"
     pub bg_theme: String,
     pub opacity: u8,
-    pub left_ratio_pct: u8,
-    pub custom_width: Option<f32>,
-    pub custom_height: Option<f32>,
     pub font_scale_pct: u8,
-    pub locked: bool,
-    pub cat_order: Vec<String>,
     pub fps_order: Vec<String>,
 }
 
@@ -98,7 +88,7 @@ fn active_modules(extras: Option<&XboxExtras>) -> &[DeskModule] {
 }
 
 fn grid_metrics(extras: Option<&XboxExtras>, modules: &[DeskModule]) -> (f32, f32, f32, f32, u8, u8) {
-    let scale = extras.map_or(1.0, |e| (e.font_scale_pct.clamp(85, 130) as f32) / 100.0);
+    let scale = extras.map_or(1.0, |e| (e.font_scale_pct.clamp(65, 180) as f32) / 100.0);
     let gap = (extras.map_or(4, |e| e.section_gap.min(24)) as f32 * scale).round();
     let pad = (BASE_PAD * scale).round();
     let cell_w = (BASE_CELL_W * scale).round();
@@ -484,12 +474,21 @@ fn resolve_metric(metric_key: &str, drawn: &Drawn<'_>) -> ResolvedMetric {
                 };
             }
             "fps_frametime" => {
-                let (val, sub, curve, peak_lbl) = if let Some(ex) = extras
-                    && ex.rtss_connected
-                    && let Some(ft) = ex.rtss_frametime_ms
-                    && ft > 0.05
-                {
-                    let (s, peak) = normalize_dynamic(&ex.frametime_curve, ft);
+                // Priority 1: RTSS live frametime; seamless fallback to native ETW frametime when RTSS didn't hook the game.
+                let live_ft = extras.and_then(|ex| {
+                    if ex.rtss_connected
+                        && let Some(ft) = ex.rtss_frametime_ms
+                        && ft > 0.05
+                    {
+                        Some((ft, ex.frametime_curve.as_slice()))
+                    } else if ex.fps.active && ex.fps.frametime_ms > 0.05 {
+                        Some((ex.fps.frametime_ms, ex.frametime_curve.as_slice()))
+                    } else {
+                        None
+                    }
+                });
+                let (val, sub, curve, peak_lbl) = if let Some((ft, hist)) = live_ft {
+                    let (s, peak) = normalize_dynamic(hist, ft);
                     let pl = alcor_core::tr!(
                         "components.alcor.desk.peakVal",
                         val = format!("{peak:.1} ms")
@@ -706,6 +705,36 @@ fn resolve_metric(metric_key: &str, drawn: &Drawn<'_>) -> ResolvedMetric {
     }
 }
 
+/// Renders crisp text, optionally with a lightweight 1 px inverse shadow underneath
+/// in Pure Transparent mode so readings stay legible over bright or busy game scenes
+/// without drawing any card backdrop or border.
+fn desk_text(text: String, color: Hsla, shadow: Option<Hsla>) -> AnyElement {
+    if let Some(sc) = shadow {
+        div()
+            .relative()
+            .min_w_0()
+            .child(
+                div()
+                    .absolute()
+                    .left(px(1.))
+                    .top(px(1.))
+                    .w_full()
+                    .truncate()
+                    .text_color(sc)
+                    .child(text.clone()),
+            )
+            .child(div().relative().truncate().text_color(color).child(text))
+            .into_any_element()
+    } else {
+        div()
+            .min_w_0()
+            .truncate()
+            .text_color(color)
+            .child(text)
+            .into_any_element()
+    }
+}
+
 /// Renders the modular Bento Desktop Monitor HUD.
 pub(in crate::frontend) fn panel(
     drawn: &Drawn<'_>,
@@ -717,7 +746,14 @@ pub(in crate::frontend) fn panel(
     let extras = drawn.extras;
     let pure = extras.is_some_and(|e| e.pure_transparent);
     let dark = effective_dark(extras, p);
-    let scale = extras.map_or(1.0, |e| (e.font_scale_pct.clamp(85, 130) as f32) / 100.0);
+    let shadow_col = (pure && extras.is_none_or(|e| e.text_shadow)).then(|| {
+        if dark {
+            hsla(0., 0., 0., 0.64)
+        } else {
+            hsla(0., 0., 1., 0.80)
+        }
+    });
+    let scale = extras.map_or(1.0, |e| (e.font_scale_pct.clamp(65, 180) as f32) / 100.0);
     let modules = active_modules(extras);
     let (cell_w, cell_h, gap, pad, used_cols, used_rows) = grid_metrics(extras, modules);
 
@@ -727,12 +763,18 @@ pub(in crate::frontend) fn panel(
         used_rows as f32 * cell_h + (used_rows.saturating_sub(1)) as f32 * gap + pad * 2.;
 
     let ink_hi = if dark {
-        hsla(0., 0., 0.98, 0.98)
+        hsla(0., 0., 0.98, 0.99)
     } else {
-        hsla(222. / 360., 0.30, 0.12, 0.96)
+        hsla(222. / 360., 0.32, 0.10, 0.98)
     };
     let ink_sub = if dark {
-        hsla(215. / 360., 0.20, 0.80, 0.80)
+        if pure {
+            hsla(215. / 360., 0.16, 0.88, 0.90)
+        } else {
+            hsla(215. / 360., 0.20, 0.80, 0.80)
+        }
+    } else if pure {
+        hsla(218. / 360., 0.28, 0.18, 0.92)
     } else {
         hsla(215. / 360., 0.24, 0.28, 0.86)
     };
@@ -898,17 +940,15 @@ pub(in crate::frontend) fn panel(
                                     div()
                                         .min_w_0()
                                         .text_size(px(lbl_fs))
-                                        .text_color(ink_sub)
-                                        .truncate()
-                                        .child(k),
+                                        .when(pure, |d| d.font_weight(FontWeight::MEDIUM))
+                                        .child(desk_text(k, ink_sub, shadow_col)),
                                 )
                                 .child(
                                     div()
                                         .text_size(px(val_fs))
                                         .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(value_color(lvl, ink_hi))
                                         .flex_shrink_0()
-                                        .child(v),
+                                        .child(desk_text(v, value_color(lvl, ink_hi), shadow_col)),
                                 )
                                 .into_any_element()
                         })
@@ -969,11 +1009,10 @@ pub(in crate::frontend) fn panel(
                                     )
                                     .child(
                                         div()
+                                            .min_w_0()
                                             .text_size(px(hdr_fs))
                                             .font_weight(FontWeight::BOLD)
-                                            .text_color(ink_hi)
-                                            .truncate()
-                                            .child(title),
+                                            .child(desk_text(title, ink_hi, shadow_col)),
                                     ),
                             )
                             .when(module.w >= 5 && !hw.is_empty(), |d| {
@@ -981,9 +1020,7 @@ pub(in crate::frontend) fn panel(
                                     div()
                                         .min_w_0()
                                         .text_size(px((10.5 * scale).round()))
-                                        .text_color(ink_sub)
-                                        .truncate()
-                                        .child(hw),
+                                        .child(desk_text(hw, ink_sub, shadow_col)),
                                 )
                             }),
                     )
@@ -1005,29 +1042,30 @@ pub(in crate::frontend) fn panel(
                             .child(div().size(px(7.)).rounded_full().bg(accent).flex_shrink_0())
                             .child(
                                 div()
+                                    .min_w_0()
                                     .text_size(px(hdr_fs))
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(ink_sub)
-                                    .truncate()
-                                    .child(res.title),
+                                    .child(desk_text(res.title, ink_sub, shadow_col)),
                             ),
                     )
                     .child(
                         div()
+                            .min_w_0()
                             .text_size(px(big_fs))
                             .line_height(px(big_fs + 3.0))
                             .font_weight(FontWeight::BOLD)
-                            .text_color(value_color(res.level, ink_hi))
-                            .truncate()
-                            .child(res.value_primary),
+                            .child(desk_text(
+                                res.value_primary,
+                                value_color(res.level, ink_hi),
+                                shadow_col,
+                            )),
                     )
                     .when(module.h >= 3 && !res.subtitle.is_empty(), |d| {
                         d.child(
                             div()
+                                .min_w_0()
                                 .text_size(px((10.5 * scale).round()))
-                                .text_color(ink_sub)
-                                .truncate()
-                                .child(res.subtitle),
+                                .child(desk_text(res.subtitle, ink_sub, shadow_col)),
                         )
                     })
             }
@@ -1132,9 +1170,9 @@ pub(in crate::frontend) fn panel(
                         .text_size(px(val_fs))
                         .line_height(px(val_fs + 3.0))
                         .font_weight(FontWeight::BOLD)
-                        .child(div().text_color(val_col).truncate().child(v1))
-                        .child(div().text_color(ink_sub).child("/"))
-                        .child(div().text_color(val_col).truncate().child(v2))
+                        .child(desk_text(v1, val_col, shadow_col))
+                        .child(desk_text("/".into(), ink_sub, shadow_col))
+                        .child(desk_text(v2, val_col, shadow_col))
                         .into_any_element()
                 } else {
                     div()
@@ -1142,9 +1180,11 @@ pub(in crate::frontend) fn panel(
                         .text_size(px(val_fs))
                         .line_height(px(val_fs + 3.0))
                         .font_weight(FontWeight::BOLD)
-                        .text_color(value_color(res.level, ink_hi))
-                        .truncate()
-                        .child(res.value_primary)
+                        .child(desk_text(
+                            res.value_primary,
+                            value_color(res.level, ink_hi),
+                            shadow_col,
+                        ))
                         .into_any_element()
                 };
 
@@ -1172,20 +1212,18 @@ pub(in crate::frontend) fn panel(
                                     )
                                     .child(
                                         div()
+                                            .min_w_0()
                                             .text_size(px(hdr_fs))
                                             .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(ink_sub)
-                                            .truncate()
-                                            .child(res.title),
+                                            .child(desk_text(res.title, ink_sub, shadow_col)),
                                     ),
                             )
                             .when(!res.y_max_label.is_empty(), |d| {
                                 d.child(
                                     div()
                                         .text_size(px((10.5 * scale).round()))
-                                        .text_color(ink_sub)
                                         .flex_shrink_0()
-                                        .child(res.y_max_label),
+                                        .child(desk_text(res.y_max_label, ink_sub, shadow_col)),
                                 )
                             }),
                     )
@@ -1195,9 +1233,7 @@ pub(in crate::frontend) fn panel(
                             div()
                                 .flex_shrink_0()
                                 .text_size(px((11.0 * scale).round()))
-                                .text_color(ink_sub)
-                                .truncate()
-                                .child(res.subtitle),
+                                .child(desk_text(res.subtitle, ink_sub, shadow_col)),
                         )
                     })
                     .child(chart_canvas)
@@ -1209,11 +1245,14 @@ pub(in crate::frontend) fn panel(
                                 .items_center()
                                 .justify_between()
                                 .text_size(px((10.5 * scale).round()))
-                                .text_color(ink_sub)
-                                .child(crate::frontend::theme::label(
-                                    "components.alcor.desk.window60s",
+                                .child(desk_text(
+                                    crate::frontend::theme::label(
+                                        "components.alcor.desk.window60s",
+                                    ),
+                                    ink_sub,
+                                    shadow_col,
                                 ))
-                                .child("0"),
+                                .child(desk_text("0".into(), ink_sub, shadow_col)),
                         )
                     })
             }

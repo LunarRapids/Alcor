@@ -83,6 +83,73 @@ fn format_alcor_hotkey_key_down(event: &KeyDownEvent) -> Result<String, Option<S
 }
 
 impl Desktop {
+    /// Checks whether a given Alcor global hotkey conflicts with another bound
+    /// shortcut inside Alcor or failed Windows `RegisterHotKey` registration.
+    fn alcor_hotkey_conflict(&self, slot: AlcorHotkeySlot, chord: &str) -> Option<String> {
+        let trimmed = chord.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let norm = |s: &str| s.trim().to_ascii_lowercase();
+        let target = norm(trimmed);
+        let a = &self.held.settings.alcor;
+        let peers: [(Option<AlcorHotkeySlot>, &str, String); 5] = [
+            (
+                Some(AlcorHotkeySlot::DesktopToggle),
+                &a.gamebar_hotkey,
+                label("components.alcor.desk.toggleHotkey"),
+            ),
+            (
+                Some(AlcorHotkeySlot::ReplayToggle),
+                &a.replay.hotkey_toggle,
+                label("components.alcor.replay.hkToggle"),
+            ),
+            (
+                Some(AlcorHotkeySlot::ReplaySave),
+                &a.replay.hotkey_save,
+                label("components.alcor.replay.hkSave"),
+            ),
+            (
+                Some(AlcorHotkeySlot::Screenshot),
+                if a.screenshot.enabled {
+                    &a.screenshot.hotkey
+                } else {
+                    ""
+                },
+                label("components.alcor.screenshot.hotkeyTitle"),
+            ),
+            (
+                None,
+                &self.held.settings.hotkey,
+                label("settings.hotkey.title"),
+            ),
+        ];
+        for (peer_slot, peer_chord, peer_name) in peers {
+            if peer_slot == Some(slot) || peer_chord.trim().is_empty() {
+                continue;
+            }
+            if norm(peer_chord) == target {
+                return Some(tr!(
+                    "components.alcor.hotkey.conflictDuplicate",
+                    other = peer_name
+                ));
+            }
+        }
+        let sys_id = match slot {
+            AlcorHotkeySlot::ReplayToggle => 0x4101,
+            AlcorHotkeySlot::ReplaySave => 0x4102,
+            AlcorHotkeySlot::DesktopToggle => 0x4103,
+            AlcorHotkeySlot::Screenshot => 0x4104,
+        };
+        if alcor_runtime::is_hotkey_system_busy(sys_id) {
+            return Some(tr!(
+                "components.alcor.hotkey.conflictSystem",
+                key = trimmed
+            ));
+        }
+        None
+    }
+
     fn apply_alcor_hotkey(
         &mut self,
         slot: AlcorHotkeySlot,
@@ -315,6 +382,25 @@ impl Desktop {
         self.send_alcor_update(|a| a.desktop_section_gap = clamped, window, cx);
     }
 
+    fn commit_alcor_font_scale(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(input) = self.overlay.inputs.get("alcor-desk-scale-custom").cloned() else {
+            return;
+        };
+        let raw = input.read(cx).value().trim().to_string();
+        let Ok(parsed) = raw.parse::<u16>() else {
+            let cur = self.held.settings.alcor.desktop_font_scale_pct.clamp(65, 180);
+            input.update(cx, |s, cx| s.set_value(cur.to_string(), window, cx));
+            cx.notify();
+            return;
+        };
+        let clamped = parsed.clamp(65, 180) as u8;
+        if u16::from(clamped) != parsed {
+            input.update(cx, |s, cx| s.set_value(clamped.to_string(), window, cx));
+        }
+        self.overlay.alcor_custom_font_scale = true;
+        self.send_alcor_update(|a| a.desktop_font_scale_pct = clamped, window, cx);
+    }
+
     pub(in crate::frontend) fn send_alcor_update(
         &mut self,
         mutate: impl FnOnce(&mut AlcorSettings),
@@ -464,11 +550,17 @@ impl Desktop {
         let alcor = self.held.settings.alcor.clone();
         let p = self.nav.palette;
 
-        let labeled_row = |top_divider: bool, title: String, desc: String, right: AnyElement| -> AnyElement {
+        let labeled_row = |top_divider: bool,
+                           row_disabled: bool,
+                           title: String,
+                           desc: String,
+                           right: AnyElement|
+         -> AnyElement {
             div()
                 .w_full()
                 .py(px(8.))
                 .when(top_divider, |d| d.border_t_1().border_color(p.stroke))
+                .when(row_disabled, |d| d.opacity(0.48))
                 .flex()
                 .items_center()
                 .justify_between()
@@ -485,7 +577,7 @@ impl Desktop {
                                 .text_size(theme::font(13.))
                                 .line_height(px(18.))
                                 .font_weight(FontWeight::MEDIUM)
-                                .text_color(p.ink)
+                                .text_color(if row_disabled { p.muted } else { p.ink })
                                 .child(title),
                         )
                         .child(
@@ -526,27 +618,94 @@ impl Desktop {
             })
             .into_any_element();
 
-        let scale_vals: &[u8] = &[85, 90, 100, 110, 120, 130];
-        let scale_labels: Vec<String> = scale_vals
+        const SCALE_PRESETS: &[u8] = &[70, 75, 80, 85, 90, 95, 100, 110, 120, 130, 140, 150];
+        let scale_cur = alcor.desktop_font_scale_pct.clamp(65, 180);
+        let scale_is_custom = !SCALE_PRESETS.contains(&scale_cur);
+        let show_custom_scale = self.overlay.alcor_custom_font_scale || scale_is_custom;
+        let mut scale_labels: Vec<String> = SCALE_PRESETS
             .iter()
             .map(|&pct| tr!("components.alcor.desk.fontScale", pct = pct))
             .collect();
-        let scale_sel = scale_vals
-            .iter()
-            .position(|&pct| pct == alcor.desktop_font_scale_pct)
-            .or(Some(2));
-        let scale_ctrl = self.select(
+        scale_labels.push(label("components.alcor.replay.custom"));
+        let scale_sel = if show_custom_scale {
+            Some(SCALE_PRESETS.len())
+        } else {
+            SCALE_PRESETS
+                .iter()
+                .position(|&pct| pct == scale_cur)
+                .or(Some(6))
+        };
+        let scale_select = self.select(
             "alcor-desk-font-scale",
             label("components.alcor.desk.fontScaleLabel"),
             scale_labels,
             scale_sel,
             false,
             move |this, idx, window, cx| {
-                let pct = scale_vals[idx];
-                this.send_alcor_update(|a| a.desktop_font_scale_pct = pct, window, cx);
+                if idx < SCALE_PRESETS.len() {
+                    this.overlay.alcor_custom_font_scale = false;
+                    let pct = SCALE_PRESETS[idx];
+                    this.send_alcor_update(|a| a.desktop_font_scale_pct = pct, window, cx);
+                } else {
+                    this.overlay.alcor_custom_font_scale = true;
+                    let seed = this
+                        .held
+                        .settings
+                        .alcor
+                        .desktop_font_scale_pct
+                        .clamp(65, 180);
+                    if let Some(inp) = this.overlay.inputs.get("alcor-desk-scale-custom").cloned() {
+                        inp.update(cx, |s, cx| s.set_value(seed.to_string(), window, cx));
+                    }
+                    cx.notify();
+                }
             },
             cx,
         );
+        let scale_ctrl: AnyElement = if show_custom_scale {
+            let scale_input = self.inline_input(
+                "alcor-desk-scale-custom",
+                &scale_cur.to_string(),
+                Self::commit_alcor_font_scale,
+                window,
+                cx,
+            );
+            let scale_apply = self
+                .btn_small(
+                    "alcor-desk-scale-apply",
+                    label("components.alcor.replay.apply"),
+                    None,
+                    Tone::Plain,
+                )
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.commit_alcor_font_scale(window, cx);
+                }))
+                .into_any_element();
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .child(scale_select)
+                .child(div().w(px(58.)).child(self.text_field(
+                    &scale_input,
+                    widgets::input(&scale_input),
+                    Field::Boxed,
+                    scale_cur.to_string().into(),
+                    true,
+                    window,
+                    cx,
+                )))
+                .child(
+                    div()
+                        .text_size(theme::font(12.))
+                        .text_color(p.muted)
+                        .child("%"),
+                )
+                .child(scale_apply)
+                .into_any_element()
+        } else {
+            scale_select
+        };
 
         const GAP_PRESETS: &[u8] = &[0, 2, 4, 6, 8, 10, 12, 16, 20];
         let gap_cur = alcor.desktop_section_gap.min(24);
@@ -659,12 +818,14 @@ impl Desktop {
             .children(designer_status)
             .child(labeled_row(
                 desk_on,
+                false,
                 label("components.alcor.desk.fontScaleLabel"),
                 label("components.alcor.desk.fontScaleDesc"),
                 scale_ctrl,
             ))
             .child(labeled_row(
                 true,
+                false,
                 label("components.alcor.desk.gapLabel"),
                 label("components.alcor.desk.gapDesc"),
                 gap_ctrl,
@@ -725,6 +886,24 @@ impl Desktop {
             window,
             cx,
         );
+        let shadow_lbl = label("components.alcor.desk.textShadow");
+        let shadow_disabled = desk_off || !alcor.desktop_transparent;
+        let shadow_toggle = self.toggle(
+            "alcor-desk-text-shadow",
+            shadow_lbl.clone(),
+            alcor.desktop_text_shadow,
+            shadow_disabled,
+            |this, v, window, cx| {
+                this.send_alcor_update(|a| a.desktop_text_shadow = v, window, cx);
+            },
+            window,
+            cx,
+        );
+        let shadow_desc = if alcor.desktop_transparent {
+            label("components.alcor.desk.textShadowDesc")
+        } else {
+            label("components.alcor.desk.textShadowDisabled")
+        };
         let opacity_desc = if alcor.desktop_transparent {
             label("components.alcor.desk.opacityDisabledByPure")
         } else {
@@ -736,18 +915,28 @@ impl Desktop {
             .gap(px(2.))
             .child(labeled_row(
                 false,
+                false,
                 label("components.alcor.desk.theme"),
                 label("components.alcor.desk.themeDesc"),
                 bg_ctrl,
             ))
             .child(labeled_row(
                 true,
+                false,
                 pure_lbl.clone(),
                 label("components.alcor.desk.pureTransparentDesc"),
                 pure_toggle,
             ))
             .child(labeled_row(
                 true,
+                !alcor.desktop_transparent,
+                shadow_lbl.clone(),
+                shadow_desc,
+                shadow_toggle,
+            ))
+            .child(labeled_row(
+                true,
+                alcor.desktop_transparent,
                 label("components.desktop.opacity.title"),
                 opacity_desc,
                 opacity_ctrl,
@@ -767,6 +956,7 @@ impl Desktop {
             [
                 appearance_lbl,
                 pure_lbl,
+                shadow_lbl,
                 label("components.alcor.desk.theme"),
             ],
         )
@@ -787,13 +977,15 @@ impl Desktop {
 
         // 4. Hotkey (always enabled so user can toggle Desktop Monitor with hotkey)
         let toggle_hk_lbl = label("components.alcor.desk.toggleHotkey");
+        let desk_hk_err =
+            self.alcor_hotkey_conflict(AlcorHotkeySlot::DesktopToggle, &alcor.gamebar_hotkey);
         let hk_card = SectionCard::new(
             self.setting(
                 "alcor-desk-hotkey-card",
                 self.glyph("KeyboardIcon"),
                 toggle_hk_lbl.clone(),
                 None,
-                None,
+                desk_hk_err,
                 self.alcor_hotkey_controls(
                     "alcor-hk-desk",
                     AlcorHotkeySlot::DesktopToggle,
@@ -2328,13 +2520,16 @@ impl Desktop {
         let hotkeys_title = label("components.alcor.replay.hotkeys");
         let hk_toggle_lbl = label("components.alcor.replay.hkToggle");
         let hk_save_lbl = label("components.alcor.replay.hkSave");
+        let replay_hk_err = self
+            .alcor_hotkey_conflict(AlcorHotkeySlot::ReplayToggle, &rep.hotkey_toggle)
+            .or_else(|| self.alcor_hotkey_conflict(AlcorHotkeySlot::ReplaySave, &rep.hotkey_save));
         let hotkeys_card = SectionCard::new(
             self.setting_card(
                 "alcor-replay-hotkeys",
                 self.glyph("KeyboardIcon"),
                 hotkeys_title.clone(),
                 None,
-                None,
+                replay_hk_err,
                 Vec::new(),
                 Some(
                     div()
@@ -2388,13 +2583,18 @@ impl Desktop {
         // 2. Hotkey (default Ctrl+F9)
         let hk_title = label("components.alcor.screenshot.hotkeyTitle");
         let hk_desc = label("components.alcor.screenshot.hotkeyDesc");
+        let shot_hk_err = if shot.enabled {
+            self.alcor_hotkey_conflict(AlcorHotkeySlot::Screenshot, &shot.hotkey)
+        } else {
+            None
+        };
         let hk_card = SectionCard::new(
             self.setting(
                 "alcor-shot-hotkey",
                 self.glyph("KeyboardIcon"),
                 hk_title.clone(),
                 Some(hk_desc.clone().into_any_element()),
-                None,
+                shot_hk_err,
                 self.alcor_hotkey_controls(
                     "alcor-hk-shot",
                     AlcorHotkeySlot::Screenshot,

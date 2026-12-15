@@ -20,7 +20,7 @@ use alcor_replay::capability::{
 use alcor_replay::controller::{ReplayController, ReplayNotice};
 use alcor_replay::{ReplayConfig, resolve_replay_tmp_dir};
 use alcor_app::settings::{AlcorSettings, ReplayBatteryPolicy, ToastClickMode};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use windows::Win32::Foundation::{ERROR_HOTKEY_ALREADY_REGISTERED, HWND, LPARAM, WPARAM};
 use windows::Win32::System::Power::{POWERBROADCAST_SETTING, RegisterPowerSettingNotification};
@@ -44,6 +44,25 @@ pub(super) const WM_APP_SYNC_ALCOR_HOTKEYS: u32 = WM_APP + 0x41;
 static REPLAY_ACTIVE: AtomicBool = AtomicBool::new(false);
 static REPLAY_SUSPENDED_BY_POWER: AtomicBool = AtomicBool::new(false);
 static REPLAY_SUSPENDED_BY_DC_POLICY: AtomicBool = AtomicBool::new(false);
+/// Bitmask of Alcor global hotkeys that failed `RegisterHotKey` due to OS conflict:
+/// bit 0 = ReplayToggle, bit 1 = ReplaySave, bit 2 = GamebarToggle, bit 3 = Screenshot.
+static HOTKEY_CONFLICT_MASK: AtomicU8 = AtomicU8::new(0);
+
+fn hotkey_conflict_bit(id: i32) -> u8 {
+    match id {
+        HOTKEY_REPLAY_TOGGLE => 1 << 0,
+        HOTKEY_REPLAY_SAVE => 1 << 1,
+        HOTKEY_GAMEBAR_TOGGLE => 1 << 2,
+        HOTKEY_SCREENSHOT => 1 << 3,
+        _ => 0,
+    }
+}
+
+/// Returns true if the given Alcor hotkey slot failed system registration (occupied by another app).
+pub fn is_hotkey_system_busy(id: i32) -> bool {
+    let bit = hotkey_conflict_bit(id);
+    bit != 0 && (HOTKEY_CONFLICT_MASK.load(Ordering::Acquire) & bit) != 0
+}
 static LAST_EFFECTIVE_AC: AtomicBool = AtomicBool::new(true);
 static LID_CLOSED: AtomicBool = AtomicBool::new(false);
 static POWER_RESUME_GEN: AtomicU64 = AtomicU64::new(0);
@@ -700,6 +719,7 @@ pub(super) fn sync_hotkeys_on_main_thread(main_hwnd: HWND, app: &Host, notify_co
         .and_then(|st| st._lock_hook.lock().ok().map(|g| g.is_some()))
         .unwrap_or(false);
     let mut ll_list = Vec::new();
+    let mut conflict_mask: u8 = 0;
     let mut reg = |id: i32, combo: &str, name: &str| {
         unsafe {
             let _ = UnregisterHotKey(Some(main_hwnd), id);
@@ -731,6 +751,7 @@ pub(super) fn sync_hotkeys_on_main_thread(main_hwnd: HWND, app: &Host, notify_co
                             log::info!("alcor hotkey registered: {name} = {trimmed}");
                         }
                         Err(e) => {
+                            conflict_mask |= hotkey_conflict_bit(id);
                             let code = (e.code().0 as u32) & 0xFFFF;
                             log::warn!(
                                 "alcor hotkey RegisterHotKey failed: {name} = {trimmed} (code={code})"
@@ -771,6 +792,7 @@ pub(super) fn sync_hotkeys_on_main_thread(main_hwnd: HWND, app: &Host, notify_co
             let _ = UnregisterHotKey(Some(main_hwnd), HOTKEY_SCREENSHOT);
         }
     }
+    HOTKEY_CONFLICT_MASK.store(conflict_mask, Ordering::Release);
     if let Some((id, mods, vk)) = super::hotkey::active_ll_hotkey(app) {
         ll_list.push(LlHotkey {
             id,

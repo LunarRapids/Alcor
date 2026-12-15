@@ -15,271 +15,41 @@ mod hover;
 pub(crate) use hover::{Placed, Spot, hovered, set_spots, shown_rect, spot, spot_count};
 
 use super::{RUNTIME, show_main, wide};
-use crate::settings::{ChartDock, DeskLayout, DesktopMonitor};
+use crate::settings::{DeskLayout, DesktopMonitor};
 use alcor_core::tr;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
-use std::time::Instant;
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::{
     ClientToScreen, GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL,
     MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint, MonitorFromRect, MonitorFromWindow,
 };
-use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::PCWSTR;
 
-/// The window cannot be dragged or resized.
+/// The window cannot be dragged when locked.
 static LOCKED: AtomicBool = AtomicBool::new(false);
-/// Layout Edit Mode: temporarily overrides lock & click-through so user can freely resize,
-/// drag divider, adjust spacing, and dock the curve zone to any side.
-static EDIT_MODE: AtomicBool = AtomicBool::new(false);
 /// Last layered alpha applied to the desktop monitor window (`0` when unset).
 static APPLIED_ALPHA: AtomicU8 = AtomicU8::new(0);
 /// Cached DWM backdrop bitmask (`0` = unset, bit 0 = dark, bit 1 = pure_transparent, bit 7 = set).
 static APPLIED_BACKDROP: AtomicU8 = AtomicU8::new(0);
-/// Current numbers-zone ratio percentage & layout hints cached from frontend render.
-static LEFT_RATIO_PCT: AtomicU8 = AtomicU8::new(42);
-static LIVE_WIDTH_LOGICAL_X10: AtomicU32 = AtomicU32::new(0);
-static LIVE_HEIGHT_LOGICAL_X10: AtomicU32 = AtomicU32::new(0);
-static CHART_DOCK: AtomicU8 = AtomicU8::new(1); // ChartDock::Right
-static SECTION_GAP: AtomicU8 = AtomicU8::new(4);
-/// Active drop-zone preview while dragging the curve module handle in Edit Mode (0 = none, 1..4 = ChartDock).
-static DRAG_DOCK_TARGET: AtomicU8 = AtomicU8::new(0);
 /// Suppresses recursive click replay inside `WM_LBUTTONUP`.
 static REPLAYING_CLICK: AtomicBool = AtomicBool::new(false);
-/// Last throttled settings emit timestamp during active drag (~60fps).
-static LAST_DRAG_EMIT: Mutex<Option<Instant>> = Mutex::new(None);
-/// Last click timestamp + kind for double-click reset on divider / resize edges.
-static LAST_EDIT_CLICK: Mutex<Option<(Instant, DragKind)>> = Mutex::new(None);
-
-pub(crate) fn is_edit_mode() -> bool {
-    EDIT_MODE.load(Ordering::Acquire)
-}
-
-pub(crate) fn drag_dock_target() -> Option<ChartDock> {
-    match DRAG_DOCK_TARGET.load(Ordering::Acquire) {
-        1 => Some(ChartDock::Right),
-        2 => Some(ChartDock::Left),
-        3 => Some(ChartDock::Top),
-        4 => Some(ChartDock::Bottom),
-        _ => None,
-    }
-}
-
-pub(crate) fn set_layout_metrics(
-    left_ratio_pct: u8,
-    width_logical: f32,
-    height_logical: f32,
-    chart_dock: ChartDock,
-    section_gap: u8,
-) {
-    LEFT_RATIO_PCT.store(left_ratio_pct.clamp(30, 70), Ordering::Release);
-    LIVE_WIDTH_LOGICAL_X10.store(
-        (width_logical * 10.0).round().max(0.0) as u32,
-        Ordering::Release,
-    );
-    LIVE_HEIGHT_LOGICAL_X10.store(
-        (height_logical * 10.0).round().max(0.0) as u32,
-        Ordering::Release,
-    );
-    CHART_DOCK.store(chart_dock.as_u8(), Ordering::Release);
-    SECTION_GAP.store(section_gap.min(24), Ordering::Release);
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum DragKind {
-    Move,
-    Split,
-    DockChart,
-    ResizeLeft,
-    ResizeRight,
-    ResizeTop,
-    ResizeBottom,
-    ResizeTopLeft,
-    ResizeTopRight,
-    ResizeBottomLeft,
-    ResizeBottomRight,
-}
-
-impl DragKind {
-    fn is_resize(self) -> bool {
-        matches!(
-            self,
-            Self::ResizeLeft
-                | Self::ResizeRight
-                | Self::ResizeTop
-                | Self::ResizeBottom
-                | Self::ResizeTopLeft
-                | Self::ResizeTopRight
-                | Self::ResizeBottomLeft
-                | Self::ResizeBottomRight
-        )
-    }
-}
 
 #[derive(Clone, Copy)]
 struct Press {
     pointer: POINT,
     origin: POINT,
-    start_w: i32,
-    start_h: i32,
-    start_ratio: u8,
-    kind: DragKind,
     moved: bool,
     down_w: usize,
     down_l: isize,
 }
 
 /// A press on the window: where the pointer and the window's client area
-/// were (screen pixels), and whether it has moved/resized the window yet.
+/// were (screen pixels), and whether it has moved the window yet.
 static PRESS: Mutex<Option<Press>> = Mutex::new(None);
-/// When the last click without a drag ended, for a double click.
-#[allow(dead_code)]
-static CLICKED: Mutex<Option<Instant>> = Mutex::new(None);
-
-fn snap_ratio(raw: f32) -> u8 {
-    let clamped = raw.clamp(30.0, 70.0);
-    for anchor in [40.0f32, 50.0, 60.0] {
-        if (clamped - anchor).abs() <= 1.8 {
-            return anchor as u8;
-        }
-    }
-    clamped.round() as u8
-}
-
-fn hit_drag_kind(hwnd: HWND, local_x: i32, local_y: i32) -> DragKind {
-    if !EDIT_MODE.load(Ordering::Acquire) {
-        return DragKind::Move;
-    }
-    let mut client = RECT::default();
-    let _ = unsafe { GetClientRect(hwnd, &mut client) };
-    let w = client.right.max(1);
-    let h = client.bottom.max(1);
-    let dpi = unsafe { GetDpiForWindow(hwnd) };
-    let s = if dpi >= 96 { dpi as f32 / 96.0 } else { 1.0 };
-    let corner = (14.0 * s).round() as i32;
-    let edge = (9.0 * s).round() as i32;
-    let header_h = (32.0 * s).round() as i32;
-
-    let near_l = local_x <= edge;
-    let near_r = local_x >= w - edge;
-    let near_t = local_y <= edge;
-    let near_b = local_y >= h - edge;
-
-    if local_x <= corner && local_y <= corner {
-        return DragKind::ResizeTopLeft;
-    }
-    if local_x >= w - corner && local_y <= corner {
-        return DragKind::ResizeTopRight;
-    }
-    if local_x <= corner && local_y >= h - corner {
-        return DragKind::ResizeBottomLeft;
-    }
-    if local_x >= w - corner && local_y >= h - corner {
-        return DragKind::ResizeBottomRight;
-    }
-    if near_l {
-        return DragKind::ResizeLeft;
-    }
-    if near_r {
-        return DragKind::ResizeRight;
-    }
-    if near_t {
-        return DragKind::ResizeTop;
-    }
-    if near_b {
-        return DragKind::ResizeBottom;
-    }
-
-    // Reserve top edit toolbar for GPUI buttons ("完成拼装", gap/dock pills) & window move.
-    if local_y <= header_h {
-        return DragKind::Move;
-    }
-
-    let dock = ChartDock::from_u8(CHART_DOCK.load(Ordering::Acquire));
-    let ratio = LEFT_RATIO_PCT.load(Ordering::Acquire) as f32 / 100.0;
-    let split_hit = ((SECTION_GAP.load(Ordering::Acquire) as f32 * 0.5 + 6.0) * s).round() as i32;
-    let body_y = local_y - header_h;
-    let body_h = (h - header_h).max(1);
-
-    match dock {
-        ChartDock::Right => {
-            let split_x = (w as f32 * ratio).round() as i32;
-            if (local_x - split_x).abs() <= split_hit {
-                return DragKind::Split;
-            }
-            // Top grip strip of the Curve zone allows dragging it to dock Left/Right/Top/Bottom.
-            if local_x > split_x + split_hit && body_y <= (28.0 * s).round() as i32 {
-                return DragKind::DockChart;
-            }
-        }
-        ChartDock::Left => {
-            let split_x = (w as f32 * (1.0 - ratio)).round() as i32;
-            if (local_x - split_x).abs() <= split_hit {
-                return DragKind::Split;
-            }
-            if local_x < split_x - split_hit && body_y <= (28.0 * s).round() as i32 {
-                return DragKind::DockChart;
-            }
-        }
-        ChartDock::Bottom => {
-            let split_y = header_h + (body_h as f32 * ratio).round() as i32;
-            if (local_y - split_y).abs() <= split_hit {
-                return DragKind::Split;
-            }
-            if local_y > split_y + split_hit && local_y <= split_y + split_hit + (28.0 * s).round() as i32 {
-                return DragKind::DockChart;
-            }
-        }
-        ChartDock::Top => {
-            let split_y = header_h + (body_h as f32 * (1.0 - ratio)).round() as i32;
-            if (local_y - split_y).abs() <= split_hit {
-                return DragKind::Split;
-            }
-            if local_y < split_y - split_hit && body_y <= (28.0 * s).round() as i32 {
-                return DragKind::DockChart;
-            }
-        }
-        ChartDock::Off => {}
-    }
-
-    DragKind::Move
-}
-
-fn should_emit_drag_frame() -> bool {
-    let mut guard = LAST_DRAG_EMIT.lock().unwrap_or_else(|e| e.into_inner());
-    let now = Instant::now();
-    if guard.is_none_or(|prev| now.duration_since(prev).as_millis() >= 16) {
-        *guard = Some(now);
-        true
-    } else {
-        false
-    }
-}
-
-fn compute_drop_dock(hwnd: HWND, screen_pt: POINT) -> ChartDock {
-    let origin = client_origin(hwnd);
-    let mut client = RECT::default();
-    let _ = unsafe { GetClientRect(hwnd, &mut client) };
-    let w = client.right.max(1) as f32;
-    let h = client.bottom.max(1) as f32;
-    let nx = ((screen_pt.x - origin.x) as f32 / w) - 0.5;
-    let ny = ((screen_pt.y - origin.y) as f32 / h) - 0.5;
-    if nx.abs() >= ny.abs() {
-        if nx < 0.0 {
-            ChartDock::Left
-        } else {
-            ChartDock::Right
-        }
-    } else if ny < 0.0 {
-        ChartDock::Top
-    } else {
-        ChartDock::Bottom
-    }
-}
 
 /// How far the pointer travels before a press becomes a drag.
 fn drag_threshold() -> (i32, i32) {
@@ -355,35 +125,6 @@ unsafe extern "system" fn procedure(
     match message {
         // Clicks leave the active window active.
         WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
-        WM_SETCURSOR => {
-            if !LOCKED.load(Ordering::Relaxed) || EDIT_MODE.load(Ordering::Acquire) {
-                let pt = cursor();
-                let client_tl = client_origin(hwnd);
-                let kind = hit_drag_kind(hwnd, pt.x - client_tl.x, pt.y - client_tl.y);
-                let dock = ChartDock::from_u8(CHART_DOCK.load(Ordering::Acquire));
-                let idc = match kind {
-                    DragKind::ResizeTopLeft | DragKind::ResizeBottomRight => Some(IDC_SIZENWSE),
-                    DragKind::ResizeTopRight | DragKind::ResizeBottomLeft => Some(IDC_SIZENESW),
-                    DragKind::ResizeLeft | DragKind::ResizeRight => Some(IDC_SIZEWE),
-                    DragKind::ResizeTop | DragKind::ResizeBottom => Some(IDC_SIZENS),
-                    DragKind::Split => Some(if dock.is_vertical_split() {
-                        IDC_SIZENS
-                    } else {
-                        IDC_SIZEWE
-                    }),
-                    DragKind::DockChart => Some(IDC_SIZEALL),
-                    DragKind::Move => None,
-                };
-                if let Some(cur_id) = idc {
-                    unsafe {
-                        if let Ok(hcur) = LoadCursorW(None, cur_id) {
-                            SetCursor(Some(hcur));
-                            return LRESULT(1);
-                        }
-                    }
-                }
-            }
-        }
         WM_LBUTTONDOWN => {
             if REPLAYING_CLICK.load(Ordering::Acquire) {
                 return unsafe { DefSubclassProc(hwnd, message, w, l) };
@@ -392,23 +133,14 @@ unsafe extern "system" fn procedure(
             if !LOCKED.load(Ordering::Relaxed) {
                 let pt = cursor();
                 let origin = client_origin(hwnd);
-                let mut client = RECT::default();
-                let _ = unsafe { GetClientRect(hwnd, &mut client) };
-                let kind = hit_drag_kind(hwnd, pt.x - origin.x, pt.y - origin.y);
                 *PRESS.lock().unwrap_or_else(|e| e.into_inner()) = Some(Press {
                     pointer: pt,
                     origin,
-                    start_w: client.right.max(200),
-                    start_h: client.bottom.max(120),
-                    start_ratio: LEFT_RATIO_PCT.load(Ordering::Acquire),
-                    kind,
                     moved: false,
                     down_w: w.0,
                     down_l: l.0,
                 });
                 unsafe { SetCapture(hwnd) };
-                // Do NOT forward yet so GPUI does not steal capture mid-drag;
-                // if released without drag, WM_LBUTTONUP replays click cleanly to GPUI!
                 return LRESULT(0);
             }
             return unsafe { DefSubclassProc(hwnd, message, w, l) };
@@ -428,142 +160,16 @@ unsafe extern "system" fn procedure(
                 if press.moved || dx.abs() >= tx || dy.abs() >= ty {
                     press.moved = true;
                     *PRESS.lock().unwrap_or_else(|e| e.into_inner()) = Some(press);
-                    let dpi = unsafe { GetDpiForWindow(hwnd) };
-                    let s = if dpi >= 96 { dpi as f32 / 96.0 } else { 1.0 };
-                    match press.kind {
-                        DragKind::Move => {
-                            let mut client = RECT::default();
-                            let _ = unsafe { GetClientRect(hwnd, &mut client) };
-                            let (x, y) = inside(
-                                press.origin.x + dx,
-                                press.origin.y + dy,
-                                client.right,
-                                client.bottom,
-                                work_area(now.x, now.y),
-                            );
-                            move_client(hwnd, x, y);
-                        }
-                        DragKind::DockChart => {
-                            let target = compute_drop_dock(hwnd, now);
-                            let raw = target.as_u8();
-                            if DRAG_DOCK_TARGET.swap(raw, Ordering::AcqRel) != raw {
-                                if let Some(app) = RUNTIME.host.get() {
-                                    app.emit(
-                                        crate::native_runtime::HostEvent::AlcorSettingsChanged,
-                                    );
-                                }
-                            }
-                        }
-                        DragKind::Split => {
-                            let dock = ChartDock::from_u8(CHART_DOCK.load(Ordering::Acquire));
-                            let delta_pct = match dock {
-                                ChartDock::Right => (dx as f32 / press.start_w.max(1) as f32) * 100.0,
-                                ChartDock::Left => (-dx as f32 / press.start_w.max(1) as f32) * 100.0,
-                                ChartDock::Bottom => (dy as f32 / press.start_h.max(1) as f32) * 100.0,
-                                ChartDock::Top => (-dy as f32 / press.start_h.max(1) as f32) * 100.0,
-                                ChartDock::Off => 0.0,
-                            };
-                            let next_ratio = snap_ratio(press.start_ratio as f32 + delta_pct);
-                            if next_ratio != LEFT_RATIO_PCT.load(Ordering::Acquire) {
-                                LEFT_RATIO_PCT.store(next_ratio, Ordering::Release);
-                                if let Some(app) = RUNTIME.host.get() {
-                                    let _ = app.settings().change(move |st| {
-                                        st.alcor.desktop_left_ratio_pct = next_ratio;
-                                    });
-                                    if should_emit_drag_frame() {
-                                        app.emit(
-                                            crate::native_runtime::HostEvent::AlcorSettingsChanged,
-                                        );
-                                    }
-                                }
-                            }
-                        }
-                        kind if kind.is_resize() => {
-                            let min_w = (260.0 * s).round() as i32;
-                            let max_w = (1160.0 * s).round() as i32;
-                            let min_h = (150.0 * s).round() as i32;
-                            let max_h = (920.0 * s).round() as i32;
-                            let affects_l = matches!(
-                                kind,
-                                DragKind::ResizeLeft
-                                    | DragKind::ResizeTopLeft
-                                    | DragKind::ResizeBottomLeft
-                            );
-                            let affects_r = matches!(
-                                kind,
-                                DragKind::ResizeRight
-                                    | DragKind::ResizeTopRight
-                                    | DragKind::ResizeBottomRight
-                            );
-                            let affects_t = matches!(
-                                kind,
-                                DragKind::ResizeTop
-                                    | DragKind::ResizeTopLeft
-                                    | DragKind::ResizeTopRight
-                            );
-                            let affects_b = matches!(
-                                kind,
-                                DragKind::ResizeBottom
-                                    | DragKind::ResizeBottomLeft
-                                    | DragKind::ResizeBottomRight
-                            );
-
-                            let mut new_x = press.origin.x;
-                            let mut new_y = press.origin.y;
-                            let mut new_w = press.start_w;
-                            let mut new_h = press.start_h;
-
-                            if affects_r {
-                                new_w = (press.start_w + dx).clamp(min_w, max_w);
-                            } else if affects_l {
-                                new_w = (press.start_w - dx).clamp(min_w, max_w);
-                                new_x = press.origin.x + (press.start_w - new_w);
-                            }
-                            if affects_b {
-                                new_h = (press.start_h + dy).clamp(min_h, max_h);
-                            } else if affects_t {
-                                new_h = (press.start_h - dy).clamp(min_h, max_h);
-                                new_y = press.origin.y + (press.start_h - new_h);
-                            }
-
-                            let mut frame = RECT::default();
-                            let _ = unsafe { GetWindowRect(hwnd, &mut frame) };
-                            let cur_origin = client_origin(hwnd);
-                            let fx = frame.left + new_x - cur_origin.x;
-                            let fy = frame.top + new_y - cur_origin.y;
-                            let _ = unsafe {
-                                SetWindowPos(
-                                    hwnd,
-                                    None,
-                                    fx,
-                                    fy,
-                                    new_w,
-                                    new_h,
-                                    SWP_NOZORDER | SWP_NOACTIVATE,
-                                )
-                            };
-                            let w_log = (new_w as f32 / s).clamp(260.0, 1160.0);
-                            let h_log = (new_h as f32 / s).clamp(150.0, 920.0);
-                            let set_w = affects_l || affects_r;
-                            let set_h = affects_t || affects_b;
-                            if let Some(app) = RUNTIME.host.get() {
-                                let _ = app.settings().change(move |st| {
-                                    if set_w {
-                                        st.alcor.desktop_custom_width = Some(w_log);
-                                    }
-                                    if set_h {
-                                        st.alcor.desktop_custom_height = Some(h_log);
-                                    }
-                                });
-                                if should_emit_drag_frame() {
-                                    app.emit(
-                                        crate::native_runtime::HostEvent::AlcorSettingsChanged,
-                                    );
-                                }
-                            }
-                        }
-                        _ => {}
-                    }
+                    let mut client = RECT::default();
+                    let _ = unsafe { GetClientRect(hwnd, &mut client) };
+                    let (x, y) = inside(
+                        press.origin.x + dx,
+                        press.origin.y + dy,
+                        client.right,
+                        client.bottom,
+                        work_area(now.x, now.y),
+                    );
+                    move_client(hwnd, x, y);
                 }
                 return LRESULT(0);
             }
@@ -578,78 +184,14 @@ unsafe extern "system" fn procedure(
             }
             match press {
                 Some(press) if press.moved => {
-                    if press.kind == DragKind::DockChart {
-                        let target = DRAG_DOCK_TARGET.swap(0, Ordering::AcqRel);
-                        if target != 0 {
-                            let dock = ChartDock::from_u8(target);
-                            if let Some(app) = RUNTIME.host.get() {
-                                let unsaved = app.settings().change(move |st| {
-                                    st.alcor.desktop_chart_dock = dock;
-                                    st.alcor.desktop_show_chart = dock.is_enabled();
-                                });
-                                let _ = app.settings().save(&unsaved);
-                                app.emit(crate::native_runtime::HostEvent::AlcorSettingsChanged);
-                            }
-                        }
-                    } else if press.kind == DragKind::Move {
-                        let origin = client_origin(hwnd);
-                        emit(crate::native_runtime::DesktopMonitorEvent::Moved([
-                            origin.x, origin.y,
-                        ]));
-                    } else if let Some(app) = RUNTIME.host.get() {
-                        // Persist final size/ratio and save moved origin if top/left edge shifted it.
-                        if matches!(
-                            press.kind,
-                            DragKind::ResizeLeft
-                                | DragKind::ResizeTop
-                                | DragKind::ResizeTopLeft
-                                | DragKind::ResizeTopRight
-                                | DragKind::ResizeBottomLeft
-                        ) {
-                            let origin = client_origin(hwnd);
-                            emit(crate::native_runtime::DesktopMonitorEvent::Moved([
-                                origin.x, origin.y,
-                            ]));
-                        }
-                        let unsaved = app.settings().change(|_| {});
-                        let _ = app.settings().save(&unsaved);
-                        app.emit(crate::native_runtime::HostEvent::AlcorSettingsChanged);
-                    }
+                    let origin = client_origin(hwnd);
+                    emit(crate::native_runtime::DesktopMonitorEvent::Moved([
+                        origin.x, origin.y,
+                    ]));
                     return LRESULT(0);
                 }
                 Some(press) => {
-                    // Double-click shortcut in Edit Mode: divider resets ratio, edge/corner resets auto size.
-                    if EDIT_MODE.load(Ordering::Acquire)
-                        && (press.kind == DragKind::Split || press.kind.is_resize())
-                    {
-                        let now = Instant::now();
-                        let mut last = LAST_EDIT_CLICK.lock().unwrap_or_else(|e| e.into_inner());
-                        let is_dbl = last.is_some_and(|(t, k)| {
-                            now.duration_since(t).as_millis() <= 450
-                                && ((k == DragKind::Split && press.kind == DragKind::Split)
-                                    || (k.is_resize() && press.kind.is_resize()))
-                        });
-                        if is_dbl {
-                            *last = None;
-                            if let Some(app) = RUNTIME.host.get() {
-                                let is_split = press.kind == DragKind::Split;
-                                let unsaved = app.settings().change(move |st| {
-                                    if is_split {
-                                        st.alcor.desktop_left_ratio_pct = 42;
-                                    } else {
-                                        st.alcor.desktop_custom_width = None;
-                                        st.alcor.desktop_custom_height = None;
-                                    }
-                                });
-                                let _ = app.settings().save(&unsaved);
-                                app.emit(crate::native_runtime::HostEvent::AlcorSettingsChanged);
-                            }
-                            return LRESULT(0);
-                        }
-                        *last = Some((now, press.kind));
-                        return LRESULT(0);
-                    }
-                    // Genuine click (not a drag): replay down+up to GPUI so metric row switching & Edit Mode buttons work!
+                    // Genuine click (not a drag): replay down+up cleanly to GPUI.
                     REPLAYING_CLICK.store(true, Ordering::Release);
                     unsafe {
                         let _ = DefSubclassProc(
@@ -710,7 +252,6 @@ unsafe extern "system" fn procedure(
         }
         WM_NCDESTROY => {
             *PRESS.lock().unwrap() = None;
-            *CLICKED.lock().unwrap() = None;
             hover::destroyed(hwnd);
             APPLIED_ALPHA.store(0, Ordering::Relaxed);
             APPLIED_BACKDROP.store(0, Ordering::Relaxed);
@@ -954,8 +495,7 @@ pub(crate) fn show(
     height: i32,
 ) {
     let hwnd = window.0;
-    let edit_mode = EDIT_MODE.load(Ordering::Acquire);
-    LOCKED.store(if edit_mode { false } else { monitor.locked }, Ordering::Relaxed);
+    LOCKED.store(monitor.locked, Ordering::Relaxed);
     let alpha = 255u8;
     let (backdrop_is_dark, pure_transparent) = RUNTIME
         .host
@@ -1063,8 +603,7 @@ pub(crate) fn show(
         let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
         let through = WS_EX_TRANSPARENT.0 as isize;
         let layered = WS_EX_LAYERED.0 as isize;
-        let effective_through = if edit_mode { false } else { monitor.click_through };
-        let wanted = if effective_through {
+        let wanted = if monitor.click_through {
             style | through | layered
         } else {
             style & !through & !layered

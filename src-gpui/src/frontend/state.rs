@@ -313,6 +313,7 @@ pub(in crate::frontend) struct OverlayModalState {
     pub alcor_hotkey_hint: String,
     pub alcor_custom_bitrate: bool,
     pub alcor_custom_desk_gap: bool,
+    pub alcor_custom_font_scale: bool,
     pub busy: HashSet<String>,
     /// Memory dumps being written, keyed by process instance (`pid:createTime`).
     pub dumps: HashMap<String, u64>,

@@ -47,6 +47,18 @@ static DESK_LAST_RETRY: std::sync::Mutex<Option<(u32, std::time::Instant, u32)>>
     std::sync::Mutex::new(None);
 static DESK_IDLE_SINCE: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
 
+/// Cached derived Desktop Monitor layout (`effective_modules` + `checked_reading_keys`)
+/// so unchanged 1–2 Hz telemetry ticks skip re-running `enforce_desk_group_min_sizes`
+/// and rebuilding the checked-keys `BTreeSet`.
+struct DeskLayoutCache {
+    raw_modules: Vec<crate::settings::DeskModule>,
+    checked_metrics: Vec<Reading>,
+    fps_flags_mask: u8,
+    effective_modules: Vec<crate::settings::DeskModule>,
+    checked_reading_keys: std::collections::BTreeSet<String>,
+}
+static DESK_LAYOUT_CACHE: std::sync::Mutex<Option<DeskLayoutCache>> = std::sync::Mutex::new(None);
+
 /// Stops kernel ETW FPS tracing and clears cached FPS rings whenever Desktop Monitor
 /// or its FPS readout is turned off, eliminating orphan background ETW overhead.
 fn stop_desk_fps_capture() {
@@ -476,9 +488,6 @@ pub(in crate::frontend) struct DeskMonitor {
     /// The size and scale the window was last given; none until it first
     /// showed.
     placed: Option<(f32, f32, f32)>,
-    /// Last `selected_key` synced from Settings, so in-HUD clicks stay sticky
-    /// across snapshot ticks while any Settings change takes effect immediately.
-    settings_selected_key: String,
 }
 
 impl DeskMonitor {
@@ -490,7 +499,6 @@ impl DeskMonitor {
         window: &mut Window,
     ) -> Self {
         let hwnd = crate::shell::desk::install(window);
-        let settings_selected_key = extras.selected_key.clone();
         Self {
             gauges,
             curves,
@@ -499,7 +507,6 @@ impl DeskMonitor {
             hwnd,
             measured: Rc::new(Cell::new((0., 0.))),
             placed: None,
-            settings_selected_key,
         }
     }
 
@@ -512,9 +519,6 @@ impl DeskMonitor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // Explicit Settings update always wins so changing "右侧曲线图" in Settings
-        // updates the live Desktop Monitor immediately.
-        self.settings_selected_key = extras.selected_key.clone();
         let window_attrs = |s: &DesktopMonitor, e: &XboxExtras| {
             (
                 s.locked,
@@ -524,10 +528,8 @@ impl DeskMonitor {
                 s.position,
                 e.bg_theme.clone(),
                 e.pure_transparent,
-                e.show_chart,
-                e.custom_width.map(|v| (v * 10.0).round() as i32),
-                e.custom_height.map(|v| (v * 10.0).round() as i32),
-                e.left_ratio_pct,
+                e.text_shadow,
+                e.section_gap,
                 e.font_scale_pct,
             )
         };
@@ -555,16 +557,9 @@ impl DeskMonitor {
         &mut self,
         gauges: Vec<Gauge>,
         curves: Vec<Curve>,
-        mut extras: XboxExtras,
+        extras: XboxExtras,
         cx: &mut Context<Self>,
     ) {
-        if extras.selected_key != self.settings_selected_key {
-            // Settings changed `gamebar_featured` — adopt it immediately.
-            self.settings_selected_key = extras.selected_key.clone();
-        } else if !self.extras.selected_key.is_empty() {
-            // Preserve local click selection inside Desktop Monitor HUD across sample ticks.
-            extras.selected_key = self.extras.selected_key.clone();
-        }
         let changed = extras != self.extras
             || !gauges_visually_equal(
                 &gauges,
@@ -592,13 +587,6 @@ impl DeskMonitor {
     /// edge when it sits on the right half of its display; always inside
     /// that display's work area.
     fn place(&mut self, width: f32, height: f32, window: &mut Window, cx: &mut Context<Self>) {
-        crate::shell::desk::set_layout_metrics(
-            self.extras.left_ratio_pct,
-            width,
-            height,
-            self.extras.chart_dock,
-            self.extras.section_gap,
-        );
         let scale = window.scale_factor();
         let (wide, tall) = (
             (width * scale).round() as i32,
@@ -607,12 +595,7 @@ impl DeskMonitor {
         let (x, y) = match self.placed {
             Some((before, _, at)) => {
                 let (x, y) = crate::shell::desk::position(self.hwnd);
-                if self.extras.custom_width.is_some() {
-                    // Preserve the left edge when manually resized from the right/bottom border.
-                    crate::shell::desk::resized(x, y, wide, wide, tall)
-                } else {
-                    crate::shell::desk::resized(x, y, (before * at).round() as i32, wide, tall)
-                }
+                crate::shell::desk::resized(x, y, (before * at).round() as i32, wide, tall)
             }
             None => {
                 let (x, y) = crate::shell::desk::origin(
@@ -665,26 +648,9 @@ impl Render for DeskMonitor {
         let owner = cx.entity().downgrade();
         let placed = self.placed;
         let settings = &self.settings;
-        let left_ratio_pct = self.extras.left_ratio_pct;
-        let chart_dock = self.extras.chart_dock;
-        let section_gap = self.extras.section_gap;
         let spots = desk::Spots::default();
         let width = desk::panel_width_for(self.gauges.len(), Some(&self.extras))
             .min(self.room(window.scale_factor()));
-        let owner_sel = owner.clone();
-        let on_select: Rc<dyn Fn(String, &mut Window, &mut App)> = Rc::new(move |key, _, cx| {
-            let _ = owner_sel.update(cx, |this, cx| {
-                if this.extras.selected_key != key {
-                    this.extras.selected_key = key.clone();
-                    if this.extras.featured_charts.is_empty() {
-                        this.extras.featured_charts.push(key);
-                    } else {
-                        this.extras.featured_charts[0] = key;
-                    }
-                    cx.notify();
-                }
-            });
-        });
         let shown = Drawn {
             gauges: &self.gauges,
             curves: &self.curves,
@@ -692,7 +658,7 @@ impl Render for DeskMonitor {
             grouping: settings.grouping,
             spots: Some(spots.clone()),
             extras: Some(&self.extras),
-            on_select: Some(on_select),
+            on_select: None,
         };
         let content = desk::panel(&shown, Some(width), &p, window, cx);
         div()
@@ -757,13 +723,6 @@ impl Render for DeskMonitor {
                                     measured.set(size);
                                 }
                                 if resized || moved {
-                                    crate::shell::desk::set_layout_metrics(
-                                        left_ratio_pct,
-                                        size.0,
-                                        size.1,
-                                        chart_dock,
-                                        section_gap,
-                                    );
                                     let owner = owner.clone();
                                     window.defer(cx, move |window, cx| {
                                         let _ =
@@ -1011,7 +970,6 @@ impl Desktop {
         let (curves, y_max_labels) = self.desk_curves_and_peaks(&gauges);
         let mut extras = self.build_xbox_extras(false);
         extras.y_max_labels = y_max_labels;
-        extras.checked_reading_keys = desktop.metrics.iter().map(Reading::text).collect();
         match self.monitors.desk.clone() {
             Some(Open { window, view }) => {
                 if !want_fps {
@@ -1269,8 +1227,12 @@ impl Desktop {
                     fps_1_percent_low: rs.low_1_fps,
                     frametime_ms: rs.frametime_ms,
                 }
-            } else if rtss_alive && !alcor_core::qos::is_fullscreen_active() {
-                // RTSS is live and user is on normal desktop (no 3D game): keep ETW off, zero false positives.
+            } else if rtss_alive
+                && !alcor_core::qos::is_fullscreen_active()
+                && alcor_service::resolve_foreground_game_pid() == 0
+            {
+                // RTSS is live and user is on normal idle desktop (no 3D game): keep ETW off, zero false positives.
+                // If a game IS active (even windowed/anti-cheat where RTSS didn't hook), fall through to native ETW!
                 if DESK_FPS_REQUESTED.swap(false, std::sync::atomic::Ordering::AcqRel) {
                     std::thread::spawn(|| {
                         alcor_core::qos::apply_background_eco_qos();
@@ -1586,64 +1548,95 @@ impl Desktop {
 
         let alcor = &self.held.settings.alcor;
         let checked_metrics = &self.held.settings.desktop_monitor.metrics;
-        let mut effective_modules = alcor.desktop_modules.clone();
-        if !effective_modules.is_empty() {
-            let count_for_cat = |cat: &str| -> usize {
-                if cat.eq_ignore_ascii_case("fps") {
-                    let mut n = 0usize;
-                    if alcor.gamebar_show_fps {
-                        n += 1;
-                    }
-                    if alcor.gamebar_show_low_fps {
-                        n += 1;
-                    }
-                    if rtss_connected {
-                        if alcor.rtss.show_frametime {
-                            n += 1;
+        let fps_flags_mask: u8 = u8::from(alcor.gamebar_show_fps)
+            | (u8::from(alcor.gamebar_show_low_fps) << 1)
+            | (u8::from(rtss_connected) << 2)
+            | (u8::from(alcor.rtss.show_frametime) << 3)
+            | (u8::from(alcor.rtss.show_low_01_fps) << 4)
+            | (u8::from(alcor.rtss.show_avg_fps) << 5)
+            | (u8::from(alcor.rtss.show_api) << 6);
+
+        let (effective_modules, checked_reading_keys) = {
+            let mut cache = DESK_LAYOUT_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(ref c) = *cache
+                && c.fps_flags_mask == fps_flags_mask
+                && c.raw_modules == alcor.desktop_modules
+                && c.checked_metrics == *checked_metrics
+            {
+                (c.effective_modules.clone(), c.checked_reading_keys.clone())
+            } else {
+                let mut eff = alcor.desktop_modules.clone();
+                if !eff.is_empty() {
+                    let count_for_cat = |cat: &str| -> usize {
+                        if cat.eq_ignore_ascii_case("fps") {
+                            let mut n = 0usize;
+                            if alcor.gamebar_show_fps {
+                                n += 1;
+                            }
+                            if alcor.gamebar_show_low_fps {
+                                n += 1;
+                            }
+                            if rtss_connected {
+                                if alcor.rtss.show_frametime {
+                                    n += 1;
+                                }
+                                if alcor.rtss.show_low_01_fps {
+                                    n += 1;
+                                }
+                                if alcor.rtss.show_avg_fps {
+                                    n += 1;
+                                }
+                                if alcor.rtss.show_api {
+                                    n += 1;
+                                }
+                            }
+                            n.max(1)
+                        } else {
+                            let mut n = 0usize;
+                            for r in checked_metrics {
+                                let c = match r.metric {
+                                    Metric::Cpu
+                                    | Metric::CpuTemperature
+                                    | Metric::CpuClock
+                                    | Metric::CpuPower => "cpu",
+                                    Metric::Gpu
+                                    | Metric::GpuTemperature
+                                    | Metric::GpuMemory
+                                    | Metric::GpuClock
+                                    | Metric::GpuPower
+                                    | Metric::GpuFan => "gpu",
+                                    Metric::Memory | Metric::MemoryUsed => "memory",
+                                    Metric::Disk | Metric::DiskActive | Metric::DiskTemperature => {
+                                        "disk"
+                                    }
+                                    Metric::Network => "network",
+                                    Metric::Battery | Metric::Uptime => "other",
+                                };
+                                if c == cat {
+                                    n += if matches!(r.metric, Metric::Disk | Metric::Network) {
+                                        2
+                                    } else {
+                                        1
+                                    };
+                                }
+                            }
+                            n.max(1)
                         }
-                        if alcor.rtss.show_low_01_fps {
-                            n += 1;
-                        }
-                        if alcor.rtss.show_avg_fps {
-                            n += 1;
-                        }
-                        if alcor.rtss.show_api {
-                            n += 1;
-                        }
-                    }
-                    n.max(1)
-                } else {
-                    let mut n = 0usize;
-                    for r in checked_metrics {
-                        let c = match r.metric {
-                            Metric::Cpu
-                            | Metric::CpuTemperature
-                            | Metric::CpuClock
-                            | Metric::CpuPower => "cpu",
-                            Metric::Gpu
-                            | Metric::GpuTemperature
-                            | Metric::GpuMemory
-                            | Metric::GpuClock
-                            | Metric::GpuPower
-                            | Metric::GpuFan => "gpu",
-                            Metric::Memory | Metric::MemoryUsed => "memory",
-                            Metric::Disk | Metric::DiskActive | Metric::DiskTemperature => "disk",
-                            Metric::Network => "network",
-                            Metric::Battery | Metric::Uptime => "other",
-                        };
-                        if c == cat {
-                            n += if matches!(r.metric, Metric::Disk | Metric::Network) {
-                                2
-                            } else {
-                                1
-                            };
-                        }
-                    }
-                    n.max(1)
+                    };
+                    crate::settings::enforce_desk_group_min_sizes(&mut eff, count_for_cat);
                 }
-            };
-            crate::settings::enforce_desk_group_min_sizes(&mut effective_modules, count_for_cat);
-        }
+                let keys: std::collections::BTreeSet<String> =
+                    checked_metrics.iter().map(Reading::text).collect();
+                *cache = Some(DeskLayoutCache {
+                    raw_modules: alcor.desktop_modules.clone(),
+                    checked_metrics: checked_metrics.clone(),
+                    fps_flags_mask,
+                    effective_modules: eff.clone(),
+                    checked_reading_keys: keys.clone(),
+                });
+                (eff, keys)
+            }
+        };
         XboxExtras {
             cpu_model,
             gpu_devices,
@@ -1664,46 +1657,20 @@ impl Desktop {
             low_01_fps_curve,
             avg_fps_curve,
             modules: effective_modules,
-            checked_reading_keys: self
-                .held
-                .settings
-                .desktop_monitor
-                .metrics
-                .iter()
-                .map(Reading::text)
-                .collect(),
+            checked_reading_keys,
             y_max_labels: Vec::new(),
-            selected_key: alcor
-                .desktop_featured_charts
-                .first()
-                .cloned()
-                .unwrap_or_else(|| alcor.gamebar_featured.clone()),
-            featured_charts: if alcor.desktop_featured_charts.is_empty() {
-                vec![alcor.gamebar_featured.clone()]
-            } else {
-                alcor.desktop_featured_charts.clone()
-            },
             show_fps: alcor.gamebar_show_fps,
             show_low_fps: alcor.gamebar_show_low_fps,
             show_frametime: alcor.rtss.show_frametime,
             show_low_01_fps: alcor.rtss.show_low_01_fps,
             show_avg_fps: alcor.rtss.show_avg_fps,
             show_api: alcor.rtss.show_api,
-            show_chart: alcor.desktop_chart_dock.is_enabled(),
-            chart_dock: alcor.desktop_chart_dock,
-            metrics_cols: alcor.desktop_metrics_cols,
             section_gap: alcor.desktop_section_gap,
-            edit_mode: crate::shell::desk::is_edit_mode(),
-            drag_dock_target: crate::shell::desk::drag_dock_target(),
             pure_transparent: alcor.desktop_transparent,
+            text_shadow: alcor.desktop_text_shadow,
             bg_theme: alcor.desktop_bg_theme.clone(),
             opacity: self.held.settings.desktop_monitor.opacity,
-            left_ratio_pct: alcor.desktop_left_ratio_pct,
-            custom_width: alcor.desktop_custom_width,
-            custom_height: alcor.desktop_custom_height,
             font_scale_pct: alcor.desktop_font_scale_pct,
-            locked: self.held.settings.desktop_monitor.locked,
-            cat_order: alcor.desktop_cat_order.clone(),
             fps_order: alcor.desktop_fps_order.clone(),
         }
     }
@@ -1977,7 +1944,6 @@ impl Desktop {
             let (curves, y_max_labels) = self.desk_curves_and_peaks(&gauges);
             let mut extras = self.build_xbox_extras(true);
             extras.y_max_labels = y_max_labels;
-            extras.checked_reading_keys = settings.metrics.iter().map(Reading::text).collect();
             view.update(cx, |view, cx| view.set_gauges(gauges, curves, extras, cx));
         }
         // While a fullscreen game/video covers the taskbar, skip hidden taskbar monitor GDI redraws.

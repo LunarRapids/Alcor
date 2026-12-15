@@ -1235,6 +1235,9 @@ pub struct AlcorSettings {
     pub gamebar_show_low_fps: bool,
     /// When true, Desktop Monitor uses 100% pure transparency (NO Acrylic blur) and locks opacity.
     pub desktop_transparent: bool,
+    /// When true (and `desktop_transparent` is enabled), adds a subtle 1 px inverse
+    /// text shadow behind Desktop Monitor labels & values for high legibility on bright/dark scenes.
+    pub desktop_text_shadow: bool,
     /// Legacy mirror of `desktop_chart_dock != ChartDock::Off`.
     pub desktop_show_chart: bool,
     /// Docking side of the curve zone (`Off` / `Right` / `Left` / `Top` / `Bottom`).
@@ -1250,7 +1253,7 @@ pub struct AlcorSettings {
     /// Optional manually resized overall panel size (logical DIPs).
     pub desktop_custom_width: Option<f32>,
     pub desktop_custom_height: Option<f32>,
-    /// Font / UI scale inside Desktop Monitor (85..=130).
+    /// Font / UI scale inside Desktop Monitor (65..=180).
     pub desktop_font_scale_pct: u8,
     /// Status toast position & stay duration when toggling Desktop Monitor.
     pub desktop_toast_position: PopupPosition,
@@ -1286,6 +1289,7 @@ impl Default for AlcorSettings {
             gamebar_show_fps: true,
             gamebar_show_low_fps: true,
             desktop_transparent: true,
+            desktop_text_shadow: true,
             desktop_show_chart: true,
             desktop_chart_dock: ChartDock::Right,
             desktop_metrics_cols: 0,
@@ -1560,6 +1564,7 @@ impl Settings {
         self.alcor.desktop_left_ratio_pct = self.alcor.desktop_left_ratio_pct.clamp(30, 70);
         self.alcor.desktop_metrics_cols = self.alcor.desktop_metrics_cols.min(4);
         self.alcor.desktop_section_gap = self.alcor.desktop_section_gap.min(24);
+        self.alcor.desktop_font_scale_pct = self.alcor.desktop_font_scale_pct.clamp(65, 180);
         if self.alcor.desktop_modules.is_empty() {
             self.alcor.desktop_modules = desk_template_modules("classic");
         }

@@ -65,6 +65,17 @@ impl DesignerItemBlock {
             Self::CanvasFull => label("components.alcor.designer.badgeFull"),
         }
     }
+
+    fn hover_tip(self) -> String {
+        match self {
+            Self::AlreadyAdded => label("components.alcor.designer.tipAdded"),
+            Self::UncheckedGroup => label("components.alcor.designer.tipUnchecked"),
+            Self::NeedsRtss => label("components.alcor.designer.tipNeedsRtss"),
+            Self::NeedsKernelSensors => label("components.alcor.designer.tipNeedsKernel"),
+            Self::NoBattery => label("components.alcor.designer.tipNoBattery"),
+            Self::CanvasFull => label("components.alcor.designer.tipFull"),
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -91,6 +102,7 @@ struct DesignerDrag {
 pub(in crate::frontend) struct DeskDesignerState {
     pub modules: Vec<DeskModule>,
     initial_modules: Vec<DeskModule>,
+    undo_stack: Vec<Vec<DeskModule>>,
     pub palette_tab: DesignerPaletteTab,
     drag: Option<DesignerDrag>,
     next_id: usize,
@@ -118,6 +130,7 @@ impl DeskDesignerState {
         Self {
             modules,
             initial_modules,
+            undo_stack: Vec::new(),
             palette_tab: DesignerPaletteTab::Curve,
             drag: None,
             next_id,
@@ -126,6 +139,26 @@ impl DeskDesignerState {
             canvas_scroll: ScrollHandle::new(),
             palette_scroll: ScrollHandle::new(),
         }
+    }
+
+    fn push_undo(&mut self) {
+        if self.undo_stack.last().is_some_and(|prev| *prev == self.modules) {
+            return;
+        }
+        if self.undo_stack.len() >= 30 {
+            self.undo_stack.remove(0);
+        }
+        self.undo_stack.push(self.modules.clone());
+    }
+
+    fn undo(&mut self) -> bool {
+        let Some(prev) = self.undo_stack.pop() else {
+            return false;
+        };
+        self.modules = prev;
+        self.drag = None;
+        self.sync_dirty();
+        true
     }
 
     pub(in crate::frontend) fn is_dirty(&self) -> bool {
@@ -590,6 +623,15 @@ impl Desktop {
         });
         self.monitors.desk_designer = Some(state);
         cx.notify();
+    }
+
+    /// Undoes the most recent layout edit (`Ctrl+Z` or Undo button).
+    pub(in crate::frontend) fn undo_desk_designer(&mut self, cx: &mut Context<Self>) {
+        if let Some(ds) = self.monitors.desk_designer.as_mut()
+            && ds.undo()
+        {
+            cx.notify();
+        }
     }
 
     /// Unconditionally closes the Layout Designer and clears the dirty flag.
@@ -1086,6 +1128,7 @@ impl Desktop {
                                     };
                                     let (req_w, req_h) = desk_group_min_size(row_cnt, next_cols);
                                     if let Some(ds) = this.monitors.desk_designer.as_mut() {
+                                        ds.push_undo();
                                         if let Some(item) =
                                             ds.modules.iter_mut().find(|item| item.id == id_cols)
                                         {
@@ -1274,6 +1317,7 @@ impl Desktop {
                                 cx.listener(move |this, _, _, cx| {
                                     cx.stop_propagation();
                                     if let Some(ds) = this.monitors.desk_designer.as_mut() {
+                                        ds.push_undo();
                                         ds.modules.retain(|item| item.id != id_del);
                                         compact_desk_top_rows(&mut ds.modules);
                                         ds.sync_dirty();
@@ -1430,7 +1474,17 @@ impl Desktop {
                         .flex_col()
                         .items_start()
                         .gap(px(5.))
-                        .when(disabled, |b| b.disabled(true).opacity(0.48).cursor_default())
+                        .when(disabled, |b| {
+                            let tip = block.map(DesignerItemBlock::hover_tip).unwrap_or_default();
+                            b.disabled(true)
+                                .opacity(0.48)
+                                .cursor_default()
+                                .when(!tip.is_empty(), |b| {
+                                    b.tooltip(move |window, cx| {
+                                        widgets::tooltip(tip.clone(), window, cx)
+                                    })
+                                })
+                        })
                         .when(!disabled, |b| {
                             b.cursor_pointer()
                                 .hover(move |s| s.border_color(p.accent).bg(p.hover))
@@ -1444,6 +1498,7 @@ impl Desktop {
                                         if ds.modules.len() >= DESK_MAX_MODULES {
                                             return;
                                         }
+                                        ds.push_undo();
                                         let (fx, fy) =
                                             find_free_desk_slot(&ds.modules, add_w, add_h);
                                         ds.next_id += 1;
@@ -1561,7 +1616,17 @@ impl Desktop {
                         .flex_col()
                         .items_start()
                         .gap(px(5.))
-                        .when(disabled, |b| b.disabled(true).opacity(0.48).cursor_default())
+                        .when(disabled, |b| {
+                            let tip = block.map(DesignerItemBlock::hover_tip).unwrap_or_default();
+                            b.disabled(true)
+                                .opacity(0.48)
+                                .cursor_default()
+                                .when(!tip.is_empty(), |b| {
+                                    b.tooltip(move |window, cx| {
+                                        widgets::tooltip(tip.clone(), window, cx)
+                                    })
+                                })
+                        })
                         .when(!disabled, |b| {
                             b.cursor_pointer()
                                 .hover(move |s| s.border_color(p.accent).bg(p.hover))
@@ -1570,6 +1635,7 @@ impl Desktop {
                                         if ds.modules.len() >= DESK_MAX_MODULES {
                                             return;
                                         }
+                                        ds.push_undo();
                                         let (w, h) = if is_curve { (5, 5) } else { (3, 3) };
                                         let (fx, fy) = find_free_desk_slot(&ds.modules, w, h);
                                         ds.next_id += 1;
@@ -1733,14 +1799,21 @@ impl Desktop {
                         return;
                     };
                     if let Some(drag) = ds.drag.take() {
-                        if let Some(m) = ds.modules.iter_mut().find(|m| m.id == drag.mod_id) {
-                            m.x = drag.target_x;
-                            m.y = drag.target_y;
-                            m.w = drag.target_w;
-                            m.h = drag.target_h;
+                        let moved = drag.target_x != drag.orig_x
+                            || drag.target_y != drag.orig_y
+                            || drag.target_w != drag.orig_w
+                            || drag.target_h != drag.orig_h;
+                        if moved {
+                            ds.push_undo();
+                            if let Some(m) = ds.modules.iter_mut().find(|m| m.id == drag.mod_id) {
+                                m.x = drag.target_x;
+                                m.y = drag.target_y;
+                                m.w = drag.target_w;
+                                m.h = drag.target_h;
+                            }
+                            resolve_desk_collisions(&mut ds.modules, Some(&drag.mod_id));
+                            ds.sync_dirty();
                         }
-                        resolve_desk_collisions(&mut ds.modules, Some(&drag.mod_id));
-                        ds.sync_dirty();
                         cx.notify();
                     }
                 }),
@@ -1834,7 +1907,7 @@ impl Desktop {
                             .flex_shrink_0()
                             .flex()
                             .items_center()
-                            .gap(px(10.))
+                            .gap(px(8.))
                             .child(
                                 div()
                                     .text_size(theme::font(11.5))
@@ -1845,6 +1918,21 @@ impl Desktop {
                                         max = DESK_MAX_MODULES
                                     )),
                             )
+                            .child({
+                                let can_undo = !state.undo_stack.is_empty();
+                                self.btn_small(
+                                    "designer-undo",
+                                    label("components.alcor.designer.undo"),
+                                    None,
+                                    Tone::Plain,
+                                )
+                                .when(!can_undo, |b| b.disabled(true).opacity(0.45).cursor_default())
+                                .when(can_undo, |b| {
+                                    b.cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
+                                        this.undo_desk_designer(cx);
+                                    }))
+                                })
+                            })
                             .child(
                                 self.btn_small(
                                     "designer-reset",
@@ -1859,6 +1947,7 @@ impl Desktop {
                                         this.designer_group_row_count(cat, rtss_now)
                                     });
                                     if let Some(ds) = this.monitors.desk_designer.as_mut() {
+                                        ds.push_undo();
                                         ds.modules = next;
                                         ds.drag = None;
                                         ds.canvas_scroll.set_offset(point(px(0.), px(0.)));
