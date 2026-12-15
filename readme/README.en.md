@@ -4,9 +4,9 @@
 
 # Alcor
 
-**Lightweight, low-power Windows system monitor, desktop HUD, taskbar media widget, and hardware instant replay refactored from Argus**
+**Lightweight, low-power native Windows system monitor, modular desktop HUD, hardware instant replay, and quick screenshot utility**
 
-![Version](https://img.shields.io/badge/Version-v1.0.1-2f80ed)
+![Version](https://img.shields.io/badge/Version-v1.0.2-2f80ed)
 ![Platform](https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011%20(x64)-0078D4)
 ![Language](https://img.shields.io/badge/Language-Rust%20%2B%20GPUI-dea584)
 ![License](https://img.shields.io/badge/License-AGPL--3.0--or--later-A42E2B)
@@ -17,7 +17,7 @@
 
 <br>
 
-Alcor is refactored from the open-source [Argus](https://github.com/Ray-lea/Argus) project, combining interactive components inspired by [FluentFlyout](https://github.com/unchihugo/FluentFlyout) with an Xbox Game Bar-style performance HUD. It is built entirely with **Rust, Windows NT native APIs, GPUI / DirectComposition native rendering, PawnIO kernel sensors, and NVIDIA / AMD / Intel hardware video encoding (NVENC / AMF / QSV)**.
+Alcor is refactored from the open-source [Argus](https://github.com/Ray-lea/Argus) project and draws taskbar interaction inspiration from [FluentFlyout](https://github.com/unchihugo/FluentFlyout). Built natively with **Rust, Windows NT APIs, and GPUI / DirectComposition rendering**, it brings together full hardware monitoring, a modular drag-and-drop desktop HUD, dual-engine FPS telemetry, three-vendor hardware Instant Replay, zero-idle Quick Screenshot, and smart AC/battery power policies.
 
 <p align="center">
   <img src="../docs/images/processes-en.png" width="840" alt="Alcor Main Window — Native Process & System Monitor">
@@ -28,45 +28,76 @@ Alcor is refactored from the open-source [Argus](https://github.com/Ray-lea/Argu
 <table>
 <tr>
 <td width="50%" valign="top">
-<img src="../docs/images/desktop-hud-en.png" width="390" alt="Alcor Desktop HUD">
+<img src="../docs/images/desk-designer-en.png" width="390" alt="Alcor Modular Desktop Monitor Layout Designer">
 <br><br>
-<b>Desktop Monitor HUD (Xbox Game Bar Style)</b><br>
-Redesigned floating overlay covering CPU, multi-GPU, memory, disk, network, system, and game FPS—with drag-reorderable groups, toggleable live charts, transparent or glass backdrops, click-through mode, resizing, and threshold alerts.
+<b>Modular Desktop Monitor Layout Designer</b><br>
+Build your own floating HUD on a visual snap-to-grid canvas: mix grouped numbers (1–4 columns), live curves for any metric, and large KPI tiles with drag-to-arrange, corner resize, 4-way canvas expansion, 30-step undo (<code>Ctrl+Z</code>), font scaling (65%–180%), spacing control, and transparent text contrast shadows.
 </td>
 <td width="50%" valign="top">
-<img src="../docs/images/performance-en.png" width="390" alt="Hardware Performance & Zero-Injection FPS">
+<img src="../docs/images/desktop-hud-en.png" width="390" alt="Alcor Desktop Monitor HUD & Dual-Engine FPS">
 <br><br>
-<b>Native Monitoring Base & Game FPS (from <a href="https://github.com/Ray-lea/Argus">Argus</a>)</b><br>
-Retains full native process management, per-core performance charts, services, startup items, network connections, and taskbar monitoring—plus zero-injection <b>FPS</b> and <b>1% Low</b> tracking compatible with anti-cheat systems.
+<b>Desktop HUD & Dual-Engine Game FPS</b><br>
+Tracks CPU, multi-GPU, memory, disk, network, system, and game FPS with glass or pure-transparent styling, click-through, and position lock. Built-in zero-injection <b>ETW</b> tracks FPS and <b>1% Low</b> safely alongside anti-cheat, while optional on-demand <b>RTSS</b> integration adds frame time, <b>0.1% Low</b>, and graphics API with automatic fallback to ETW.
 </td>
 </tr>
 <tr>
 <td width="50%" valign="top">
-<img src="../docs/images/components-desktop-en.png" width="390" alt="Modular Components & Hardware Instant Replay">
+<img src="../docs/images/components-replay-en.png" width="390" alt="Three-Vendor Hardware Instant Replay">
 <br><br>
-<b>Modular Telemetry & Hardware Instant Replay</b><br>
-Toggle individual GPUs, disks, and network adapters with live sync to desktop and taskbar widgets. Built-in three-vendor hardware Instant Replay supports multiple resolutions, high frame rates, HDR, and adaptive bitrates with minimal overhead.
+<b>Three-Vendor Hardware Instant Replay</b><br>
+Powered by NVIDIA NVENC, AMD AMF, and Intel QSV (AV1 priority with HEVC / H.264 fallback). Supports native resolution, high frame rates, adaptive bitrates, auto SDR tone-mapping or native 10-bit HDR, microphone mixing, smart RAM/disk buffering, and per-app folder organization.
 </td>
+<td width="50%" valign="top">
+<img src="../docs/images/components-screenshot-en.png" width="390" alt="Zero-Idle Quick Screenshot with HDR Support">
+<br><br>
+<b>Zero-Idle Quick Screenshot (HDR Ready)</b><br>
+Uses zero background resources while idle and captures lossless PNG screenshots on demand (default <code>Ctrl+F9</code>). Supports cursor-screen, primary, or specific-monitor capture, automatic portrait rotation, native 16-bit HDR PNG & clipboard copy, per-app folder sorting, and customizable save toasts.
+</td>
+</tr>
+<tr>
 <td width="50%" valign="top">
 <img src="../docs/images/components-media-en.png" width="390" alt="Taskbar Media Widget & Lock Keys Flyout">
 <br><br>
-<b>Taskbar Media Widget & Lock Keys Flyout (inspired by <a href="https://github.com/unchihugo/FluentFlyout">FluentFlyout</a>)</b><br>
-Native taskbar media controller and floating control flyout featuring track marquee, draggable seek bar, and customizable hover/click behavior, alongside Caps / Num / Scroll Lock HUDs and replay status toasts.
+<b>Taskbar Monitor, Media Widget & Lock Key Flyouts</b><br>
+Native taskbar hardware ticker and media controller (inspired by <a href="https://github.com/unchihugo/FluentFlyout">FluentFlyout</a>) featuring track marquee, seek bar, and customizable hover/click actions, alongside Caps / Num / Scroll Lock status popups with unified position and duration controls.
+</td>
+<td width="50%" valign="top">
+<img src="../docs/images/settings-power-en.png" width="390" alt="AC & Battery Power Policies">
+<br><br>
+<b>Smart AC / Battery Power Policies</b><br>
+Automatically distinguishes AC and battery power (or locks to either policy): slows background polling, sleeps idle FPS/RTSS engines, caps chart and overlay animations at 60 FPS on battery, and lets you choose how Instant Replay responds when unplugging.
 </td>
 </tr>
 </table>
+
+<details>
+<summary>View more dark-mode screenshots (Per-core performance / Desktop monitor setup)</summary>
+<br>
+<table>
+<tr>
+<td width="50%" align="center" valign="top">
+<img src="../docs/images/performance-en.png" width="390" alt="Hardware Performance & Per-Core Graphs">
+<br><sub>Per-core performance charts & hardware telemetry</sub>
+</td>
+<td width="50%" align="center" valign="top">
+<img src="../docs/images/components-desktop-en.png" width="390" alt="Desktop Monitor Configuration & Ordering">
+<br><sub>Desktop monitor canvas setup, scaling & live order preview</sub>
+</td>
+</tr>
+</table>
+</details>
 
 ### More Highlights
 
 <table>
 <tr>
-<td width="33%" valign="top"><b>Multi-Monitor & Rotated Display Ready</b><br>Preserves portrait, rotated, and ultrawide aspect ratios without stretching; seamlessly switches recording on primary display changes and trims consecutive saves from the previous cut point.</td>
-<td width="33%" valign="top"><b>Low Power & Battery Friendly</b><br>Reduces CPU and GPU memory usage when hidden, idle, or screen-off, and adapts automatically when switching to battery or closing a laptop lid.</td>
-<td width="33%" valign="top"><b>System Specs & Log Shortcuts</b><br>Inspect motherboard, CPU, RAM, GPUs, displays, and storage on demand on the <b>System</b> page with one-click copy, plus quick links to common Windows log folders.</td>
+<td width="33%" valign="top"><b>Native Monitoring Base (from <a href="https://github.com/Ray-lea/Argus">Argus</a>)</b><br>Retains full native process management, per-core performance graphs, services, startup items, network connections, and taskbar monitoring with per-device toggles and drag-reordering.</td>
+<td width="33%" valign="top"><b>Multi-Monitor & Rotated Display Ready</b><br>Both replay and screenshots preserve portrait, rotated, and ultrawide orientations; primary display switches seamlessly update recording targets and trim consecutive replay saves cleanly.</td>
+<td width="33%" valign="top"><b>Conflict Guardrails & Fullscreen Polish</b><br>Inline hotkey conflict detection checks duplicates and OS bindings; global hotkeys work smoothly in fullscreen games while widgets avoid overlapping taskbar icons and native popups.</td>
 </tr>
 <tr>
-<td width="33%" valign="top"><b>Fullscreen & Taskbar Friendly</b><br>Global hotkeys work reliably in fullscreen games, while overlays and taskbar widgets avoid overlapping app icons or native Windows popups.</td>
-<td width="33%" valign="top"><b>Bilingual UI & First-Run Guide</b><br>Full Simplified Chinese and English support with a guided onboarding flow to configure permissions and features in seconds.</td>
+<td width="33%" valign="top"><b>System Specs & Log Shortcuts</b><br>Inspect motherboard, CPU, RAM, GPUs, displays, and storage on demand on the <b>System</b> page with one-click copy, plus quick links to common Windows log folders.</td>
+<td width="33%" valign="top"><b>Bilingual UI & First-Run Guide</b><br>Full Simplified Chinese and English support with a guided onboarding flow covering permissions, kernel sensors, RTSS integration, and core components.</td>
 <td width="33%" valign="top"><b>Portable & One-Click Hot Updates</b><br>Extract and run anywhere with settings, logs, and replay cache kept inside the app folder, built-in silent self-updates, and a clean uninstall script.</td>
 </tr>
 </table>
@@ -108,7 +139,7 @@ Download `Alcor-x64.zip` from **Releases**, extract to any folder, and run `alco
 | `uninstall-alcor.bat` | One-click cleanup script for processes, services, scheduled tasks, and shortcuts |
 
 > [!TIP]
-> Kernel temperature/power sensors and game FPS tracking can be enabled on demand under **Settings → Privileges & System**.
+> Kernel temperature/power sensors, zero-injection FPS tracking, and optional RTSS integration can all be enabled on demand under **Settings → Permissions & system**.
 
 ## 💻 System Requirements
 
@@ -131,8 +162,10 @@ Instant Replay runs exclusively on dedicated hardware video encoders (prefers **
 | --- | --- |
 | Show / Hide Main Window | <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>Esc</kbd> (enable in Settings) |
 | Toggle Desktop Monitor HUD | <kbd>Ctrl</kbd>+<kbd>I</kbd> |
+| Quick Screenshot (Lossless PNG) | <kbd>Ctrl</kbd>+<kbd>F9</kbd> |
 | Toggle Instant Replay | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F10</kbd> |
 | Save Replay Clip | <kbd>Ctrl</kbd>+<kbd>F10</kbd> |
+| Undo in Layout Designer | <kbd>Ctrl</kbd>+<kbd>Z</kbd> |
 | Search Processes / Pause Refresh | <kbd>Ctrl</kbd>+<kbd>F</kbd> / Hold <kbd>Ctrl</kbd> |
 
 ## 🔧 Build from Source
