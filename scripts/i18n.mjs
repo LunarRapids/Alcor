@@ -14,12 +14,11 @@
 //   tests and tools/window-probe/fixtures is an error. Mark a deliberate exception with
 //   `i18n-ignore` in a comment on the line.
 
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
 import { macroCalls } from "./lib/rust-calls.mjs";
 import { maySpellOne, sharedKeys, textErrors } from "./lib/locale-validation.mjs";
-import { installerLanguages } from "./lib/installer-locales.mjs";
-import { terminology, terminologyErrors } from "./lib/terminology.mjs";
+import { terminology } from "./lib/terminology.mjs";
 
 const root = join(import.meta.dirname, "..");
 const SOURCE = "zh-CN";
@@ -82,11 +81,9 @@ if (!source) throw new Error(`locales/${SOURCE} is missing`);
 
 const registered = [...readFileSync(join(root, "crates/argus-view-logic/src/catalog.rs"), "utf8").matchAll(/register!\(\w+,\s*"([^"]+)"\)/g)].map(m => m[1]);
 const nativeLocales = [...readFileSync(join(root, "crates/argus-core/src/i18n.rs"), "utf8").matchAll(/#\[serde\(rename = "([^"]+)"\)\]/g)].map(m => m[1]);
-for (const [where, tags] of [["desktop catalogs", registered], ["native locales", nativeLocales], ["installer languages", Object.keys(installerLanguages)]]) {
+for (const [where, tags] of [["desktop catalogs", registered], ["native locales", nativeLocales]]) {
   if (tags.length !== locales.length || !same(new Set(locales), new Set(tags))) error(where, "registered languages differ from locales/");
 }
-const nsisLanguages = [...readFileSync(join(root, "packaging/windows/installer-template.nsi"), "utf8").matchAll(/^!insertmacro MUI_LANGUAGE "([^"]+)"/gm)].map(m => m[1].toUpperCase());
-if (nsisLanguages.length !== locales.length || !same(new Set(nsisLanguages), new Set(Object.values(installerLanguages)))) error("installer template", "MUI languages differ from installer catalogs");
 for (const [locale, namespaces] of catalogs) {
   const months = namespaces.get("format")?.get("monthNames");
   if (typeof months !== "string" || months.trim().split(/\s+/u).length !== 12) error(`locales/${locale}/format.json`, "monthNames must contain twelve entries");
@@ -149,23 +146,6 @@ for (const [locale, namespaces] of catalogs) {
 for (const key of [...Object.keys(terminology.exactLabels), ...Object.keys(terminology.localizedPhrases)]) {
   const dot = key.indexOf(".");
   if (!source.get(key.slice(0, dot))?.has(key.slice(dot + 1))) error("resources/terminology.json", `unknown catalog key: ${key}`);
-}
-
-// Website marketing and demo-only copy use the English message as their key.
-const siteDir = join(root, "website/src/locales");
-const siteSources = new Set();
-if (existsSync(siteDir)) {
-for (const name of readdirSync(siteDir).filter(name => name.endsWith(".json"))) {
-  const file = `website/src/locales/${name}`;
-  const messages = JSON.parse(readFileSync(join(siteDir, name), "utf8"));
-  for (const [original, text] of Object.entries(messages)) {
-    if (!siteSources.has(original)) {
-      for (const message of terminologyErrors(original, original)) error(file, `English source ${original}: ${message}`);
-      siteSources.add(original);
-    }
-    for (const message of terminologyErrors(original, text)) error(file, `${original}: ${message}`);
-  }
-}
 }
 
 // ---- Code ----------------------------------------------------------------------------

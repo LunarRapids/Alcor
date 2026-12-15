@@ -1,7 +1,7 @@
 // Build the native host after its embedded task manager helpers.
 //
-//   node scripts/build.mjs [--arch x64|arm64] [--installer | --bundle-only] [--skip-helpers]
-//   node scripts/build.mjs [--arch x64|arm64] --quick   target/[<triple>/]quick/argus.exe
+//   node scripts/build.mjs [--arch x64|arm64] [--skip-helpers]
+//   node scripts/build.mjs [--arch x64|arm64] --quick   target/[<triple>/]quick/alcor.exe
 import { spawnSync } from "node:child_process";
 import { resolve } from "node:path";
 import { parseArchFlag, resolveWindowsTarget } from "./lib/windows-target.mjs";
@@ -15,12 +15,7 @@ const run = (program, argv) => {
   if (result.status !== 0) process.exit(result.status ?? 1);
 };
 const quick = args.has("--quick");
-if (quick && (args.has("--installer") || args.has("--bundle-only"))) throw new Error("a quick build is not packaged");
 const profile = quick ? ["--profile", "quick"] : ["--release"];
 const targetArgs = target.cross ? ["--target", target.rustTarget] : [];
-if (!args.has("--bundle-only")) {
-  if (!args.has("--skip-helpers")) run("cargo", ["build", "--locked", ...targetArgs, ...profile, "-p", "argus-service", "--bins"]);
-  run("cargo", ["build", "--locked", ...targetArgs, ...profile, "-p", "argus", "--bin", "argus"]);
-}
-if (args.has("--installer") || args.has("--bundle-only"))
-  run(process.execPath, ["scripts/bundle.mjs", "--arch", target.arch]);
+if (!args.has("--skip-helpers")) run("cargo", ["build", "--locked", ...targetArgs, ...profile, "-p", "argus-service", "--bins"]);
+run("cargo", ["build", "--locked", ...targetArgs, ...profile, "-p", "argus", "--bin", "alcor"]);
