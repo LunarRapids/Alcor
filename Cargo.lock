@@ -215,7 +215,7 @@ dependencies = [
 
 [[package]]
 name = "alcor-media"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "anyhow",
  "argus-core",
@@ -227,7 +227,7 @@ dependencies = [
 
 [[package]]
 name = "alcor-replay"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "anyhow",
  "argus-app",
@@ -338,7 +338,7 @@ dependencies = [
 
 [[package]]
 name = "argus"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "alcor-media",
  "alcor-replay",
@@ -376,7 +376,7 @@ dependencies = [
 
 [[package]]
 name = "argus-app"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "anyhow",
  "argus-core",
@@ -392,7 +392,7 @@ dependencies = [
 
 [[package]]
 name = "argus-core"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "arc-swap",
  "log",
@@ -405,7 +405,7 @@ dependencies = [
 
 [[package]]
 name = "argus-service"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "argus-core",
  "embed-resource",
@@ -418,7 +418,7 @@ dependencies = [
 
 [[package]]
 name = "argus-update-signature"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "argus-update-signature",
  "base64 0.23.1",
@@ -430,7 +430,7 @@ dependencies = [
 
 [[package]]
 name = "argus-update-signer"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "anyhow",
  "argus-update-signature",
@@ -443,7 +443,7 @@ dependencies = [
 
 [[package]]
 name = "argus-view-logic"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "argus-core",
  "log",
@@ -454,7 +454,7 @@ dependencies = [
 
 [[package]]
 name = "argus-window-probe"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "anyhow",
  "half",

@@ -4,6 +4,15 @@
 
 User-visible changes in each Argus release. Versions follow [Semantic Versioning](https://semver.org/). This file is translated from the [Simplified Chinese changelog](zh-CN.md), entry for entry.
 
+## [1.0.2](https://github.com/LunarRapids/Alcor/compare/v1.0.1...v1.0.2) - 2026-12-15
+
+### Features
+
+- **Settings → Power & battery**: Added a dedicated power policy section showing live AC/battery/desktop status with three modes: Automatic (1.5 s AC/DC transition debounce), Always use AC policy (greys out battery sub-options), and Always use battery policy. Includes four battery-saving controls: Instant Replay battery behavior (defaults to Keep running and remind; optionally Auto-pause and release GPU with AC resume, or Keep running silently), hardware & background power save (slows polling and avoids waking sleeping discrete GPUs), sleeping native ETW FPS tracing and Alcor-managed RTSS on battery, and stepping curves and popup animations down to 60 FPS while preserving acrylic and visual effects.
+- **Desktop Monitor RTSS high-precision FPS sampling**: Reads FPS, frametime, and graphics API directly from `RTSSSharedMemoryV2` while keeping 100% native Alcor UI. Supports auto-detection or manual `RTSS.exe` selection, on-demand managed lifecycle (ready on AC, gracefully exits Alcor-launched RTSS on battery/display-off/lid/exit without touching user-launched instances), and silent hiding of the managed RTSS tray icon. Unlocks Frametime (with live curve), 0.1% Low, Avg FPS, and Graphics API when RTSS is enabled and running (greyed out otherwise), pauses native ETW while connected, and falls back seamlessly if a game missed hooking.
+- **Components → Quick screenshot**: Added zero-idle-overhead global quick screenshots (default `Ctrl+F9`, customizable) that capture lossless PNG on demand via one-shot DXGI capture with HDR-to-SDR tone mapping, rotated display upright correction, and GDI fallback. Supports targeting the cursor display, Primary display, or a fixed connected display (falling back to Primary if unplugged), hiding or following on-screen cursor visibility, and optional clipboard copy.
+- **Per-app subfolder archiving & clickable saved toasts**: Updated default top-level directories to `Videos\Alcor` (Instant Replay) and `Pictures\Alcor` (Quick Screenshot) with optional per-foreground-app subfolders (`\Alcor\<AppName>\` or `Desktop\`). Added a 3-mode click-to-reveal setting for saved notifications: Desktop mode only (default), Always clickable (including fullscreen), or Off.
+
 ## [1.0.1](https://github.com/LunarRapids/Alcor/compare/v1.0.0...v1.0.1) - 2026-12-14
 
 ### Features
