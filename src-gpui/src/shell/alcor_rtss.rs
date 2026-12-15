@@ -535,10 +535,6 @@ pub fn sync_lifecycle(settings: &AlcorRtssSettings, display_on: bool, lid_closed
     if should_run {
         if is_rtss_running() {
             CONNECTED_LIVE.store(true, Ordering::Release);
-            let managed = with_state(|st| st.managed_by_alcor);
-            if managed && settings.hide_tray_icon {
-                hide_rtss_tray_icon();
-            }
             return;
         }
         let skip = with_state(|st| {
@@ -554,10 +550,9 @@ pub fn sync_lifecycle(settings: &AlcorRtssSettings, display_on: bool, lid_closed
             return;
         };
         with_state(|st| st.last_launch_attempt = Some(Instant::now()));
-        let hide_tray = settings.hide_tray_icon;
         std::thread::Builder::new()
             .name("alcor-rtss-start".into())
-            .spawn(move || launch_managed_rtss(&exe, hide_tray))
+            .spawn(move || launch_managed_rtss(&exe))
             .ok();
     } else {
         CONNECTED_LIVE.store(false, Ordering::Release);
@@ -582,7 +577,7 @@ pub fn shutdown() {
 }
 
 #[cfg(windows)]
-fn launch_managed_rtss(exe: &Path, hide_tray: bool) {
+fn launch_managed_rtss(exe: &Path) {
     use windows::Win32::Foundation::ERROR_CANCELLED;
     use windows::Win32::UI::Shell::{
         SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, ShellExecuteExW,
@@ -611,18 +606,11 @@ fn launch_managed_rtss(exe: &Path, hide_tray: bool) {
                 st.managed_by_alcor = true;
                 st.uac_cancelled = false;
             });
-            // Wait up to 3s for RTSS shared memory to appear and optionally hide its tray icon.
-            for attempt in 0..15 {
+            // Wait up to 3s for RTSS shared memory to become ready.
+            for _ in 0..15 {
                 std::thread::sleep(Duration::from_millis(200));
                 if is_rtss_running() {
                     CONNECTED_LIVE.store(true, Ordering::Release);
-                    if hide_tray {
-                        hide_rtss_tray_icon();
-                        if attempt < 10 {
-                            std::thread::sleep(Duration::from_millis(600));
-                            hide_rtss_tray_icon();
-                        }
-                    }
                     break;
                 }
             }
@@ -702,55 +690,6 @@ fn stop_managed_rtss_sync() {
             for pid in find_pids_by_name(name) {
                 terminate_pid(pid);
             }
-        }
-    }
-}
-
-/// Attempts to silently remove the tray icon belonging to `RTSS.exe` via `Shell_NotifyIconW(NIM_DELETE)`.
-/// Only ever called when RTSS was launched by Alcor with `hide_tray_icon = true`.
-#[cfg(windows)]
-pub fn hide_rtss_tray_icon() {
-    use windows::Win32::Foundation::{HWND, LPARAM};
-    use windows::Win32::UI::Shell::{NIM_DELETE, NOTIFYICONDATAW, Shell_NotifyIconW};
-    use windows::Win32::UI::WindowsAndMessaging::{EnumWindows, GetWindowThreadProcessId};
-    use windows::core::BOOL;
-
-    let rtss_pids = find_pids_by_name("RTSS.exe");
-    if rtss_pids.is_empty() {
-        return;
-    }
-    struct TrayCtx {
-        pids: Vec<u32>,
-        hwnds: Vec<HWND>,
-    }
-    let mut ctx = TrayCtx {
-        pids: rtss_pids,
-        hwnds: Vec::new(),
-    };
-    unsafe extern "system" fn enum_rtss(hwnd: HWND, lparam: LPARAM) -> BOOL {
-        let ctx = unsafe { &mut *(lparam.0 as *mut TrayCtx) };
-        let mut pid = 0u32;
-        unsafe {
-            GetWindowThreadProcessId(hwnd, Some(&mut pid));
-        }
-        if pid != 0 && ctx.pids.contains(&pid) {
-            ctx.hwnds.push(hwnd);
-        }
-        BOOL(1)
-    }
-    unsafe {
-        let _ = EnumWindows(Some(enum_rtss), LPARAM((&mut ctx as *mut TrayCtx) as isize));
-    }
-    // RTSS registers its MFC tray icon with a small integer uID (typically 0, 1, or 100/128).
-    for hwnd in ctx.hwnds {
-        for uid in [0u32, 1, 2, 100, 128, 130, 1000, 1001] {
-            let nid = NOTIFYICONDATAW {
-                cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
-                hWnd: hwnd,
-                uID: uid,
-                ..Default::default()
-            };
-            let _ = unsafe { Shell_NotifyIconW(NIM_DELETE, &nid) };
         }
     }
 }

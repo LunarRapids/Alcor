@@ -168,15 +168,28 @@ fn capture_once(settings: &AlcorScreenshotSettings) -> Result<PathBuf, String> {
         .ok_or_else(|| "No display available".to_string())?;
 
     let include_cursor = settings.cursor_mode == "followScreen";
+    let native_hdr = settings.hdr_mode == "nativeHdr";
 
-    // Capture RGBA8 upright pixels at native physical resolution.
+    // Capture upright pixels at native physical resolution.
     // Prefer HDR-aware + rotation-aware one-shot DXGI capture; fall back to GDI BitBlt if busy/blocked.
-    let (mut rgba, width, height) = capture_dxgi_oneshot(&target)
-        .or_else(|_| capture_gdi_oneshot(&target))
+    let mut frame = capture_dxgi_oneshot(&target, native_hdr, settings.copy_to_clipboard)
+        .or_else(|_| {
+            capture_gdi_oneshot(&target).map(|(rgba, width, height)| CapturedFrame {
+                sdr_rgba: Some(rgba),
+                hdr_rgba16: None,
+                width,
+                height,
+            })
+        })
         .map_err(|e| format!("Screen capture failed: {e}"))?;
 
     if include_cursor {
-        composite_visible_cursor(&mut rgba, width, height, target.rect);
+        if let Some(ref mut sdr) = frame.sdr_rgba {
+            composite_visible_cursor(sdr, frame.width, frame.height, target.rect);
+        }
+        if let Some(ref mut hdr16) = frame.hdr_rgba16 {
+            composite_visible_cursor_u16(hdr16, frame.width, frame.height, target.rect);
+        }
     }
 
     let base_dir_str =
@@ -184,14 +197,32 @@ fn capture_once(settings: &AlcorScreenshotSettings) -> Result<PathBuf, String> {
     let out_dir = resolve_app_archive_dir(Path::new(&base_dir_str), settings.organize_by_app, None);
     let out_path = next_screenshot_path(&out_dir);
 
-    encode_lossless_png(&rgba, width, height, &out_path)
-        .map_err(|e| format!("PNG save failed: {e}"))?;
+    if let Some(ref hdr16) = frame.hdr_rgba16 {
+        encode_hdr16_png(hdr16, frame.width, frame.height, &out_path)
+            .map_err(|e| format!("HDR PNG save failed: {e}"))?;
+    } else if let Some(ref sdr) = frame.sdr_rgba {
+        encode_lossless_png(sdr, frame.width, frame.height, &out_path)
+            .map_err(|e| format!("PNG save failed: {e}"))?;
+    } else {
+        return Err("Captured frame had no pixel buffer".into());
+    }
 
-    if settings.copy_to_clipboard {
-        let _ = copy_rgba_to_clipboard(&rgba, width, height);
+    if settings.copy_to_clipboard
+        && let Some(ref sdr) = frame.sdr_rgba
+    {
+        let _ = copy_rgba_to_clipboard(sdr, frame.width, frame.height);
     }
 
     Ok(out_path)
+}
+
+struct CapturedFrame {
+    /// Tone-mapped or native SDR RGBA8 pixels (always present for SDR or clipboard copy).
+    sdr_rgba: Option<Vec<u8>>,
+    /// Native 16-bit BT.2020 ST.2084 PQ RGBA pixels when `nativeHdr` is selected on an HDR display.
+    hdr_rgba16: Option<Vec<u16>>,
+    width: u32,
+    height: u32,
 }
 
 fn next_screenshot_path(out_dir: &Path) -> PathBuf {
@@ -224,6 +255,167 @@ fn encode_lossless_png(rgba: &[u8], width: u32, height: u32, path: &Path) -> Res
         .ok_or_else(|| "invalid RGBA dimensions".to_string())?;
     img.save_with_format(path, image::ImageFormat::Png)
         .map_err(|e| e.to_string())
+}
+
+/// Converts scRGB linear Rec.709 (1.0 = 80 nits SDR white) into BT.2020 ST.2084 PQ `u16` channels.
+fn scrgb_linear_to_bt2020_pq16(r: f32, g: f32, b: f32) -> [u16; 3] {
+    // Exact ITU-R BT.709 -> BT.2020 linear matrix.
+    let r2020 = (0.6274040 * r + 0.3292820 * g + 0.0433136 * b).max(0.0);
+    let g2020 = (0.0690970 * r + 0.9195400 * g + 0.0113612 * b).max(0.0);
+    let b2020 = (0.0163916 * r + 0.0880132 * g + 0.8955950 * b).max(0.0);
+
+    const M1: f64 = 2610.0 / 16384.0;
+    const M2: f64 = 2523.0 / 32.0;
+    const C1: f64 = 3424.0 / 4096.0;
+    const C2: f64 = 2413.0 / 128.0;
+    const C3: f64 = 2392.0 / 128.0;
+    let pq = |lin: f32| -> u16 {
+        let l = (f64::from(lin) * (80.0 / 10000.0)).clamp(0.0, 1.0);
+        if l <= 0.0 {
+            return 0;
+        }
+        let y = l.powf(M1);
+        let v = ((C1 + C2 * y) / (1.0 + C3 * y)).powf(M2);
+        (v.clamp(0.0, 1.0) * 65535.0).round() as u16
+    };
+    [pq(r2020), pq(g2020), pq(b2020)]
+}
+
+fn png_crc32(data: &[u8]) -> u32 {
+    let mut crc = 0xFFFF_FFFFu32;
+    for &byte in data {
+        crc ^= u32::from(byte);
+        for _ in 0..8 {
+            let mask = (crc & 1).wrapping_neg();
+            crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
+        }
+    }
+    !crc
+}
+
+/// Injects a PNG `cICP` chunk (`BT.2020` primaries = 9, `SMPTE ST 2084 PQ` transfer = 16,
+/// `Identity RGB` matrix = 0, `Full range` = 1) immediately after `IHDR` so Windows 11 Photos,
+/// Edge/Chrome, and HDR viewers render the 16-bit PNG in true HDR.
+fn inject_png_cicp_hdr(png_bytes: &[u8]) -> Result<Vec<u8>, String> {
+    // PNG signature (8) + IHDR length(4) + "IHDR"(4) + data(13) + crc(4) = 33 bytes
+    if png_bytes.len() < 33 || &png_bytes[0..8] != b"\x89PNG\r\n\x1a\n" || &png_bytes[12..16] != b"IHDR" {
+        return Err("invalid PNG header".into());
+    }
+    let ihdr_len = u32::from_be_bytes([png_bytes[8], png_bytes[9], png_bytes[10], png_bytes[11]]) as usize;
+    let insert_at = 8 + 4 + 4 + ihdr_len + 4;
+    if insert_at > png_bytes.len() {
+        return Err("truncated PNG IHDR".into());
+    }
+    let cicp_body: [u8; 8] = [b'c', b'I', b'C', b'P', 9, 16, 0, 1];
+    let crc = png_crc32(&cicp_body);
+    let mut out = Vec::with_capacity(png_bytes.len() + 16);
+    out.extend_from_slice(&png_bytes[..insert_at]);
+    out.extend_from_slice(&4u32.to_be_bytes());
+    out.extend_from_slice(&cicp_body);
+    out.extend_from_slice(&crc.to_be_bytes());
+    out.extend_from_slice(&png_bytes[insert_at..]);
+    Ok(out)
+}
+
+fn encode_hdr16_png(rgba16: &[u16], width: u32, height: u32, path: &Path) -> Result<(), String> {
+    use std::io::Cursor;
+    let img: image::ImageBuffer<image::Rgba<u16>, Vec<u16>> =
+        image::ImageBuffer::from_raw(width, height, rgba16.to_vec())
+            .ok_or_else(|| "invalid RGBA16 dimensions".to_string())?;
+    let mut raw_png = Cursor::new(Vec::with_capacity((width as usize) * (height as usize) * 4));
+    img.write_to(&mut raw_png, image::ImageFormat::Png)
+        .map_err(|e| e.to_string())?;
+    let with_cicp = inject_png_cicp_hdr(raw_png.get_ref())?;
+    std::fs::write(path, with_cicp).map_err(|e| e.to_string())
+}
+
+fn rotate_rgba16_upright(src: &[u16], src_w: u32, src_h: u32, rot_mode: i32) -> (Vec<u16>, u32, u32) {
+    let (sw, sh) = (src_w as usize, src_h as usize);
+    match rot_mode {
+        2 => {
+            let (dw, dh) = (sh, sw);
+            let mut dst = vec![0u16; dw * dh * 4];
+            for y in 0..sh {
+                for x in 0..sw {
+                    let nx = sh - 1 - y;
+                    let ny = x;
+                    let si = (y * sw + x) * 4;
+                    let di = (ny * dw + nx) * 4;
+                    dst[di..di + 4].copy_from_slice(&src[si..si + 4]);
+                }
+            }
+            (dst, dw as u32, dh as u32)
+        }
+        3 => {
+            let mut dst = vec![0u16; sw * sh * 4];
+            for y in 0..sh {
+                for x in 0..sw {
+                    let nx = sw - 1 - x;
+                    let ny = sh - 1 - y;
+                    let si = (y * sw + x) * 4;
+                    let di = (ny * sw + nx) * 4;
+                    dst[di..di + 4].copy_from_slice(&src[si..si + 4]);
+                }
+            }
+            (dst, src_w, src_h)
+        }
+        4 => {
+            let (dw, dh) = (sh, sw);
+            let mut dst = vec![0u16; dw * dh * 4];
+            for y in 0..sh {
+                for x in 0..sw {
+                    let nx = y;
+                    let ny = sw - 1 - x;
+                    let si = (y * sw + x) * 4;
+                    let di = (ny * dw + nx) * 4;
+                    dst[di..di + 4].copy_from_slice(&src[si..si + 4]);
+                }
+            }
+            (dst, dw as u32, dh as u32)
+        }
+        _ => (src.to_vec(), src_w, src_h),
+    }
+}
+
+/// Composites the SDR cursor onto a 16-bit BT.2020 PQ buffer at standard SDR white luminance (~200 nits).
+fn composite_visible_cursor_u16(hdr16: &mut [u16], img_w: u32, img_h: u32, mon_rect: [i32; 4]) {
+    let mut sdr_overlay = vec![0u8; (img_w as usize) * (img_h as usize) * 4];
+    composite_visible_cursor(&mut sdr_overlay, img_w, img_h, mon_rect);
+    // Only touch pixels where the cursor actually drew non-zero alpha.
+    for px_idx in 0..((img_w as usize) * (img_h as usize)) {
+        let i = px_idx * 4;
+        let a = sdr_overlay[i + 3];
+        if a == 0 {
+            continue;
+        }
+        let srgb_to_lin = |v: u8| -> f32 {
+            let c = f32::from(v) / 255.0;
+            let lin = if c <= 0.04045 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            };
+            lin * 2.5 // ~200 nits SDR white in scRGB (2.5 * 80 nits)
+        };
+        let [pr, pg, pb] = scrgb_linear_to_bt2020_pq16(
+            srgb_to_lin(sdr_overlay[i]),
+            srgb_to_lin(sdr_overlay[i + 1]),
+            srgb_to_lin(sdr_overlay[i + 2]),
+        );
+        if a == 255 {
+            hdr16[i] = pr;
+            hdr16[i + 1] = pg;
+            hdr16[i + 2] = pb;
+            hdr16[i + 3] = 65535;
+        } else {
+            let af = f32::from(a) / 255.0;
+            let inv = 1.0 - af;
+            hdr16[i] = (f32::from(pr) * af + f32::from(hdr16[i]) * inv).round() as u16;
+            hdr16[i + 1] = (f32::from(pg) * af + f32::from(hdr16[i + 1]) * inv).round() as u16;
+            hdr16[i + 2] = (f32::from(pb) * af + f32::from(hdr16[i + 2]) * inv).round() as u16;
+            hdr16[i + 3] = 65535;
+        }
+    }
 }
 
 #[cfg(windows)]
@@ -347,7 +539,11 @@ pub fn rotate_rgba_upright(
 }
 
 #[cfg(windows)]
-fn capture_dxgi_oneshot(target: &ConnectedDisplay) -> Result<(Vec<u8>, u32, u32), String> {
+fn capture_dxgi_oneshot(
+    target: &ConnectedDisplay,
+    native_hdr: bool,
+    need_sdr_for_clipboard: bool,
+) -> Result<CapturedFrame, String> {
     use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_UNKNOWN;
     use windows::Win32::Graphics::Direct3D11::{
         D3D11_CPU_ACCESS_READ, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_MAP_READ,
@@ -488,24 +684,53 @@ fn capture_dxgi_oneshot(target: &ConnectedDisplay) -> Result<(Vec<u8>, u32, u32)
         let w = desc.Width as usize;
         let h = desc.Height as usize;
         let pitch = mapped.RowPitch as usize;
-        let mut rgba = vec![0u8; w * h * 4];
-        if desc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT {
+        let (mut sdr_rgba, mut hdr_rgba16) = if desc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT {
             let base = mapped.pData as *const u8;
-            for y in 0..h {
-                let row = base.add(y * pitch) as *const u16;
-                for x in 0..w {
-                    let p = row.add(x * 4);
-                    let r = hdr_linear_to_srgb_u8(f16_to_f32(*p));
-                    let g = hdr_linear_to_srgb_u8(f16_to_f32(*p.add(1)));
-                    let b = hdr_linear_to_srgb_u8(f16_to_f32(*p.add(2)));
-                    let di = (y * w + x) * 4;
-                    rgba[di] = r;
-                    rgba[di + 1] = g;
-                    rgba[di + 2] = b;
-                    rgba[di + 3] = 255;
+            if native_hdr {
+                let mut hdr = vec![0u16; w * h * 4];
+                let mut sdr = need_sdr_for_clipboard.then(|| vec![0u8; w * h * 4]);
+                for y in 0..h {
+                    let row = base.add(y * pitch) as *const u16;
+                    for x in 0..w {
+                        let p = row.add(x * 4);
+                        let rf = f16_to_f32(*p);
+                        let gf = f16_to_f32(*p.add(1));
+                        let bf = f16_to_f32(*p.add(2));
+                        let [pr, pg, pb] = scrgb_linear_to_bt2020_pq16(rf, gf, bf);
+                        let di = (y * w + x) * 4;
+                        hdr[di] = pr;
+                        hdr[di + 1] = pg;
+                        hdr[di + 2] = pb;
+                        hdr[di + 3] = 65535;
+                        if let Some(ref mut sdr_buf) = sdr {
+                            sdr_buf[di] = hdr_linear_to_srgb_u8(rf);
+                            sdr_buf[di + 1] = hdr_linear_to_srgb_u8(gf);
+                            sdr_buf[di + 2] = hdr_linear_to_srgb_u8(bf);
+                            sdr_buf[di + 3] = 255;
+                        }
+                    }
                 }
+                (sdr, Some(hdr))
+            } else {
+                let mut rgba = vec![0u8; w * h * 4];
+                for y in 0..h {
+                    let row = base.add(y * pitch) as *const u16;
+                    for x in 0..w {
+                        let p = row.add(x * 4);
+                        let r = hdr_linear_to_srgb_u8(f16_to_f32(*p));
+                        let g = hdr_linear_to_srgb_u8(f16_to_f32(*p.add(1)));
+                        let b = hdr_linear_to_srgb_u8(f16_to_f32(*p.add(2)));
+                        let di = (y * w + x) * 4;
+                        rgba[di] = r;
+                        rgba[di + 1] = g;
+                        rgba[di + 2] = b;
+                        rgba[di + 3] = 255;
+                    }
+                }
+                (Some(rgba), None)
             }
         } else {
+            let mut rgba = vec![0u8; w * h * 4];
             let base = mapped.pData as *const u8;
             for y in 0..h {
                 let row = std::slice::from_raw_parts(base.add(y * pitch), w * 4);
@@ -518,7 +743,8 @@ fn capture_dxgi_oneshot(target: &ConnectedDisplay) -> Result<(Vec<u8>, u32, u32)
                     rgba[di + 3] = 255;
                 }
             }
-        }
+            (Some(rgba), None)
+        };
         ctx.Unmap(&staging, 0);
 
         // Rotate upright only if DXGI delivered unrotated surface dimensions.
@@ -526,16 +752,27 @@ fn capture_dxgi_oneshot(target: &ConnectedDisplay) -> Result<(Vec<u8>, u32, u32)
             || rot_mode == DXGI_MODE_ROTATION_ROTATE270.0)
             && (desc.Width != desk_w || desc.Height != desk_h)
             || rot_mode == DXGI_MODE_ROTATION_ROTATE180.0;
+        let (mut out_w, mut out_h) = (desc.Width, desc.Height);
         if needs_rot {
-            Ok(rotate_rgba_upright(
-                &rgba,
-                desc.Width,
-                desc.Height,
-                rot_mode,
-            ))
-        } else {
-            Ok((rgba, desc.Width, desc.Height))
+            if let Some(sdr) = sdr_rgba.take() {
+                let (rot, rw, rh) = rotate_rgba_upright(&sdr, desc.Width, desc.Height, rot_mode);
+                sdr_rgba = Some(rot);
+                out_w = rw;
+                out_h = rh;
+            }
+            if let Some(hdr) = hdr_rgba16.take() {
+                let (rot, rw, rh) = rotate_rgba16_upright(&hdr, desc.Width, desc.Height, rot_mode);
+                hdr_rgba16 = Some(rot);
+                out_w = rw;
+                out_h = rh;
+            }
         }
+        Ok(CapturedFrame {
+            sdr_rgba,
+            hdr_rgba16,
+            width: out_w,
+            height: out_h,
+        })
     }
 }
 
@@ -851,5 +1088,28 @@ mod tests {
         assert!(mid > 175 && mid < 200);
         let peak = hdr_linear_to_srgb_u8(4.0);
         assert!(peak >= 245);
+    }
+
+    #[test]
+    fn hdr16_bt2020_pq_and_cicp_chunk_injection() {
+        let black = scrgb_linear_to_bt2020_pq16(0.0, 0.0, 0.0);
+        assert_eq!(black, [0, 0, 0]);
+        // 1.0 scRGB = 80 nits SDR white (~49% PQ signal)
+        let sdr_white = scrgb_linear_to_bt2020_pq16(1.0, 1.0, 1.0);
+        assert!(sdr_white[0] > 28000 && sdr_white[0] < 36000);
+        // 12.5 scRGB = 1000 nits HDR peak (~75% PQ signal)
+        let hdr_peak = scrgb_linear_to_bt2020_pq16(12.5, 12.5, 12.5);
+        assert!(hdr_peak[0] > 46000 && hdr_peak[0] < 53000);
+        // Verify cICP chunk injection right after IHDR
+        let img = image::ImageBuffer::<image::Rgba<u16>, Vec<u16>>::from_pixel(
+            2,
+            2,
+            image::Rgba([hdr_peak[0], hdr_peak[1], hdr_peak[2], 65535]),
+        );
+        let mut buf = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut buf, image::ImageFormat::Png).unwrap();
+        let hdr_png = inject_png_cicp_hdr(buf.get_ref()).unwrap();
+        assert_eq!(&hdr_png[37..41], b"cICP");
+        assert_eq!(&hdr_png[41..45], &[9, 16, 0, 1]);
     }
 }

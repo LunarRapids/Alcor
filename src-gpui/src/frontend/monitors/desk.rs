@@ -791,7 +791,8 @@ pub(in crate::frontend) fn panel(
             .flex_col();
 
         let card = match &module.kind {
-            DeskModuleKind::Group { cat } => {
+            DeskModuleKind::Group { cat, cols } => {
+                let cols = (*cols).clamp(1, 4);
                 let (accent, _) = cat_accent(cat, dark || pure);
                 let title = cat_title(cat);
                 let hw = cat_hw_subtitle(cat, extras);
@@ -872,7 +873,8 @@ pub(in crate::frontend) fn panel(
                 let lbl_fs = (11.5 * scale).round();
                 let val_fs = (13.0 * scale).round();
                 let hdr_fs = (12.0 * scale).round();
-                let max_visible = ((mod_h - 32.0 * scale) / (19.0 * scale)).floor().max(1.0) as usize;
+                let max_rows = ((mod_h - 30.0 * scale) / (18.5 * scale)).floor().max(1.0) as usize;
+                let max_visible = max_rows.saturating_mul(cols as usize);
                 let row_els: Vec<AnyElement> = if rows.is_empty() {
                     vec![
                         div()
@@ -886,12 +888,14 @@ pub(in crate::frontend) fn panel(
                         .take(max_visible)
                         .map(|(k, v, lvl)| {
                             div()
+                                .min_w_0()
                                 .flex()
                                 .items_baseline()
                                 .justify_between()
-                                .gap(px(6.))
+                                .gap(px(if cols >= 3 { 4. } else { 6. }))
                                 .child(
                                     div()
+                                        .min_w_0()
                                         .text_size(px(lbl_fs))
                                         .text_color(ink_sub)
                                         .truncate()
@@ -910,6 +914,35 @@ pub(in crate::frontend) fn panel(
                         .collect()
                 };
 
+                let rows_container = if cols > 1 {
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .flex()
+                        .flex_col()
+                        .justify_center()
+                        .child(
+                            div()
+                                .w_full()
+                                .grid()
+                                .grid_cols(cols as u16)
+                                .gap_x(px((10.0 * scale).round()))
+                                .gap_y(px((3.0 * scale).round()))
+                                .children(row_els),
+                        )
+                        .into_any_element()
+                } else {
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .flex()
+                        .flex_col()
+                        .justify_center()
+                        .gap(px((2.5 * scale).round()))
+                        .children(row_els)
+                        .into_any_element()
+                };
+
                 card_shell
                     .gap(px((4.0 * scale).round()))
                     .child(
@@ -925,6 +958,7 @@ pub(in crate::frontend) fn panel(
                                     .items_center()
                                     .gap(px(5.))
                                     .min_w_0()
+                                    .flex_shrink_0()
                                     .child(
                                         div()
                                             .size(px(7.))
@@ -944,6 +978,7 @@ pub(in crate::frontend) fn panel(
                             .when(module.w >= 3 && !hw.is_empty(), |d| {
                                 d.child(
                                     div()
+                                        .min_w_0()
                                         .text_size(px((10.5 * scale).round()))
                                         .text_color(ink_sub)
                                         .truncate()
@@ -951,16 +986,7 @@ pub(in crate::frontend) fn panel(
                                 )
                             }),
                     )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_h_0()
-                            .flex()
-                            .flex_col()
-                            .justify_center()
-                            .gap(px((3.0 * scale).round()))
-                            .children(row_els),
-                    )
+                    .child(rows_container)
             }
             DeskModuleKind::Kpi { metric } => {
                 let res = resolve_metric(metric, drawn);

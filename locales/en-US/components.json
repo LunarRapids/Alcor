@@ -93,7 +93,7 @@
     "memory": {
       "name": "Memory",
       "short": "RAM",
-      "option": "Percentage"
+      "option": "Utilization"
     },
     "memoryUsed": {
       "name": "Memory in use",
@@ -521,9 +521,16 @@
       "disabledWhileRunning": "Layout editing is disabled while the desktop monitor is running. Turn off Desktop monitor above to open the designer.",
       "readyHint": "{count} modules configured on the canvas. Open the layout designer while the monitor is off to rearrange freely.",
       "title": "Desktop monitor layout designer",
-      "subtitle": "Drag any card to reposition, drag the bottom-right ◢ corner to resize, and add any curve or numeric card from the right palette.",
+      "subtitle": "Drag cards to move, drag the bottom-right corner to resize, click a group's column tag to switch 1–4 columns, and add any curve or numeric card from the right.",
       "cancel": "Cancel",
       "save": "Save layout",
+      "colsBadge": "{n} col",
+      "colsTip": "Click to switch internal columns inside this group card (1–4)",
+      "unsavedTitle": "Save layout changes?",
+      "unsavedDesc": "The layout canvas has unsaved changes. Save before closing?",
+      "unsavedContinue": "Keep editing",
+      "unsavedDiscard": "Discard",
+      "unsavedSave": "Save & close",
       "templatesLabel": "Templates:",
       "tplClassic": "Classic split",
       "tplBentoPro": "Multi-curve",
@@ -557,7 +564,7 @@
       "mGpuClock": "GPU clock",
       "mGpuPower": "GPU power",
       "mGpuFan": "GPU fan",
-      "mMem": "Memory %",
+      "mMem": "Memory utilization",
       "mMemUsed": "Memory used",
       "mDisk": "Disk read & write",
       "mDiskActive": "Disk active time",
@@ -674,10 +681,13 @@
       "sec30": "3.0 s",
       "dndFullscreen": "Hide in fullscreen games"
     },
+    "color": {
+      "title": "Color"
+    },
     "replay": {
       "title": "Instant replay",
-      "unsupported": "Not supported on your device",
-      "unsupportedDetail": "Instant Replay is not supported on your device · {adapter} ({reason})",
+      "unsupported": "Not supported on this device",
+      "unsupportedDetail": "Instant Replay is not supported on this device · {adapter} ({reason})",
       "running": "Running",
       "ready": "Ready",
       "start": "Turn on",
@@ -705,12 +715,11 @@
       "ramLimit1g": "RAM limit 1 GB",
       "ramLimit2g": "RAM limit 2 GB",
       "ramLimit4g": "RAM limit 4 GB",
-      "colorAudio": "Color & audio",
-      "colorAudioDesc": "When Windows HDR is on, auto tone-mapping prevents washed-out SDR playback; native 10-bit HDR preserves full dynamic range.",
+      "colorDesc": "When Windows HDR is on, auto standard color prevents washed-out playback on SDR displays; native 10-bit HDR preserves full high-dynamic highlights.",
       "hdrColor": "HDR color",
-      "hdrToneMap": "Auto SDR tone-map",
+      "hdrToneMap": "Auto standard color (default)",
       "hdrNative": "Native 10-bit HDR",
-      "mixMic": "Include microphone",
+      "mixMic": "Include microphone audio",
       "folders": "Storage folders",
       "exportDir": "Export folder",
       "cacheDir": "Cache folder",
@@ -723,7 +732,7 @@
     },
     "rtss": {
       "title": "RTSS high-precision FPS sampling",
-      "desc": "Reads frame rate and frametime directly from RTSS shared memory, unlocking Frametime, 0.1% Low, Avg FPS, and Graphics API",
+      "desc": "Reads detailed frame rate and frametime from RTSS to unlock Frametime, 0.1% Low, Avg FPS, and Graphics API.",
       "statusDisabled": "Disabled",
       "statusConnected": "Connected",
       "statusPausedDc": "Paused on battery",
@@ -733,11 +742,10 @@
       "officialSite": "RTSS website",
       "deskHint": "Install and enable RTSS in Settings → Permissions & system to unlock Frametime, 0.1% Low, and Graphics API",
       "gotoSettings": "Open settings",
-      "autoManage": "Auto-manage RTSS (ready on AC, exit on battery)",
-      "hideTray": "Silently hide managed RTSS tray icon",
+      "autoManage": "Auto-manage RTSS (start silently on AC, exit on battery or Alcor quit)",
       "pathLabel": "RTSS path",
       "pathNotFound": "Not detected automatically; select RTSS.exe manually",
-      "tip": "Samples RTSS shared memory only; HUD stays 100% native Alcor UI. Turning off RTSS autostart and built-in OSD is recommended."
+      "tip": "Reads RTSS metrics only while keeping 100% native Alcor UI. Turning off RTSS autostart and built-in overlay is recommended; hide its tray icon via Windows Taskbar settings if desired."
     },
     "archive": {
       "organizeByApp": "Organize into folders by active app (e.g. \\Alcor\\AppName\\)"
@@ -755,7 +763,10 @@
       "hotkeyTitle": "Screenshot hotkey",
       "hotkeyDesc": "Supports any key combination or function key; defaults to Ctrl+F9.",
       "captureTitle": "Capture area & mouse cursor",
-      "captureDesc": "Automatically corrects HDR colors and portrait orientation; falls back to the primary screen if the selected display is disconnected.",
+      "captureDesc": "Automatically corrects portrait screen orientation; falls back to the primary screen if the selected display is disconnected.",
+      "colorDesc": "When Windows HDR is on, auto standard color prevents washed-out sharing; native HDR saves a standard 16-bit HDR PNG (clipboard still receives an SDR image).",
+      "hdrToneMap": "Auto standard color (default)",
+      "hdrNative": "Keep native HDR color",
       "monitorLabel": "Target screen",
       "monCursor": "Screen with mouse cursor (default)",
       "monPrimary": "Primary screen only",

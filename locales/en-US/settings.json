@@ -347,7 +347,7 @@
     },
     "netUnit": {
       "title": "Network speed unit",
-      "desc": "Bytes match the unit of disk speeds; bits match network adapter link speeds and broadband plans."
+      "desc": "Bytes match file download speeds; bits match broadband plans (such as 1000 Mbps)."
     },
     "history": {
       "title": "Record history",
@@ -667,8 +667,8 @@
   },
   "sensors": {
     "title": "Kernel sensors",
-    "desc": "Enable the privileged service first. Installing, updating or starting the PawnIO driver requires administrator permission. Turning this off stops Alcor's kernel sensor collection and leaves the driver installed.",
-    "off": "Off; Windows sensors remain available.",
+    "desc": "Requires the privileged service. Enabling or updating the sensor driver asks for administrator approval; turning this off stops kernel temperature and power readings while keeping the driver.",
+    "off": "Off; built-in Windows sensors remain available.",
     "driver": "PawnIO website",
     "preparing": "Preparing the driver. Complete the administrator prompt if shown; the first installation downloads a package."
   },

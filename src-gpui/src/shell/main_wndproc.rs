@@ -474,6 +474,10 @@ pub(super) unsafe extern "system" fn procedure(
             return LRESULT(0);
         }
         if message == WM_CLOSE {
+            if crate::frontend::desk_designer_is_dirty() {
+                app.emit(HostEvent::DesignerClosePrompt);
+                return LRESULT(0);
+            }
             if app.settings().get().close_to_tray {
                 if let Some(window) = app.get_window("main") {
                     hide_main(&window);

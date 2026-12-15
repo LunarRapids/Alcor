@@ -987,11 +987,11 @@ impl Desktop {
         }
         // Enforce mutual exclusion: turning ON Desktop Monitor closes the Layout Designer panel.
         if wanted && self.monitors.desk_designer.is_some() {
-            self.monitors.desk_designer = None;
+            self.close_desk_designer(cx);
         }
         let alcor_cfg = &self.held.settings.alcor;
         let modules_need_fps = alcor_cfg.desktop_modules.iter().any(|m| match &m.kind {
-            crate::settings::DeskModuleKind::Group { cat } => cat.eq_ignore_ascii_case("fps"),
+            crate::settings::DeskModuleKind::Group { cat, .. } => cat.eq_ignore_ascii_case("fps"),
             crate::settings::DeskModuleKind::Curve { metric }
             | crate::settings::DeskModuleKind::Kpi { metric } => {
                 metric.to_ascii_lowercase().starts_with("fps")
@@ -1209,7 +1209,7 @@ impl Desktop {
             .desktop_modules
             .iter()
             .any(|m| match &m.kind {
-                crate::settings::DeskModuleKind::Group { cat } => cat.eq_ignore_ascii_case("fps"),
+                crate::settings::DeskModuleKind::Group { cat, .. } => cat.eq_ignore_ascii_case("fps"),
                 crate::settings::DeskModuleKind::Curve { metric }
                 | crate::settings::DeskModuleKind::Kpi { metric } => {
                     metric.to_ascii_lowercase().starts_with("fps")
@@ -1585,6 +1585,65 @@ impl Desktop {
             };
 
         let alcor = &self.held.settings.alcor;
+        let checked_metrics = &self.held.settings.desktop_monitor.metrics;
+        let mut effective_modules = alcor.desktop_modules.clone();
+        if !effective_modules.is_empty() {
+            let count_for_cat = |cat: &str| -> usize {
+                if cat.eq_ignore_ascii_case("fps") {
+                    let mut n = 0usize;
+                    if alcor.gamebar_show_fps {
+                        n += 1;
+                    }
+                    if alcor.gamebar_show_low_fps {
+                        n += 1;
+                    }
+                    if rtss_connected {
+                        if alcor.rtss.show_frametime {
+                            n += 1;
+                        }
+                        if alcor.rtss.show_low_01_fps {
+                            n += 1;
+                        }
+                        if alcor.rtss.show_avg_fps {
+                            n += 1;
+                        }
+                        if alcor.rtss.show_api {
+                            n += 1;
+                        }
+                    }
+                    n.max(1)
+                } else {
+                    let mut n = 0usize;
+                    for r in checked_metrics {
+                        let c = match r.metric {
+                            Metric::Cpu
+                            | Metric::CpuTemperature
+                            | Metric::CpuClock
+                            | Metric::CpuPower => "cpu",
+                            Metric::Gpu
+                            | Metric::GpuTemperature
+                            | Metric::GpuMemory
+                            | Metric::GpuClock
+                            | Metric::GpuPower
+                            | Metric::GpuFan => "gpu",
+                            Metric::Memory | Metric::MemoryUsed => "memory",
+                            Metric::Disk | Metric::DiskActive | Metric::DiskTemperature => "disk",
+                            Metric::Network => "network",
+                            Metric::Battery | Metric::Uptime => "other",
+                        };
+                        if c == cat {
+                            n += if matches!(r.metric, Metric::Disk | Metric::Network) {
+                                2
+                            } else {
+                                1
+                            };
+                        }
+                    }
+                    n.max(1)
+                }
+            };
+            crate::settings::enforce_desk_group_min_sizes(&mut effective_modules, count_for_cat);
+        }
         XboxExtras {
             cpu_model,
             gpu_devices,
@@ -1604,7 +1663,7 @@ impl Desktop {
             frametime_curve,
             low_01_fps_curve,
             avg_fps_curve,
-            modules: alcor.desktop_modules.clone(),
+            modules: effective_modules,
             checked_reading_keys: self
                 .held
                 .settings

@@ -59,18 +59,6 @@ pub(crate) fn is_edit_mode() -> bool {
     EDIT_MODE.load(Ordering::Acquire)
 }
 
-pub(crate) fn set_edit_mode(on: bool) {
-    let prev = EDIT_MODE.swap(on, Ordering::AcqRel);
-    if !on {
-        DRAG_DOCK_TARGET.store(0, Ordering::Release);
-    }
-    if prev != on {
-        if let Some(app) = RUNTIME.host.get() {
-            app.emit(crate::native_runtime::HostEvent::AlcorSettingsChanged);
-        }
-    }
-}
-
 pub(crate) fn drag_dock_target() -> Option<ChartDock> {
     match DRAG_DOCK_TARGET.load(Ordering::Acquire) {
         1 => Some(ChartDock::Right),

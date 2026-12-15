@@ -580,6 +580,8 @@ pub struct AlcorScreenshotSettings {
     pub target_monitor: String,
     /// "hidden" | "followScreen"
     pub cursor_mode: String,
+    /// "toneMap" (SDR PNG, default) | "nativeHdr" (16-bit HDR PNG with cICP BT.2020 PQ when HDR active)
+    pub hdr_mode: String,
     /// Save into `<save_dir>\<AppName>\` (or `Desktop\`) when true, else directly in `<save_dir>\`.
     pub organize_by_app: bool,
     pub copy_to_clipboard: bool,
@@ -628,6 +630,7 @@ impl Default for AlcorScreenshotSettings {
             save_dir: default_screenshot_save_dir().to_string_lossy().into_owned(),
             target_monitor: "cursor".into(),
             cursor_mode: "hidden".into(),
+            hdr_mode: "toneMap".into(),
             organize_by_app: false,
             copy_to_clipboard: false,
             toast_click_mode: ToastClickMode::Off,
@@ -928,16 +931,76 @@ impl Default for AlcorReplaySettings {
 pub const DESK_GRID_COLS: u8 = 8;
 
 /// Kind of independently placeable module on the modular Desktop Monitor canvas.
+fn default_group_cols() -> u8 {
+    1
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum DeskModuleKind {
     /// Grouped numeric card aggregating all checked metrics in one category
     /// (`"cpu"`, `"gpu"`, `"memory"`, `"disk"`, `"network"`, `"fps"`, `"other"`).
-    Group { cat: String },
+    Group {
+        cat: String,
+        /// Number of metric columns inside this card (`1..=4`, default `1`).
+        #[serde(default = "default_group_cols")]
+        cols: u8,
+    },
     /// Standalone live 60-second curve for any metric (independent of numeric checkboxes).
     Curve { metric: String },
     /// Standalone bold single-metric KPI tile.
     Kpi { metric: String },
+}
+
+/// Computes the minimum `(min_w, min_h)` Bento grid cells required for a
+/// `Group` card with `item_count` checked metrics laid out across `cols`
+/// columns (`1..=4`) so no configured metric is ever clipped or dropped.
+pub fn desk_group_min_size(item_count: usize, cols: u8) -> (u8, u8) {
+    let cols = cols.clamp(1, 4);
+    let n = item_count.max(1);
+    let rows = n.div_ceil(cols as usize);
+    let min_w: u8 = match cols {
+        1 => 2,
+        2 => 3,
+        3 => 5,
+        _ => 6,
+    };
+    let min_h: u8 = match rows {
+        0..=1 => 1,
+        2..=4 => 2,
+        5..=6 => 3,
+        7..=8 => 4,
+        _ => 5,
+    };
+    (min_w, min_h)
+}
+
+/// Expands any `Group` card that is smaller than its dynamic minimum size for
+/// the current checked-metric counts, then resolves collisions if any changed.
+pub fn enforce_desk_group_min_sizes(
+    modules: &mut [DeskModule],
+    count_for_cat: impl Fn(&str) -> usize,
+) -> bool {
+    let mut changed = false;
+    for m in modules.iter_mut() {
+        if let DeskModuleKind::Group { cat, cols } = &mut m.kind {
+            *cols = (*cols).clamp(1, 4);
+            let (min_w, min_h) = desk_group_min_size(count_for_cat(cat), *cols);
+            if m.w < min_w {
+                m.w = min_w.min(DESK_GRID_COLS);
+                m.x = m.x.min(DESK_GRID_COLS.saturating_sub(m.w));
+                changed = true;
+            }
+            if m.h < min_h {
+                m.h = min_h.min(6);
+                changed = true;
+            }
+        }
+    }
+    if changed {
+        resolve_desk_collisions(modules, None);
+    }
+    changed
 }
 
 /// One modular card on the Desktop Monitor Bento grid.
@@ -968,9 +1031,12 @@ impl DeskModule {
 
 /// Built-in one-click modular layout templates for the Desktop Monitor canvas.
 pub fn desk_template_modules(template: &str) -> Vec<DeskModule> {
-    let g = |id: &str, cat: &str, x, y, w, h| DeskModule {
+    let g = |id: &str, cat: &str, cols: u8, x, y, w, h| DeskModule {
         id: id.into(),
-        kind: DeskModuleKind::Group { cat: cat.into() },
+        kind: DeskModuleKind::Group {
+            cat: cat.into(),
+            cols,
+        },
         x,
         y,
         w,
@@ -1001,27 +1067,27 @@ pub fn desk_template_modules(template: &str) -> Vec<DeskModule> {
             k("m1", "fps", 0, 0, 2, 2),
             c("m2", "cpu", 2, 0, 3, 2),
             c("m3", "gpuTemperature", 5, 0, 3, 2),
-            g("m4", "cpu", 0, 2, 2, 2),
-            g("m5", "gpu", 2, 2, 3, 2),
+            g("m4", "cpu", 1, 0, 2, 2, 2),
+            g("m5", "gpu", 1, 2, 2, 3, 2),
             c("m6", "network", 5, 2, 3, 2),
         ],
         "compact_bar" => vec![
-            g("m1", "cpu", 0, 0, 2, 2),
-            g("m2", "gpu", 2, 0, 2, 2),
-            g("m3", "memory", 4, 0, 2, 2),
-            g("m4", "fps", 6, 0, 2, 2),
+            g("m1", "cpu", 1, 0, 0, 2, 2),
+            g("m2", "gpu", 1, 2, 0, 2, 2),
+            g("m3", "memory", 1, 4, 0, 2, 2),
+            g("m4", "fps", 1, 6, 0, 2, 2),
         ],
         "top_bottom" => vec![
-            g("m1", "cpu", 0, 0, 2, 2),
-            g("m2", "gpu", 2, 0, 3, 2),
-            g("m3", "fps", 5, 0, 3, 2),
+            g("m1", "cpu", 1, 0, 0, 2, 2),
+            g("m2", "gpu", 1, 2, 0, 3, 2),
+            g("m3", "fps", 1, 5, 0, 3, 2),
             c("m4", "cpu", 0, 2, 4, 2),
             c("m5", "disk", 4, 2, 4, 2),
         ],
         _ => vec![
-            g("m1", "cpu", 0, 0, 3, 2),
-            g("m2", "gpu", 0, 2, 3, 2),
-            g("m3", "memory", 0, 4, 3, 1),
+            g("m1", "cpu", 1, 0, 0, 3, 2),
+            g("m2", "gpu", 1, 0, 2, 3, 2),
+            g("m3", "memory", 2, 0, 4, 3, 1),
             c("m4", "fps", 3, 0, 5, 3),
             c("m5", "cpu", 3, 3, 5, 2),
         ],
@@ -1092,7 +1158,10 @@ pub fn find_free_desk_slot(modules: &[DeskModule], w: u8, h: u8) -> (u8, u8) {
         for x in 0..=(DESK_GRID_COLS - w) {
             let cand = DeskModule {
                 id: String::new(),
-                kind: DeskModuleKind::Group { cat: String::new() },
+                kind: DeskModuleKind::Group {
+                    cat: String::new(),
+                    cols: 1,
+                },
                 x,
                 y,
                 w,
@@ -1117,6 +1186,9 @@ pub fn sanitize_desk_modules(modules: &mut Vec<DeskModule>) {
     for (idx, m) in modules.iter_mut().enumerate() {
         if m.id.trim().is_empty() {
             m.id = format!("m{}", idx + 1);
+        }
+        if let DeskModuleKind::Group { cols, .. } = &mut m.kind {
+            *cols = (*cols).clamp(1, 4);
         }
         m.w = m.w.clamp(2, DESK_GRID_COLS);
         m.h = m.h.clamp(1, 6);
@@ -2440,6 +2512,7 @@ mod tests {
         assert_eq!(def.screenshot.hotkey, "Ctrl+F9");
         assert_eq!(def.screenshot.target_monitor, "cursor");
         assert_eq!(def.screenshot.cursor_mode, "hidden");
+        assert_eq!(def.screenshot.hdr_mode, "toneMap");
         assert!(!def.screenshot.organize_by_app);
         assert!(!def.screenshot.copy_to_clipboard);
         assert_eq!(def.screenshot.toast_click_mode, ToastClickMode::Off);
@@ -2493,5 +2566,28 @@ mod tests {
             h: 2,
         };
         assert!(mods.iter().all(|m| !m.overlaps(&probe)));
+
+        // Group minimum size scales dynamically with item count & columns.
+        assert_eq!(desk_group_min_size(4, 1), (2, 2));
+        assert_eq!(desk_group_min_size(4, 2), (3, 2));
+        assert_eq!(desk_group_min_size(4, 4), (6, 1));
+        assert_eq!(desk_group_min_size(2, 1), (2, 2));
+        assert_eq!(desk_group_min_size(2, 2), (3, 1));
+
+        let mut cramped = vec![DeskModule {
+            id: "c1".into(),
+            kind: DeskModuleKind::Group {
+                cat: "cpu".into(),
+                cols: 1,
+            },
+            x: 0,
+            y: 0,
+            w: 3,
+            h: 1,
+        }];
+        assert!(enforce_desk_group_min_sizes(&mut cramped, |cat| {
+            if cat == "cpu" { 4 } else { 1 }
+        }));
+        assert_eq!((cramped[0].w, cramped[0].h), (3, 2));
     }
 }

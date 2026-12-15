@@ -467,6 +467,12 @@ impl Desktop {
                 HostEvent::SettingsNotSaved { command, error } => {
                     self.settings_not_saved(command, error, window, cx);
                 }
+                HostEvent::MainWindowHidden => {
+                    self.on_main_window_hidden(cx);
+                }
+                HostEvent::DesignerClosePrompt => {
+                    self.prompt_designer_before_window_close(cx);
+                }
             }
             super::trace_work(trace_name, what.as_deref(), started);
         }
@@ -1171,6 +1177,9 @@ impl Desktop {
                 self.rebuild_rows(false, cx);
             }
             FrontendAction::Page(page) => {
+                if self.nav.page != page && self.intercept_designer_page_switch(page, cx) {
+                    return;
+                }
                 if self.nav.page != page {
                     self.nav.page_epoch = self.nav.page_epoch.wrapping_add(1);
                     self.nav.page_direction =
@@ -1548,7 +1557,7 @@ impl Desktop {
         let section_searching = self.section_searching(window, cx);
         if key == "escape" {
             if self.monitors.desk_designer.is_some() {
-                self.close_desk_designer(cx);
+                self.request_close_desk_designer(cx);
                 cx.stop_propagation();
                 return;
             }

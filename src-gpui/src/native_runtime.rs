@@ -170,6 +170,8 @@ pub enum HostEvent {
         command: &'static str,
         error: String,
     },
+    MainWindowHidden,
+    DesignerClosePrompt,
     TestControl(serde_json::Value),
 }
 
@@ -197,6 +199,8 @@ impl HostEvent {
             Self::TaskManagerReady => "alcor-taskmgr-ready",
             Self::WindowPicked(_) => "alcor-window-picked",
             Self::SettingsNotSaved { .. } => "alcor-settings-not-saved",
+            Self::MainWindowHidden => "alcor-main-hidden",
+            Self::DesignerClosePrompt => "alcor-designer-close-prompt",
             Self::TestControl(_) => "test-control",
         }
     }

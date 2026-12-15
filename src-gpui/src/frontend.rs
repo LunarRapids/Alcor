@@ -26,6 +26,7 @@ mod model;
 mod monitors;
 mod motion;
 mod pages;
+pub(crate) use pages::components::desk_designer_is_dirty;
 mod picks;
 mod plain;
 mod portable;

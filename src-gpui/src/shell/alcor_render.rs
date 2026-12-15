@@ -29,7 +29,7 @@ use windows::Win32::Graphics::Dxgi::{
 use windows::Win32::Graphics::Gdi::{
     AC_SRC_ALPHA, AC_SRC_OVER, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION,
     CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, HBITMAP,
-    HDC, HGDIOBJ, HMONITOR, MONITOR_DEFAULTTONEAREST, MonitorFromWindow, ReleaseDC, SelectObject,
+    HDC, HGDIOBJ, HMONITOR, ReleaseDC, SelectObject,
 };
 use windows::Win32::UI::WindowsAndMessaging::{ULW_ALPHA, UpdateLayeredWindow};
 use windows::core::Interface;
@@ -116,31 +116,6 @@ pub fn system_accent_rgb(on_dark_surface: bool) -> Rgb {
         *g = Some((std::time::Instant::now(), light, dark));
     }
     if on_dark_surface { dark } else { light }
-}
-
-/// Converts an RGB triple to GPUI `Hsla` with given alpha.
-pub fn rgb_to_hsla([r, g, b]: Rgb, a: f32) -> gpui_kit::gpui::Hsla {
-    let max = r.max(g).max(b);
-    let min = r.min(g).min(b);
-    let l = (max + min) * 0.5;
-    let d = max - min;
-    if d < 1e-5 {
-        return gpui_kit::gpui::hsla(0.0, 0.0, l, a);
-    }
-    let s = if l > 0.5 {
-        d / (2.0 - max - min).max(1e-5)
-    } else {
-        d / (max + min).max(1e-5)
-    };
-    let mut h = if (max - r).abs() < 1e-5 {
-        (g - b) / d + if g < b { 6.0 } else { 0.0 }
-    } else if (max - g).abs() < 1e-5 {
-        (b - r) / d + 2.0
-    } else {
-        (r - g) / d + 4.0
-    };
-    h /= 6.0;
-    gpui_kit::gpui::hsla(h, s, l, a)
 }
 
 /// Premultiplied linear-ish float canvas (R, G, B, A) matching `taskbar_draw::Painter`.
@@ -281,36 +256,6 @@ impl Canvas {
                 let ring = (outer - inside).clamp(0.0, 1.0);
                 if ring > 0.0 {
                     self.blend_at(x, y, color, alpha * ring);
-                }
-            }
-        }
-    }
-
-    /// FluentFlyout signature top rim highlight on hover (`1.25px` top accent border).
-    pub fn stroke_top_highlight(
-        &mut self,
-        rect: [f32; 4],
-        radius: f32,
-        thickness: f32,
-        color: Rgb,
-        alpha: f32,
-    ) {
-        let [l, t, r, _b] = rect;
-        let band = [l, t, r, t + thickness + 1.0];
-        let x0 = (l.floor() as i32).max(0);
-        let y0 = (t.floor() as i32).max(0);
-        let x1 = (r.ceil() as i32).min(self.width);
-        let y1 = (band[3].ceil() as i32).min(self.height);
-        let inner = [l, t + thickness, r, rect[3]];
-        for y in y0..y1 {
-            for x in x0..x1 {
-                let px = x as f32 + 0.5;
-                let py = y as f32 + 0.5;
-                let outer = rounded_cov(px, py, rect, radius);
-                let below = rounded_cov(px, py, inner, (radius - thickness).max(0.0));
-                let rim = (outer - below).clamp(0.0, 1.0);
-                if rim > 0.0 {
-                    self.blend_at(x, y, color, alpha * rim);
                 }
             }
         }
@@ -682,18 +627,6 @@ impl Canvas {
         );
     }
 
-    /// Exports premultiplied BGRA bytes suitable for `UpdateLayeredWindow` or `DirectComposition`.
-    /// When `hit_testable` is true, keeps alpha >= 1 so clicks never fall through transparent gaps.
-    pub fn to_bgra_bytes(&self, hit_testable: bool) -> Vec<u8> {
-        self.to_bgra_bytes_alpha(hit_testable, 1.0)
-    }
-
-    pub fn to_bgra_bytes_alpha(&self, hit_testable: bool, alpha_scale: f32) -> Vec<u8> {
-        let mut out = Vec::new();
-        self.to_bgra_bytes_alpha_into(&mut out, hit_testable, alpha_scale);
-        out
-    }
-
     pub fn write_bgra_into_slice(&self, dst: &mut [u8], hit_testable: bool, alpha_scale: f32) {
         let min_a = if hit_testable { 1u8 } else { 0u8 };
         let s = alpha_scale.clamp(0.0, 1.0);
@@ -953,11 +886,6 @@ pub struct DCompSurface {
 }
 
 impl DCompSurface {
-    pub fn new(hwnd: HWND, width: i32, height: i32) -> anyhow::Result<Self> {
-        let hmon = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
-        Self::new_for_monitor(hwnd, hmon, width, height)
-    }
-
     pub fn new_for_monitor(
         hwnd: HWND,
         hmon: HMONITOR,
@@ -1297,66 +1225,5 @@ impl LayeredSurface {
 impl Drop for LayeredSurface {
     fn drop(&mut self) {
         self.release();
-    }
-}
-
-/// Uploads premultiplied BGRA pixels to a `WS_EX_LAYERED` window via `UpdateLayeredWindow`.
-pub fn present_layered(hwnd: HWND, dst: Option<POINT>, width: i32, height: i32, bgra: &[u8]) {
-    if width <= 0 || height <= 0 || bgra.len() < (width * height * 4) as usize {
-        return;
-    }
-    unsafe {
-        let screen_dc = GetDC(None);
-        let mem_dc = CreateCompatibleDC(Some(screen_dc));
-        let bmi = BITMAPINFO {
-            bmiHeader: BITMAPINFOHEADER {
-                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-                biWidth: width,
-                biHeight: -height, // top-down DIB
-                biPlanes: 1,
-                biBitCount: 32,
-                biCompression: BI_RGB.0,
-                ..Default::default()
-            },
-            ..Default::default()
-        };
-        let mut bits: *mut std::ffi::c_void = std::ptr::null_mut();
-        if let Ok(hbmp) = CreateDIBSection(Some(mem_dc), &bmi, DIB_RGB_COLORS, &mut bits, None, 0) {
-            if !bits.is_null() {
-                std::ptr::copy_nonoverlapping(
-                    bgra.as_ptr(),
-                    bits as *mut u8,
-                    (width * height * 4) as usize,
-                );
-                let old = SelectObject(mem_dc, hbmp.into());
-                let size = SIZE {
-                    cx: width,
-                    cy: height,
-                };
-                let src = POINT { x: 0, y: 0 };
-                let blend = BLENDFUNCTION {
-                    BlendOp: AC_SRC_OVER as u8,
-                    BlendFlags: 0,
-                    SourceConstantAlpha: 255,
-                    AlphaFormat: AC_SRC_ALPHA as u8,
-                };
-                let dst_ptr = dst.as_ref().map(|p| p as *const POINT);
-                let _ = UpdateLayeredWindow(
-                    hwnd,
-                    Some(screen_dc),
-                    dst_ptr,
-                    Some(&size),
-                    Some(mem_dc),
-                    Some(&src),
-                    windows::Win32::Foundation::COLORREF(0),
-                    Some(&blend),
-                    ULW_ALPHA,
-                );
-                let _ = SelectObject(mem_dc, old);
-            }
-            let _ = DeleteObject(hbmp.into());
-        }
-        let _ = DeleteDC(mem_dc);
-        ReleaseDC(None, screen_dc);
     }
 }

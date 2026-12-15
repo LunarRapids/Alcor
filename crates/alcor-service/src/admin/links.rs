@@ -131,7 +131,21 @@ fn properties(store: &IPropertyStore, id: &str, launcher: &Path, icon: &Path) ->
     }
     unsafe { store.Commit() }.map_err(win)
 }
+fn is_installed_copy() -> bool {
+    use windows::Win32::System::Registry::HKEY_LOCAL_MACHINE;
+    let key = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Alcor";
+    registry_string(HKEY_LOCAL_MACHINE, key, "InstallLocation")
+        .is_some_and(|folder| !folder.trim().is_empty() && Path::new(folder.trim_matches('"')).is_dir())
+}
+
 pub fn window_relaunch(id: &str, hwnd: HWND) {
+    // Portable builds have no registered Start Menu shortcut for a custom
+    // AppUserModelID. Setting an unregistered `PKEY_AppUserModel_ID` +
+    // `RelaunchIconResource` causes Windows 11's XAML taskbar to bypass
+    // `WM_SETICON` / `GCLP_HICON` and fall back to a generic blank-page icon.
+    if !is_installed_copy() {
+        return;
+    }
     let Some(path) =
         launcher(id).filter(|p| p.file_name().is_some_and(|f| f == "alcor-launcher.exe"))
     else {

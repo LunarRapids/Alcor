@@ -102,6 +102,9 @@ pub fn hide_main(window: &NativeWindow) {
     if let Ok(hwnd) = window.hwnd() {
         crate::window_motion::hide(hwnd);
     }
+    window
+        .app_handle()
+        .emit(crate::native_runtime::HostEvent::MainWindowHidden);
     super::hotkey::resume_if_suspended(window.app_handle());
 }
 

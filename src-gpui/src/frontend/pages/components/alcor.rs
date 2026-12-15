@@ -482,7 +482,6 @@ impl Desktop {
         };
 
         // 1. Dedicated Layout Designer Card (ONLY editable while Desktop Monitor is OFF!)
-        let mod_count = alcor.desktop_modules.len();
         let open_designer_btn = self
             .btn(
                 "alcor-desk-open-designer",
@@ -552,50 +551,36 @@ impl Desktop {
             cx,
         );
 
-        let designer_status = if desk_on {
+        let designer_status: Option<AnyElement> = desk_on.then(|| {
             div()
-                .px(px(12.))
-                .py(px(8.))
-                .rounded(px(8.))
-                .border_1()
-                .border_color(p.stroke)
-                .bg(p.layer)
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .text_size(theme::font(12.))
-                .line_height(px(18.))
-                .text_color(p.muted)
-                .child(icon("InfoIcon", p.muted).size(px(14.)))
-                .child(label("components.alcor.designer.disabledWhileRunning"))
-        } else {
-            div()
-                .px(px(12.))
-                .py(px(8.))
-                .rounded(px(8.))
-                .border_1()
-                .border_color(p.accent.opacity(0.35))
-                .bg(p.accent.opacity(0.08))
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .text_size(theme::font(12.))
-                .line_height(px(18.))
-                .text_color(p.ink)
-                .child(icon("InfoIcon", p.accent).size(px(14.)))
-                .child(tr!(
-                    "components.alcor.designer.readyHint",
-                    count = mod_count
-                ))
-        };
+                .pb(px(6.))
+                .child(
+                    div()
+                        .px(px(12.))
+                        .py(px(8.))
+                        .rounded(px(8.))
+                        .border_1()
+                        .border_color(p.stroke)
+                        .bg(p.layer)
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .text_size(theme::font(12.))
+                        .line_height(px(18.))
+                        .text_color(p.muted)
+                        .child(icon("InfoIcon", p.muted).size(px(14.)))
+                        .child(label("components.alcor.designer.disabledWhileRunning")),
+                )
+                .into_any_element()
+        });
 
         let designer_body = div()
             .flex()
             .flex_col()
             .gap(px(2.))
-            .child(div().pb(px(6.)).child(designer_status))
+            .children(designer_status)
             .child(labeled_row(
-                true,
+                desk_on,
                 label("components.alcor.desk.fontScaleLabel"),
                 label("components.alcor.desk.fontScaleDesc"),
                 scale_ctrl,
@@ -743,12 +728,13 @@ impl Desktop {
             [toggle_hk_lbl],
         );
 
+        // Unified order: Canvas -> Metrics -> Appearance -> Popup -> Behavior -> Hotkey
         vec![
             designer_card,
             metrics_card,
             appearance_card,
-            behavior_card,
             desk_toast_card,
+            behavior_card,
             hk_card,
         ]
     }
@@ -920,7 +906,7 @@ impl Desktop {
             let numbered_inner = inner_names
                 .into_iter()
                 .enumerate()
-                .map(|(i, n)| format!("{}.{}", i + 1, n))
+                .map(|(i, n)| format!("{}. {}", i + 1, n))
                 .collect::<Vec<_>>()
                 .join(" · ");
             group_chips.push(
@@ -1881,17 +1867,33 @@ impl Desktop {
                     .into_any_element(),
             );
         }
+        let mic_lbl = label("components.alcor.replay.mixMic");
+        let mic_cb = self.alcor_check_item(
+            "alcor-replay-mic",
+            mic_lbl.clone(),
+            rep.capture_mic,
+            replay_off,
+            |a, v| a.replay.capture_mic = v,
+            cx,
+        );
         let quality_title = label("components.alcor.replay.quality");
         let quality_card = SectionCard::new(
-            self.setting(
+            self.setting_card(
                 "alcor-replay-quality-card",
                 self.glyph("GaugeIcon"),
                 quality_title.clone(),
                 None,
                 None,
                 quality_ctrls,
+                Some(
+                    div()
+                        .flex()
+                        .items_center()
+                        .child(mic_cb)
+                        .into_any_element(),
+                ),
             ),
-            [quality_title, res_lbl, br_lbl, custom_lbl],
+            [quality_title, res_lbl, br_lbl, custom_lbl, mic_lbl],
         )
         .disabled(replay_off);
 
@@ -2041,26 +2043,17 @@ impl Desktop {
             },
             cx,
         );
-        let mic_lbl = label("components.alcor.replay.mixMic");
-        let mic_cb = self.alcor_check_item(
-            "alcor-replay-mic",
-            mic_lbl.clone(),
-            rep.capture_mic,
-            replay_off,
-            |a, v| a.replay.capture_mic = v,
-            cx,
-        );
-        let color_audio_title = label("components.alcor.replay.colorAudio");
-        let color_audio_card = SectionCard::new(
+        let color_title = label("components.alcor.color.title");
+        let color_card = SectionCard::new(
             self.setting(
-                "alcor-replay-color-audio",
-                self.glyph("SoundIcon"),
-                color_audio_title.clone(),
-                Some(label("components.alcor.replay.colorAudioDesc").into_any_element()),
+                "alcor-replay-color",
+                self.glyph("ThemeIcon"),
+                color_title.clone(),
+                Some(label("components.alcor.replay.colorDesc").into_any_element()),
                 None,
-                vec![hdr_ctrl, mic_cb],
+                vec![hdr_ctrl],
             ),
-            [color_audio_title, "HDR".into(), mic_lbl],
+            [color_title, "HDR".into()],
         )
         .disabled(replay_off);
 
@@ -2253,7 +2246,7 @@ impl Desktop {
             quality_card,
             dur_card,
             buf_card,
-            color_audio_card,
+            color_card,
             dirs_card,
             toast_card,
             hotkeys_card,
@@ -2505,6 +2498,42 @@ impl Desktop {
         )
         .disabled(shot_off);
 
+        // 3. Standalone Color card (HDR mode, symmetric with Instant Replay)
+        let shot_hdr_keys: &[&str] = &["toneMap", "nativeHdr"];
+        let shot_hdr_labels = vec![
+            label("components.alcor.screenshot.hdrToneMap"),
+            label("components.alcor.screenshot.hdrNative"),
+        ];
+        let shot_hdr_sel = shot_hdr_keys
+            .iter()
+            .position(|k| *k == shot.hdr_mode.as_str())
+            .or(Some(0));
+        let shot_hdr_ctrl = self.select(
+            "alcor-shot-hdr",
+            label("components.alcor.color.title"),
+            shot_hdr_labels,
+            shot_hdr_sel,
+            shot_off,
+            move |this, idx, window, cx| {
+                let mode = shot_hdr_keys[idx].to_string();
+                this.send_alcor_update(|a| a.screenshot.hdr_mode = mode, window, cx);
+            },
+            cx,
+        );
+        let shot_color_title = label("components.alcor.color.title");
+        let shot_color_card = SectionCard::new(
+            self.setting(
+                "alcor-shot-color",
+                self.glyph("ThemeIcon"),
+                shot_color_title.clone(),
+                Some(label("components.alcor.screenshot.colorDesc").into_any_element()),
+                None,
+                vec![shot_hdr_ctrl],
+            ),
+            [shot_color_title, "HDR".into()],
+        )
+        .disabled(shot_off);
+
         // 4. Toast Popup (Position + Duration + Click-to-Reveal, default Off)
         let toast_card = self.alcor_popup_card(
             "alcor-shot-toast",
@@ -2519,7 +2548,14 @@ impl Desktop {
         );
 
         // Unified card order matching Instant Replay:
-        // Enable -> Capture Params -> Storage & Actions -> Toast Popup -> Hotkey
-        vec![enable_card, capture_card, output_card, toast_card, hk_card]
+        // Enable -> Capture Params -> Color -> Storage & Actions -> Toast Popup -> Hotkey
+        vec![
+            enable_card,
+            capture_card,
+            shot_color_card,
+            output_card,
+            toast_card,
+            hk_card,
+        ]
     }
 }

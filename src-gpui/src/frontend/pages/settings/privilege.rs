@@ -590,14 +590,6 @@ impl Desktop {
             },
             cx,
         );
-        let hide_tray_cb = self.alcor_check_item(
-            "settings-rtss-hide-tray",
-            label("components.alcor.rtss.hideTray"),
-            rtss.hide_tray_icon,
-            sub_disabled || !rtss.auto_manage,
-            |a, v| a.rtss.hide_tray_icon = v,
-            cx,
-        );
 
         let path_text = detected
             .map(|pb| pb.to_string_lossy().into_owned())
@@ -672,7 +664,7 @@ impl Desktop {
         let body = div()
             .flex()
             .flex_col()
-            .gap(px(8.))
+            .gap(px(10.))
             .child(
                 div()
                     .flex()
@@ -680,26 +672,51 @@ impl Desktop {
                     .gap_x(px(12.))
                     .gap_y(px(4.))
                     .when(sub_disabled, |d| d.opacity(0.55))
-                    .child(auto_cb)
-                    .child(hide_tray_cb),
+                    .child(auto_cb),
             )
             .child(path_row)
             .child(
                 div()
                     .text_size(theme::font(11.5))
+                    .line_height(px(17.5))
                     .text_color(p.muted)
                     .child(tip_txt.clone()),
             )
             .into_any_element();
 
+        let status_dot = if !installed {
+            p.io
+        } else if matches!(status, alcor_rtss::RtssStatus::Connected { .. }) && rtss.enabled {
+            hsla(142. / 360., 0.72, 0.42, 1.0)
+        } else {
+            p.muted
+        };
         let desc_block = div()
             .flex()
             .flex_col()
-            .child(desc.clone())
+            .gap(px(6.))
+            .child(div().line_height(px(18.)).child(desc.clone()))
             .child(
                 div()
-                    .text_color(if !installed { p.io } else { p.muted })
-                    .child(status_line.clone()),
+                    .flex()
+                    .items_center()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .px(px(8.))
+                            .py(px(2.))
+                            .rounded_full()
+                            .bg(p.layer)
+                            .border_1()
+                            .border_color(p.stroke)
+                            .text_size(theme::font(11.5))
+                            .line_height(px(16.))
+                            .text_color(if !installed { p.io } else { p.ink })
+                            .child(div().size(px(6.)).rounded_full().bg(status_dot))
+                            .child(status_line.clone()),
+                    ),
             )
             .into_any_element();
 

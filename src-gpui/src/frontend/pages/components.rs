@@ -12,6 +12,7 @@ mod thresholds;
 mod value_format;
 
 pub(in crate::frontend) use desk_designer::DeskDesignerState;
+pub(crate) use desk_designer::desk_designer_is_dirty;
 pub(in crate::frontend) use names::NAME_BOX;
 
 use super::section_rail::{RailEntry, RailSection, SectionCard};
