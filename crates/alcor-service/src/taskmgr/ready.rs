@@ -12,8 +12,6 @@ use windows::Win32::System::Threading::*;
 use windows::core::{PCWSTR, PWSTR};
 
 pub const ARG: &str = "--alcor-taskmgr-entry";
-/// Legacy v1.0.0/v1.0.1 entry argument sent by `argus-taskmgr-launcher.exe`.
-const LEGACY_ARG: &str = "--argus-taskmgr-entry";
 static PENDING: Mutex<Vec<Request>> = Mutex::new(Vec::new());
 
 /// Early startup has no application logger yet. Keep failures beside the launcher's
@@ -50,25 +48,16 @@ struct Request {
     pid: u32,
     created: u64,
     probe: bool,
-    legacy: bool,
 }
 fn event_name(id: &str, suffix: &str) -> Vec<u16> {
     wide(&format!("Local\\Alcor.Taskmgr.{id}.{suffix}"))
-}
-fn legacy_event_name(id: &str, suffix: &str) -> Vec<u16> {
-    wide(&format!("Local\\Argus.Taskmgr.{id}.{suffix}"))
 }
 fn valid_id(id: &str) -> bool {
     id.len() == 36 && id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-')
 }
 
 pub fn queue(args: &[String]) -> bool {
-    let Some((at, legacy)) = args
-        .iter()
-        .position(|s| s == ARG)
-        .map(|i| (i, false))
-        .or_else(|| args.iter().position(|s| s == LEGACY_ARG).map(|i| (i, true)))
-    else {
+    let Some(at) = args.iter().position(|s| s == ARG) else {
         return false;
     };
     if let [id, pid, created, mode] = &args[at + 1..]
@@ -85,7 +74,6 @@ pub fn queue(args: &[String]) -> bool {
                 pid,
                 created,
                 probe: mode == "probe",
-                legacy,
             });
         }
     }
@@ -119,15 +107,11 @@ pub fn complete() -> Vec<Completion> {
 }
 
 fn complete_one(request: Request) -> Result<Completion> {
-    let dir = checked(
+    let expected = checked(
         "interface handshake: launcher directory",
         crate::layout::root().map_err(|code| TaskmgrError::service_code(code, None)),
-    )?;
-    let expected = dir.join(if request.legacy {
-        super::LEGACY_LAUNCHER
-    } else {
-        super::LAUNCHER
-    });
+    )?
+    .join(super::LAUNCHER);
     complete_with(request, &expected)
 }
 
@@ -182,18 +166,13 @@ fn complete_with(request: Request, expected: &std::path::Path) -> Result<Complet
         });
     }
     let open = |suffix, operation| -> Result<Handle> {
-        let name = if request.legacy {
-            legacy_event_name(&request.id, suffix)
-        } else {
-            event_name(&request.id, suffix)
-        };
         Ok(Handle(checked(
             operation,
             unsafe {
                 OpenEventW(
                     EVENT_MODIFY_STATE | SYNCHRONIZATION_SYNCHRONIZE,
                     false,
-                    PCWSTR(name.as_ptr()),
+                    PCWSTR(event_name(&request.id, suffix).as_ptr()),
                 )
             }
             .map_err(TaskmgrError::win),
@@ -414,7 +393,6 @@ mod tests {
             pid: std::process::id(),
             created: 1,
             probe: true,
-            legacy: false,
         };
         assert!(complete_with(request, &std::env::current_exe().unwrap()).is_err());
     }
@@ -430,7 +408,6 @@ mod tests {
             pid: parts[1].parse().unwrap(),
             created: parts[2].parse().unwrap(),
             probe,
-            legacy: false,
         };
         let expected =
             std::path::PathBuf::from(std::env::var_os("ALCOR_READY_FIXTURE_LAUNCHER").unwrap());

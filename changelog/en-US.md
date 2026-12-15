@@ -16,7 +16,7 @@ User-visible changes in each Alcor release. Versions follow [Semantic Versioning
 
 ### Fixes
 
-- Fixed `v1.0.1` → `v1.0.2` upgrade compatibility for legacy Task Manager replacement and Administrator Startup records (`RecordMismatch` error, fallback launch of native Windows Task Manager, and portable `data` directory resolution from protected copies), with seamless in-place migration and preservation of `v1.0.1` Desktop Monitor selections.
+- Completed internal unification of helper executables and scheduled tasks to `Alcor` without carrying legacy `argus-*` transition code (upgrading from `v1.0.0 / v1.0.1` requires disabling **Replace Task Manager** / **Run as administrator** or running `uninstall-alcor.bat` and manually overwriting `alcor.exe`; normal auto-updates apply from `v1.0.2` onward). Also fixed portable `data/` resolution from protected copies and preserved `v1.0.1` Desktop Monitor selections on migration.
 - Fixed pure-transparent theme switching, rounded corner artifacts, app icon edge cases, and trimmed dead code to reduce binary size and power draw.
 
 ## [1.0.1](https://github.com/LunarRapids/Alcor/compare/v1.0.0...v1.0.1) - 2026-12-14

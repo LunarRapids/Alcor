@@ -38,9 +38,9 @@ impl Paths {
 /// sandbox without access to the real application-data folders can run them.
 const TEST_DATA_ROOT: &str = "ALCOR_TEST_DATA_ROOT";
 /// Persists or loads the portable Alcor root directory under `HKCU\Software\Alcor\PortableRoot`
-/// so elevated/Task Manager copies (`alcor-admin.exe`, `alcor-taskmgr-ui.exe`, or legacy
-/// `argus-*` copies) always resolve the user's real portable `data/` folder instead of creating
-/// a separate empty `data/` folder inside `Program Files\Alcor Privileged`.
+/// so elevated/Task Manager copies (`alcor-admin.exe`, `alcor-taskmgr-ui.exe`) always resolve
+/// the user's real portable `data/` folder instead of creating a separate empty `data/` folder
+/// inside `Program Files\Alcor Privileged`.
 pub(crate) fn portable_root_registry(write: Option<&std::path::Path>) -> Option<PathBuf> {
     use windows::Win32::System::Registry::*;
     use windows::core::PCWSTR;
@@ -121,7 +121,7 @@ pub(crate) fn portable_root_registry(write: Option<&std::path::Path>) -> Option<
 }
 
 /// Resolves the user's real portable `alcor.exe` path even when running from a
-/// protected copy (`alcor-admin.exe`, `alcor-taskmgr-ui.exe`, or legacy `argus-*` copies).
+/// protected copy (`alcor-admin.exe` or `alcor-taskmgr-ui.exe`).
 pub(crate) fn resolve_portable_exe(id: &str) -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     let is_protected_copy =
