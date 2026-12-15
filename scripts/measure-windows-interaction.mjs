@@ -47,7 +47,7 @@ function prepareNative(performanceFirst = false) {
   mkdirSync(resolve(nativeSettings, ".."), { recursive: true });
   writeFileSync(nativeSettings, JSON.stringify(settings));
 }
-const identifier = `dev.argus.taskmanager.test.${label}`;
+const identifier = `dev.alcor.taskmanager.test.${label}`;
 const [config] = testDirectories(identifier);
 mkdirSync(config, { recursive: true });
 const app = JSON.parse(readFileSync("resources/app.json"));
@@ -61,22 +61,22 @@ writeFileSync(join(config, "preferences.json"), JSON.stringify({ values: {
   "notice.trayRate": true, "notice.minimizedRate": true,
   processColumns: { selected: ["name", "pid", "cpu", "mem", "diskRead", "diskWrite", "io", "gpu", "threads", "handles"], order: [], autoWidth: true, widths: {} },
 } }));
-const exe = join(output, "argus.exe");
-copyFileSync("target/release/argus.exe", exe);
+const exe = join(output, "alcor.exe");
+copyFileSync("target/release/alcor.exe", exe);
 const hash = path => createHash("sha256").update(readFileSync(path)).digest("hex");
 const nativeExe = join(process.env.WINDIR, "System32/Taskmgr.exe");
 const versionScript = `@(${[exe, nativeExe].map(path => `'${path.replaceAll("'", "''")}'`).join(",")}) | ForEach-Object { (Get-Item -LiteralPath $_).VersionInfo.FileVersion } | ConvertTo-Json -Compress`;
 const versions = spawnSync("powershell.exe", ["-NoProfile", "-EncodedCommand", Buffer.from(versionScript, "utf16le").toString("base64")], { windowsHide: true, encoding: "utf8" });
 assert.equal(versions.status, 0, versions.stderr);
-const [argusFileVersion, nativeFileVersion] = JSON.parse(versions.stdout);
+const [alcorFileVersion, nativeFileVersion] = JSON.parse(versions.stdout);
 writeJson(join(output, "environment.json"), {
-  started: new Date().toISOString(), argusVersion: app.version, argusSHA256: hash(exe),
-  argusFileVersion, nativeFileVersion, nativeSHA256: hash(nativeExe), probeSHA256: hash(helper), system: system(),
+  started: new Date().toISOString(), alcorVersion: app.version, alcorSHA256: hash(exe),
+  alcorFileVersion, nativeFileVersion, nativeSHA256: hash(nativeExe), probeSHA256: hash(helper), system: system(),
   build: "release", clientPixels: [1240, 800], privileges: "Administrator",
   interactionMeasurementVersion: 1,
   clock: "CreateProcess, restore or input QPC to a complete WGC window frame; readiness additionally requires the search edit to display typed input",
   processColdStart: "All target processes exited; OS file cache is left intact",
-  argusMode: "Normal startup with an isolated profile; control-stdin is used only for graceful exit",
+  alcorMode: "Normal startup with an isolated profile; control-stdin is used only for graceful exit",
   settings: { theme: "dark", history: true, processNetwork: true, hotkey: true, updateCheck: false, cpuView: "overall", processView: "list", networkColumn: false },
 });
 const sleep = ms => new Promise(done => setTimeout(done, ms));
@@ -101,7 +101,7 @@ function validCommand(command) {
 }
 async function run(request) {
   assert(/^[a-z0-9-]+$/.test(request.id));
-  assert(["argus", "native"].includes(request.tool));
+  assert(["alcor", "native"].includes(request.tool));
   assert(request.commands.every(validCommand), "Only bounded benchmark commands are accepted");
   assert(loads.every(p => p.exitCode === null), "An owned load process exited early");
   if (request.tool === "native") {
@@ -117,8 +117,8 @@ async function run(request) {
   writeJson(join(output, "state.json"), { phase: "running", id: request.id, sampled: report.began, system: report.before });
   const artifacts = join(output, request.id);
   mkdirSync(artifacts, { recursive: true });
-  const target = request.tool === "argus" ? exe : join(process.env.WINDIR, "System32/Taskmgr.exe");
-  const arguments_ = request.tool === "argus" ? `--control-stdin --identifier ${identifier} --width 1240 --height 800` : "";
+  const target = request.tool === "alcor" ? exe : join(process.env.WINDIR, "System32/Taskmgr.exe");
+  const arguments_ = request.tool === "alcor" ? `--control-stdin --identifier ${identifier} --width 1240 --height 800` : "";
   active = spawn(helper, ["--interactive-desktop", target, arguments_, artifacts], { windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
   const child = active;
   report.helperPid = child.pid;

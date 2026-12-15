@@ -1,7 +1,7 @@
 //! Privileges: running as administrator, the privileged service, the kernel
 //! sensors and the task manager replacement, with what each card offers.
-use argus_service::taskmgr::TaskmgrState;
-use argus_service::{ManageServiceAction, RepairAction, ServiceState};
+use alcor_service::taskmgr::TaskmgrState;
+use alcor_service::{ManageServiceAction, RepairAction, ServiceState};
 
 use super::super::section_rail::SectionCard;
 use super::*;
@@ -23,12 +23,12 @@ pub(in crate::frontend) struct AdministratorView {
 /// `status` is the host's `admin::Status` (none before it arrives or after it
 /// failed); `loading` while it is being read, `busy` while a change runs.
 pub(in crate::frontend) fn administrator_view(
-    status: Option<&argus_service::admin::Status>,
+    status: Option<&alcor_service::admin::Status>,
     loading: bool,
     busy: bool,
     onboarding: bool,
 ) -> AdministratorView {
-    let flag = |of: fn(&argus_service::admin::Status) -> bool| status.is_some_and(of);
+    let flag = |of: fn(&alcor_service::admin::Status) -> bool| status.is_some_and(of);
     let (supported, enabled, ready, eligible) = (
         flag(|s| s.supported),
         flag(|s| s.enabled),
@@ -268,7 +268,7 @@ impl Desktop {
     /// account anew, which is confirmed with what an installation grants.
     pub(in crate::frontend) fn manage_service(
         &mut self,
-        action: argus_service::ManageServiceAction,
+        action: alcor_service::ManageServiceAction,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -276,12 +276,12 @@ impl Desktop {
             return;
         }
         let (title, body, confirm) = match action {
-            argus_service::ManageServiceAction::Install => (
+            alcor_service::ManageServiceAction::Install => (
                 label("settings.privilege.install.title"),
                 label("settings.privilege.install.body"),
                 "settings.privilege.install.action",
             ),
-            argus_service::ManageServiceAction::Repair => (
+            alcor_service::ManageServiceAction::Repair => (
                 label("settings.privilege.repair.title"),
                 format!(
                     "{}\n\n{}",
@@ -290,20 +290,20 @@ impl Desktop {
                 ),
                 "settings.privilege.repair.confirm",
             ),
-            argus_service::ManageServiceAction::Uninstall => (
+            alcor_service::ManageServiceAction::Uninstall => (
                 label("settings.privilege.uninstall.title"),
                 label(uninstall_body(
                     self.held.taskmgr.get().map(|status| status.state),
                 )),
                 "settings.privilege.uninstall.confirm",
             ),
-            argus_service::ManageServiceAction::Update
-            | argus_service::ManageServiceAction::Start => {
+            alcor_service::ManageServiceAction::Update
+            | alcor_service::ManageServiceAction::Start => {
                 self.service_action(action, window, cx);
                 return;
             }
         };
-        let danger = action == argus_service::ManageServiceAction::Uninstall;
+        let danger = action == alcor_service::ManageServiceAction::Uninstall;
         let run = move |this: &mut Desktop, window: &mut Window, cx: &mut Context<Desktop>| {
             this.service_action(action, window, cx)
         };
@@ -316,9 +316,9 @@ impl Desktop {
     /// or removed. The onboarding shows the state itself.
     pub(in crate::frontend) fn notice_service_damage(
         &mut self,
-        status: &argus_service::ServiceStatus,
+        status: &alcor_service::ServiceStatus,
     ) {
-        if status.state != argus_service::ServiceState::Broken
+        if status.state != alcor_service::ServiceState::Broken
             || self.overlay.privilege_damage_noticed
             || self
                 .overlay
@@ -345,7 +345,7 @@ impl Desktop {
         );
     }
 
-    /// Says once per run that the privileged service stopped while Argus used
+    /// Says once per run that the privileged service stopped while Alcor used
     /// it, with a way to its card: the kernel sensors went from readings to
     /// "service unavailable" (`before`, then the sample just taken), not
     /// through a service action of this window's, and the service manager
@@ -378,7 +378,7 @@ impl Desktop {
         } else {
             if lost {
                 self.overlay.privilege_stop_check = Some(smol::unblock(|| {
-                    stopped(argus_service::status().ok().map(|status| status.state))
+                    stopped(alcor_service::status().ok().map(|status| status.state))
                 }));
             }
             let Some(check) = self.overlay.privilege_stop_check.as_mut() else {
@@ -420,7 +420,7 @@ impl Desktop {
     /// Runs a service action without asking (the onboarding acts in place).
     pub(in crate::frontend) fn service_action(
         &mut self,
-        action: argus_service::ManageServiceAction,
+        action: alcor_service::ManageServiceAction,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -446,7 +446,7 @@ impl Desktop {
         let status = if busy {
             label("settings.sensors.preparing")
         } else if enabled {
-            argus_core::i18n::text(&format!(
+            alcor_core::i18n::text(&format!(
                 "performance.cpu.sensorState.{}",
                 self.snapshot
                     .as_ref()
@@ -608,7 +608,7 @@ impl Desktop {
                 .inert(busy || checking || opening)
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.manage_task_manager(
-                        argus_service::taskmgr::ManageTaskmgrAction::Enable,
+                        alcor_service::taskmgr::ManageTaskmgrAction::Enable,
                         window,
                         cx,
                     )
@@ -628,7 +628,7 @@ impl Desktop {
                 .inert(busy || checking || opening)
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.manage_task_manager(
-                        argus_service::taskmgr::ManageTaskmgrAction::Restore,
+                        alcor_service::taskmgr::ManageTaskmgrAction::Restore,
                         window,
                         cx,
                     )
@@ -695,14 +695,14 @@ impl Desktop {
     /// Enables the replacement after asking; restoring asks nothing.
     pub(in crate::frontend) fn manage_task_manager(
         &mut self,
-        action: argus_service::taskmgr::ManageTaskmgrAction,
+        action: alcor_service::taskmgr::ManageTaskmgrAction,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if self.overlay.busy.contains("taskmgr") {
             return;
         }
-        let enable = action == argus_service::taskmgr::ManageTaskmgrAction::Enable;
+        let enable = action == alcor_service::taskmgr::ManageTaskmgrAction::Enable;
         let run = move |this: &mut Desktop, window: &mut Window, cx: &mut Context<Desktop>| {
             this.task_manager_action(action, window, cx)
         };
@@ -724,7 +724,7 @@ impl Desktop {
     /// Enables or restores the replacement without asking.
     pub(in crate::frontend) fn task_manager_action(
         &mut self,
-        action: argus_service::taskmgr::ManageTaskmgrAction,
+        action: alcor_service::taskmgr::ManageTaskmgrAction,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -746,7 +746,7 @@ impl Desktop {
         );
     }
 
-    /// Running Argus as administrator through the one-time grant
+    /// Running Alcor as administrator through the one-time grant
     ///; the onboarding shows the same
     /// card and defers the restart to its end.
     pub(in crate::frontend) fn administrator_card(
@@ -821,7 +821,7 @@ impl Desktop {
     }
 
     /// Turns the administrator start on or off, or repairs it. Outside the
-    /// onboarding the host restarts Argus at once with the new permissions.
+    /// onboarding the host restarts Alcor at once with the new permissions.
     fn set_administrator(
         &mut self,
         enabled: bool,
@@ -852,7 +852,7 @@ impl Desktop {
 
 /// What the removal's confirmation says about the task manager entry, by the
 /// state the card shows: the removal restores Windows Task Manager only where
-/// Argus's value is in the entry, and keeps another program's configuration
+/// Alcor's value is in the entry, and keeps another program's configuration
 /// as it is. Unread, it says what is done in either case.
 fn uninstall_body(replacement: Option<TaskmgrState>) -> &'static str {
     match replacement {
@@ -899,8 +899,8 @@ mod tests {
 
     #[test]
     fn the_removal_says_what_becomes_of_the_task_manager_entry() {
-        use argus_service::taskmgr::TaskmgrState::*;
-        // Argus's value is in the entry: the removal restores it first.
+        use alcor_service::taskmgr::TaskmgrState::*;
+        // Alcor's value is in the entry: the removal restores it first.
         for state in [Enabled, RecoveryNeeded] {
             assert_eq!(
                 uninstall_body(Some(state)),
@@ -928,7 +928,7 @@ mod tests {
 
     #[test]
     fn only_the_service_manager_confirms_a_stop() {
-        use argus_service::ServiceState::*;
+        use alcor_service::ServiceState::*;
         // A request that outlived its time while the service kept running.
         for state in [
             Some(Running),
@@ -967,8 +967,8 @@ mod tests {
             50_000
         ));
     }
-    use argus_service::AdminError;
-    use argus_service::admin::Status;
+    use alcor_service::AdminError;
+    use alcor_service::admin::Status;
 
     fn status(enabled: bool, ready: bool, elevated: bool, error: Option<AdminError>) -> Status {
         Status {

@@ -766,7 +766,7 @@ impl PopupsCtx {
             AnimPhase::Entering | AnimPhase::Exiting
         );
         if need && !self.anim_armed {
-            let tick_ms = if !argus_core::qos::dc_balanced_animations_active() {
+            let tick_ms = if !alcor_core::qos::dc_balanced_animations_active() {
                 ANIM_TICK_AC_MS
             } else {
                 ANIM_TICK_DC_MS
@@ -909,7 +909,7 @@ impl PopupsCtx {
         };
         let dark = self.shared.dark_mode.load(Ordering::Acquire);
         let (primary_hmon, wa, s) = primary_monitor_info();
-        let fs_quiet = !payload.is_interactive() && argus_core::qos::is_fullscreen_active();
+        let fs_quiet = !payload.is_interactive() && alcor_core::qos::is_fullscreen_active();
         self.status_fullscreen_quiet = fs_quiet;
 
         let font_sz = (13.0 * s).round() as i32;
@@ -1312,7 +1312,7 @@ unsafe extern "system" fn popups_wndproc(
                         let status_hidden = matches!(ctx.status_anim.phase, AnimPhase::Hidden);
                         if lock_hidden && status_hidden {
                             let _ = KillTimer(Some(ctx.lock_hwnd), TIMER_KEEP_TOPMOST);
-                        } else if argus_core::qos::is_display_on() {
+                        } else if alcor_core::qos::is_display_on() {
                             if !lock_hidden {
                                 reassert_topmost_if_obscured(ctx.lock_hwnd);
                             }

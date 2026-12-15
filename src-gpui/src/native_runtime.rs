@@ -5,7 +5,7 @@ use crate::{
     settings::SettingsStore,
     update_state::{UpdateStatus, Updates},
 };
-use argus_app::settings::DeskStyle;
+use alcor_app::settings::DeskStyle;
 use std::{
     collections::VecDeque,
     path::PathBuf,
@@ -18,7 +18,7 @@ pub use url::Url;
 use windows::Win32::{Foundation::HWND, UI::WindowsAndMessaging::*};
 
 pub type Result<T> = anyhow::Result<T>;
-pub use argus_app::channel::Channel;
+pub use alcor_app::channel::Channel;
 pub struct Config {
     pub identifier: String,
 }
@@ -36,19 +36,19 @@ impl Paths {
 }
 /// Test identities may keep their folders below a root of their own, so that a
 /// sandbox without access to the real application-data folders can run them.
-const TEST_DATA_ROOT: &str = "ARGUS_TEST_DATA_ROOT";
+const TEST_DATA_ROOT: &str = "ALCOR_TEST_DATA_ROOT";
 impl Paths {
     fn portable_data_dir(&self) -> Option<PathBuf> {
         if cfg!(test)
-            || self.id.starts_with("dev.argus.taskmanager.test.")
+            || self.id.starts_with("dev.alcor.taskmanager.test.")
             || self.id.starts_with("dev.alcor.app.test.")
             || self.id.contains(".devbuild.")
         {
             return None;
         }
         let exe = std::env::current_exe().ok()?;
-        let base_exe = if argus_service::admin::is_copy(&exe, &self.id) {
-            argus_service::admin::source(&self.id).unwrap_or(exe)
+        let base_exe = if alcor_service::admin::is_copy(&exe, &self.id) {
+            alcor_service::admin::source(&self.id).unwrap_or(exe)
         } else {
             exe
         };
@@ -62,14 +62,14 @@ impl Paths {
         }
         self.directory_in(base, |name| std::env::var_os(name))
     }
-    /// `<base>\<identifier>`, or `<ARGUS_TEST_DATA_ROOT>\<base>\<identifier>`
+    /// `<base>\<identifier>`, or `<ALCOR_TEST_DATA_ROOT>\<base>\<identifier>`
     /// for a test identity when that root is set; other identities never move.
     fn directory_in(
         &self,
         base: &str,
         variable: impl Fn(&str) -> Option<std::ffi::OsString>,
     ) -> Result<PathBuf> {
-        if self.id.starts_with("dev.argus.taskmanager.test.")
+        if self.id.starts_with("dev.alcor.taskmanager.test.")
             && let Some(root) = variable(TEST_DATA_ROOT).filter(|root| !root.is_empty())
         {
             return Ok(PathBuf::from(root).join(base).join(&self.id));
@@ -177,26 +177,26 @@ impl HostEvent {
     pub fn trace_name(&self) -> &'static str {
         match self {
             Self::UpdateStatus(_) => "update-status",
-            Self::ThemeChanged { .. } => "argus-theme",
-            Self::LanguageChanged => "argus-language",
-            Self::Blur => "argus-blur",
-            Self::Restored(_) => "argus-restored",
-            Self::HotkeyChanged => "argus-hotkey-changed",
+            Self::ThemeChanged { .. } => "alcor-theme",
+            Self::LanguageChanged => "alcor-language",
+            Self::Blur => "alcor-blur",
+            Self::Restored(_) => "alcor-restored",
+            Self::HotkeyChanged => "alcor-hotkey-changed",
             Self::AlcorSettingsChanged => "alcor-settings-changed",
-            Self::ShowUpdate => "argus-show-update",
-            Self::TrayPanel(_) => "argus-tray-panel",
-            Self::TrayCard { .. } => "argus-tray-card",
-            Self::TrayDismiss => "argus-tray-dismiss",
-            Self::TrayWarm { .. } => "argus-tray-warm",
-            Self::DesktopMonitor(_) => "argus-desktop-monitor",
-            Self::TaskbarMonitor(_) => "argus-taskbar-monitor",
+            Self::ShowUpdate => "alcor-show-update",
+            Self::TrayPanel(_) => "alcor-tray-panel",
+            Self::TrayCard { .. } => "alcor-tray-card",
+            Self::TrayDismiss => "alcor-tray-dismiss",
+            Self::TrayWarm { .. } => "alcor-tray-warm",
+            Self::DesktopMonitor(_) => "alcor-desktop-monitor",
+            Self::TaskbarMonitor(_) => "alcor-taskbar-monitor",
             Self::AlcorMediaPanel(_) => "alcor-media-panel",
-            Self::TaskbarCard(_) => "argus-taskbar-card",
-            Self::TaskbarCut => "argus-taskbar-cut",
-            Self::FilesDropped(_) => "argus-files-dropped",
-            Self::TaskManagerReady => "argus-taskmgr-ready",
-            Self::WindowPicked(_) => "argus-window-picked",
-            Self::SettingsNotSaved { .. } => "argus-settings-not-saved",
+            Self::TaskbarCard(_) => "alcor-taskbar-card",
+            Self::TaskbarCut => "alcor-taskbar-cut",
+            Self::FilesDropped(_) => "alcor-files-dropped",
+            Self::TaskManagerReady => "alcor-taskmgr-ready",
+            Self::WindowPicked(_) => "alcor-window-picked",
+            Self::SettingsNotSaved { .. } => "alcor-settings-not-saved",
             Self::TestControl(_) => "test-control",
         }
     }
@@ -247,10 +247,10 @@ impl HostServices {
         updates: Updates,
     ) -> Self {
         let (wake, receiver) = smol::channel::bounded(1);
-        let name = if identifier == argus_app::config::identifier() {
-            argus_app::config::product_name().to_owned()
+        let name = if identifier == alcor_app::config::identifier() {
+            alcor_app::config::product_name().to_owned()
         } else {
-            format!("{} {identifier}", argus_app::config::product_name())
+            format!("{} {identifier}", alcor_app::config::product_name())
         };
         Self(Arc::new(Shared {
             config: Config { identifier },
@@ -277,9 +277,9 @@ impl HostServices {
             sampler: crate::sampler::Sampler::inactive(),
             elevated: false,
             task_manager_start: false,
-            meta: argus_core::meta::MetaStore::inactive(),
-            services: argus_core::services::ServiceCatalog::default(),
-            rules: Arc::new(argus_service::RuleRunner::inactive()),
+            meta: alcor_core::meta::MetaStore::inactive(),
+            services: alcor_core::services::ServiceCatalog::default(),
+            rules: Arc::new(alcor_service::RuleRunner::inactive()),
         };
         Self::for_test_with(identifier, &root.join("settings.json"), root, true, app)
     }
@@ -455,7 +455,7 @@ mod tests {
         let root = root.map(OsString::from);
         move |name| match name {
             "APPDATA" => Some(r"C:\Users\a\AppData\Roaming".into()),
-            "ARGUS_TEST_DATA_ROOT" => root.clone(),
+            "ALCOR_TEST_DATA_ROOT" => root.clone(),
             _ => None,
         }
     }
@@ -463,25 +463,25 @@ mod tests {
     #[test]
     fn only_test_identities_follow_the_test_data_root() {
         let test = Paths {
-            id: "dev.argus.taskmanager.test.shots".into(),
+            id: "dev.alcor.taskmanager.test.shots".into(),
         };
         let real = Paths {
-            id: "dev.argus.taskmanager".into(),
+            id: "dev.alcor.taskmanager".into(),
         };
         assert_eq!(
             test.directory_in("APPDATA", lookup(Some(r"D:\work\target\test-profiles")))
                 .unwrap(),
-            PathBuf::from(r"D:\work\target\test-profiles\APPDATA\dev.argus.taskmanager.test.shots")
+            PathBuf::from(r"D:\work\target\test-profiles\APPDATA\dev.alcor.taskmanager.test.shots")
         );
         assert_eq!(
             real.directory_in("APPDATA", lookup(Some(r"D:\work\target\test-profiles")))
                 .unwrap(),
-            PathBuf::from(r"C:\Users\a\AppData\Roaming\dev.argus.taskmanager")
+            PathBuf::from(r"C:\Users\a\AppData\Roaming\dev.alcor.taskmanager")
         );
         for root in [None, Some("")] {
             assert_eq!(
                 test.directory_in("APPDATA", lookup(root)).unwrap(),
-                PathBuf::from(r"C:\Users\a\AppData\Roaming\dev.argus.taskmanager.test.shots")
+                PathBuf::from(r"C:\Users\a\AppData\Roaming\dev.alcor.taskmanager.test.shots")
             );
         }
         assert!(test.directory_in("LOCALAPPDATA", lookup(None)).is_err());

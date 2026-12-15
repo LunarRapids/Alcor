@@ -6,8 +6,8 @@ use super::super::section_rail::SectionCard;
 use super::super::settings::short_time;
 use super::*;
 use crate::frontend::widgets::{ButtonExt, Tone};
-use argus_app::commands::HistoryUsageView;
-use argus_core::history::{HistoryDetail, RecordGroups};
+use alcor_app::commands::HistoryUsageView;
+use alcor_core::history::{HistoryDetail, RecordGroups};
 
 /// The time limits offered, in days, and the size limits, in MiB; 0 is none.
 const KEEP_DAYS: [u64; 7] = [7, 14, 30, 90, 180, 365, 0];
@@ -26,7 +26,7 @@ const MERGED: f64 = 0.13;
 /// Whether a group of readings is recorded.
 type Recorded = fn(&RecordGroups) -> bool;
 /// What can be left out, in the order shown: whether it is read through the
-/// privileged service when Argus runs with standard rights, and whether it
+/// privileged service when Alcor runs with standard rights, and whether it
 /// is recorded.
 const GROUPS: [(&str, bool, Recorded); 11] = [
     ("cpuExtra", false, |record| record.cpu_extra),
@@ -98,7 +98,7 @@ impl Desktop {
         cards.push(self.history_saved_card(usage, cx));
     }
 
-    /// Whether readings that need the privileged service are read: Argus runs
+    /// Whether readings that need the privileged service are read: Alcor runs
     /// as administrator, or the service runs and lets it in.
     fn history_service_ready(&self) -> bool {
         self.held.info.elevated

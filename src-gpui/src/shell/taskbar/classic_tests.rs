@@ -1,6 +1,6 @@
 use super::*;
-use argus_core::monitors::TaskbarStyle;
-use argus_view_logic::taskbar_layout::Cell;
+use alcor_core::monitors::TaskbarStyle;
+use alcor_view_logic::taskbar_layout::Cell;
 
 thread_local! {
     static RESIZES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -49,7 +49,7 @@ struct Fixture {
 
 impl Fixture {
     fn new(vertical: bool) -> Self {
-        let root = w!("ArgusTestClassicTaskbar");
+        let root = w!("AlcorTestClassicTaskbar");
         let strip = w!("WorkerW");
         let buttons = w!("MSTaskListWClass");
         for class in [root, strip] {
@@ -125,7 +125,7 @@ impl Fixture {
             self.host,
             &state,
             Instant::now(),
-            argus_core::i18n::locale().tag(),
+            alcor_core::i18n::locale().tag(),
         );
     }
 

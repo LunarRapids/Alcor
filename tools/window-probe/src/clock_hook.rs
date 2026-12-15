@@ -76,10 +76,10 @@ pub fn install(process: HANDLE, pid: u32, args: &[String]) -> Result<u32> {
         args.iter().any(|v| v == "--test")
             && args
                 .windows(2)
-                .any(|v| v[0] == "--identifier" && v[1].starts_with("dev.argus.taskmanager.test.")),
+                .any(|v| v[0] == "--identifier" && v[1].starts_with("dev.alcor.taskmanager.test.")),
         "clock hook requires an isolated test child"
     );
-    let path = std::fs::canonicalize(std::env::var("ARGUS_PROBE_CLOCK_DLL")?)?;
+    let path = std::fs::canonicalize(std::env::var("ALCOR_PROBE_CLOCK_DLL")?)?;
     let name = path
         .file_name()
         .context("clock DLL name")?
@@ -120,7 +120,7 @@ pub fn install(process: HANDLE, pid: u32, args: &[String]) -> Result<u32> {
         VirtualFreeEx(process, buffer, 0, MEM_RELEASE)?;
         let remote = remote_module(pid, &name)?;
         let local = LoadLibraryExW(PCWSTR(wide.as_ptr()), None, DONT_RESOLVE_DLL_REFERENCES)?;
-        let entry = GetProcAddress(local, s!("ArgusInstallClock"))
+        let entry = GetProcAddress(local, s!("AlcorInstallClock"))
             .map(|entry| entry as usize - local.0 as usize);
         FreeLibrary(local)?;
         let count = call(process, remote + entry.context("clock hook entry")?, None)?;

@@ -21,9 +21,9 @@ const option = (name, fallback) => {
 const output = resolve("target/native-validation", label);
 const logs = [];
 mkdirSync(output, { recursive: true });
-const executable = join(output, "argus.exe");
+const executable = join(output, "alcor.exe");
 copyFileSync(resolve(input), executable);
-const identifier = `dev.argus.taskmanager.test.${label}`;
+const identifier = `dev.alcor.taskmanager.test.${label}`;
 const [config] = testDirectories(identifier);
 mkdirSync(config, { recursive: true });
 writeFileSync(
@@ -50,7 +50,7 @@ const child = spawn(
   {
     windowsHide: true,
     stdio: ["pipe", "pipe", "pipe"],
-    env: { ...process.env, ARGUS_TEST_TRAY_DELAY_MS: String(delay) },
+    env: { ...process.env, ALCOR_TEST_TRAY_DELAY_MS: String(delay) },
   },
 );
 let exited = false,

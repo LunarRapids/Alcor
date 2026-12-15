@@ -1,10 +1,10 @@
-// ML-DSA-65 update signatures (crates/argus-update-signature), checked with
+// ML-DSA-65 update signatures (crates/alcor-update-signature), checked with
 // Node's OpenSSL: an implementation independent of the Rust code the app and
 // the signer use. A signature covers a statement of the artifact, its version
-// and the file's SHA-512, with the FIPS 204 context string `argus-update-v1`.
+// and the file's SHA-512, with the FIPS 204 context string `alcor-update-v1`.
 import { createHash, createPublicKey, verify } from "node:crypto";
 
-const CONTEXT = Buffer.from("argus-update-v1");
+const CONTEXT = Buffer.from("alcor-update-v1");
 // SubjectPublicKeyInfo of an ML-DSA-65 key (OID 2.16.840.1.101.3.4.3.18), before the key itself.
 const SPKI_PREFIX = Buffer.from("308207b2300b0609608648016503040312038207a100", "hex");
 const PUBLIC_KEY_BYTES = 1952;

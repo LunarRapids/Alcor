@@ -141,11 +141,11 @@ Alcor 支持跟随系统、浅色与深色主题实时切换（上方展示深�
 
 ```powershell
 # 开发构建
-cargo build -p argus --bin alcor
+cargo build -p alcor --bin alcor
 
 # 发布构建
-cargo build --release -p argus-service --bins
-cargo build --release -p argus --bin alcor
+cargo build --release -p alcor-service --bins
+cargo build --release -p alcor --bin alcor
 ```
 
 ## 🙏 致谢

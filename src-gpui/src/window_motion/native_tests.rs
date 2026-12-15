@@ -30,7 +30,7 @@ fn with_window(test: impl FnOnce(HWND) + Send + 'static) {
     let _alone = ONE_AT_A_TIME
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let name: Vec<u16> = format!("ArgusWindowMotion-{}", std::process::id())
+    let name: Vec<u16> = format!("AlcorWindowMotion-{}", std::process::id())
         .encode_utf16()
         .chain(Some(0))
         .collect();
@@ -62,7 +62,7 @@ fn with_window(test: impl FnOnce(HWND) + Send + 'static) {
     let result = std::thread::spawn(move || unsafe {
         SetThreadDesktop(HDESK(desktop_raw as _)).unwrap();
         let module = GetModuleHandleW(None).unwrap();
-        let class = w!("ArgusWindowMotionTest");
+        let class = w!("AlcorWindowMotionTest");
         RegisterClassW(&WNDCLASSW {
             lpfnWndProc: Some(window_proc),
             hInstance: module.into(),
@@ -72,7 +72,7 @@ fn with_window(test: impl FnOnce(HWND) + Send + 'static) {
         let hwnd = CreateWindowExW(
             WINDOW_EX_STYLE(0),
             class,
-            w!("Argus window motion test"),
+            w!("Alcor window motion test"),
             WS_OVERLAPPEDWINDOW,
             80,
             80,
@@ -227,10 +227,10 @@ fn disabling_window_motion_releases_native_commands_and_cleans_an_active_fade() 
 #[ignore = "creates windows on an inactive desktop"]
 fn window_placement_survives_hiding_and_reopening() {
     use crate::window_state;
-    use argus_app::preferences::{WindowPlacement, save_window, window};
+    use alcor_app::preferences::{WindowPlacement, save_window, window};
 
     let file = std::env::temp_dir().join(format!(
-        "argus-window-placement-{}.json",
+        "alcor-window-placement-{}.json",
         std::process::id()
     ));
     let rect = [90, 80, 890, 680];

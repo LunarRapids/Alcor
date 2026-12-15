@@ -5,7 +5,7 @@
 //! lanes, goes to the live process or copies its name and PIDs.
 use super::state::{Section, TableMode};
 use super::*;
-use argus_core::history::{FrameProcess, GpuAdapterUse, HistoryFrame, HistoryTable, TableProcess};
+use alcor_core::history::{FrameProcess, GpuAdapterUse, HistoryFrame, HistoryTable, TableProcess};
 use widgets::Tone;
 
 /// Points in each process's trend.
@@ -262,7 +262,7 @@ pub(super) fn format_process(key: &str, value: f64, bits: bool) -> String {
 
 #[derive(Clone, Copy)]
 enum ProcRef<'a> {
-    Live(&'a argus_core::ProcessRow),
+    Live(&'a alcor_core::ProcessRow),
     Recorded(&'a dyn Recorded),
 }
 
@@ -318,7 +318,7 @@ impl<'a> ProcRef<'a> {
 
     fn target(self, frame: Option<i64>, live_by_key: &HashMap<(u32, i64), &str>) -> Option<Value> {
         let created = self.create_time().filter(|time| *time > 0)?;
-        let end = frame?.checked_add(argus_core::history::FRAME_MS)?;
+        let end = frame?.checked_add(alcor_core::history::FRAME_MS)?;
         if created >= end {
             return None;
         }
@@ -451,14 +451,14 @@ impl Listed {
 struct TableCacheKey {
     mode: TableMode,
     live: bool,
-    snapshot: Option<Arc<argus_core::Snapshot>>,
+    snapshot: Option<Arc<alcor_core::Snapshot>>,
     answer: Option<Listed>,
     trends: Option<Rc<HistoryTable>>,
     frame: Option<i64>,
     seconds_bits: u64,
     bits: bool,
     byte_unit: crate::frontend::units::ByteUnit,
-    locale: argus_core::i18n::Locale,
+    locale: alcor_core::i18n::Locale,
     shown_keys: Vec<&'static str>,
     sort_key: &'static str,
     descending: bool,
@@ -675,7 +675,7 @@ impl Desktop {
             .overlay
             .inputs
             .get("historySearch")
-            .map(|input| argus_view_logic::search_fold::fold(input.read(cx).value().trim()))
+            .map(|input| alcor_view_logic::search_fold::fold(input.read(cx).value().trim()))
             .unwrap_or_default();
         let searching = !search.is_empty();
         let (sort_key, descending) = ("cpu", true);
@@ -693,7 +693,7 @@ impl Desktop {
             seconds_bits: seconds.to_bits(),
             bits,
             byte_unit: crate::frontend::units::ByteUnit::current(),
-            locale: argus_core::i18n::locale(),
+            locale: alcor_core::i18n::locale(),
             shown_keys: shown_keys.clone(),
             sort_key,
             descending,
@@ -922,7 +922,7 @@ impl Desktop {
                 };
                 theme::heat_alpha(column.heat, v)
             };
-            let mut by_name: HashMap<String, &argus_core::ProcessRow> =
+            let mut by_name: HashMap<String, &alcor_core::ProcessRow> =
                 HashMap::with_capacity(live_slice.len());
             let mut live_by_key: HashMap<(u32, i64), &str> =
                 HashMap::with_capacity(live_slice.len());

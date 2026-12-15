@@ -1551,7 +1551,7 @@ impl Desktop {
         items
     }
     fn process_menu(&self, row: &Row) -> Vec<MenuItem> {
-        let members: Vec<&argus_core::ProcessRow> = row.members().collect();
+        let members: Vec<&alcor_core::ProcessRow> = row.members().collect();
         let Some(&primary) = members.first() else {
             return Vec::new();
         };
@@ -1654,7 +1654,7 @@ impl Desktop {
             )
             .icon("DumpIcon")
             .disabled(!identity_ready || kernel);
-            items.push(if argus_core::dump::holds_credentials(&primary.name) {
+            items.push(if alcor_core::dump::holds_credentials(&primary.name) {
                 dump.disabled(true)
                     .detail(label("processes.menu.dumpCredentials"))
             } else {
@@ -1748,7 +1748,7 @@ impl Desktop {
     /// no controllable taskbar window is available (background processes,
     /// multi-window groups, or unresolved process identities).
     fn process_window_menu(&self, row: &Row) -> Option<MenuItem> {
-        use argus_core::app_windows::{ProcessWindow, WindowState};
+        use alcor_core::app_windows::{ProcessWindow, WindowState};
 
         let target = window_target(row)?;
         let pid = target.pid;
@@ -1777,7 +1777,7 @@ impl Desktop {
     /// mode, and suspending or resuming. Each item's dialog takes `base`
     /// (the members and how to name them) with its own choice.
     pub(super) fn batch_items(
-        members: &[&argus_core::ProcessRow],
+        members: &[&alcor_core::ProcessRow],
         base: &Value,
         identity_ready: bool,
     ) -> Vec<MenuItem> {
@@ -1825,15 +1825,15 @@ impl Desktop {
                 "ioPriority",
                 &IO_PRIORITIES[..],
                 "DiskIcon",
-                (|m: &argus_core::ProcessRow| m.io_priority.map(|p| p.as_str()))
-                    as fn(&argus_core::ProcessRow) -> Option<&'static str>,
+                (|m: &alcor_core::ProcessRow| m.io_priority.map(|p| p.as_str()))
+                    as fn(&alcor_core::ProcessRow) -> Option<&'static str>,
             ),
             (
                 "memoryPriority",
                 &MEMORY_PRIORITIES[..],
                 "MemoryIcon",
-                (|m: &argus_core::ProcessRow| m.memory_priority.map(|p| p.as_str()))
-                    as fn(&argus_core::ProcessRow) -> Option<&'static str>,
+                (|m: &alcor_core::ProcessRow| m.memory_priority.map(|p| p.as_str()))
+                    as fn(&alcor_core::ProcessRow) -> Option<&'static str>,
             ),
         ] {
             let current = shared_text(members, value_of);
@@ -1902,7 +1902,7 @@ impl Desktop {
         items
     }
     fn service_menu(&self, row: &Row) -> Vec<MenuItem> {
-        use argus_core::services::{ServiceAction, StartType};
+        use alcor_core::services::{ServiceAction, StartType};
         let Some(service) = row.service_info() else {
             return Vec::new();
         };
@@ -1951,7 +1951,7 @@ impl Desktop {
             items.push(
                 MenuItem::new(
                     // `type` is a keyword, so the placeholder is passed by name.
-                    argus_core::i18n::format(
+                    alcor_core::i18n::format(
                         "services.menu.startType",
                         &[(
                             "type",
@@ -1992,7 +1992,7 @@ impl Desktop {
             )
             .icon("CopyIcon"),
             MenuItem::separator(),
-            // Asks first. Argus's own service goes with its uninstall.
+            // Asks first. Alcor's own service goes with its uninstall.
             MenuItem::new(
                 label("common.delete"),
                 FrontendAction::Dialog(
@@ -2007,7 +2007,7 @@ impl Desktop {
             )
             .icon("TrashIcon")
             .danger()
-            .disabled(argus_service::is_own_service(name)),
+            .disabled(alcor_service::is_own_service(name)),
             MenuItem::separator(),
         ]);
         items
@@ -2157,8 +2157,8 @@ const MEMORY_PRIORITIES: [&str; 5] = ["veryLow", "low", "medium", "belowNormal",
 
 /// The text value `value_of` gives that every member shares; None when they differ or one lacks it.
 fn shared_text(
-    members: &[&argus_core::ProcessRow],
-    value_of: fn(&argus_core::ProcessRow) -> Option<&'static str>,
+    members: &[&alcor_core::ProcessRow],
+    value_of: fn(&alcor_core::ProcessRow) -> Option<&'static str>,
 ) -> Option<&'static str> {
     let first = value_of(members.first()?)?;
     members
@@ -2172,9 +2172,9 @@ fn shared_text(
 /// a restart the new shell is usually the latest of the Explorer processes
 /// (a folder window may run in a process of its own).
 fn desktop_shell_member<'a>(
-    members: &[&'a argus_core::ProcessRow],
+    members: &[&'a alcor_core::ProcessRow],
     shell: Option<&crate::explorer::Identity>,
-) -> Option<&'a argus_core::ProcessRow> {
+) -> Option<&'a alcor_core::ProcessRow> {
     let shell = shell?;
     members
         .iter()
@@ -2186,7 +2186,7 @@ fn desktop_shell_member<'a>(
 /// control: the sole member of a single-process row, or the one member of an
 /// app group that owns a taskbar window (e.g. a Chromium/Electron host process
 /// grouped with its windowless helpers).
-fn window_target(row: &Row) -> Option<&argus_core::ProcessRow> {
+fn window_target(row: &Row) -> Option<&alcor_core::ProcessRow> {
     let count = row.member_count();
     let target = if count == 1 {
         row.primary_process()?
@@ -2213,9 +2213,9 @@ fn window_submenu(
     pid: u32,
     create_time: i64,
     name: &str,
-    shown: argus_core::app_windows::ProcessWindow,
+    shown: alcor_core::app_windows::ProcessWindow,
 ) -> MenuItem {
-    use argus_core::app_windows::{WindowAction, WindowState};
+    use alcor_core::app_windows::{WindowAction, WindowState};
 
     let state = shown.state;
     let invoke = |action: WindowAction| {
@@ -2265,7 +2265,7 @@ mod tests {
         desktop_shell_member, menu_needs_scroll, menu_origin, replacement_submenu,
         same_item_sequence, submenu_origin, tidy, window_submenu, window_target,
     };
-    use argus_core::app_windows::{ProcessWindow, WindowState};
+    use alcor_core::app_windows::{ProcessWindow, WindowState};
     use gpui_kit::{point, px, size};
 
     fn item(label: &str) -> MenuItem {
@@ -2275,7 +2275,7 @@ mod tests {
     #[test]
     fn suspend_and_resume_name_only_their_target_members() {
         use super::Desktop;
-        use argus_core::ProcessRow;
+        use alcor_core::ProcessRow;
         use serde_json::json;
         let running = ProcessRow {
             pid: 1,
@@ -2391,7 +2391,7 @@ mod tests {
     #[test]
     fn explorer_restart_names_the_shell_rather_than_the_group_lead() {
         use crate::explorer::Identity;
-        use argus_core::{ProcessBirthMs, ProcessRow};
+        use alcor_core::{ProcessBirthMs, ProcessRow};
 
         let explorer = |pid, create_time| ProcessRow {
             pid,
@@ -2619,7 +2619,7 @@ mod tests {
     #[test]
     fn window_target_accepts_single_process_or_sole_window_owner_in_group() {
         use crate::frontend::model::{GroupKind, Row};
-        use argus_core::{ProcessBirthMs, ProcessRow, Snapshot};
+        use alcor_core::{ProcessBirthMs, ProcessRow, Snapshot};
         use std::sync::Arc;
 
         let make = |rows: Vec<ProcessRow>| {

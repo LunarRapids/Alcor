@@ -51,7 +51,7 @@ const fixture = JSON.parse(readFileSync("tools/window-probe/fixtures/desktop.jso
 fixture.snapshot.processes = [{
   ...fixture.snapshot.processes.find(process => process.path && process.pid > 4),
   pid: 47001, ppid: 0, name: "resource-test.exe", description: "Resource test",
-  path: "C:\\ArgusTest\\resource-test.exe", icon: 0, appWindow: true, webView: null,
+  path: "C:\\AlcorTest\\resource-test.exe", icon: 0, appWindow: true, webView: null,
 }];
 fixture.icons = Array.from({ length: 4096 }, (_, id) => png(id).toString("base64"));
 delete fixture.snapshots;

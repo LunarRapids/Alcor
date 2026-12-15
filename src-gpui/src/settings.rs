@@ -1,12 +1,12 @@
 use std::sync::Mutex;
 
-pub use argus_app::settings::*;
-pub type SettingsView = argus_app::settings::SettingsView<crate::hotkey::HotkeyError>;
+pub use alcor_app::settings::*;
+pub type SettingsView = alcor_app::settings::SettingsView<crate::hotkey::HotkeyError>;
 
 #[derive(Default)]
 pub(crate) struct HostGraphicsPort;
 
-impl argus_app::ports::GraphicsPort for HostGraphicsPort {
+impl alcor_app::ports::GraphicsPort for HostGraphicsPort {
     fn apply(&self, settings: &Settings) {
         apply_graphics_settings(settings);
     }

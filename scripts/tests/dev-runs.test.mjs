@@ -14,16 +14,16 @@ test("only older development copies are stale", () => {
 });
 
 test("pruning removes stale run folders and nothing else", () => {
-  const root = mkdtempSync(join(tmpdir(), "argus-dev-runs-"));
+  const root = mkdtempSync(join(tmpdir(), "alcor-dev-runs-"));
   try {
     for (const name of ["run-1", "run-2", "run-3", "run-4", "run-5", "keep-me"]) {
       mkdirSync(join(root, name));
-      writeFileSync(join(root, name, "argus.exe"), "");
+      writeFileSync(join(root, name, "alcor.exe"), "");
     }
     assert.deepEqual(pruneRuns(root, "run-5", 2).sort(), ["run-1", "run-2", "run-3"]);
     assert.deepEqual(readdirSync(root).sort(), ["keep-me", "run-4", "run-5"]);
     assert.deepEqual(pruneRuns(join(root, "missing"), "run-5"), []);
-    assert(existsSync(join(root, "keep-me", "argus.exe")));
+    assert(existsSync(join(root, "keep-me", "alcor.exe")));
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

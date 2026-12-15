@@ -1,5 +1,5 @@
 //! Disk details reads, and the marker kept around them
-//! (`argus_app::read_marker`).
+//! (`alcor_app::read_marker`).
 //!
 //! A disk's details are read from its storage driver, by queries a faulty
 //! driver may answer by corrupting kernel memory or by never answering. The
@@ -8,14 +8,14 @@
 //! therefore made with a marker on disk; a marker found at start means the
 //! last session ended while a read was pending, and the page then waits to be
 //! asked (`held`) instead of reading by itself.
-use argus_app::read_marker::{Leftover, ReadMarker};
+use alcor_app::read_marker::{Leftover, ReadMarker};
 use std::{
     path::Path,
     sync::{Arc, OnceLock},
 };
 
 /// In the application's local data folder: apart for each identifier, and
-/// for each account Argus runs as.
+/// for each account Alcor runs as.
 const FILE: &str = "disk-details-read.pending";
 static MARKER: OnceLock<Arc<ReadMarker>> = OnceLock::new();
 
@@ -81,7 +81,7 @@ fn describe(leftover: &Leftover) -> String {
 #[cfg(test)]
 mod tests {
     use super::describe;
-    use argus_app::read_marker::{Leftover, Pending};
+    use alcor_app::read_marker::{Leftover, Pending};
 
     #[test]
     fn the_log_names_the_disks_by_number_only() {

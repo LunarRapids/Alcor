@@ -1,6 +1,6 @@
 // Language of the development scripts' console messages: Simplified Chinese when
 // Windows displays Chinese, English otherwise. Chosen as the application chooses its
-// language (argus_core::i18n): ARGUS_LOCALE, then the user's display language, then
+// language (alcor_core::i18n): ALCOR_LOCALE, then the user's display language, then
 // the machine's. start.bat and start-website.bat repeat the check. Files the
 // scripts generate keep their own languages.
 import { spawnSync } from "node:child_process";
@@ -28,7 +28,7 @@ function windowsLanguage() {
 }
 
 export function consoleLocale(environment = process.env, system = windowsLanguage) {
-  return environment.ARGUS_LOCALE || system() || Intl.DateTimeFormat().resolvedOptions().locale;
+  return environment.ALCOR_LOCALE || system() || Intl.DateTimeFormat().resolvedOptions().locale;
 }
 
 export const chinese = /^zh(?:-|$)/i.test(consoleLocale());

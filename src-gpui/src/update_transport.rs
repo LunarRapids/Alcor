@@ -1,7 +1,7 @@
 //! Signed update transport: the manifest, the download and the check of its
 //! signatures. Application lifecycle and installation stay in updater.rs.
 use crate::update_signature::{Signatures, TrustedKeys, verify_update};
-use argus_update_signature::{Arch, Artifact};
+use alcor_update_signature::{Arch, Artifact};
 use futures_util::{Stream, StreamExt};
 use serde_json::Value;
 use std::{fmt, time::Duration};
@@ -25,9 +25,9 @@ impl fmt::Display for Error {
         match self {
             Self::Reqwest(error) => write!(f, "{error}"),
             Self::ReleaseNotFound | Self::Prerelease => {
-                f.write_str(&argus_core::tr!("updater.notFound"))
+                f.write_str(&alcor_core::tr!("updater.notFound"))
             }
-            _ => f.write_str(&argus_core::tr!("updater.signatureFailed")),
+            _ => f.write_str(&alcor_core::tr!("updater.signatureFailed")),
         }
     }
 }

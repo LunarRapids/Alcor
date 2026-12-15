@@ -17,8 +17,8 @@ function run(executable, args, options = {}) {
   if (result.status !== 0) throw new Error(`${executable} failed (${result.status}): ${result.stderr ?? ""}`);
   return result;
 }
-run("cargo", ["build", "--locked", "-p", "argus"]);
-run("cargo", ["build", "--locked", "--release", "-p", "argus-window-probe", "--features", "capture"]);
+run("cargo", ["build", "--locked", "-p", "alcor"]);
+run("cargo", ["build", "--locked", "--release", "-p", "alcor-window-probe", "--features", "capture"]);
 for (const hidden of [false, true]) {
   const id = `${app.identifier}.test.startup.${randomUUID()}`;
   assert.match(id, /^[a-zA-Z0-9._-]+$/);
@@ -45,7 +45,7 @@ for (const hidden of [false, true]) {
   const label = hidden ? "hidden" : "visible";
   try {
     const result = run(
-      resolve("target/release/argus-window-probe.exe"),
+      resolve("target/release/alcor-window-probe.exe"),
       [
         "startup",
         process.execPath,

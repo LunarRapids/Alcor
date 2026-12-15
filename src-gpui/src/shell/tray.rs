@@ -82,7 +82,7 @@ impl Worker {
         ));
         let worker = shared.clone();
         std::thread::Builder::new()
-            .name("argus-tray".into())
+            .name("alcor-tray".into())
             .spawn(move || {
                 let mut applied = 0;
                 let mut seen_epoch = 0;
@@ -536,7 +536,7 @@ mod tests {
         let shell_ok = accept.clone();
         let worker = Worker::spawn(
             Update {
-                title: "Argus\nCPU 2% · Mem 45%".into(),
+                title: "Alcor\nCPU 2% · Mem 45%".into(),
                 look: TrayIcon::Logo,
                 ..Update::default()
             },
@@ -551,27 +551,27 @@ mod tests {
         // Initial write fails (`accept == false`), so an unchanged reading retries.
         assert_eq!(
             writes.recv_timeout(Duration::from_secs(2)).unwrap(),
-            "Argus\nCPU 2% · Mem 45%"
+            "Alcor\nCPU 2% · Mem 45%"
         );
         accept.store(true, std::sync::atomic::Ordering::Relaxed);
-        worker.reading("Argus\nCPU 2% · Mem 45%", 2, 0, 45);
+        worker.reading("Alcor\nCPU 2% · Mem 45%", 2, 0, 45);
         assert_eq!(
             writes.recv_timeout(Duration::from_secs(2)).unwrap(),
-            "Argus\nCPU 2% · Mem 45%"
+            "Alcor\nCPU 2% · Mem 45%"
         );
         // Give the worker loop a moment to record `synced = true`, then verify
         // identical Logo readings (even with varying CPU/memory) do not wake it.
         std::thread::sleep(Duration::from_millis(20));
         for (cpu, mem) in [(2, 45), (5, 46), (12, 47)] {
-            worker.reading("Argus\nCPU 2% · Mem 45%", cpu, 0, mem);
+            worker.reading("Alcor\nCPU 2% · Mem 45%", cpu, 0, mem);
         }
-        worker.title("Argus\nCPU 2% · Mem 45%");
+        worker.title("Alcor\nCPU 2% · Mem 45%");
         assert!(writes.recv_timeout(Duration::from_millis(120)).is_err());
         // Changing the tooltip wakes it immediately.
-        worker.reading("Argus\nCPU 3% · Mem 45%", 3, 0, 45);
+        worker.reading("Alcor\nCPU 3% · Mem 45%", 3, 0, 45);
         assert_eq!(
             writes.recv_timeout(Duration::from_secs(2)).unwrap(),
-            "Argus\nCPU 3% · Mem 45%"
+            "Alcor\nCPU 3% · Mem 45%"
         );
         worker.shutdown(Duration::from_secs(1));
     }

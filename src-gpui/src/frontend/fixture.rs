@@ -27,14 +27,14 @@ use super::Desktop;
 use super::answers::Answer;
 use super::held::{GivenPoints, GivenTable};
 use crate::app_command::AppReply;
-use argus_app::commands::{AppInfo, HistoryUsageView};
-use argus_app::config::{BuildKind, build_kind};
-use argus_core::connections::Connection;
-use argus_core::history::{
+use alcor_app::commands::{AppInfo, HistoryUsageView};
+use alcor_app::config::{BuildKind, build_kind};
+use alcor_core::connections::Connection;
+use alcor_core::history::{
     HistoryChannel, HistoryEvents, HistoryFrame, HistorySeries, HistoryTable,
 };
-use argus_core::services::ServiceInfo;
-use argus_core::startup::StartupItem;
+use alcor_core::services::ServiceInfo;
+use alcor_core::startup::StartupItem;
 
 /// Why an entry was not taken.
 #[derive(Debug, PartialEq)]
@@ -229,11 +229,11 @@ const ASKED_ONLY: &str = "the history page keeps this answer with what it asked:
 
 /// What a fixture gives for `answer`, as the interface keeps it.
 fn answer(answer: Answer, given: &Value) -> Result<Entry, Refused> {
-    use argus_core::details::ProcessDetails;
-    use argus_core::filelock::LockReport;
-    use argus_core::hardware::disk_details::DiskDetails;
-    use argus_core::rules::RuleStats;
-    use argus_core::watch::WatchView;
+    use alcor_core::details::ProcessDetails;
+    use alcor_core::filelock::LockReport;
+    use alcor_core::hardware::disk_details::DiskDetails;
+    use alcor_core::rules::RuleStats;
+    use alcor_core::watch::WatchView;
     match answer {
         Answer::Services => read(given).map(|(list, _)| Entry::Services(list)),
         Answer::Startup => read(given).map(|(list, _)| Entry::Startup(list)),

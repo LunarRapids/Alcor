@@ -26,11 +26,11 @@ test("singular words cannot stand in for every French, Portuguese or Russian one
 });
 
 test("recovery instructions preserve registry values, JSON literals, paths and switches", () => {
-  const source = "Debugger: argus-taskmgr-launcher.exe --task-manager; before.debugger in taskmgr-recovery.json is null";
+  const source = "Debugger: alcor-taskmgr-launcher.exe --task-manager; before.debugger in taskmgr-recovery.json is null";
   assert.deepEqual(textErrors(source, `説明：${source}`), []);
   for (const token of ["Debugger", "--task-manager", "before.debugger", "taskmgr-recovery.json", "null"]) {
     assert.ok(textErrors(source, source.replace(token, "translated")).some(error => error.includes(token)));
   }
-  const path = "Program Files\\Argus Privileged\\setup";
-  assert.ok(textErrors(path, "Programme\\Argus Privileged\\setup").some(error => error.includes(path)));
+  const path = "Program Files\\Alcor Privileged\\setup";
+  assert.ok(textErrors(path, "Programme\\Alcor Privileged\\setup").some(error => error.includes(path)));
 });

@@ -1,4 +1,4 @@
-//! About page (Argus-inspired): Alcor brand header with live hundred-dot CPU pulse,
+//! About page (Alcor-inspired): Alcor brand header with live hundred-dot CPU pulse,
 //! GitHub Releases update sniffing status & controls, onboarding guide trigger,
 //! GitHub project & support links, logs folder, license, third-party notices,
 //! upstream acknowledgments, and Quit action.
@@ -78,7 +78,7 @@ impl Desktop {
             )
         };
 
-        // 1. Hero banner: Fused Alcor icon + Identity & privilege badge + Argus 100-dot matrix.
+        // 1. Hero banner: Fused Alcor icon + Identity & privilege badge + Alcor 100-dot matrix.
         let hero = div()
             .px(px(20.))
             .py(px(18.))

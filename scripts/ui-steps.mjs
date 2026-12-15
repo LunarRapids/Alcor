@@ -60,7 +60,7 @@ if (argv.includes("--list")) {
 }
 
 const folder = (label) => resolve("target/native-validation", label);
-const copy = (label) => resolve(folder(label), "argus.exe");
+const copy = (label) => resolve(folder(label), "alcor.exe");
 
 /** One run of a step file under a label; resolves to the lines of its failure, none when it passed. */
 async function run(label, file, limit, { executable, env = {} } = {}) {

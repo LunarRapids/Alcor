@@ -9,11 +9,11 @@ use super::collation::{self, SortKey};
 use super::model::{Row, boolean};
 use super::theme::label;
 use super::*;
-use argus_core::ProcessRow;
-use argus_core::connections::Connection;
-use argus_core::i18n::Locale;
-use argus_core::services::ServiceInfo;
-use argus_core::startup::StartupItem;
+use alcor_core::ProcessRow;
+use alcor_core::connections::Connection;
+use alcor_core::i18n::Locale;
+use alcor_core::services::ServiceInfo;
+use alcor_core::startup::StartupItem;
 use std::cmp::Ordering;
 
 /// What a connection row shows of the process that owns it.
@@ -192,7 +192,7 @@ fn service_order(s: &ServiceInfo, column: tables::ServiceSort) -> Order {
 fn startup_order(
     s: &StartupItem,
     column: tables::StartupSort,
-    locale: argus_core::i18n::Locale,
+    locale: alcor_core::i18n::Locale,
 ) -> Order {
     use tables::StartupSort as By;
     match column {
@@ -202,7 +202,7 @@ fn startup_order(
         By::Enabled => Order::Bool(s.enabled),
         By::Location => {
             let shown =
-                argus_core::i18n::text_in(locale, &format!("startup.location.{}", s.location));
+                alcor_core::i18n::text_in(locale, &format!("startup.location.{}", s.location));
             Order::Key(collation::key_for(&locale, &shown))
         }
     }
@@ -234,7 +234,7 @@ fn connection_order(c: &Connection, column: tables::ConnectionSort, owners: &Own
 /// The rows of a service, startup or connection list, in the page's order with
 /// pinned rows first, as the tables show them.
 pub(super) fn list_rows(spec: &ListSpec, source: ListSource<'_>, owners: &Owners) -> Vec<Row> {
-    let query = argus_view_logic::search_fold::fold(spec.query.trim());
+    let query = alcor_view_logic::search_fold::fold(spec.query.trim());
     let number_query = query.parse::<u64>().ok();
     let contains = |value: &str| model::contains_folded(value, &query);
     let column = spec.sort.map(|sort| sort.key);
@@ -580,7 +580,7 @@ impl Desktop {
                 .collect(),
             sort: self.process.sorts.of(page),
             marks: self.marks_of(page),
-            locale: argus_core::i18n::locale(),
+            locale: alcor_core::i18n::locale(),
             visibility: self.visibility_rules(page),
             grouped: page == Page::Network
                 && self.net_lists.connection_view == ConnectionView::Apps,
@@ -791,11 +791,11 @@ mod tests {
     // Not the glob: the frontend's imports bring GPUI's own `test` attribute.
     use super::tables::{ServiceSort, Sort, SortColumn, StartupSort};
     use super::{ListSource, ListSpec, Page, Row, collation, list_rows, owners};
-    use argus_core::ProcessRow;
-    use argus_core::connections::Connection;
-    use argus_core::services::ServiceInfo;
-    use argus_core::startup::StartupItem;
-    use argus_view_logic::model::RowKind;
+    use alcor_core::ProcessRow;
+    use alcor_core::connections::Connection;
+    use alcor_core::services::ServiceInfo;
+    use alcor_core::startup::StartupItem;
+    use alcor_view_logic::model::RowKind;
     use serde_json::{Value, json};
     use std::sync::Arc;
 
@@ -808,7 +808,7 @@ mod tests {
             filters: Vec::new(),
             sort: Some(Sort { key, descending }),
             marks,
-            locale: argus_core::i18n::locale(),
+            locale: alcor_core::i18n::locale(),
             visibility: None,
             grouped: false,
             opened: Default::default(),
@@ -1203,7 +1203,7 @@ mod tests {
 
     #[test]
     fn startup_location_sort_uses_the_displayed_source_in_the_list_locale() {
-        use argus_core::i18n::Locale;
+        use alcor_core::i18n::Locale;
         crate::catalog::register();
         let mut list_spec = spec("name", false, "", json!({}));
         list_spec.page = Page::Startup;
@@ -1244,7 +1244,7 @@ mod tests {
             // the process's.
             let mut expected = locations.map(|location| {
                 let shown =
-                    argus_core::i18n::text_in(locale, &format!("startup.location.{location}"));
+                    alcor_core::i18n::text_in(locale, &format!("startup.location.{location}"));
                 (
                     collation::key_for(&locale, &shown),
                     format!("{location}|Contoso"),

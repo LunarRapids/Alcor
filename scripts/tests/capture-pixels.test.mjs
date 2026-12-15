@@ -38,7 +38,7 @@ const image = (edit = () => {}) => {
 };
 
 test("captures decode and their differences are located", () => {
-  const dir = mkdtempSync(join(tmpdir(), "argus-pixels-"));
+  const dir = mkdtempSync(join(tmpdir(), "alcor-pixels-"));
   try {
     const a = join(dir, "a.png");
     const b = join(dir, "b.png");
@@ -66,7 +66,7 @@ test("captures decode and their differences are located", () => {
 });
 
 test("two sets of runs agree when any pair of them shows the same picture", () => {
-  const dir = mkdtempSync(join(tmpdir(), "argus-parity-"));
+  const dir = mkdtempSync(join(tmpdir(), "alcor-parity-"));
   try {
     const at = (run) => join(dir, run);
     const write = (run, name, rows) => {
@@ -98,7 +98,7 @@ test("two sets of runs agree when any pair of them shows the same picture", () =
 });
 
 test("compare-shots passes a capture that any old run matches", () => {
-  const dir = mkdtempSync(join(tmpdir(), "argus-shots-"));
+  const dir = mkdtempSync(join(tmpdir(), "alcor-shots-"));
   try {
     const at = (run) => join(dir, run);
     const write = (run, name, rows) => {

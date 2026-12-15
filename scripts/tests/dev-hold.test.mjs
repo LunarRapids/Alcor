@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { MAX_MINUTES, clearHold, holdGate, readHold, writeHold } from "../lib/dev-hold.mjs";
 
 test("a hold is in force until it expires or is cleared", () => {
-  const dir = mkdtempSync(join(tmpdir(), "argus-hold-"));
+  const dir = mkdtempSync(join(tmpdir(), "alcor-hold-"));
   try {
     const path = join(dir, "native-dev", "hold.json");
     const now = 1_000_000;

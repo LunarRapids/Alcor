@@ -59,14 +59,14 @@ impl CommandBackend for LiveCommandBackend {
             // STA thread instead of running on GPUI's background pool.
             let (tx, rx) = smol::channel::bounded(1);
             let _ = std::thread::Builder::new()
-                .name("argus-pick-path".into())
+                .name("alcor-pick-path".into())
                 .spawn(move || {
                     let _ = tx.send_blocking(execute(&host, command));
                 });
             // No answer: the thread did not start, or the dialog panicked.
             let task = cx.foreground_executor().spawn(async move {
                 rx.recv().await.unwrap_or_else(|_| {
-                    Err(HostActionError::Message(argus_core::tr!("host.pickFailed")))
+                    Err(HostActionError::Message(alcor_core::tr!("host.pickFailed")))
                 })
             });
             return DispatchOutcome::Deferred(task);

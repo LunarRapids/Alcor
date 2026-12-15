@@ -22,7 +22,7 @@ use super::alcor_render::{
 };
 use super::taskbar_draw::Painter;
 use alcor_media::smtc::{MediaCommand, MediaState, RepeatMode, SmtcController};
-use argus_app::settings::AlcorMediaSettings;
+use alcor_app::settings::AlcorMediaSettings;
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -171,7 +171,7 @@ unsafe fn is_above_shell_siblings(tray: HWND, widget: HWND) -> bool {
             let name = String::from_utf16_lossy(&cls[..n]);
             if !matches!(
                 name.as_str(),
-                "ArgusTaskbarMonitor" | "AlcorMediaTaskbarWidget"
+                "AlcorTaskbarMonitor" | "AlcorMediaTaskbarWidget"
             ) {
                 return false;
             }
@@ -783,7 +783,7 @@ unsafe extern "system" fn explorer_win_event_proc(
 ) {
     // Only react to top-level window/taskbar geometry events belonging to Shell_TrayWnd,
     // ignoring 99% of File Explorer windows, tooltips, desktop icons, and child UIA churn!
-    if id_object != OBJID_WINDOW.0 || hwnd.0.is_null() || !argus_core::qos::is_display_on() {
+    if id_object != OBJID_WINDOW.0 || hwnd.0.is_null() || !alcor_core::qos::is_display_on() {
         return;
     }
     let self_widget = WIDGET_HWND_GLOBAL.load(Ordering::Acquire);
@@ -802,7 +802,7 @@ unsafe extern "system" fn explorer_win_event_proc(
             let n =
                 unsafe { windows::Win32::UI::WindowsAndMessaging::GetClassNameW(hwnd, &mut cls) }
                     as usize;
-            if String::from_utf16_lossy(&cls[..n]) == "ArgusTaskbarMonitor" {
+            if String::from_utf16_lossy(&cls[..n]) == "AlcorTaskbarMonitor" {
                 return;
             }
         }
@@ -1399,13 +1399,13 @@ impl MediaUiCtx {
                 let fallback_title;
                 let title_str = if active {
                     if self.media.title.is_empty() {
-                        fallback_title = argus_core::tr!("alcor.media.playing");
+                        fallback_title = alcor_core::tr!("alcor.media.playing");
                         fallback_title.as_str()
                     } else {
                         self.media.title.as_str()
                     }
                 } else {
-                    fallback_title = argus_core::tr!("alcor.media.idle");
+                    fallback_title = alcor_core::tr!("alcor.media.idle");
                     fallback_title.as_str()
                 };
                 let artist_str = if active && self.cfg.show_artist && !self.media.artist.is_empty()
@@ -1558,7 +1558,7 @@ impl MediaUiCtx {
         }
         self.marquee_start = Some(Instant::now());
         self.marquee_offset = 0.0;
-        let tick_ms = if !argus_core::qos::dc_balanced_animations_active() {
+        let tick_ms = if !alcor_core::qos::dc_balanced_animations_active() {
             MARQUEE_TICK_AC_MS
         } else {
             MARQUEE_TICK_DC_MS
@@ -1569,7 +1569,7 @@ impl MediaUiCtx {
     }
 
     fn tick_marquee(&mut self) {
-        if !argus_core::qos::is_display_on() || argus_core::qos::is_fullscreen_active() {
+        if !alcor_core::qos::is_display_on() || alcor_core::qos::is_fullscreen_active() {
             self.marquee_start = None;
             self.marquee_offset = 0.0;
             unsafe {
@@ -1834,7 +1834,7 @@ impl FlyoutCtx {
         }
         let need = matches!(self.flyout_anim_phase, 1 | 3);
         if need && !self.anim_armed {
-            let tick_ms = if !argus_core::qos::dc_balanced_animations_active() {
+            let tick_ms = if !alcor_core::qos::dc_balanced_animations_active() {
                 FLYOUT_ANIM_TICK_AC_MS
             } else {
                 FLYOUT_ANIM_TICK_DC_MS
@@ -2030,20 +2030,20 @@ impl FlyoutCtx {
         let fallback_title;
         let title_str = if active {
             if self.media.title.is_empty() {
-                fallback_title = argus_core::tr!("alcor.media.playing");
+                fallback_title = alcor_core::tr!("alcor.media.playing");
                 fallback_title.as_str()
             } else {
                 self.media.title.as_str()
             }
         } else {
-            fallback_title = argus_core::tr!("alcor.media.idle");
+            fallback_title = alcor_core::tr!("alcor.media.idle");
             fallback_title.as_str()
         };
         let fallback_artist;
         let artist_str = if active {
             self.media.artist.as_str()
         } else {
-            fallback_artist = argus_core::tr!("alcor.media.idleHint");
+            fallback_artist = alcor_core::tr!("alcor.media.idleHint");
             fallback_artist.as_str()
         };
 
@@ -2415,7 +2415,7 @@ unsafe extern "system" fn control_wndproc(
                     return Some(LRESULT(0));
                 }
                 let taskbar_hidden =
-                    !argus_core::qos::is_display_on() || argus_core::qos::is_fullscreen_active();
+                    !alcor_core::qos::is_display_on() || alcor_core::qos::is_fullscreen_active();
                 if taskbar_hidden {
                     if widget_dirty {
                         ctx.deferred_paint = true;
@@ -2484,8 +2484,8 @@ unsafe extern "system" fn control_wndproc(
                             let _ = KillTimer(Some(hwnd), TIMER_UIA_DEBOUNCE);
                         }
                         if !ctx.cfg.enabled
-                            || !argus_core::qos::is_display_on()
-                            || argus_core::qos::is_fullscreen_active()
+                            || !alcor_core::qos::is_display_on()
+                            || alcor_core::qos::is_fullscreen_active()
                         {
                             return Some(LRESULT(0));
                         }
@@ -2736,8 +2736,8 @@ unsafe extern "system" fn widget_wndproc(
                             let _ = KillTimer(Some(hwnd), TIMER_UIA_DEBOUNCE);
                         }
                         if !ctx.cfg.enabled
-                            || !argus_core::qos::is_display_on()
-                            || argus_core::qos::is_fullscreen_active()
+                            || !alcor_core::qos::is_display_on()
+                            || alcor_core::qos::is_fullscreen_active()
                         {
                             return Some(LRESULT(0));
                         }
@@ -2972,7 +2972,7 @@ unsafe extern "system" fn flyout_wndproc(
                 Some(LRESULT(0))
             }
             WM_TIMER if wparam.0 == TIMER_SEEKBAR => {
-                if !ctx.flyout_open || !ctx.media.is_playing || !argus_core::qos::is_display_on() {
+                if !ctx.flyout_open || !ctx.media.is_playing || !alcor_core::qos::is_display_on() {
                     unsafe {
                         let _ = KillTimer(Some(ctx.flyout_hwnd), TIMER_SEEKBAR);
                     }

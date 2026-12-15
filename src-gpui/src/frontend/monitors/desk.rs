@@ -9,12 +9,12 @@
 
 use super::*;
 use crate::settings::{DeskGrouping, DeskLayout, DeskStyle, Metric};
-use argus_service::FpsSnapshot;
+use alcor_service::FpsSnapshot;
 use gpui_kit::gpui::{PathBuilder, fill};
 use std::cell::RefCell;
 use std::rc::Rc;
 
-pub(in crate::frontend) use argus_view_logic::monitor_projection::{Curve, groups};
+pub(in crate::frontend) use alcor_view_logic::monitor_projection::{Curve, groups};
 
 pub(in crate::frontend) const PANEL_WIDTH_SINGLE: f32 = 352.;
 pub(in crate::frontend) const PANEL_WIDTH_DOUBLE: f32 = 508.;
@@ -435,7 +435,7 @@ fn build_rows(drawn: &Drawn<'_>) -> Vec<GameBarRow> {
                     extras.and_then(|e| e.ram_used_gb),
                     extras.and_then(|e| e.ram_total_gb),
                 ) {
-                    (Some(u), Some(t)) if t > 0.0 => argus_core::tr!(
+                    (Some(u), Some(t)) if t > 0.0 => alcor_core::tr!(
                         "components.alcor.desk.memUsedDetail",
                         used = format!("{u:.1}"),
                         total = format!("{t:.1}")

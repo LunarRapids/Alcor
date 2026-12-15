@@ -6,7 +6,7 @@ use charts::{ChartHeight, Line, Look, MetricFormat, Scale};
 
 /// Memory parts that do not overlap; standby and the rest are unknown without the page lists.
 fn memory_composition(
-    sys: &argus_core::SystemStats,
+    sys: &alcor_core::SystemStats,
 ) -> (f64, Option<f64>, Option<f64>, Option<f64>) {
     let total = (sys.mem_total as f64).max(0.);
     let Some(lists) = sys.memory_lists.as_ref() else {

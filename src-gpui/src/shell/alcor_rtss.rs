@@ -1,7 +1,7 @@
 //! Pure RTSS (`RTSSSharedMemoryV2`) FPS/Frametime shared-memory reader and optional
 //! on-demand lifecycle manager (Alcor keeps 100% of the UI; never pushes RTSS OSD).
 
-use argus_app::settings::AlcorRtssSettings;
+use alcor_app::settings::AlcorRtssSettings;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -430,7 +430,7 @@ pub fn is_rtss_running() -> bool {
 
 /// Queries live RTSS connection status for the Settings / Components UI.
 pub fn status(settings: &AlcorRtssSettings) -> RtssStatus {
-    let power_paused = argus_core::qos::dc_sleep_fps_monitor_active();
+    let power_paused = alcor_core::qos::dc_sleep_fps_monitor_active();
     if settings.enabled && power_paused {
         CONNECTED_LIVE.store(false, Ordering::Release);
         return RtssStatus::PausedByPower;
@@ -457,7 +457,7 @@ pub fn status(settings: &AlcorRtssSettings) -> RtssStatus {
 /// Reads the active 3D game's FPS/Frametime/API sample from `RTSSSharedMemoryV2`.
 /// Returns `None` if RTSS is disabled, paused by power policy, not running, or no 3D app is active.
 pub fn poll_sample(settings: &AlcorRtssSettings) -> Option<RtssSample> {
-    if !settings.enabled || argus_core::qos::dc_sleep_fps_monitor_active() {
+    if !settings.enabled || alcor_core::qos::dc_sleep_fps_monitor_active() {
         CONNECTED_LIVE.store(false, Ordering::Release);
         return None;
     }
@@ -528,7 +528,7 @@ pub fn poll_sample(settings: &AlcorRtssSettings) -> Option<RtssSample> {
 /// - Gracefully stops an Alcor-launched RTSS instance on DC sleep, display off, lid closed, or disable.
 /// - Never terminates a user-launched RTSS instance.
 pub fn sync_lifecycle(settings: &AlcorRtssSettings, display_on: bool, lid_closed: bool) {
-    let power_allows = !argus_core::qos::dc_sleep_fps_monitor_active();
+    let power_allows = !alcor_core::qos::dc_sleep_fps_monitor_active();
     let should_run =
         settings.enabled && settings.auto_manage && power_allows && display_on && !lid_closed;
 

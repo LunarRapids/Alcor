@@ -1,4 +1,4 @@
-use argus_app::ports::{DialogPromptPort, PromptKind};
+use alcor_app::ports::{DialogPromptPort, PromptKind};
 
 #[cfg(windows)]
 pub struct Win32DialogPrompt;
@@ -33,7 +33,7 @@ impl DialogPromptPort for Win32DialogPrompt {
 pub fn run_mode() -> Option<i32> {
     #[cfg(windows)]
     {
-        argus_app::installer::run_mode(&Win32DialogPrompt)
+        alcor_app::installer::run_mode(&Win32DialogPrompt)
     }
     #[cfg(not(windows))]
     {

@@ -4,7 +4,7 @@
 //! observation's own: the page before anything is observed, and the card of
 //! the program and its runs where the system's history lists processes.
 use super::*;
-use argus_core::watch::WatchState;
+use alcor_core::watch::WatchState;
 use widgets::Tone;
 
 /// A run's row in the runs card.
@@ -47,13 +47,13 @@ impl Desktop {
             });
         let last = self.perf.watch_query_at;
         if last.is_none()
-            || (active && last.is_some_and(|at| now - at >= argus_core::watch::SAMPLE_MS))
+            || (active && last.is_some_and(|at| now - at >= alcor_core::watch::SAMPLE_MS))
             || last.is_some_and(|at| now < at || now - at >= 60_000)
         {
             self.perf.watch_query_at = Some(now);
             self.request(
                 crate::app_command::AppCommand::WatchProcess {
-                    action: argus_core::watch::WatchAction::Status,
+                    action: alcor_core::watch::WatchAction::Status,
                 },
                 Some(Answer::ProcessWatch),
                 crate::app_command::RequestMeta {

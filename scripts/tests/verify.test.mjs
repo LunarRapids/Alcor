@@ -44,27 +44,27 @@ test("a script or scenario gets a syntax check and the script tests", () => {
 });
 
 test("a Rust change formats and tests its package and lints what depends on it", () => {
-  const dependents = { "argus-core": ["argus", "argus-app", "argus-service"] };
-  const result = plan(["crates/argus-core/src/util.rs"], { dependents });
+  const dependents = { "alcor-core": ["alcor", "alcor-app", "alcor-service"] };
+  const result = plan(["crates/alcor-core/src/util.rs"], { dependents });
   assert.deepEqual(names(result), ["module cycles", "rustfmt", "clippy", "portable clippy", "rust tests"]);
-  assert.deepEqual(find(result, "rustfmt").args, ["fmt", "--check", "-p", "argus-core"]);
+  assert.deepEqual(find(result, "rustfmt").args, ["fmt", "--check", "-p", "alcor-core"]);
   const clippy = find(result, "clippy").args;
-  for (const p of ["argus-core", "argus", "argus-app", "argus-service"]) assert(clippy.includes(p), p);
+  for (const p of ["alcor-core", "alcor", "alcor-app", "alcor-service"]) assert(clippy.includes(p), p);
   const tests = find(result, "rust tests");
-  assert.deepEqual(tests.args.slice(0, 4), ["test", "--locked", "-p", "argus-core"]);
-  assert.equal(tests.env.ARGUS_LOCALE, "en-US", "as on CI's English Windows");
+  assert.deepEqual(tests.args.slice(0, 4), ["test", "--locked", "-p", "alcor-core"]);
+  assert.equal(tests.env.ALCOR_LOCALE, "en-US", "as on CI's English Windows");
 });
 
 test("a change to a package held to compile off Windows lints all of them for a macOS target", () => {
   const args = ["clippy", "--locked", "--target", "aarch64-apple-darwin", ...PORTABLE_PACKAGES.flatMap((p) => ["-p", p])];
-  for (const file of ["crates/argus-core/src/units.rs", "crates/argus-view-logic/src/model.rs", "crates/argus-app/src/commands.rs", "crates/argus-app/Cargo.toml"]) {
+  for (const file of ["crates/alcor-core/src/units.rs", "crates/alcor-view-logic/src/model.rs", "crates/alcor-app/src/commands.rs", "crates/alcor-app/Cargo.toml"]) {
     const check = find(plan([file], { ui: false }), "portable clippy");
     assert.deepEqual(check.args.slice(0, args.length), args, file);
     assert.deepEqual(check.args.slice(-2), ["-D", "warnings"], file);
     assert.deepEqual(check.why, [file]);
   }
   // The host, the service and the tools are Windows code throughout.
-  for (const file of ["src-gpui/src/shell.rs", "crates/argus-service/src/pipe.rs", "tools/window-probe/src/main.rs"])
+  for (const file of ["src-gpui/src/shell.rs", "crates/alcor-service/src/pipe.rs", "tools/window-probe/src/main.rs"])
     assert(!names(plan([file], { ui: false })).includes("portable clippy"), file);
   // `pnpm check:portable` and the workflow's step lint the same packages for the same target.
   const script = JSON.parse(readFileSync(join(root, "package.json"), "utf8")).scripts["check:portable"];
@@ -77,23 +77,23 @@ test("a change to a package held to compile off Windows lints all of them for a 
 });
 
 test("a source file of a crate held to the cycle baseline runs the cycle check first", () => {
-  for (const file of ["crates/argus-service/src/pipe.rs", "src-gpui/src/shell.rs", "crates/argus-view-logic/src/model.rs"]) {
+  for (const file of ["crates/alcor-service/src/pipe.rs", "src-gpui/src/shell.rs", "crates/alcor-view-logic/src/model.rs"]) {
     const result = plan([file], { ui: false });
     assert.equal(names(result)[0], "module cycles", file);
     assert.deepEqual(find(result, "module cycles").args, ["scripts/module-cycles.mjs"]);
   }
-  for (const file of ["tools/window-probe/src/main.rs", "vendor/gpui-pre/src/window.rs", "crates/argus-core/examples/dump.rs", "Cargo.lock"])
+  for (const file of ["tools/window-probe/src/main.rs", "vendor/gpui-pre/src/window.rs", "crates/alcor-core/examples/dump.rs", "Cargo.lock"])
     assert(!names(plan([file], { ui: false })).includes("module cycles"), file);
   // The baseline and the script are checked by the script tests, which hold the repository to it.
   assert.deepEqual(names(plan(["scripts/module-cycles.json"])), ["script tests"]);
   assert.deepEqual(names(plan(["scripts/module-cycles.mjs"])), ["syntax scripts/module-cycles.mjs", "script tests"]);
 });
 
-test("vendored GPUI is checked through Argus and the step files that cover it", () => {
+test("vendored GPUI is checked through Alcor and the step files that cover it", () => {
   const result = plan(["vendor/gpui-pre/src/window.rs", "vendor/gpui-pre-windows/src/window.rs"]);
   assert(!names(result).includes("rustfmt"), "vendored code keeps upstream's formatting");
-  assert(find(result, "clippy").args.includes("argus"));
-  assert(find(result, "rust tests").args.includes("argus"));
+  assert(find(result, "clippy").args.includes("alcor"));
+  assert(find(result, "rust tests").args.includes("alcor"));
   assert(find(result, "gpui-pre-windows tests"));
   assert(find(result, "step files").args.includes("table-rows"));
 });
@@ -125,43 +125,43 @@ test("a frontend file runs its step files; one no rule names runs localization",
   assert(stepFilesFor("src-gpui/src/shell/desk.rs").includes("desk-detail"));
   assert.deepEqual(stepFilesFor("src-gpui/src/errors.rs"), ["service-damaged", "criticality-unknown", "file-lock-layout"]);
   assert.deepEqual(stepFilesFor("src-gpui/src/disk_reads.rs"), ["disk-details-held"]);
-  assert.deepEqual(stepFilesFor("crates/argus-app/src/read_marker.rs"), ["disk-details-held"]);
+  assert.deepEqual(stepFilesFor("crates/alcor-app/src/read_marker.rs"), ["disk-details-held"]);
   // The byte unit setting is a card of the data section.
   assert.deepEqual(stepFilesFor("src-gpui/src/frontend/pages/settings/data.rs"), ["section-rail", "service-damaged", "hardware-acceleration", "history-settings", "byte-units"]);
   assert.deepEqual(stepFilesFor("tools/window-probe/steps/header-menu.json"), ["header-menu"]);
   assert.deepEqual(stepFilesFor("tools/window-probe/steps/known-failures.json"), []);
-  assert.deepEqual(stepFilesFor("crates/argus-core/src/util.rs"), []);
+  assert.deepEqual(stepFilesFor("crates/alcor-core/src/util.rs"), []);
 });
 
 test("the interface's logic outside GPUI runs the step files of the module that re-exports it", () => {
   for (const [moved, old] of [
-    ["crates/argus-view-logic/src/columns.rs", "src-gpui/src/frontend/columns.rs"],
-    ["crates/argus-view-logic/src/collation.rs", "src-gpui/src/frontend/collation.rs"],
-    ["crates/argus-view-logic/src/gpu_usage.rs", "src-gpui/src/frontend/gpu_usage.rs"],
-    ["crates/argus-view-logic/src/visibility.rs", "src-gpui/src/frontend/visibility.rs"],
-    ["crates/argus-view-logic/src/history_series.rs", "src-gpui/src/frontend/pages/history/series.rs"],
-    ["crates/argus-view-logic/src/taskbar_layout.rs", "src-gpui/src/shell/taskbar_draw.rs"],
-    ["crates/argus-view-logic/src/model.rs", "src-gpui/src/frontend/model.rs"],
-    ["crates/argus-view-logic/src/prefs.rs", "src-gpui/src/frontend/prefs.rs"],
-    ["crates/argus-view-logic/src/catalog.rs", "src-gpui/src/catalog.rs"],
-    ["crates/argus-view-logic/src/regional.rs", "src-gpui/src/regional.rs"],
-    ["crates/argus-view-logic/src/update_notice.rs", "src-gpui/src/frontend/release_notes.rs"],
-    ["crates/argus-view-logic/src/monitor_projection.rs", "src-gpui/src/frontend/monitors.rs"],
-    ["crates/argus-view-logic/src/units.rs", "src-gpui/src/frontend/units.rs"],
+    ["crates/alcor-view-logic/src/columns.rs", "src-gpui/src/frontend/columns.rs"],
+    ["crates/alcor-view-logic/src/collation.rs", "src-gpui/src/frontend/collation.rs"],
+    ["crates/alcor-view-logic/src/gpu_usage.rs", "src-gpui/src/frontend/gpu_usage.rs"],
+    ["crates/alcor-view-logic/src/visibility.rs", "src-gpui/src/frontend/visibility.rs"],
+    ["crates/alcor-view-logic/src/history_series.rs", "src-gpui/src/frontend/pages/history/series.rs"],
+    ["crates/alcor-view-logic/src/taskbar_layout.rs", "src-gpui/src/shell/taskbar_draw.rs"],
+    ["crates/alcor-view-logic/src/model.rs", "src-gpui/src/frontend/model.rs"],
+    ["crates/alcor-view-logic/src/prefs.rs", "src-gpui/src/frontend/prefs.rs"],
+    ["crates/alcor-view-logic/src/catalog.rs", "src-gpui/src/catalog.rs"],
+    ["crates/alcor-view-logic/src/regional.rs", "src-gpui/src/regional.rs"],
+    ["crates/alcor-view-logic/src/update_notice.rs", "src-gpui/src/frontend/release_notes.rs"],
+    ["crates/alcor-view-logic/src/monitor_projection.rs", "src-gpui/src/frontend/monitors.rs"],
+    ["crates/alcor-view-logic/src/units.rs", "src-gpui/src/frontend/units.rs"],
   ])
     assert.deepEqual(stepFilesFor(moved), stepFilesFor(old), moved);
-  assert.deepEqual(stepFilesFor("crates/argus-view-logic/src/model/core_grid.rs"), ["cpu-cores"]);
-  assert.deepEqual(stepFilesFor("crates/argus-view-logic/src/model/process_tree.rs"), ["process-tree"]);
-  assert.deepEqual(stepFilesFor("crates/argus-view-logic/src/model/user_groups.rs"), ["process-users"]);
+  assert.deepEqual(stepFilesFor("crates/alcor-view-logic/src/model/core_grid.rs"), ["cpu-cores"]);
+  assert.deepEqual(stepFilesFor("crates/alcor-view-logic/src/model/process_tree.rs"), ["process-tree"]);
+  assert.deepEqual(stepFilesFor("crates/alcor-view-logic/src/model/user_groups.rs"), ["process-users"]);
   assert.deepEqual(
-    stepFilesFor("crates/argus-view-logic/src/model/process_rows.rs"),
+    stepFilesFor("crates/alcor-view-logic/src/model/process_rows.rs"),
     ["process-groups", "process-facts", "process-counters", "power-columns"],
   );
-  assert.deepEqual(stepFilesFor("crates/argus-view-logic/src/model/sensor_layout.rs"), ["performance-menus", "cpu-cores"]);
-  assert.deepEqual(stepFilesFor("crates/argus-view-logic/src/model/timeline.rs"), ["performance-menus", "desk-live"]);
-  assert.deepEqual(stepFilesFor("crates/argus-view-logic/src/future_logic.rs"), ["localization"]);
+  assert.deepEqual(stepFilesFor("crates/alcor-view-logic/src/model/sensor_layout.rs"), ["performance-menus", "cpu-cores"]);
+  assert.deepEqual(stepFilesFor("crates/alcor-view-logic/src/model/timeline.rs"), ["performance-menus", "desk-live"]);
+  assert.deepEqual(stepFilesFor("crates/alcor-view-logic/src/future_logic.rs"), ["localization"]);
   assert.deepEqual(
-    stepFilesFor("crates/argus-view-logic/src/disk_health_sheet.rs"),
+    stepFilesFor("crates/alcor-view-logic/src/disk_health_sheet.rs"),
     ["disk-details-layout", "disk-details-held", "disk-counters-unavailable"],
   );
 });
@@ -178,7 +178,7 @@ test("changed documents get the docs lint for those files; AGENTS.md, the change
   assert.deepEqual(names(result), ["docs lint"]);
   assert.deepEqual(find(result, "docs lint").args, ["docs:lint", "docs/development/gpui.md", "README.md"]);
   assert.match(result.notes.join("\n"), /documents/);
-  const agents = plan(["AGENTS.md", "crates/argus-core/AGENTS.md"]);
+  const agents = plan(["AGENTS.md", "crates/alcor-core/AGENTS.md"]);
   assert.deepEqual(agents.checks, []);
   assert.match(agents.notes.join("\n"), /documents/);
   const workflow = plan([".github/workflows/nightly.yml"]);

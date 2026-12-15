@@ -15,18 +15,18 @@ use crate::settings::{
 };
 use crate::tasks::{TaskError, TaskOptions};
 use crate::updater::{InstallError, UpdateStatus};
-use argus_core::actions::{ActionError, IoPriority, MemoryPriority, Priority, TreeKillReport};
-use argus_core::app_windows::WindowAction;
-use argus_core::connections::Connection;
-use argus_core::details::ProcessDetails;
-use argus_core::filelock::LockReport;
-use argus_core::hardware::disk_details::DiskDetails;
-use argus_core::history;
-use argus_core::rules::{ProcessRule, RuleStats};
-use argus_core::services::{ServiceAction, ServiceInfo, StartType};
-use argus_core::startup::StartupItem;
-use argus_core::watch::{WatchAction, WatchView};
-use argus_service::ServiceStatus;
+use alcor_core::actions::{ActionError, IoPriority, MemoryPriority, Priority, TreeKillReport};
+use alcor_core::app_windows::WindowAction;
+use alcor_core::connections::Connection;
+use alcor_core::details::ProcessDetails;
+use alcor_core::filelock::LockReport;
+use alcor_core::hardware::disk_details::DiskDetails;
+use alcor_core::history;
+use alcor_core::rules::{ProcessRule, RuleStats};
+use alcor_core::services::{ServiceAction, ServiceInfo, StartType};
+use alcor_core::startup::StartupItem;
+use alcor_core::watch::{WatchAction, WatchView};
+use alcor_service::ServiceStatus;
 
 /// Host-level command failure, wrapping core action errors together with
 /// host-only escalation/service mismatch variants and task/hotkey/updater errors.
@@ -80,9 +80,9 @@ impl From<String> for HostActionError {
     }
 }
 
-impl From<argus_app::commands::AppActionError> for HostActionError {
-    fn from(error: argus_app::commands::AppActionError) -> Self {
-        use argus_app::commands::AppActionError;
+impl From<alcor_app::commands::AppActionError> for HostActionError {
+    fn from(error: alcor_app::commands::AppActionError) -> Self {
+        use alcor_app::commands::AppActionError;
         match error {
             AppActionError::Action(error) => Self::Action(error),
             AppActionError::ServiceOutdated => Self::ServiceOutdated,
@@ -275,7 +275,7 @@ impl RequestMeta {
     pub fn startup(id: &str, name: Option<String>) -> Self {
         Self {
             target_name: name,
-            scheduled_task: argus_core::startup::is_task_id(id),
+            scheduled_task: alcor_core::startup::is_task_id(id),
             ..Default::default()
         }
     }
@@ -357,7 +357,7 @@ impl BatchOperation {
         on: Option<bool>,
         force: bool,
     ) -> Result<Self, HostActionError> {
-        let invalid = || HostActionError::Message(argus_core::tr!("app.invalidRequest"));
+        let invalid = || HostActionError::Message(alcor_core::tr!("app.invalidRequest"));
         match command {
             "kill_process" => Ok(Self::KillProcess { force }),
             "kill_process_tree" => Ok(Self::KillProcessTree),
@@ -447,7 +447,7 @@ impl BatchReply {
             value: Value,
         }
         let wire: WireBatch = serde_json::from_value(value)
-            .map_err(|_| HostActionError::Message(argus_core::tr!("app.invalidRequest")))?;
+            .map_err(|_| HostActionError::Message(alcor_core::tr!("app.invalidRequest")))?;
         let mut results = Vec::with_capacity(wire.results.len());
         for item in wire.results {
             let pid = item.payload.get("pid").and_then(Value::as_u64).unwrap_or(0) as u32;
@@ -455,12 +455,12 @@ impl BatchReply {
                 if wire.command == "kill_process_tree" {
                     let report: TreeKillReport =
                         serde_json::from_value(item.value).map_err(|_| {
-                            HostActionError::Message(argus_core::tr!("app.invalidRequest"))
+                            HostActionError::Message(alcor_core::tr!("app.invalidRequest"))
                         })?;
                     Ok(BatchItemValue::TreeKill(report))
                 } else if wire.command == "set_priority" {
                     let priority: Priority = serde_json::from_value(item.value).map_err(|_| {
-                        HostActionError::Message(argus_core::tr!("app.invalidRequest"))
+                        HostActionError::Message(alcor_core::tr!("app.invalidRequest"))
                     })?;
                     Ok(BatchItemValue::Priority(priority))
                 } else {
@@ -500,7 +500,7 @@ pub enum AppCommand {
     TaskManagerStatus,
     OpenNativeTaskManager,
     ManageTaskManager {
-        action: argus_service::taskmgr::ManageTaskmgrAction,
+        action: alcor_service::taskmgr::ManageTaskmgrAction,
     },
     TaskManagerReady,
     SetInterval {
@@ -545,7 +545,7 @@ pub enum AppCommand {
     GetSettings,
     PrivilegedServiceStatus,
     ManagePrivilegedService {
-        action: argus_service::ManageServiceAction,
+        action: alcor_service::ManageServiceAction,
     },
     SetLanguage {
         language: Language,
@@ -827,15 +827,15 @@ impl PendingCommand {
 pub enum AppReply {
     Unit,
     DesktopShell(Option<crate::explorer::Identity>),
-    TaskManagerStatus(argus_service::taskmgr::Status),
+    TaskManagerStatus(alcor_service::taskmgr::Status),
     ProcessDetails(ProcessDetails),
     DiskDetails(Box<DiskDetails>),
     Text(String),
     OptionalText(Option<String>),
     Settings(SettingsView),
     PrivilegedServiceStatus(ServiceStatus),
-    AdministratorStatus(argus_service::admin::Status),
-    AiAccessStatus(argus_app::automation::AccessStatus),
+    AdministratorStatus(alcor_service::admin::Status),
+    AiAccessStatus(alcor_app::automation::AccessStatus),
     RuleStats(HashMap<String, RuleStats>),
     HistoryRange(Option<(i64, i64)>),
     Series(history::HistorySeries),
@@ -843,11 +843,11 @@ pub enum AppReply {
     HistoryChannels(Vec<history::HistoryChannel>),
     HistoryFrame(Option<history::HistoryFrame>),
     HistoryTable(history::HistoryTable),
-    HistoryUsage(argus_app::commands::HistoryUsageView),
+    HistoryUsage(alcor_app::commands::HistoryUsageView),
     WatchProcess(Option<WatchView>),
     UpdateStatus(UpdateStatus),
     Services(Vec<ServiceInfo>),
-    ServiceDeletion(argus_app::commands::ServiceDeletion),
+    ServiceDeletion(alcor_app::commands::ServiceDeletion),
     Startup(Vec<StartupItem>),
     Connections(Vec<Connection>),
     LockReport(LockReport),
@@ -925,7 +925,7 @@ impl AppReply {
 
     /// ACL boundary deserializing `--test` `resolve` JSON payloads into typed replies.
     pub fn from_resolve(command: &str, value: Value) -> Result<Self, HostActionError> {
-        let decode_err = || HostActionError::Message(argus_core::tr!("app.invalidRequest"));
+        let decode_err = || HostActionError::Message(alcor_core::tr!("app.invalidRequest"));
         match command {
             "desktop_shell" => serde_json::from_value(value)
                 .map(Self::DesktopShell)
@@ -1600,7 +1600,7 @@ impl AppCommand {
             key: &str,
         ) -> Result<T, HostActionError> {
             serde_json::from_value(args.get(key).cloned().unwrap_or(Value::Null))
-                .map_err(|_| HostActionError::Message(argus_core::tr!("app.invalidRequest")))
+                .map_err(|_| HostActionError::Message(alcor_core::tr!("app.invalidRequest")))
         }
         fn arg_or_default<T: serde::de::DeserializeOwned + Default>(args: &Value, key: &str) -> T {
             args.get(key)
@@ -1671,7 +1671,7 @@ impl AppCommand {
                 targets: Vec::new(),
             }),
             _ => {
-                return Err(HostActionError::Message(argus_core::tr!(
+                return Err(HostActionError::Message(alcor_core::tr!(
                     "app.invalidRequest"
                 )));
             }
@@ -1777,7 +1777,7 @@ mod tests {
     #[test]
     fn a_window_action_names_the_window_the_menu_showed() {
         use super::UiCommand;
-        use argus_core::app_windows::WindowAction;
+        use alcor_core::app_windows::WindowAction;
         let (command, meta) = UiCommand::ControlProcessWindow {
             pid: 300,
             create_time: 50,
@@ -1828,20 +1828,20 @@ mod tests {
         // Errors of the collection layer still come through as themselves.
         assert!(matches!(
             HostActionError::from_resolve("delete_service", json!({"kind": "accessDenied"})),
-            HostActionError::Action(argus_core::actions::ActionError::AccessDenied)
+            HostActionError::Action(alcor_core::actions::ActionError::AccessDenied)
         ));
         assert!(matches!(
             HostActionError::from_resolve(
                 "delete_service",
                 json!({"kind": "os", "message": {"code": 0x8007_0020u32}})
             ),
-            HostActionError::Action(argus_core::actions::ActionError::Os { code: 0x8007_0020 })
+            HostActionError::Action(alcor_core::actions::ActionError::Os { code: 0x8007_0020 })
         ));
     }
 
     #[test]
     fn only_a_cause_is_worded_after_the_name_of_what_failed() {
-        use argus_core::actions::ActionError;
+        use alcor_core::actions::ActionError;
         // A code is shown with the system's words, whatever they are here.
         let os = HostActionError::Action(ActionError::Os { code: 0x8007_0020 });
         assert!(os.cause().is_some_and(|text| text.contains("0x80070020")));
@@ -1880,14 +1880,14 @@ mod tests {
 
     #[test]
     fn a_replayed_reply_is_decoded_or_refused_never_dropped() {
-        let administrator = serde_json::to_value(argus_service::admin::Status::default()).unwrap();
+        let administrator = serde_json::to_value(alcor_service::admin::Status::default()).unwrap();
         for command in ["administrator_status", "set_administrator_mode"] {
             assert!(matches!(
                 AppReply::from_resolve(command, administrator.clone()),
                 Ok(AppReply::AdministratorStatus(_))
             ));
         }
-        let task_manager = serde_json::to_value(argus_service::taskmgr::Status::default()).unwrap();
+        let task_manager = serde_json::to_value(alcor_service::taskmgr::Status::default()).unwrap();
         for command in ["task_manager_status", "manage_task_manager"] {
             assert!(matches!(
                 AppReply::from_resolve(command, task_manager.clone()),
@@ -1930,7 +1930,7 @@ mod tests {
             Ok(AppReply::ProcessDetails(details))
                 if details.pid == 7
                     && details.accessible
-                    && details.integrity == Some(argus_core::details::Integrity::High)
+                    && details.integrity == Some(alcor_core::details::Integrity::High)
                     && details.architecture.is_none()
         ));
         assert!(

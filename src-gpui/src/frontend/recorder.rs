@@ -470,7 +470,7 @@ impl Recording {
 /// Why `shortcut` is refused.
 pub(in crate::frontend) fn issue_text(issue: &str, shortcut: &str) -> String {
     let key = shortcut.rsplit('+').next().unwrap_or_default().trim();
-    argus_core::i18n::format(
+    alcor_core::i18n::format(
         &format!("settings.hotkey.issue.{issue}"),
         &[
             ("shortcut", &shortcut_text(shortcut)),
@@ -482,16 +482,16 @@ pub(in crate::frontend) fn issue_text(issue: &str, shortcut: &str) -> String {
 /// Why the hotkey is not active or was not changed.
 pub(in crate::frontend) fn hotkey_error_text(error: &HotkeyError) -> String {
     match error {
-        HotkeyError::Invalid { shortcut, issue } => argus_core::tr!(
+        HotkeyError::Invalid { shortcut, issue } => alcor_core::tr!(
             "settings.hotkey.error.invalid",
             shortcut = shortcut_text(shortcut),
             reason = issue_text(issue.as_str(), shortcut)
         ),
-        HotkeyError::Taken { shortcut } => argus_core::tr!(
+        HotkeyError::Taken { shortcut } => alcor_core::tr!(
             "settings.hotkey.error.taken",
             shortcut = shortcut_text(shortcut)
         ),
-        HotkeyError::Failed { shortcut, code } => argus_core::tr!(
+        HotkeyError::Failed { shortcut, code } => alcor_core::tr!(
             "settings.hotkey.error.failed",
             shortcut = shortcut_text(shortcut),
             code = code

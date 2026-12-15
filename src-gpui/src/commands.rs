@@ -1,4 +1,4 @@
-//! Host command adapters: wires [`argus_app::commands`] to GPUI/Win32 ports
+//! Host command adapters: wires [`alcor_app::commands`] to GPUI/Win32 ports
 //! (`HostShellPort`, `ServicePrivilegeRouter`, `HostGraphicsPort`) and keeps
 //! host-only operations (hotkeys, autostart, updater, admin/taskmgr bridges).
 
@@ -12,14 +12,14 @@ mod updates;
 use crate::native_runtime::Host;
 use crate::settings::{Settings, TaskbarMonitor, Theme};
 
-use argus_app::commands as app_commands;
-use argus_app::ports::{
+use alcor_app::commands as app_commands;
+use alcor_app::ports::{
     PrivilegeRouter, PrivilegedOperation, PrivilegedReply, PrivilegedRoute, ShellPort,
 };
-use argus_core::actions::ActionError;
-use argus_core::handles::HandleReport;
-use argus_core::{os_message, tr};
-use argus_service::{Operation, Reply, Routed};
+use alcor_core::actions::ActionError;
+use alcor_core::handles::HandleReport;
+use alcor_core::{os_message, tr};
+use alcor_service::{Operation, Reply, Routed};
 
 pub use dispatch::{OnMain, execute, execute_on_main};
 pub use history::{
@@ -74,7 +74,7 @@ impl ShellPort for HostShellPort<'_> {
             return Err(tr!("host.fileMissing"));
         }
         // In the file manager that opens folders, File Explorer or a replacement.
-        argus_app::reveal::reveal(path).map_err(|e| os_message::io_error(&e))
+        alcor_app::reveal::reveal(path).map_err(|e| os_message::io_error(&e))
     }
 
     fn open_services_console(&self) -> Result<(), String> {
@@ -310,7 +310,7 @@ fn to_service_operation(op: &PrivilegedOperation) -> Operation {
 
 impl PrivilegeRouter for ServicePrivilegeRouter {
     fn is_own_service(&self, name: &str) -> bool {
-        argus_service::is_own_service(name)
+        alcor_service::is_own_service(name)
     }
 
     fn validate_operation(&self, op: &PrivilegedOperation) -> Result<(), ActionError> {
@@ -318,7 +318,7 @@ impl PrivilegeRouter for ServicePrivilegeRouter {
     }
 
     fn route(&self, op: &PrivilegedOperation) -> Result<PrivilegedRoute, String> {
-        let routed = argus_service::route(to_service_operation(op))
+        let routed = alcor_service::route(to_service_operation(op))
             .map_err(|issue| crate::errors::format_service_issue(&issue))?;
         Ok(match routed {
             Routed::Absent => PrivilegedRoute::Absent,
@@ -335,9 +335,9 @@ impl PrivilegeRouter for ServicePrivilegeRouter {
     fn ensure_kernel_sensors_ready(
         &self,
         replace: bool,
-    ) -> Result<(), argus_app::ports::KernelSensorError> {
-        argus_service::driver::ensure_ready(replace).map_err(|error| {
-            argus_app::ports::KernelSensorError {
+    ) -> Result<(), alcor_app::ports::KernelSensorError> {
+        alcor_service::driver::ensure_ready(replace).map_err(|error| {
+            alcor_app::ports::KernelSensorError {
                 message: crate::errors::format_driver_error(&error),
                 replaceable: error.replaceable(),
             }
@@ -345,11 +345,11 @@ impl PrivilegeRouter for ServicePrivilegeRouter {
     }
 
     fn kernel_sensors_diagnostic_status(&self) -> String {
-        argus_service::driver::diagnostic_status()
+        alcor_service::driver::diagnostic_status()
     }
 
     fn find_handle_lockers(&self, paths: Vec<String>) -> HandleReport {
-        argus_service::find_handle_lockers(paths)
+        alcor_service::find_handle_lockers(paths)
     }
 }
 
@@ -364,14 +364,14 @@ pub(crate) fn open_existing_folder(dir: &std::path::Path) -> Result<(), String> 
     if !dir.exists() {
         return Err(tr!("host.dirMissing", path = dir.display().to_string()));
     }
-    let explorer = argus_app::explorer::system_explorer().map_err(|_| tr!("host.fileMissing"))?;
-    let quote = argus_app::tasks::quote;
+    let explorer = alcor_app::explorer::system_explorer().map_err(|_| tr!("host.fileMissing"))?;
+    let quote = alcor_app::tasks::quote;
     let command = format!(
         "{} {}",
         quote(&explorer),
         quote(dir.to_str().ok_or_else(|| tr!("host.fileMissing"))?)
     );
-    argus_app::tasks::launch(0, command, false)
+    alcor_app::tasks::launch(0, command, false)
         .map_err(|e| os_message::io_error(&std::io::Error::from_raw_os_error(e.code as i32)))
 }
 
@@ -379,7 +379,7 @@ pub fn quit(app: &Host) {
     app_commands::quit(&HostShellPort(Some(app)));
 }
 
-/// Opens the folder with `argus.log`, for attaching to bug reports.
+/// Opens the folder with `alcor.log`, for attaching to bug reports.
 pub fn open_log_dir(app: &Host) -> Result<(), String> {
     let dir = app
         .path()
@@ -400,7 +400,7 @@ mod tests {
     use crate::native_runtime::Host;
     use crate::settings::SettingsView;
     use crate::{AppState, updater};
-    use argus_core::history as core_history;
+    use alcor_core::history as core_history;
     use std::time::Duration;
 
     fn unwrap_series(reply: AppReply) -> core_history::HistorySeries {
@@ -422,15 +422,15 @@ mod tests {
         use serde_json::json;
         let base = 1_800_000_000_000i64;
         let dir =
-            std::env::temp_dir().join(format!("argus-history-dispatch-{}", std::process::id()));
+            std::env::temp_dir().join(format!("alcor-history-dispatch-{}", std::process::id()));
         core_history::prepare_directory(&dir, None).unwrap();
-        let host = Host::for_test("dev.argus.taskmanager.test.history-dispatch", &dir);
+        let host = Host::for_test("dev.alcor.taskmanager.test.history-dispatch", &dir);
         let mut rec = core_history::HistoryRecorder::new(dir.clone());
         for n in 0..10 {
-            rec.record(&argus_core::Snapshot {
+            rec.record(&alcor_core::Snapshot {
                 seq: n as u64,
                 timestamp: base + n * 1000,
-                system: argus_core::SystemStats {
+                system: alcor_core::SystemStats {
                     cpu: 25.,
                     mem_used: 85,
                     mem_total: 100,
@@ -576,24 +576,24 @@ mod tests {
         use serde_json::json;
         use std::sync::{Arc, mpsc};
         let root = std::env::temp_dir().join(format!(
-            "argus-history-host-{:?}",
+            "alcor-history-host-{:?}",
             unsafe { windows::Win32::System::Com::CoCreateGuid() }.unwrap()
         ));
         let default = root.join("default");
         let other = root.join("other");
         core_history::prepare_directory(&default, None).unwrap();
-        let meta = argus_core::MetaStore::new();
-        let rules = Arc::new(argus_service::RuleRunner::spawn(false));
+        let meta = alcor_core::MetaStore::new();
+        let rules = Arc::new(alcor_service::RuleRunner::spawn(false));
         let sampler = crate::sampler::Sampler::spawn(
             {
                 let meta = meta.clone();
-                move || argus_core::Collector::new(meta)
+                move || alcor_core::Collector::new(meta)
             },
             rules.clone(),
         );
         let (tx, rx) = mpsc::channel();
         sampler.send(crate::sampler::Control::Subscribe(
-            argus_app::channel::Channel::new(move |s: argus_core::Snapshot| {
+            alcor_app::channel::Channel::new(move |s: alcor_core::Snapshot| {
                 tx.send(
                     s.processes
                         .iter()
@@ -604,7 +604,7 @@ mod tests {
             }),
         ));
         let host = Host::for_test_with(
-            "dev.argus.taskmanager.test.history-options",
+            "dev.alcor.taskmanager.test.history-options",
             &root.join("settings.json"),
             &default,
             true,
@@ -642,7 +642,7 @@ mod tests {
         sample();
         let created = sample().unwrap();
         ask(AppCommand::WatchProcess {
-            action: argus_core::watch::WatchAction::Start {
+            action: alcor_core::watch::WatchAction::Start {
                 pid: std::process::id(),
                 create_time: created,
                 name: "test".into(),
@@ -669,7 +669,7 @@ mod tests {
         assert!(host.settings().get().history_dir.is_none());
         assert_eq!(
             ask(AppCommand::WatchProcess {
-                action: argus_core::watch::WatchAction::Status,
+                action: alcor_core::watch::WatchAction::Status,
             })
             .into_value()["liveRuns"],
             1
@@ -685,7 +685,7 @@ mod tests {
         assert_eq!(v["historyDir"], json!(other));
         assert_eq!(
             ask(AppCommand::WatchProcess {
-                action: argus_core::watch::WatchAction::Status,
+                action: alcor_core::watch::WatchAction::Status,
             })
             .into_value()["liveRuns"],
             1
@@ -743,7 +743,7 @@ mod tests {
             move_records: false,
         })
         .into_value();
-        let actual = shared.join("Argus History");
+        let actual = shared.join("Alcor History");
         assert_eq!(view["historyDir"], json!(actual));
         assert_eq!(
             ask(AppCommand::HistoryUsage).into_value()["dir"],
@@ -763,13 +763,13 @@ mod tests {
     /// too, with the stage that failed but not the entry's name.
     #[test]
     fn a_failed_deletion_is_logged_with_its_cause() {
-        argus_core::diagnostics::capture_helper_failures();
-        let name = format!("Argus missing entry {}", std::process::id());
+        alcor_core::diagnostics::capture_helper_failures();
+        let name = format!("Alcor missing entry {}", std::process::id());
         let result = delete_startup_item(format!("hklmRun|{name}"));
-        let log = argus_core::diagnostics::take_helper_failures();
+        let log = alcor_core::diagnostics::take_helper_failures();
         // Nothing of that name is there, so nothing is deleted either way:
         // without administrator rights the key does not open.
-        if argus_core::privilege::is_elevated() {
+        if alcor_core::privilege::is_elevated() {
             assert!(matches!(
                 result,
                 Err(HostActionError::Action(ActionError::NotFound))
@@ -796,35 +796,35 @@ mod tests {
 
     #[test]
     fn the_download_page_follows_the_interface_language() {
-        use argus_core::i18n::Locale;
+        use alcor_core::i18n::Locale;
         assert_eq!(
-            app_commands::website_page("https://argustask.com", Locale::ZhCn, "/download/"),
-            "https://argustask.com/download/"
+            app_commands::website_page("https://alcortask.com", Locale::ZhCn, "/download/"),
+            "https://alcortask.com/download/"
         );
         assert_eq!(
-            app_commands::website_page("https://argustask.com/", Locale::EnUs, "/download/"),
-            "https://argustask.com/en/download/"
+            app_commands::website_page("https://alcortask.com/", Locale::EnUs, "/download/"),
+            "https://alcortask.com/en/download/"
         );
     }
 
     #[test]
     fn the_link_cards_open_only_their_own_pages() {
-        use argus_core::i18n::Locale;
+        use alcor_core::i18n::Locale;
         let page = |locale, name| {
-            app_commands::project_page("https://argustask.com/", updater::REPO, locale, name)
+            app_commands::project_page("https://alcortask.com/", updater::REPO, locale, name)
         };
         assert_eq!(
             page(Locale::EnUs, "changelog").as_deref(),
-            Some("https://argustask.com/en/changelog/")
+            Some("https://alcortask.com/en/changelog/")
         );
         assert_eq!(
             page(Locale::ZhCn, "download").as_deref(),
-            Some("https://argustask.com/download/")
+            Some("https://alcortask.com/download/")
         );
         assert_eq!(page(Locale::EnUs, "guide"), page(Locale::ZhCn, "guide"));
         assert_eq!(
             page(Locale::ZhCn, "guide").as_deref(),
-            Some("https://argustask.com/docs/guide/")
+            Some("https://alcortask.com/docs/guide/")
         );
         for name in ["issues", "discussions", "releases"] {
             let address = page(Locale::EnUs, name).expect("repository page");
@@ -847,11 +847,11 @@ mod tests {
     #[test]
     fn settings_unread_at_start_hold_back_what_they_decide() {
         use crate::settings::SettingsStore;
-        use argus_core::watch::WatchAction;
+        use alcor_core::watch::WatchAction;
         use std::os::windows::fs::OpenOptionsExt;
 
         let root = std::env::temp_dir().join(format!(
-            "argus-settings-unread-{}-{}",
+            "alcor-settings-unread-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -875,19 +875,19 @@ mod tests {
             let unread = store.unread();
             let active = store.get().history_dir.unwrap_or_else(|| history.clone());
             let (updates, update_worker) =
-                updater::init_updates("dev.argus.taskmanager.test.settings-unread", unread);
+                updater::init_updates("dev.alcor.taskmanager.test.settings-unread", unread);
             if unread {
                 assert!(!update_worker);
             }
             Host::new(
-                "dev.argus.taskmanager.test.settings-unread".into(),
+                "dev.alcor.taskmanager.test.settings-unread".into(),
                 AppState {
                     sampler: crate::sampler::Sampler::inactive(),
                     elevated: false,
                     task_manager_start: false,
-                    meta: argus_core::meta::MetaStore::inactive(),
-                    services: argus_core::services::ServiceCatalog::default(),
-                    rules: std::sync::Arc::new(argus_service::RuleRunner::inactive()),
+                    meta: alcor_core::meta::MetaStore::inactive(),
+                    services: alcor_core::services::ServiceCatalog::default(),
+                    rules: std::sync::Arc::new(alcor_service::RuleRunner::inactive()),
                 },
                 store,
                 crate::hotkey::HotkeyState::default(),
@@ -958,7 +958,7 @@ mod tests {
                 &unread,
                 WatchAction::Start {
                     pid: 42,
-                    create_time: argus_core::ProcessBirthMs::from_raw(1),
+                    create_time: alcor_core::ProcessBirthMs::from_raw(1),
                     name: "example.exe".into()
                 }
             )
@@ -982,7 +982,7 @@ mod tests {
         assert!(!moved.join(day).exists());
         assert_eq!(std::fs::read(history.join(day)).unwrap(), b"default");
         // A regular file as the parent keeps Explorer off the test desktop.
-        use argus_app::commands::HistoryCommandError;
+        use alcor_app::commands::HistoryCommandError;
         for (host, expected) in [
             (&unread, HistoryCommandError::SettingsUnread),
             (&read, HistoryCommandError::Open),

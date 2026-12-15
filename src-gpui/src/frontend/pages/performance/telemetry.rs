@@ -132,7 +132,7 @@ fn reading(value: Option<f64>, digits: usize) -> String {
         .map(|v| crate::regional::number!("{v:.digits$}"))
         .unwrap_or_else(missing)
 }
-fn core_reading(core: &argus_core::hardware::CpuCoreSensors, field: &str) -> Option<f64> {
+fn core_reading(core: &alcor_core::hardware::CpuCoreSensors, field: &str) -> Option<f64> {
     let val = match field {
         "clockMhz" => core.clock_mhz,
         "effectiveMhz" => core.effective_mhz,
@@ -155,7 +155,7 @@ fn core_reading(core: &argus_core::hardware::CpuCoreSensors, field: &str) -> Opt
 }
 fn columns_of<'a>(
     list: &'a [Column],
-    cores: &[argus_core::hardware::CpuCoreSensors],
+    cores: &[alcor_core::hardware::CpuCoreSensors],
     mask: &model::SensorFieldMask,
 ) -> Vec<&'a Column> {
     list.iter()
@@ -167,7 +167,7 @@ fn columns_of<'a>(
         })
         .collect()
 }
-fn cell(core: &argus_core::hardware::CpuCoreSensors, column: &Column) -> String {
+fn cell(core: &alcor_core::hardware::CpuCoreSensors, column: &Column) -> String {
     reading(
         core_reading(core, column.field).map(|v| v * column.scale),
         column.digits,
@@ -196,8 +196,8 @@ fn extent(values: impl Iterator<Item = f64>, digits: usize, unit: &str) -> Optio
     Some(range(low, high, unit))
 }
 /// Mean of a Windows idle class across logical processors, or none if any lacks it.
-fn os_idle(idle: &[argus_core::hardware::CpuIdle], key: &str) -> Option<f64> {
-    let get = |value: &argus_core::hardware::CpuIdle| match key {
+fn os_idle(idle: &[alcor_core::hardware::CpuIdle], key: &str) -> Option<f64> {
+    let get = |value: &alcor_core::hardware::CpuIdle| match key {
         "c1" => value.c1,
         "c2" => value.c2,
         "c3" => value.c3,
@@ -208,7 +208,7 @@ fn os_idle(idle: &[argus_core::hardware::CpuIdle], key: &str) -> Option<f64> {
     }
     Some(idle.iter().filter_map(get).map(f64::from).sum::<f64>() / idle.len() as f64)
 }
-fn limit_text(flags: &[argus_core::hardware::CpuLimitStatus], history: bool) -> String {
+fn limit_text(flags: &[alcor_core::hardware::CpuLimitStatus], history: bool) -> String {
     if flags.is_empty() {
         return missing();
     }
@@ -238,7 +238,7 @@ fn metric_metadata() -> &'static Value {
 impl Desktop {
     pub(in crate::frontend) fn cpu_details(
         &self,
-        hw: &argus_core::hardware::Hardware,
+        hw: &alcor_core::hardware::Hardware,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -648,7 +648,7 @@ impl Desktop {
             || self.charts.sensor_layout.has_field("coreVoltage"))
             && !metrics
                 .iter()
-                .any(|m| m.kind == argus_core::hardware::CpuMetricKind::CoreVoltage);
+                .any(|m| m.kind == alcor_core::hardware::CpuMetricKind::CoreVoltage);
         let mut groups = Vec::new();
         for (group, title) in GROUPS {
             let mut readings = Vec::new();
@@ -714,10 +714,10 @@ impl Desktop {
                         continue;
                     };
                     let source = match metric.source {
-                        argus_core::hardware::CpuSensorSource::Smu => "SMU",
-                        argus_core::hardware::CpuSensorSource::Svi2 => "SVI2",
-                        argus_core::hardware::CpuSensorSource::Svi3 => "SVI3",
-                        argus_core::hardware::CpuSensorSource::Msr => "MSR",
+                        alcor_core::hardware::CpuSensorSource::Smu => "SMU",
+                        alcor_core::hardware::CpuSensorSource::Svi2 => "SVI2",
+                        alcor_core::hardware::CpuSensorSource::Svi3 => "SVI3",
+                        alcor_core::hardware::CpuSensorSource::Msr => "MSR",
                     };
                     let tip = tr!("performance.cpu.source", source = source);
                     readings.push(
@@ -755,13 +755,13 @@ impl Desktop {
         let _ = cx;
         let status = sensors
             .smu_state
-            .filter(|state| *state != argus_core::hardware::SmuState::Ready)
+            .filter(|state| *state != alcor_core::hardware::SmuState::Ready)
             .map(|state| match state {
-                argus_core::hardware::SmuState::UnsupportedTable => tr!(
+                alcor_core::hardware::SmuState::UnsupportedTable => tr!(
                     "performance.cpu.smuUnsupported",
                     version = format!("0x{:08X}", sensors.smu_table_version.unwrap_or(0))
                 ),
-                argus_core::hardware::SmuState::Pending => label("performance.cpu.smuPending"),
+                alcor_core::hardware::SmuState::Pending => label("performance.cpu.smuPending"),
                 _ => label("performance.cpu.smuUnavailable"),
             });
         div()
@@ -850,7 +850,7 @@ impl Desktop {
     }
     fn core_table(
         &self,
-        cores: &[argus_core::hardware::CpuCoreSensors],
+        cores: &[alcor_core::hardware::CpuCoreSensors],
         _cx: &mut Context<Self>,
     ) -> AnyElement {
         let p = self.nav.palette;
@@ -1029,7 +1029,7 @@ impl Desktop {
     fn idle_summary(
         &self,
         sensors: Option<&model::PresentedCpuSensors>,
-        idle: &[argus_core::hardware::CpuIdle],
+        idle: &[alcor_core::hardware::CpuIdle],
     ) -> Option<String> {
         let cores = sensors.map(|s| s.cores.as_slice()).unwrap_or(&[]);
         let smu = columns_of(&IDLE_COLUMNS[..3], cores, &self.charts.sensor_layout);
@@ -1073,7 +1073,7 @@ impl Desktop {
     fn idle_states(
         &self,
         sensors: Option<&model::PresentedCpuSensors>,
-        idle: &[argus_core::hardware::CpuIdle],
+        idle: &[alcor_core::hardware::CpuIdle],
         _cx: &mut Context<Self>,
     ) -> AnyElement {
         let mut body = div().flex().flex_col().gap(px(20.));

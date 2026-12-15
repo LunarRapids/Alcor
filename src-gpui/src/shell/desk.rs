@@ -1,7 +1,7 @@
 //! The desktop monitor's window, as the system sees it: never activated by
 //! a click, dragged by any point unless locked and never past its
 //! display's work area, a double click showing
-//! Argus and a right click opening its menu; above other windows or among
+//! Alcor and a right click opening its menu; above other windows or among
 //! them, translucent or not, and passing clicks through when asked. The
 //! interface draws its content (`frontend::monitors`).
 //!
@@ -16,7 +16,7 @@ pub(crate) use hover::{Placed, Spot, hovered, set_spots, shown_rect, spot, spot_
 
 use super::{RUNTIME, show_main, wide};
 use crate::settings::{DeskLayout, DesktopMonitor};
-use argus_core::tr;
+use alcor_core::tr;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
 use std::time::Instant;
@@ -245,7 +245,7 @@ unsafe extern "system" fn procedure(
             }
             return unsafe { DefSubclassProc(hwnd, message, w, l) };
         }
-        // Without a press, pass move to GPUI without triggering Argus's legacy hover card.
+        // Without a press, pass move to GPUI without triggering Alcor's legacy hover card.
         WM_MOUSEMOVE if PRESS.lock().unwrap_or_else(|e| e.into_inner()).is_none() => {
             return unsafe { DefSubclassProc(hwnd, message, w, l) };
         }
@@ -453,7 +453,7 @@ fn move_client(hwnd: HWND, x: i32, y: i32) {
     }
 }
 
-/// The monitor's menu at the pointer. Showing Argus happens here; the
+/// The monitor's menu at the pointer. Showing Alcor happens here; the
 /// interface changes the settings for the other items.
 fn menu(hwnd: HWND) {
     let Some(app) = RUNTIME.host.get() else {
@@ -538,7 +538,7 @@ fn menu(hwnd: HWND) {
         .0;
         let _ = DestroyMenu(menu);
         use crate::native_runtime::DeskMenuAction;
-        use argus_app::settings::DeskStyle;
+        use alcor_app::settings::DeskStyle;
         let item = match selected {
             1 => {
                 show_main(app);
@@ -882,7 +882,7 @@ unsafe fn has_visible_window_above(hwnd: HWND) -> bool {
                         "AlcorDCompPopupClass"
                             | "AlcorMediaFlyoutPopup"
                             | "AlcorMediaTaskbarWidget"
-                            | "ArgusTaskbarMonitor"
+                            | "AlcorTaskbarMonitor"
                             | "XamlExplorerHostIslandWindow"
                             | "NativeHWNDHost"
                             | "Windows.UI.Core.CoreWindow"

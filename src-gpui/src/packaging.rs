@@ -2,35 +2,35 @@
 pub fn run_mode() -> Option<i32> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
-        Some("--argus-build-info")
+        Some("--alcor-build-info")
             if args.len() == 1
                 || matches!(args.as_slice(), [_, hidden, test, flag, id]
             if hidden == "--hidden" && test == "--test" && flag == "--identifier"
-                && id.starts_with("dev.argus.taskmanager.test.") && argus_app::config::valid_identifier(id)) =>
+                && id.starts_with("dev.alcor.taskmanager.test.") && alcor_app::config::valid_identifier(id)) =>
         {
             println!(
                 "{}",
                 serde_json::json!({
                     "version": env!("CARGO_PKG_VERSION"),
-                    "build": env!("ARGUS_VERSION"),
-                    "buildKind": argus_app::config::build_kind(env!("ARGUS_VERSION"), cfg!(debug_assertions)),
-                    "fileVersion": format!("{}.{}", env!("CARGO_PKG_VERSION").split(['-', '+']).next().unwrap(), env!("ARGUS_BUILD_NUMBER")),
+                    "build": env!("ALCOR_VERSION"),
+                    "buildKind": alcor_app::config::build_kind(env!("ALCOR_VERSION"), cfg!(debug_assertions)),
+                    "fileVersion": format!("{}.{}", env!("CARGO_PKG_VERSION").split(['-', '+']).next().unwrap(), env!("ALCOR_BUILD_NUMBER")),
                 })
             );
             Some(0)
         }
-        Some("--argus-build-info") => Some(87),
-        Some("--argus-compare-version") => Some(compare_version(
+        Some("--alcor-build-info") => Some(87),
+        Some("--alcor-compare-version") => Some(compare_version(
             env!("CARGO_PKG_VERSION"),
             args.get(1).map(String::as_str),
         )),
-        Some("--argus-refresh-icons") => Some(if args.len() == 1 {
+        Some("--alcor-refresh-icons") => Some(if args.len() == 1 {
             refresh_icons();
             0
         } else {
             87
         }),
-        Some("--argus-launch-installed") => {
+        Some("--alcor-launch-installed") => {
             if args
                 .iter()
                 .skip(1)
@@ -41,13 +41,13 @@ pub fn run_mode() -> Option<i32> {
             let Ok(exe) = std::env::current_exe() else {
                 return Some(2);
             };
-            let mut command = argus_app::tasks::quote(&exe.to_string_lossy());
+            let mut command = alcor_app::tasks::quote(&exe.to_string_lossy());
             for arg in &args[1..] {
                 command.push(' ');
                 command.push_str(arg);
             }
             Some(
-                argus_app::tasks::launch_installed(command)
+                alcor_app::tasks::launch_installed(command)
                     .err()
                     .map_or(0, |error| error.code as i32),
             )
@@ -57,7 +57,7 @@ pub fn run_mode() -> Option<i32> {
 }
 
 /// Makes the shell show the icons of files an install replaced under the same
-/// names (argus.exe, and argus.ico for administrator startup). Explorer caches
+/// names (alcor.exe, and alcor.ico for administrator startup). Explorer caches
 /// icons by path and index, so shortcuts on the desktop and pinned to the
 /// taskbar would keep the previous version's icon until it restarts.
 /// SHCNE_ASSOCCHANGED drops that cache only when it comes from a process of
@@ -153,9 +153,9 @@ mod tests {
     #[test]
     fn only_the_shortcuts_directly_in_the_pinned_folder_are_reported() {
         use super::links_in;
-        let folder = std::env::temp_dir().join(format!("argus-pinned-{}", std::process::id()));
+        let folder = std::env::temp_dir().join(format!("alcor-pinned-{}", std::process::id()));
         std::fs::create_dir_all(folder.join("nested.lnk")).unwrap();
-        for name in ["Argus.lnk", "Other.LNK", "notes.txt", "lnk"] {
+        for name in ["Alcor.lnk", "Other.LNK", "notes.txt", "lnk"] {
             std::fs::write(folder.join(name), b"x").unwrap();
         }
         std::fs::write(folder.join("nested.lnk").join("Inner.lnk"), b"x").unwrap();
@@ -164,7 +164,7 @@ mod tests {
             .map(|path| path.file_name().unwrap().to_string_lossy().into_owned())
             .collect();
         found.sort();
-        assert_eq!(found, ["Argus.lnk", "Other.LNK"]);
+        assert_eq!(found, ["Alcor.lnk", "Other.LNK"]);
         assert!(links_in(&folder.join("missing")).is_empty());
         std::fs::remove_dir_all(&folder).unwrap();
     }

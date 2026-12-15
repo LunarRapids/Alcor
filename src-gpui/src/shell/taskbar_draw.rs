@@ -1,7 +1,7 @@
 //! The taskbar monitor drawn into premultiplied BGRA for a layered window.
 //! What it shows and where, in each of the four styles, along a horizontal
 //! taskbar or down a vertical one, is laid out in
-//! `argus_view_logic::taskbar_layout` (no GPUI), re-exported here.
+//! `alcor_view_logic::taskbar_layout` (no GPUI), re-exported here.
 //!
 //! The text is set as the interface sets its own (`gpui-pre-windows`
 //! `direct_write.rs`): DirectWrite lays it out in the interface's face, with
@@ -12,7 +12,7 @@
 //! replaced, had few levels of coverage, hinted curves into steps and left
 //! the coverage uncorrected: light text on a dark taskbar looked ragged and
 //! soft.
-pub(crate) use argus_view_logic::taskbar_layout::*;
+pub(crate) use alcor_view_logic::taskbar_layout::*;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -455,7 +455,7 @@ impl Painter {
                 DWRITE_PIXEL_GEOMETRY_BGR => [19, 183, 54],
                 _ => [37, 182, 37],
             };
-            let chosen = argus_core::monitors::font_family(chosen);
+            let chosen = alcor_core::monitors::font_family(chosen);
             let read = |fresh: bool| {
                 let mut collection = None;
                 factory
@@ -503,7 +503,7 @@ impl Painter {
                 .ok()?;
             let mut metrics = DWRITE_FONT_METRICS::default();
             face.GetMetrics(&mut metrics);
-            let locale_tag = argus_core::i18n::locale().tag();
+            let locale_tag = alcor_core::i18n::locale().tag();
             Some(Self {
                 renderer: Renderer.into(),
                 collection,
@@ -1142,7 +1142,7 @@ impl IDWriteTextRenderer_Impl for Renderer_Impl {
 mod tests {
     use super::{Cell, Fonts, Group, Look, Painter, Run, Tone, fill, fill_joined, lay_out};
     use crate::settings::TaskbarStyle as Style;
-    use argus_view_logic::heat::Level;
+    use alcor_view_logic::heat::Level;
 
     #[test]
     fn joined_parts_fill_as_one_shape_with_round_corners() {
@@ -1320,14 +1320,14 @@ mod tests {
     }
 
     /// Readings as the taskbar shows them, for looking at the text and the
-    /// styles (`ARGUS_TASKBAR_SAMPLES=<png path> cargo test -p argus --lib
+    /// styles (`ALCOR_TASKBAR_SAMPLES=<png path> cargo test -p alcor --lib
     /// taskbar_samples -- --ignored`): each style on a dark and a light
     /// taskbar at 100 %, Windows 11's 48 px high and then Windows 10's
     /// 40 px, and beside it the same four times as large.
     #[test]
     #[ignore]
     fn taskbar_samples() {
-        let Ok(path) = std::env::var("ARGUS_TASKBAR_SAMPLES") else {
+        let Ok(path) = std::env::var("ALCOR_TASKBAR_SAMPLES") else {
             return;
         };
         let wave = |level: f32, swing: f32, seed: f32| {

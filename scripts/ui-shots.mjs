@@ -45,16 +45,16 @@ writeFileSync(
   JSON.stringify({ language: option("--language", "zh-CN"), theme: option("--theme", "dark"), closeToTray: false, updateCheck: false, ...needs.settings }),
 );
 // The development build is enough to look at the interface; measure with --release.
-const source = option("--executable", flag("--release") ? "target/release/argus.exe" : "target/debug/argus.exe");
+const source = option("--executable", flag("--release") ? "target/release/alcor.exe" : "target/debug/alcor.exe");
 assert(existsSync(source), `${source} is missing: build it first`);
 // The instance runs a copy, so that a rebuild meanwhile neither waits on nor
 // replaces it. The copy is removed afterwards (it is the bulk of the output)
 // unless --keep-executable keeps it as the program of a later comparison.
-const executable = resolve(output, "argus.exe");
+const executable = resolve(output, "alcor.exe");
 copyFileSync(source, executable);
 const found = windowProbe(option("--probe"));
 const probe = found.path;
-assert(existsSync(probe), "build the probe first: cargo build --release -p argus-window-probe --features capture");
+assert(existsSync(probe), "build the probe first: cargo build --release -p alcor-window-probe --features capture");
 if (found.shared) console.log(`window probe of the main checkout: ${probe}`);
 const args = ["run", executable, "--hidden", "--test", "--identifier", identifier, "--stop-after", String(runSeconds(steps))];
 if (!live) {

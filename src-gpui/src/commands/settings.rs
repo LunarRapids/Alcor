@@ -1,8 +1,8 @@
 use std::collections::HashMap;
 
-use argus_app::commands as app_commands;
-use argus_core::rules::{ProcessRule, RuleStats};
-use argus_service::ServiceStatus;
+use alcor_app::commands as app_commands;
+use alcor_core::rules::{ProcessRule, RuleStats};
+use alcor_service::ServiceStatus;
 
 use super::{HostShellPort, ServicePrivilegeRouter};
 use crate::AppState;
@@ -42,25 +42,25 @@ pub fn get_settings(app: &Host) -> SettingsView {
 }
 
 pub fn privileged_service_status() -> Result<ServiceStatus, String> {
-    argus_service::status().map_err(|issue| crate::errors::format_service_issue(&issue))
+    alcor_service::status().map_err(|issue| crate::errors::format_service_issue(&issue))
 }
 
 pub fn manage_privileged_service(
     state: &AppState,
-    action: argus_service::ManageServiceAction,
+    action: alcor_service::ManageServiceAction,
 ) -> Result<ServiceStatus, String> {
-    let status = argus_service::manage(action)
+    let status = alcor_service::manage(action)
         .inspect_err(|issue| {
             log::warn!(
                 "privileged service {} failed: {}",
-                argus_core::diagnostics::action(action.as_str()),
+                alcor_core::diagnostics::action(action.as_str()),
                 issue.diagnostic()
             );
         })
         .map_err(|issue| crate::errors::format_service_issue(&issue))?;
     if matches!(
         action,
-        argus_service::ManageServiceAction::Start | argus_service::ManageServiceAction::Install
+        alcor_service::ManageServiceAction::Start | alcor_service::ManageServiceAction::Install
     ) {
         state.sampler.send(crate::sampler::Control::Refresh);
     }
@@ -93,13 +93,13 @@ pub fn save_change(app: &Host, unsaved: &Unsaved, command: &'static str) {
     if let Err(error) = app.settings().save(unsaved) {
         app.emit(HostEvent::SettingsNotSaved {
             command,
-            error: argus_core::os_message::io_error(&error),
+            error: alcor_core::os_message::io_error(&error),
         });
     }
 }
 
 /// The administrator start's state, for settings and onboarding.
-pub fn administrator_status(app: &Host) -> argus_service::admin::Status {
+pub fn administrator_status(app: &Host) -> alcor_service::admin::Status {
     crate::admin::status(app)
 }
 
@@ -109,7 +109,7 @@ pub fn set_administrator_mode(
     enabled: bool,
     defer: bool,
     repair: Option<bool>,
-) -> Result<argus_service::admin::Status, String> {
+) -> Result<alcor_service::admin::Status, String> {
     crate::admin::set_mode(app, enabled, defer, repair)
 }
 
@@ -171,7 +171,7 @@ pub fn set_ai_access(app: &Host, value: bool) -> Result<SettingsView, String> {
     Ok(settings_view(app))
 }
 
-pub fn ai_access_status(app: &Host) -> argus_app::automation::AccessStatus {
+pub fn ai_access_status(app: &Host) -> alcor_app::automation::AccessStatus {
     crate::automation::status(app)
 }
 
@@ -263,7 +263,7 @@ pub fn set_autostart(app: &Host, enabled: bool) -> Result<SettingsView, String> 
     let product = &app.package_info().name;
     if !enabled {
         autostart::disable(product)?;
-    } else if let Some(path) = argus_service::admin::launcher(&app.config().identifier) {
+    } else if let Some(path) = alcor_service::admin::launcher(&app.config().identifier) {
         autostart::enable_admin(app, &path)?;
     } else if autostart::running_as_copy() {
         // Enabling as usual would name this copy of the task manager replacement.
@@ -294,7 +294,7 @@ pub fn set_kernel_sensors(
     app: &Host,
     enabled: bool,
     replace: bool,
-) -> Result<SettingsView, argus_app::ports::KernelSensorError> {
+) -> Result<SettingsView, alcor_app::ports::KernelSensorError> {
     app_commands::set_kernel_sensors(
         app.settings(),
         &app.app().sampler,
@@ -315,7 +315,7 @@ pub fn set_alcor_settings(
     });
     app.settings()
         .save(&unsaved)
-        .map_err(|e| argus_core::os_message::io_error(&e))?;
+        .map_err(|e| alcor_core::os_message::io_error(&e))?;
     crate::shell::apply_thresholds_enabled(alcor.thresholds_enabled);
     crate::shell::alcor_runtime::apply_settings(app, &alcor);
     Ok(settings_view(app))
@@ -345,9 +345,9 @@ pub fn alcor_pick_replay_dir(app: &Host, is_temp: bool) -> Result<SettingsView, 
     let _reset = ResetGuard;
 
     let title = if is_temp {
-        argus_core::tr!("host.pickReplayTemp")
+        alcor_core::tr!("host.pickReplayTemp")
     } else {
-        argus_core::tr!("host.pickReplayExport")
+        alcor_core::tr!("host.pickReplayExport")
     };
     if let Some(path_str) = super::pick_folder_win32(&title) {
         let unsaved = app.settings().change(move |s| {
@@ -359,7 +359,7 @@ pub fn alcor_pick_replay_dir(app: &Host, is_temp: bool) -> Result<SettingsView, 
         });
         app.settings()
             .save(&unsaved)
-            .map_err(|e| argus_core::os_message::io_error(&e))?;
+            .map_err(|e| alcor_core::os_message::io_error(&e))?;
         let alcor = app.settings().get().alcor;
         crate::shell::alcor_runtime::apply_settings(app, &alcor);
         app.emit(crate::native_runtime::HostEvent::AlcorSettingsChanged);
@@ -381,14 +381,14 @@ pub fn alcor_pick_screenshot_dir(app: &Host) -> Result<SettingsView, String> {
     }
     let _reset = ResetGuard;
 
-    let title = argus_core::tr!("host.pickScreenshotDir");
+    let title = alcor_core::tr!("host.pickScreenshotDir");
     if let Some(path_str) = super::pick_folder_win32(&title) {
         let unsaved = app.settings().change(move |s| {
             s.alcor.screenshot.save_dir = path_str.clone();
         });
         app.settings()
             .save(&unsaved)
-            .map_err(|e| argus_core::os_message::io_error(&e))?;
+            .map_err(|e| alcor_core::os_message::io_error(&e))?;
         let alcor = app.settings().get().alcor;
         crate::shell::alcor_runtime::apply_settings(app, &alcor);
         app.emit(crate::native_runtime::HostEvent::AlcorSettingsChanged);
@@ -410,7 +410,7 @@ pub fn alcor_pick_rtss_exe(app: &Host) -> Result<SettingsView, String> {
     }
     let _reset = ResetGuard;
 
-    let title = argus_core::tr!("host.pickRtssExe");
+    let title = alcor_core::tr!("host.pickRtssExe");
     let picked = rfd::FileDialog::new()
         .set_title(&title)
         .add_filter("RTSS.exe", &["exe"])
@@ -423,7 +423,7 @@ pub fn alcor_pick_rtss_exe(app: &Host) -> Result<SettingsView, String> {
         });
         app.settings()
             .save(&unsaved)
-            .map_err(|e| argus_core::os_message::io_error(&e))?;
+            .map_err(|e| alcor_core::os_message::io_error(&e))?;
         let alcor = app.settings().get().alcor;
         crate::shell::alcor_runtime::apply_settings(app, &alcor);
         app.emit(crate::native_runtime::HostEvent::AlcorSettingsChanged);
@@ -450,6 +450,6 @@ pub fn alcor_resize_desktop(
     });
     app.settings()
         .save(&unsaved)
-        .map_err(|e| argus_core::os_message::io_error(&e))?;
+        .map_err(|e| alcor_core::os_message::io_error(&e))?;
     Ok(settings_view(app))
 }

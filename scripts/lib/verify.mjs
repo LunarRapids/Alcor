@@ -4,7 +4,7 @@
 import { CRATES } from "./module-cycles.mjs";
 
 /** Locale-tagged environment of Rust tests, as CI runs them (English Windows). */
-const TEST_ENV = { ARGUS_LOCALE: "en-US" };
+const TEST_ENV = { ALCOR_LOCALE: "en-US" };
 const RUST_TARGET = ["--target-dir", "target/rust-analyzer"];
 
 /**
@@ -13,7 +13,7 @@ const RUST_TARGET = ["--target-dir", "target/rust-analyzer"];
  * change to any of them lints all three for a macOS target, since the later
  * ones depend on the first (`pnpm check:portable`, a step of check.yml).
  */
-export const PORTABLE_PACKAGES = ["argus-core", "argus-view-logic", "argus-app"];
+export const PORTABLE_PACKAGES = ["alcor-core", "alcor-view-logic", "alcor-app"];
 const PORTABLE_TARGET = "aarch64-apple-darwin";
 const PORTABLE_CLIPPY = ["clippy", "--locked", "--target", PORTABLE_TARGET, ...PORTABLE_PACKAGES.flatMap((p) => ["-p", p]), ...RUST_TARGET, "--", "-D", "warnings"];
 
@@ -26,45 +26,45 @@ const PORTABLE_CLIPPY = ["clippy", "--locked", "--target", PORTABLE_TARGET, ...P
 export const STEP_RULES = [
   [/^src-gpui\/src\/frontend\/pages\/about\.rs$/, ["about-links", "about-scroll", "diagnostic-summary"]],
   [/^src-gpui\/src\/frontend\/diagnostic_summary\.rs$/, ["diagnostic-summary"]],
-  [/^src-gpui\/src\/frontend\/pages\/(history|watch)\/|^crates\/argus-view-logic\/src\/history_series\.rs$/, ["history-page", "history-menus", "history-picker"]],
+  [/^src-gpui\/src\/frontend\/pages\/(history|watch)\/|^crates\/alcor-view-logic\/src\/history_series\.rs$/, ["history-page", "history-menus", "history-picker"]],
   [/^src-gpui\/src\/frontend\/pages\/history\/settings\.rs$/, ["history-settings"]],
-  [/^src-gpui\/src\/frontend\/pages\/performance\/disk_details|^crates\/argus-view-logic\/src\/disk_health_sheet\.rs$/, ["disk-details-layout", "disk-details-held", "disk-counters-unavailable"]],
-  [/^src-gpui\/src\/disk_reads\.rs$|^crates\/argus-app\/src\/read_marker\.rs$/, ["disk-details-held"]],
+  [/^src-gpui\/src\/frontend\/pages\/performance\/disk_details|^crates\/alcor-view-logic\/src\/disk_health_sheet\.rs$/, ["disk-details-layout", "disk-details-held", "disk-counters-unavailable"]],
+  [/^src-gpui\/src\/disk_reads\.rs$|^crates\/alcor-app\/src\/read_marker\.rs$/, ["disk-details-held"]],
   [/^src-gpui\/src\/frontend\/pages\/performance/, ["performance-menus", "cpu-cores", "device-order", "gpu-low-power"]],
-  [/^src-gpui\/src\/frontend\/(charts|gpu_usage|hundred)|^crates\/argus-view-logic\/src\/gpu_usage\.rs$/, ["performance-menus", "cpu-cores", "gpu-low-power", "desk-live"]],
+  [/^src-gpui\/src\/frontend\/(charts|gpu_usage|hundred)|^crates\/alcor-view-logic\/src\/gpu_usage\.rs$/, ["performance-menus", "cpu-cores", "gpu-low-power", "desk-live"]],
   [/^src-gpui\/src\/frontend\/pages\/(settings\/|section_rail\.rs$)/, ["section-rail", "service-damaged", "hardware-acceleration", "history-settings"]],
   [/^src-gpui\/src\/frontend\/pages\/settings\/data\.rs$/, ["byte-units"]],
   [/^src-gpui\/src\/frontend\/pages\/settings\/ai\.rs$/, ["ai-access"]],
-  [/^src-gpui\/src\/frontend\/(pages\/settings\/fonts|theme|appearance)\.rs$|^src-gpui\/src\/platform\/fonts\.rs$|^crates\/argus-view-logic\/src\/fonts\.rs$/, ["font-family", "taskbar-font"]],
+  [/^src-gpui\/src\/frontend\/(pages\/settings\/fonts|theme|appearance)\.rs$|^src-gpui\/src\/platform\/fonts\.rs$|^crates\/alcor-view-logic\/src\/fonts\.rs$/, ["font-family", "taskbar-font"]],
   [/^src-gpui\/src\/frontend\/pages\/components\.rs$/, ["tray-icon", "monitor-metrics", "section-rail", "tray-flyouts", "thresholds", "taskbar-format", "taskbar-names", "taskbar-swap", "taskbar-font"]],
   [/^src-gpui\/src\/frontend\/pages\/components\/names\.rs$/, ["taskbar-names", "taskbar-swap", "monitor-metrics"]],
   [/^src-gpui\/src\/frontend\/pages\/components\/swap\.rs$/, ["taskbar-swap", "monitor-metrics"]],
-  [/^src-gpui\/src\/frontend\/pages\/components\/thresholds\.rs$|^crates\/argus-view-logic\/src\/heat\.rs$/, ["thresholds", "monitors"]],
-  [/^src-gpui\/src\/frontend\/pages\/components\/value_format\.rs$|^crates\/argus-view-logic\/src\/value_format\.rs$/, ["taskbar-format", "monitors"]],
+  [/^src-gpui\/src\/frontend\/pages\/components\/thresholds\.rs$|^crates\/alcor-view-logic\/src\/heat\.rs$/, ["thresholds", "monitors"]],
+  [/^src-gpui\/src\/frontend\/pages\/components\/value_format\.rs$|^crates\/alcor-view-logic\/src\/value_format\.rs$/, ["taskbar-format", "monitors"]],
   [/^src-gpui\/src\/frontend\/pages\/vitals\.rs$/, ["vitals-visibility"]],
   [/^src-gpui\/src\/frontend\/pages\/details/, ["process-copy", "process-facts", "process-counters", "power-columns", "process-selection"]],
-  [/^src-gpui\/src\/frontend\/picks\.rs$|^crates\/argus-view-logic\/src\/selection\.rs$/, ["process-selection"]],
+  [/^src-gpui\/src\/frontend\/picks\.rs$|^crates\/alcor-view-logic\/src\/selection\.rs$/, ["process-selection"]],
   [/^src-gpui\/src\/frontend\/(tables|plain)/, ["table-rows", "column-widths", "column-widths-stable", "process-groups", "startup-tasks"]],
   [/^src-gpui\/src\/frontend\/tables\/touch\.rs$/, ["touch-input"]],
   [/^src-gpui\/src\/frontend\/tables\/export\.rs$|^src-gpui\/src\/frontend\/list_copy\.rs$/, ["table-csv", "process-copy"]],
-  [/^src-gpui\/src\/frontend\/columns|^crates\/argus-view-logic\/src\/columns\.rs$/, ["list-columns", "column-drag", "process-facts", "process-counters", "power-columns", "header-menu", "process-no-gpu"]],
+  [/^src-gpui\/src\/frontend\/columns|^crates\/alcor-view-logic\/src\/columns\.rs$/, ["list-columns", "column-drag", "process-facts", "process-counters", "power-columns", "header-menu", "process-no-gpu"]],
   [/^src-gpui\/src\/frontend\/menus\.rs$/, ["header-menu", "performance-menus", "history-menus", "process-tree", "process-dump", "process-copy", "process-window", "process-menu-overflow"]],
-  [/^src-gpui\/src\/frontend\/(lists|collation|type_search)\.rs$|^crates\/argus-view-logic\/src\/collation\.rs$/, ["process-tree", "process-groups", "process-order-held", "process-visibility"]],
-  [/^src-gpui\/src\/frontend\/(users|visibility)\.rs$|^crates\/argus-view-logic\/src\/visibility\.rs$/, ["process-users", "process-visibility"]],
-  [/^src-gpui\/src\/frontend\/(monitors|tray\/monitor)|^src-gpui\/src\/shell\/(desk|taskbar|taskbar_draw|displays|gdi_icon)\.rs$|^crates\/argus-view-logic\/src\/(taskbar_layout(\.rs$|\/)|monitor_projection\.rs$)/, ["monitors", "monitor-display", "monitor-order", "monitor-metrics", "monitor-vertical", "desk-looks", "desk-start", "desk-live", "taskbar-format", "taskbar-names", "taskbar-swap", "taskbar-overflow", "taskbar-hover", "taskbar-font"]],
+  [/^src-gpui\/src\/frontend\/(lists|collation|type_search)\.rs$|^crates\/alcor-view-logic\/src\/collation\.rs$/, ["process-tree", "process-groups", "process-order-held", "process-visibility"]],
+  [/^src-gpui\/src\/frontend\/(users|visibility)\.rs$|^crates\/alcor-view-logic\/src\/visibility\.rs$/, ["process-users", "process-visibility"]],
+  [/^src-gpui\/src\/frontend\/(monitors|tray\/monitor)|^src-gpui\/src\/shell\/(desk|taskbar|taskbar_draw|displays|gdi_icon)\.rs$|^crates\/alcor-view-logic\/src\/(taskbar_layout(\.rs$|\/)|monitor_projection\.rs$)/, ["monitors", "monitor-display", "monitor-order", "monitor-metrics", "monitor-vertical", "desk-looks", "desk-start", "desk-live", "taskbar-format", "taskbar-names", "taskbar-swap", "taskbar-overflow", "taskbar-hover", "taskbar-font"]],
   // What lights up under the pointer on the taskbar monitor: only a reading
   // with a card, or the mark.
-  [/^crates\/argus-view-logic\/src\/reading_card\.rs$/, ["taskbar-hover"]],
+  [/^crates\/alcor-view-logic\/src\/reading_card\.rs$/, ["taskbar-hover"]],
   [/^src-gpui\/src\/frontend\/tray|^src-gpui\/src\/shell(\.rs$|\/(tray|flyout|foreground|gdi_icon|main_wndproc))/, ["tray-flyouts", "tray-reopen", "tray-page", "tray-icon"]],
   // The cards that resting on the taskbar monitor opens: a reading's, and
   // the readings it has no room for.
-  [/^src-gpui\/src\/frontend\/tray(\.rs$|\/detail\.rs$)|^src-gpui\/src\/shell\/(main_wndproc|taskbar)\.rs$|^crates\/argus-view-logic\/src\/reading_card\.rs$/, ["taskbar-overflow", "taskbar-detail"]],
+  [/^src-gpui\/src\/frontend\/tray(\.rs$|\/detail\.rs$)|^src-gpui\/src\/shell\/(main_wndproc|taskbar)\.rs$|^crates\/alcor-view-logic\/src\/reading_card\.rs$/, ["taskbar-overflow", "taskbar-detail"]],
   // The card that resting on a group of the desktop monitor opens beside it.
-  [/^src-gpui\/src\/frontend\/(tray(\.rs$|\/detail\.rs$)|monitors(\.rs$|\/desk\.rs$))|^src-gpui\/src\/shell\/(desk(\.rs$|\/)|main_wndproc\.rs$)|^src-gpui\/src\/tray_anchor\.rs$|^crates\/argus-view-logic\/src\/(reading_card|monitor_projection)\.rs$/, ["desk-detail"]],
+  [/^src-gpui\/src\/frontend\/(tray(\.rs$|\/detail\.rs$)|monitors(\.rs$|\/desk\.rs$))|^src-gpui\/src\/shell\/(desk(\.rs$|\/)|main_wndproc\.rs$)|^src-gpui\/src\/tray_anchor\.rs$|^crates\/alcor-view-logic\/src\/(reading_card|monitor_projection)\.rs$/, ["desk-detail"]],
   [/^src-gpui\/src\/errors\.rs$/, ["service-damaged", "criticality-unknown", "file-lock-layout"]],
   [/^src-gpui\/src\/frontend\/caption\.rs$/, ["caption-buttons"]],
   [/^src-gpui\/src\/frontend\/dialogs\/file_lock\.rs$/, ["file-lock-layout"]],
-  [/^src-gpui\/src\/frontend\/dialogs\/run_task\.rs$|^crates\/argus-app\/src\/tasks[/.]/, ["run-task"]],
+  [/^src-gpui\/src\/frontend\/dialogs\/run_task\.rs$|^crates\/alcor-app\/src\/tasks[/.]/, ["run-task"]],
   [/^src-gpui\/src\/frontend\/dialogs\/process_actions\.rs$/, ["process-suspend", "criticality-unknown", "process-dump"]],
   [/^src-gpui\/src\/frontend\/dialogs\/service_actions\.rs$/, ["delete-entries"]],
   [/^src-gpui\/src\/frontend\/dialogs(\.rs$|\/(frame|scrim|toasts|outcomes|presence)\.rs$)/, ["localization"]],
@@ -72,13 +72,13 @@ export const STEP_RULES = [
   [/^src-gpui\/src\/frontend\/star\.rs$/, ["star-reminder"]],
   [/^src-gpui\/src\/frontend\/(portable\.rs$|welcome(\.rs$|\/onboarding\.rs$))/, ["portable-notice", "onboarding-steps"]],
   [/^resources\/desktop\.json$|^locales\/[^/]+\/onboarding\.json$/, ["onboarding-steps"]],
-  [/^src-gpui\/src\/frontend\/(release_notes\.rs$|welcome\/update_reader\.rs$)|^crates\/argus-view-logic\/src\/update_notice\.rs$/, ["update-reader"]],
+  [/^src-gpui\/src\/frontend\/(release_notes\.rs$|welcome\/update_reader\.rs$)|^crates\/alcor-view-logic\/src\/update_notice\.rs$/, ["update-reader"]],
   [/^src-gpui\/src\/frontend\/(scrollbar|shift)\.rs$/, ["scale-scroll", "about-scroll"]],
   [/^src-gpui\/src\/frontend\/(reorder|flip)\.rs$/, ["device-order", "monitor-order", "column-drag"]],
   [/^src-gpui\/src\/frontend\/(tips|icon_motion)\.rs$/, ["column-widths", "caption-buttons", "about-links"]],
   [/^src-gpui\/src\/frontend\/motion\.rs$|^src-gpui\/src\/window_motion/, ["window-motion", "vitals-visibility", "tray-reopen"]],
   [/^src-gpui\/src\/frontend\/(theme|appearance|assets)\.rs$/, ["localization", "backdrop-fallback", "caption-buttons"]],
-  [/^src-gpui\/src\/frontend\/units\.rs$|^crates\/argus-view-logic\/src\/units\.rs$/, ["byte-units", "column-widths", "monitor-metrics", "vitals-visibility"]],
+  [/^src-gpui\/src\/frontend\/units\.rs$|^crates\/alcor-view-logic\/src\/units\.rs$/, ["byte-units", "column-widths", "monitor-metrics", "vitals-visibility"]],
   [/^src-gpui\/src\/frontend\.rs$|^src-gpui\/src\/frontend\/(layout|pages|widgets|inline|state)\.rs$/, ["localization", "status-rate", "nav-icons", "window-picker"]],
   [/^src-gpui\/src\/window_picker\.rs$/, ["window-picker"]],
   [/^src-gpui\/src\/(window_state|platform\/)/, ["window-maximized-restore", "window-restore"]],
@@ -88,15 +88,15 @@ export const STEP_RULES = [
   // The startup page's failure notices: the reason chosen in the backend and
   // its wording.
   [/^src-gpui\/src\/frontend\/backend\.rs$|^locales\/[^/]+\/startup\.json$/, ["startup-tasks", "delete-entries"]],
-  [/^crates\/argus-view-logic\/src\/model\/core_grid\.rs$/, ["cpu-cores"]],
-  [/^crates\/argus-view-logic\/src\/model\/process_tree\.rs$/, ["process-tree"]],
-  [/^crates\/argus-view-logic\/src\/model\/user_groups\.rs$/, ["process-users"]],
-  [/^crates\/argus-view-logic\/src\/model\/process_rows\.rs$/, ["process-groups", "process-facts", "process-counters", "power-columns"]],
-  [/^crates\/argus-view-logic\/src\/model\/sensor_layout\.rs$/, ["performance-menus", "cpu-cores"]],
-  [/^crates\/argus-view-logic\/src\/model\/timeline\.rs$/, ["performance-menus", "desk-live"]],
+  [/^crates\/alcor-view-logic\/src\/model\/core_grid\.rs$/, ["cpu-cores"]],
+  [/^crates\/alcor-view-logic\/src\/model\/process_tree\.rs$/, ["process-tree"]],
+  [/^crates\/alcor-view-logic\/src\/model\/user_groups\.rs$/, ["process-users"]],
+  [/^crates\/alcor-view-logic\/src\/model\/process_rows\.rs$/, ["process-groups", "process-facts", "process-counters", "power-columns"]],
+  [/^crates\/alcor-view-logic\/src\/model\/sensor_layout\.rs$/, ["performance-menus", "cpu-cores"]],
+  [/^crates\/alcor-view-logic\/src\/model\/timeline\.rs$/, ["performance-menus", "desk-live"]],
   // The rest of the interface's logic outside GPUI, as for a frontend file
   // no rule names.
-  [/^crates\/argus-view-logic\/src\/(model|prefs|catalog|regional)\.rs$|^src-gpui\/src\/(catalog|regional)\.rs$/, ["localization"]],
+  [/^crates\/alcor-view-logic\/src\/(model|prefs|catalog|regional)\.rs$|^src-gpui\/src\/(catalog|regional)\.rs$/, ["localization"]],
   [/^locales\//, ["localization"]],
   [/^vendor\/gpui-pre-windows\/src\/(device_fallback|adapter_selection|directx_devices)\.rs$/, ["renderer-fallback", "hardware-acceleration"]],
   [/^vendor\/gpui-pre-windows\/src\/(frame_clock|vsync)\.rs$/, ["compositor-clock-fallback"]],
@@ -105,14 +105,14 @@ export const STEP_RULES = [
 
 /** Workspace packages by folder (the tests hold it to Cargo.toml's members). */
 export const RUST_PACKAGE_PATHS = {
-  "crates/argus-core": "argus-core",
-  "crates/argus-service": "argus-service",
-  "crates/argus-app": "argus-app",
-  "crates/argus-view-logic": "argus-view-logic",
-  "src-gpui": "argus",
-  "tools/window-probe": "argus-window-probe",
-  "tools/update-signer": "argus-update-signer",
-  "crates/argus-update-signature": "argus-update-signature",
+  "crates/alcor-core": "alcor-core",
+  "crates/alcor-service": "alcor-service",
+  "crates/alcor-app": "alcor-app",
+  "crates/alcor-view-logic": "alcor-view-logic",
+  "src-gpui": "alcor",
+  "tools/window-probe": "alcor-window-probe",
+  "tools/update-signer": "alcor-update-signer",
+  "crates/alcor-update-signature": "alcor-update-signature",
 };
 
 /** The workspace package a path belongs to, or null. */
@@ -127,7 +127,7 @@ export function stepFilesFor(path) {
   if (own) return own[1] === "known-failures" ? [] : [own[1]];
   const named = STEP_RULES.filter(([pattern]) => pattern.test(path)).flatMap(([, names]) => names);
   if (named.length) return named;
-  return /^src-gpui\/src\/frontend[/.]|^crates\/argus-view-logic\/src\//.test(path) ? ["localization"] : [];
+  return /^src-gpui\/src\/frontend[/.]|^crates\/alcor-view-logic\/src\//.test(path) ? ["localization"] : [];
 }
 
 const isRust = (path) => /\.rs$|(^|\/)Cargo\.toml$|^Cargo\.lock$|(^|\/)build\.rs$/.test(path);
@@ -171,12 +171,12 @@ export function plan(files, { dependents = {}, ui = true, stepNames = null } = {
   add("module cycles", "node", ["scripts/module-cycles.mjs"], why((f) => /\.rs$/.test(f) && CRATES.some((crate) => f.startsWith(`${crate}/src/`))));
 
   // Rust: format the changed packages, Clippy them with what depends on them,
-  // test the changed ones. Vendored GPUI is checked through Argus.
+  // test the changed ones. Vendored GPUI is checked through Alcor.
   const changed = new Set();
   const reasons = new Map();
   for (const file of files.filter(isRust)) {
     const own = packageOf(file);
-    const name = own ?? (/^vendor\/gpui-pre/.test(file) ? "argus" : /^Cargo\.(toml|lock)$/.test(file) ? "*" : null);
+    const name = own ?? (/^vendor\/gpui-pre/.test(file) ? "alcor" : /^Cargo\.(toml|lock)$/.test(file) ? "*" : null);
     if (!name) continue;
     changed.add(name);
     reasons.set(name, [...(reasons.get(name) ?? []), file]);
@@ -203,7 +203,7 @@ export function plan(files, { dependents = {}, ui = true, stepNames = null } = {
   }
   const windowsVendor = why((f) => /^vendor\/gpui-pre-windows\/.*\.rs$/.test(f));
   add("gpui-pre-windows tests", "cargo", ["test", "--locked", "-p", "gpui-pre-windows", "--lib", ...RUST_TARGET], windowsVendor);
-  // The notices list the crates linked into argus.exe, the vendored code and bundled assets.
+  // The notices list the crates linked into alcor.exe, the vendored code and bundled assets.
   add("third-party notices", "node", ["scripts/notices.mjs", "--check"], why((f) => /(^|\/)Cargo\.toml$|^Cargo\.lock$|^vendor\/[^/]+\/LICENSE|^resources\/tray\/runner\//.test(f)));
 
   // Interface: a development build, the probe if its source changed, then
@@ -216,8 +216,8 @@ export function plan(files, { dependents = {}, ui = true, stepNames = null } = {
     const stepWhy = [...new Set([...steps.values()].flat())];
     if (!ui) notes.push(`step files left out (--no-ui): ${names.join(" ")}`);
     else {
-      add("development build", "cargo", ["build", "-p", "argus", "--bin", "argus"], stepWhy);
-      add("window probe", "cargo", ["build", "--release", "-p", "argus-window-probe", "--features", "capture"], why((f) => /^tools\/window-probe\/(src|Cargo\.toml)/.test(f)));
+      add("development build", "cargo", ["build", "-p", "alcor", "--bin", "alcor"], stepWhy);
+      add("window probe", "cargo", ["build", "--release", "-p", "alcor-window-probe", "--features", "capture"], why((f) => /^tools\/window-probe\/(src|Cargo\.toml)/.test(f)));
       add("step files", "node", ["scripts/ui-steps.mjs", ...names], stepWhy);
     }
   }
@@ -241,7 +241,7 @@ export function dependentsOf(metadata) {
   for (const pkg of metadata.packages)
     for (const dependency of pkg.dependencies)
       if (names.has(dependency.name) && dependency.name !== pkg.name) (dependents[dependency.name] ??= []).push(pkg.name);
-  // Through more than one step (argus-core → argus-app → argus).
+  // Through more than one step (alcor-core → alcor-app → alcor).
   const closure = {};
   for (const name of names) {
     const seen = new Set();

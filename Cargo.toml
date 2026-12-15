@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/argus-core", "crates/argus-service", "crates/argus-app", "crates/argus-view-logic", "crates/alcor-media", "crates/alcor-replay", "src-gpui", "tools/window-probe", "tools/update-signer", "crates/argus-update-signature"]
+members = ["crates/alcor-core", "crates/alcor-service", "crates/alcor-app", "crates/alcor-view-logic", "crates/alcor-media", "crates/alcor-replay", "src-gpui", "tools/window-probe", "tools/update-signer", "crates/alcor-update-signature"]
 default-members = ["src-gpui"]
 exclude = ["vendor/gpui-pre", "vendor/gpui-pre-windows"]
 
@@ -13,14 +13,14 @@ version = "1.0.2"
 edition = "2024"
 rust-version = "1.100.0"
 license = "AGPL-3.0-or-later"
-authors = ["Argus contributors"]
+authors = ["Alcor contributors"]
 repository = "https://github.com/LunarRapids/Alcor"
 homepage = "https://github.com/LunarRapids/Alcor"
 
 [workspace.dependencies]
 # Shared Windows API features used by collection, services and the native host.
 windows = { version = "0.101.0", features = [
-  # argus-core and the host
+  # alcor-core and the host
   "ApplicationModel",
   "Data_Xml_Dom",
   "Management_Deployment",
@@ -146,17 +146,17 @@ debug = false
 # opt-level 0 the dev app scrolled tables at ~85 fps where release reaches
 # ~125. At level 2 a one-line change in the interface crate rebuilds in about
 # a minute, nearly all of it code generation of that one crate.
-[profile.dev.package.argus]
+[profile.dev.package.alcor]
 opt-level = 2
 
 # The interface's logic outside GPUI (process rows, columns, formats), which
 # runs every sample as the interface does. Its tests need no speed: at
 # opt-level 0 they rebuild after a change in about 4 s instead of 9.
-[profile.dev.package.argus-view-logic]
+[profile.dev.package.alcor-view-logic]
 opt-level = 2
 
-[profile.test.package.argus-view-logic]
+[profile.test.package.alcor-view-logic]
 opt-level = 0
 
-[profile.dev.package.argus-core]
+[profile.dev.package.alcor-core]
 opt-level = 2

@@ -72,7 +72,7 @@ fn main() -> anyhow::Result<()> {
             args.get(4).map_or("", String::as_str),
         )?,
         _ => anyhow::bail!(
-            "usage: argus-window-probe run EXE [ARGS] | capture PID PNG | capture-flyout PID PNG | capture-window PID PNG CLASS [TITLE] | capture-preview PID PNG INACTIVE ACTIVE | compare LEFT RIGHT | crop IN OUT X Y W H [SCALE] | sheet OUT X Y W H COLUMNS SCALE IN... | frame-contrast DIRECTORY | track-chart DIRECTORY"
+            "usage: alcor-window-probe run EXE [ARGS] | capture PID PNG | capture-flyout PID PNG | capture-window PID PNG CLASS [TITLE] | capture-preview PID PNG INACTIVE ACTIVE | compare LEFT RIGHT | crop IN OUT X Y W H [SCALE] | sheet OUT X Y W H COLUMNS SCALE IN... | frame-contrast DIRECTORY | track-chart DIRECTORY"
         ),
     }
     Ok(())

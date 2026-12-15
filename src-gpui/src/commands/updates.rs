@@ -1,4 +1,4 @@
-use argus_app::commands as app_commands;
+use alcor_app::commands as app_commands;
 
 use super::HostShellPort;
 use super::settings::settings_view;
@@ -17,7 +17,7 @@ pub fn check_update(app: &Host) -> UpdateStatus {
     updater::status(app)
 }
 
-/// Runs the downloaded installer; Argus exits and the installer relaunches it.
+/// Runs the downloaded installer; Alcor exits and the installer relaunches it.
 pub fn install_update(app: &Host) -> Result<(), updater::InstallError> {
     updater::install(app)
 }
@@ -39,7 +39,7 @@ pub fn set_update_settings(
             s.update_route = route;
             s.update_proxy = proxy;
         })
-        .map_err(|e| argus_core::os_message::io_error(&e))?;
+        .map_err(|e| alcor_core::os_message::io_error(&e))?;
     // A downloaded update belongs to the old channel; look at the new one now.
     if previous != channel {
         updater::reset(app);
@@ -73,7 +73,7 @@ pub fn open_download_page() -> Result<(), String> {
     app_commands::open_download_page(&HostShellPort(None))
 }
 
-/// Opens one of the project's pages named by `argus_app::commands::project_page`.
+/// Opens one of the project's pages named by `alcor_app::commands::project_page`.
 pub fn open_project_page(page: String) -> Result<(), String> {
     app_commands::open_project_page(&HostShellPort(None), updater::REPO, page)
 }

@@ -1,3 +1,3 @@
-//! Formatting figures into human-sized units, in `argus_view_logic::units`
+//! Formatting figures into human-sized units, in `alcor_view_logic::units`
 //! (no GPUI).
-pub use argus_view_logic::units::*;
+pub use alcor_view_logic::units::*;

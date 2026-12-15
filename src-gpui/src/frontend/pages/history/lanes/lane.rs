@@ -828,7 +828,7 @@ impl Desktop {
                 return None;
             }
             let sensors = self.snapshot.as_ref()?.hardware.cpu_sensors.as_ref()?;
-            if sensors.state != argus_core::hardware::SensorState::Ready {
+            if sensors.state != alcor_core::hardware::SensorState::Ready {
                 return None;
             }
             let available = match key.as_str() {

@@ -1,12 +1,12 @@
 //! Leak alerts on the process page. The sampler reports processes that appear
-//! to leak handles or processes (`argus_core::leaks`); here the interface
+//! to leak handles or processes (`alcor_core::leaks`); here the interface
 //! picks the findings to show, marks the processes they concern, lists them
 //! under the header's mark and explains each in the details pane.
 use super::layout::Side;
 use super::*;
-pub(in crate::frontend) use argus_core::leaks::LeakKind;
-use argus_core::leaks::{Leak, LeakEvidence};
-use argus_core::{ProcessBirthMs, ProcessRow, Snapshot};
+pub(in crate::frontend) use alcor_core::leaks::LeakKind;
+use alcor_core::leaks::{Leak, LeakEvidence};
+use alcor_core::{ProcessBirthMs, ProcessRow, Snapshot};
 use std::collections::BTreeSet;
 use widgets::{Handler, ToastKind, Tone};
 
@@ -501,8 +501,8 @@ impl Desktop {
 #[cfg(test)]
 mod tests {
     use super::{Filter, LeakAnnotations, program};
-    use argus_core::leaks::{Leak, LeakEvidence, LeakKind, LeakMember};
-    use argus_core::{ProcessBirthMs, ProcessRow, Snapshot};
+    use alcor_core::leaks::{Leak, LeakEvidence, LeakKind, LeakMember};
+    use alcor_core::{ProcessBirthMs, ProcessRow, Snapshot};
 
     fn sample() -> Snapshot {
         Snapshot {

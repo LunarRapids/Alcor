@@ -1,11 +1,11 @@
 {
-  "about": "用 `data` 控制换上三个服务与三个启动项，核对右键菜单的“删除”：Argus 自己的特权服务与应用包启动任务不可删除；其余经菜单打开确认框、确认后发出 `delete_service` 或 `delete_startup_item`（`skippedRequest`），再用 `resolve` 模拟成功、标记删除与各类失败，核对通知中的原因，并捕获系统服务、注册表项与启动文件夹中程序本体的确认框。",
+  "about": "用 `data` 控制换上三个服务与三个启动项，核对右键菜单的“删除”：Alcor 自己的特权服务与应用包启动任务不可删除；其余经菜单打开确认框、确认后发出 `delete_service` 或 `delete_startup_item`（`skippedRequest`），再用 `resolve` 模拟成功、标记删除与各类失败，核对通知中的原因，并捕获系统服务、注册表项与启动文件夹中程序本体的确认框。",
   "window": [1200, 800],
   "steps": [
     {"control":{"page":"services","motion":"off","pointerOutside":true,"data":{"services":[
       {"name":"VendorUpdate","displayName":"Vendor Update Service","description":"Keeps Vendor apps up to date.","state":"stopped","startType":"manual","pid":0,"path":"\"C:\\Program Files\\Vendor\\update.exe\" /service","account":"LocalSystem","canStop":false,"shared":false},
       {"name":"Spooler","displayName":"Print Spooler","description":"Prints.","state":"running","startType":"auto","pid":2400,"path":"C:\\WINDOWS\\System32\\spoolsv.exe","account":"LocalSystem","canStop":true,"shared":false},
-      {"name":"ArgusPrivileged","displayName":"Argus Privileged Service","description":"Argus.","state":"running","startType":"auto","pid":2500,"path":"\"C:\\Program Files\\Argus\\argus-service.exe\"","account":"LocalSystem","canStop":true,"shared":false}
+      {"name":"AlcorPrivileged","displayName":"Alcor Privileged Service","description":"Alcor.","state":"running","startType":"auto","pid":2500,"path":"\"C:\\Program Files\\Alcor\\alcor-service.exe\"","account":"LocalSystem","canStop":true,"shared":false}
     ]}}},
     {"control":{"rowMenu":0},"inspect":"menu","label":"own-service","expect":{"state.items.13":"删除","state.disabled.13":true}},
     {"control":{"keys":["escape"]}},
@@ -15,7 +15,7 @@
     {"control":{"keys":["enter"]},"inspect":"layout","label":"service-confirmed","expect":{"dialog":null,"skippedRequest.command":"delete_service","skippedRequest.args.name":"VendorUpdate"}},
     {"control":{"resolve":{"command":"delete_service","args":{"name":"VendorUpdate","title":"Vendor Update Service"},"ok":true,"value":{"pending":false}}},"wait":300,"inspect":"layout","label":"service-deleted","expect":{"toasts.0":"已删除服务 Vendor Update Service。"}},
     {"control":{"resolve":{"command":"delete_service","args":{"name":"Spooler","title":"Print Spooler"},"ok":true,"value":{"pending":true}}},"wait":300,"inspect":"layout","label":"service-pending","expect":{"toasts.1":"已将服务 Print Spooler 标记为删除，该服务停止且不再被其他程序使用后由 Windows 移除。"}},
-    {"control":{"resolve":{"command":"delete_service","args":{"name":"Spooler","title":"Print Spooler"},"ok":false,"value":{"kind":"accessDenied"}}},"wait":300,"inspect":"layout","label":"service-denied","expect":{"toasts.2":"没有权限删除服务 Print Spooler。请在设置中启用特权服务，或以管理员身份运行 Argus；受保护的服务仍可能无法删除。"}},
+    {"control":{"resolve":{"command":"delete_service","args":{"name":"Spooler","title":"Print Spooler"},"ok":false,"value":{"kind":"accessDenied"}}},"wait":300,"inspect":"layout","label":"service-denied","expect":{"toasts.2":"没有权限删除服务 Print Spooler。请在设置中启用特权服务，或以管理员身份运行 Alcor；受保护的服务仍可能无法删除。"}},
     {"control":{"resolve":{"command":"delete_service","args":{"name":"Spooler","title":"Print Spooler"},"ok":false,"value":{"kind":"serviceOutdated"}}},"wait":300,"inspect":"layout","label":"service-outdated","expect":{"toasts.3":"没有权限删除服务 Print Spooler。特权服务版本不兼容，请更新服务后重试。"}},
     {"control":{"resolve":{"command":"delete_service","args":{"name":"Gone","title":"Gone Service"},"ok":false,"value":{"kind":"notFound"}}},"wait":300,"inspect":"layout","label":"service-missing"},
     {"control":{"resolve":{"command":"delete_service","args":{"name":"Spooler","title":"Print Spooler"},"ok":false,"value":{"kind":"os","message":{"code":2147942432}}}},"wait":300,"inspect":"layout","label":"service-os","capture":"service-notices"},

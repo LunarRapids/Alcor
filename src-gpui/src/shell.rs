@@ -41,7 +41,7 @@ use crate::{
 };
 
 use crate::tray_anchor;
-pub(crate) use argus_view_logic::taskbar_layout::Target as TaskbarTarget;
+pub(crate) use alcor_view_logic::taskbar_layout::Target as TaskbarTarget;
 pub use foreground::{
     dismiss_on_foreground, follow_visibility, open_url, resync_visibility, show_main,
     started_hidden, toggle_main, window_state,
@@ -168,12 +168,12 @@ pub(crate) fn test_tray_delay() -> Option<Duration> {
         let args: Vec<_> = std::env::args().collect();
         if !args.iter().any(|arg| arg == "--test")
             || !args.windows(2).any(|pair| {
-                pair[0] == "--identifier" && pair[1].starts_with("dev.argus.taskmanager.test.")
+                pair[0] == "--identifier" && pair[1].starts_with("dev.alcor.taskmanager.test.")
             })
         {
             return None;
         }
-        let millis = std::env::var("ARGUS_TEST_TRAY_DELAY_MS")
+        let millis = std::env::var("ALCOR_TEST_TRAY_DELAY_MS")
             .ok()?
             .parse::<u64>()
             .ok()?;
@@ -216,7 +216,7 @@ pub(super) fn wide(s: &str) -> Vec<u16> {
 }
 
 pub fn app_title() -> String {
-    argus_app::config::app_title()
+    alcor_app::config::app_title()
 }
 
 pub fn animations_enabled() -> bool {
@@ -249,10 +249,10 @@ fn detect_mica() -> bool {
         let args: Vec<_> = std::env::args().collect();
         (args.iter().any(|arg| arg == "--test")
             && args.windows(2).any(|pair| {
-                pair[0] == "--identifier" && pair[1].starts_with("dev.argus.taskmanager.test.")
+                pair[0] == "--identifier" && pair[1].starts_with("dev.alcor.taskmanager.test.")
             }))
         .then(|| {
-            std::env::var("ARGUS_TEST_BACKDROP_BUILD")
+            std::env::var("ALCOR_TEST_BACKDROP_BUILD")
                 .ok()?
                 .parse()
                 .ok()
@@ -359,7 +359,7 @@ pub fn apply_language(app: &Host) {
 
 fn tray_usage(load: u8, memory: f64) -> (String, u8) {
     let memory = memory.round().clamp(0., 100.) as u8;
-    let usage = argus_core::tr!("tray.tooltip", cpu = load, memory = memory);
+    let usage = alcor_core::tr!("tray.tooltip", cpu = load, memory = memory);
     (format!("{}\n{usage}", app_title()), memory)
 }
 
@@ -380,7 +380,7 @@ pub fn build_tray(app: &Host) -> anyhow::Result<()> {
     let _ = RUNTIME.tray_id.set(guid);
     let mut native = NativeTray::new(hwnd, guid);
     let settings = app.settings().get();
-    argus_core::qos::set_tray_live_readings(settings.tray_icon != crate::settings::TrayIcon::Hidden);
+    alcor_core::qos::set_tray_live_readings(settings.tray_icon != crate::settings::TrayIcon::Hidden);
     apply_thresholds(&settings.thresholds);
     apply_thresholds_enabled(settings.alcor.thresholds_enabled);
     let initial = tray::Update {
@@ -392,9 +392,9 @@ pub fn build_tray(app: &Host) -> anyhow::Result<()> {
     };
     let worker =
         tray::Worker::spawn(initial, move |update| native.write(update)).inspect_err(|error| {
-            argus_core::diagnostics::warn(
+            alcor_core::diagnostics::warn(
                 "tray worker creation",
-                argus_core::diagnostics::io(error),
+                alcor_core::diagnostics::io(error),
             )
         })?;
     worker.badge(RUNTIME.update.lock().unwrap().is_some() || alcor_runtime::is_replay_active());
@@ -455,9 +455,9 @@ pub fn apply_taskbar_monitor(app: &Host, monitor: &TaskbarMonitor) {
         test,
     ) {
         Ok(started) => *running = Some(started),
-        Err(error) => argus_core::diagnostics::warn(
+        Err(error) => alcor_core::diagnostics::warn(
             "taskbar monitor creation",
-            argus_core::diagnostics::io(&error),
+            alcor_core::diagnostics::io(&error),
         ),
     }
 }
@@ -643,7 +643,7 @@ pub fn set_tray_tooltip(_app: &Host, text: &str) {
 
 pub fn set_flyout_open(open: bool) {
     RUNTIME.flyout.store(open, Ordering::Relaxed);
-    argus_core::qos::set_flyout_open(open || RUNTIME.card_open.load(Ordering::Relaxed));
+    alcor_core::qos::set_flyout_open(open || RUNTIME.card_open.load(Ordering::Relaxed));
 }
 
 pub(crate) fn flyout_open() -> bool {
@@ -652,7 +652,7 @@ pub(crate) fn flyout_open() -> bool {
 
 pub(crate) fn set_card_open(open: bool) {
     let was = RUNTIME.card_open.swap(open, Ordering::Relaxed);
-    argus_core::qos::set_flyout_open(open || RUNTIME.flyout.load(Ordering::Relaxed));
+    alcor_core::qos::set_flyout_open(open || RUNTIME.flyout.load(Ordering::Relaxed));
     if open
         && !was
         && let Some(app) = RUNTIME.host.get()
@@ -691,7 +691,7 @@ static TRAY_LIMITS: Mutex<Thresholds> = Mutex::new(Thresholds(std::collections::
 static TRAY_LIMITS_ENABLED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(true);
 /// How long the tray's CPU load has been past its limits, for a hold.
-static TRAY_HEAT: std::sync::LazyLock<Mutex<argus_view_logic::heat::Heat>> =
+static TRAY_HEAT: std::sync::LazyLock<Mutex<alcor_view_logic::heat::Heat>> =
     std::sync::LazyLock::new(Default::default);
 
 /// The limits that colour the readings, as saved: the tray icon follows
@@ -712,11 +712,11 @@ pub fn apply_thresholds_enabled(enabled: bool) {
 fn tray_cpu(
     cpu: f64,
     limits: &Thresholds,
-    heat: &mut argus_view_logic::heat::Heat,
+    heat: &mut alcor_view_logic::heat::Heat,
     now: Instant,
 ) -> (u8, u8) {
-    use argus_view_logic::heat::{Bounds, HIGH, Level};
-    use argus_view_logic::monitor_projection::measured;
+    use alcor_view_logic::heat::{Bounds, HIGH, Level};
+    use alcor_view_logic::monitor_projection::measured;
     let load = cpu.clamp(0., 100.);
     let level = Bounds::of(Metric::Cpu, limits, Some(HIGH)).map_or(0, |bounds| {
         match heat.settle("cpu", Some(measured(load, &bounds)), &bounds, now) {
@@ -730,7 +730,7 @@ fn tray_cpu(
 
 /// A new sample for the tray: its tooltip, CPU load and memory use.
 pub fn set_tray_reading(cpu: f64, memory: f64) {
-    if !argus_core::qos::tray_live_readings() {
+    if !alcor_core::qos::tray_live_readings() {
         return;
     }
     if let Some(worker) = RUNTIME.tray.lock().unwrap().clone() {
@@ -751,7 +751,7 @@ pub fn set_tray_reading(cpu: f64, memory: f64) {
 
 /// The tray icon's look, its hover card and what a right click opens.
 pub fn apply_tray(settings: &Settings) {
-    argus_core::qos::set_tray_live_readings(settings.tray_icon != crate::settings::TrayIcon::Hidden);
+    alcor_core::qos::set_tray_live_readings(settings.tray_icon != crate::settings::TrayIcon::Hidden);
     if let Some(worker) = RUNTIME.tray.lock().unwrap().clone() {
         worker.style(settings.tray_icon, !settings.tray_card);
     }
@@ -810,8 +810,8 @@ pub fn sync_tray_badge() {
 mod tray_level_tests {
     use super::tray_cpu;
     use crate::settings::Thresholds;
-    use argus_core::monitors::Limit;
-    use argus_view_logic::heat::Heat;
+    use alcor_core::monitors::Limit;
+    use alcor_view_logic::heat::Heat;
     use std::time::Instant;
 
     #[test]
@@ -822,7 +822,7 @@ mod tray_level_tests {
             &mut Heat::default(),
             Instant::now(),
         );
-        let expected = argus_core::tr!("tray.tooltip", cpu = "81", memory = "63");
+        let expected = alcor_core::tr!("tray.tooltip", cpu = "81", memory = "63");
         let (text, memory) = super::tray_usage(load, 62.5);
         assert_eq!((load, memory), (81, 63));
         assert!(text.ends_with(&expected));

@@ -53,7 +53,7 @@ impl Render for TableFrame {
         }
         // The process list's held headings and its groups beside the scrollbar
         // (`groups`): planned before the table renders, from where it is
-        // scrolled. The rows Argus draws come with their own (`body`).
+        // scrolled. The rows Alcor draws come with their own (`body`).
         let groups = self.state.update(cx, |state, cx| {
             let delegate = state.delegate_mut();
             if own_rows || delegate.page != Page::Processes {
@@ -106,7 +106,7 @@ impl Render for TableFrame {
             )
             // The component's table takes the wheel all over itself for its
             // rows, which keeps it from an ancestor's scrolling; with the
-            // rows Argus draws it has none to do that for.
+            // rows Alcor draws it has none to do that for.
             .when(own_rows, |d| {
                 d.child(
                     div()
@@ -548,7 +548,7 @@ impl Desktop {
                 || delegate.font_size != theme::font(12.)
                 || delegate.font_epoch != theme::font_epoch()
                 || delegate.bits != bits
-                || delegate.locale != argus_core::i18n::locale()
+                || delegate.locale != alcor_core::i18n::locale()
                 || delegate.byte_unit != ByteUnit::current()
         };
         let totals = if stale {

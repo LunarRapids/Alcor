@@ -172,7 +172,7 @@ impl Desktop {
             }
             "privilege" => {
                 if let Some(action) =
-                    argus_service::ManageServiceAction::parse(text(&args, "action"))
+                    alcor_service::ManageServiceAction::parse(text(&args, "action"))
                 {
                     self.manage_service(action, window, cx);
                 }
@@ -180,7 +180,7 @@ impl Desktop {
             }
             "taskmgr" => {
                 if let Some(action) =
-                    argus_service::taskmgr::ManageTaskmgrAction::parse(text(&args, "action"))
+                    alcor_service::taskmgr::ManageTaskmgrAction::parse(text(&args, "action"))
                 {
                     self.manage_task_manager(action, window, cx);
                 }
@@ -357,7 +357,7 @@ impl Desktop {
             "fonts" => (
                 label(match args["role"].as_str() {
                     Some("taskbar") => "components.taskbar.font.title",
-                    Some(role) if role == argus_view_logic::fonts::FontRole::Mono.as_str() => {
+                    Some(role) if role == alcor_view_logic::fonts::FontRole::Mono.as_str() => {
                         "settings.appearance.monoTitle"
                     }
                     _ => "settings.appearance.familyTitle",
@@ -960,7 +960,7 @@ impl Desktop {
     /// A process's own icon, or the generic app glyph.
     pub(in crate::frontend) fn process_icon(
         &self,
-        process: Option<&argus_core::ProcessRow>,
+        process: Option<&alcor_core::ProcessRow>,
         size: f32,
         cx: &App,
     ) -> AnyElement {

@@ -59,7 +59,7 @@ if (command === "add") {
     console.log(`seeded target/${profile}: ${copied} entries`);
   }
   console.log(`${path}\n  ${branch ? `branch ${branch}` : "detached"} at ${git(["-C", path, "log", "-1", "--format=%h %s"]).trim()}`);
-  console.log("  build there with `node scripts/build.mjs [--quick]` or `cargo build -p argus --bin argus`; the development script does not watch it.");
+  console.log("  build there with `node scripts/build.mjs [--quick]` or `cargo build -p alcor --bin alcor`; the development script does not watch it.");
 } else if (command === "remove") {
   const path = named(rest[0]);
   assert(existsSync(path), `${path} does not exist`);

@@ -3,7 +3,7 @@ use super::super::super::*;
 use super::{Device, HALF_MIN, fmt_capacity, missing};
 use charts::{ChartHeight, Line, Look, MetricFormat, RateScale, Scale};
 
-pub(super) fn disk_title(info: &argus_core::hardware::DiskInfo) -> String {
+pub(super) fn disk_title(info: &alcor_core::hardware::DiskInfo) -> String {
     if info.volumes.is_empty() {
         tr!("performance.disk.title", index = info.index)
     } else {
@@ -16,7 +16,7 @@ pub(super) fn disk_title(info: &argus_core::hardware::DiskInfo) -> String {
 }
 
 /// A disk's medium and bus, e.g. "SSD (NVMe)".
-pub(super) fn disk_kind(info: &argus_core::hardware::DiskInfo) -> String {
+pub(super) fn disk_kind(info: &alcor_core::hardware::DiskInfo) -> String {
     let bus = match info.bus {
         "nvme" => "NVMe",
         "usb" => "USB",

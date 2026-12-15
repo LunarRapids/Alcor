@@ -1,1 +1,1 @@
-pub use argus_app::sampler::*;
+pub use alcor_app::sampler::*;

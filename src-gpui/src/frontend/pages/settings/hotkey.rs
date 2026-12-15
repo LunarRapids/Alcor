@@ -78,7 +78,7 @@ impl Desktop {
                 warnings
                     .iter()
                     .map(|w| {
-                        argus_core::i18n::format(
+                        alcor_core::i18n::format(
                             &format!("settings.hotkey.warning.{w}"),
                             &[("shortcut", &recorder::shortcut_text(shortcut))],
                         )

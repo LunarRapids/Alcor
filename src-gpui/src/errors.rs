@@ -1,12 +1,12 @@
 //! Translates structured core and service errors into localized UI strings at
 //! the host/frontend boundary.
 
-use argus_core::actions::ActionError;
-use argus_core::filelock::RestartManagerError;
-use argus_core::handles::{HandleFailure, HandleScanIssue};
-use argus_core::{os_message, tr};
-use argus_service::taskmgr::{self, Cause, ConflictDebugger, ConflictKind, TaskmgrDetail};
-use argus_service::{AdminError, DriverError, ForeignDriverReason, ServiceIssue, UnsafeReason};
+use alcor_core::actions::ActionError;
+use alcor_core::filelock::RestartManagerError;
+use alcor_core::handles::{HandleFailure, HandleScanIssue};
+use alcor_core::{os_message, tr};
+use alcor_service::taskmgr::{self, Cause, ConflictDebugger, ConflictKind, TaskmgrDetail};
+use alcor_service::{AdminError, DriverError, ForeignDriverReason, ServiceIssue, UnsafeReason};
 
 /// Windows's words for a Win32 code in the interface language where Windows
 /// has them, with the code after them; the code alone where the system has
@@ -76,7 +76,7 @@ pub(crate) fn format_handle_failure(failure: &HandleFailure) -> String {
         HandleFailure::Busy => tr!("service.handles.busy"),
         HandleFailure::NoHelper => tr!("service.handles.noHelper"),
         HandleFailure::StartFailed { code, path } => {
-            let error = format_service_issue(&argus_service::issue_for_path(*code, path.clone()));
+            let error = format_service_issue(&alcor_service::issue_for_path(*code, path.clone()));
             tr!("service.handles.startFailed", error = error)
         }
         HandleFailure::TimeLimit => tr!("service.handles.timeLimit"),
@@ -110,7 +110,7 @@ pub(crate) fn format_handle_failure(failure: &HandleFailure) -> String {
             join_local(tr!("service.handles.serviceOutdated"), local.as_deref())
         }
         HandleFailure::ServiceUnavailable { code, path, local } => {
-            let error = format_service_issue(&argus_service::issue_for_path(*code, path.clone()));
+            let error = format_service_issue(&alcor_service::issue_for_path(*code, path.clone()));
             join_local(
                 tr!("service.handles.serviceUnavailable", error = error),
                 local.as_deref(),
@@ -185,10 +185,10 @@ pub(crate) fn format_service_issue(issue: &ServiceIssue) -> String {
             other_owner: false,
             ..
         } => match damage {
-            argus_service::Damage::Directory => tr!("service.damaged.directory"),
-            argus_service::Damage::Owner => tr!("service.damaged.owner"),
-            argus_service::Damage::Image => tr!("service.damaged.image"),
-            argus_service::Damage::OwnerAndImage => tr!("service.damaged.ownerAndImage"),
+            alcor_service::Damage::Directory => tr!("service.damaged.directory"),
+            alcor_service::Damage::Owner => tr!("service.damaged.owner"),
+            alcor_service::Damage::Image => tr!("service.damaged.image"),
+            alcor_service::Damage::OwnerAndImage => tr!("service.damaged.ownerAndImage"),
         },
         ServiceIssue::Damaged {
             other_owner: true,
@@ -208,7 +208,7 @@ pub(crate) fn format_service_issue(issue: &ServiceIssue) -> String {
 pub(crate) fn format_driver_error(error: &DriverError) -> String {
     match error {
         DriverError::Unsupported => {
-            argus_core::i18n::text("performance.cpu.sensorState.unsupported")
+            alcor_core::i18n::text("performance.cpu.sensorState.unsupported")
         }
         DriverError::ServiceRequired => tr!("sensorSetup.serviceRequired"),
         DriverError::Download => tr!("sensorSetup.download"),
@@ -516,7 +516,7 @@ pub(crate) fn format_taskmgr_detail(detail: &TaskmgrDetail) -> String {
 mod tests {
     use std::collections::HashSet;
 
-    use argus_service::{DriverError, UnsafeReason};
+    use alcor_service::{DriverError, UnsafeReason};
 
     use super::format_driver_error;
 

@@ -52,9 +52,9 @@ mod welcome;
 mod widgets;
 use crate::{Options, native_runtime::Host};
 use answers::Answer;
-use argus_core::tr;
-pub(in crate::frontend) use argus_view_logic::page::Page;
-pub(in crate::frontend) use argus_view_logic::views::{
+use alcor_core::tr;
+pub(in crate::frontend) use alcor_view_logic::page::Page;
+pub(in crate::frontend) use alcor_view_logic::views::{
     ConnectionView, CpuMode, DevicePage, ProcessView,
 };
 use gpui_kit::base::Button;
@@ -331,7 +331,7 @@ struct Desktop {
     options: Options,
     backend: Box<dyn command_backend::CommandBackend>,
     prefs: prefs::Prefs,
-    snapshot: Option<Arc<argus_core::Snapshot>>,
+    snapshot: Option<Arc<alcor_core::Snapshot>>,
     sequence: u64,
     fixture_icons: Vec<Option<Arc<[u8]>>>,
     fixture_raw: Option<Value>,
@@ -357,7 +357,7 @@ struct Desktop {
     control_paused: bool,
     /// The process rows last asked to carry the optional counters
     /// (`sync_extra_counters`).
-    extra_counters: RefCell<argus_core::ExtraCounters>,
+    extra_counters: RefCell<alcor_core::ExtraCounters>,
     snapshot_pending: bool,
     last_poll: Instant,
     last_privilege: Instant,
@@ -693,7 +693,7 @@ impl Desktop {
                     }
                     for raw in values(&fixture["snapshots"]) {
                         if let Ok(snap) =
-                            serde_json::from_value::<argus_core::Snapshot>(raw.clone())
+                            serde_json::from_value::<alcor_core::Snapshot>(raw.clone())
                         {
                             this.fixture_raw = Some(raw.clone());
                             this.accept_snapshot(Arc::new(snap), window, cx);
@@ -701,7 +701,7 @@ impl Desktop {
                     }
                     if let Some(raw) = fixture.get("snapshot")
                         && let Ok(snap) =
-                            serde_json::from_value::<argus_core::Snapshot>(raw.clone())
+                            serde_json::from_value::<alcor_core::Snapshot>(raw.clone())
                     {
                         this.fixture_raw = Some(raw.clone());
                         this.accept_snapshot(Arc::new(snap), window, cx);
@@ -772,9 +772,9 @@ impl Desktop {
                             this.poll_page(window, cx);
                         }
                         this.prefetch(window, cx);
-                        // The privilege badge follows the service: it may start after Argus.
+                        // The privilege badge follows the service: it may start after Alcor.
                         // An administrator needs no service, but reads its state once:
-                        // a damaged registration is reported whoever runs Argus.
+                        // a damaged registration is reported whoever runs Alcor.
                         if this.last_privilege.elapsed() >= Duration::from_secs(30)
                             && (!this.held.info.elevated || !this.held.privilege.came())
                         {
@@ -845,11 +845,11 @@ pub fn run(host: Host, options: Options) -> anyhow::Result<()> {
             // GPUI Base takes the layout direction from the system's preferred
             // language: on an Arabic or Hebrew system the components laid out
             // with logical sides (table rows, menus) would mirror while the rest
-            // stays left to right. Argus follows its own language setting, and
+            // stays left to right. Alcor follows its own language setting, and
             // all of its languages read left to right.
             gpui_kit::base::LayoutDirection::Ltr.set_global(cx);
             theme::install_surface(cx);
-            let manifest = argus_app::config::manifest();
+            let manifest = alcor_app::config::manifest();
             let minimum = size(
                 px(manifest["window"]["minWidth"]
                     .as_f64()
@@ -882,7 +882,7 @@ pub fn run(host: Host, options: Options) -> anyhow::Result<()> {
             };
             let owner = host.clone();
             if let Err(error) = gpui_kit::open_window(opts, cx, move |window, cx| {
-                window.set_window_title(&argus_app::config::app_title());
+                window.set_window_title(&alcor_app::config::app_title());
                 let mut prefs = prefs::Prefs::load(
                     host.path()
                         .app_config_dir()
@@ -946,9 +946,9 @@ pub fn run(host: Host, options: Options) -> anyhow::Result<()> {
                     scrim,
                 })
             }) {
-                argus_core::diagnostics::warn(
+                alcor_core::diagnostics::warn(
                     "native window creation",
-                    argus_core::diagnostics::error_chain(error.as_ref()),
+                    alcor_core::diagnostics::error_chain(error.as_ref()),
                 );
                 *run_open_error.lock().unwrap_or_else(|e| e.into_inner()) = Some(error);
                 owner.exit(1);
@@ -979,7 +979,7 @@ pub(crate) fn flush_preferences() {
     prefs::flush(Duration::from_secs(2));
 }
 /// Opt-in record of UI-thread work outside drawing, for the frame trace
-/// (`ARGUS_GPUI_FRAME_TRACE`): what ran and for how long, on the probe's clock.
+/// (`ALCOR_GPUI_FRAME_TRACE`): what ran and for how long, on the probe's clock.
 fn trace_work(event: &str, detail: Option<&str>, started: Instant) {
     use gpui_kit::gpui::profiler;
     if profiler::phase_trace_enabled() {

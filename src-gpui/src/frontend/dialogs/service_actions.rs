@@ -8,7 +8,7 @@ impl Desktop {
     pub(super) fn offer_registry_start_type(
         &mut self,
         name: String,
-        start_type: argus_core::services::StartType,
+        start_type: alcor_core::services::StartType,
         display: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -20,15 +20,15 @@ impl Desktop {
             .to_owned();
         let display_meta = Some(display_label.clone());
         let start_key = match start_type {
-            argus_core::services::StartType::Auto => "auto",
-            argus_core::services::StartType::AutoDelayed => "autoDelayed",
-            argus_core::services::StartType::Manual => "manual",
-            argus_core::services::StartType::Disabled => "disabled",
+            alcor_core::services::StartType::Auto => "auto",
+            alcor_core::services::StartType::AutoDelayed => "autoDelayed",
+            alcor_core::services::StartType::Manual => "manual",
+            alcor_core::services::StartType::Disabled => "disabled",
         };
         let chosen = label(&format!("services.startType.{start_key}"));
         self.ask(
             label("services.packaged.title"),
-            argus_core::i18n::format(
+            alcor_core::i18n::format(
                 "services.packaged.body",
                 &[
                     ("name", &display_label as &dyn std::fmt::Display),

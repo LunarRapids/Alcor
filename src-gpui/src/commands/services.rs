@@ -1,8 +1,8 @@
-use argus_app::commands as app_commands;
-use argus_core::connections::Connection;
-use argus_core::filelock::LockReport;
-use argus_core::services::{ServiceAction, ServiceInfo, StartType};
-use argus_core::startup::StartupItem;
+use alcor_app::commands as app_commands;
+use alcor_core::connections::Connection;
+use alcor_core::filelock::LockReport;
+use alcor_core::services::{ServiceAction, ServiceInfo, StartType};
+use alcor_core::startup::StartupItem;
 
 use super::{HostShellPort, ServicePrivilegeRouter};
 use crate::AppState;
@@ -74,7 +74,7 @@ pub fn set_service_start_type_registry(
     .map_err(Into::into)
 }
 
-/// Opens the Windows Services console, for what Argus does not cover.
+/// Opens the Windows Services console, for what Alcor does not cover.
 pub fn open_services_console() -> Result<(), String> {
     app_commands::open_services_console(&HostShellPort(None))
 }

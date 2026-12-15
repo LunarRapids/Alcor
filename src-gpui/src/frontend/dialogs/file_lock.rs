@@ -2,7 +2,7 @@
 //! and ending them (the desktop's own Explorer is restarted instead).
 use super::*;
 use crate::explorer::Identity;
-use argus_core::filelock::{LockReport, Locker};
+use alcor_core::filelock::{LockReport, Locker};
 
 #[derive(Debug, PartialEq)]
 enum LockerReply {
@@ -453,7 +453,7 @@ impl Desktop {
             let service_asked = handles
                 .error
                 .as_ref()
-                .is_some_and(argus_core::handles::HandleFailure::involves_service);
+                .is_some_and(alcor_core::handles::HandleFailure::involves_service);
             // When the service was asked and failed, the error below names it.
             if !handles.via_service && !service_asked && !handles.elevated {
                 column = column.child(note(label("fileLock.serviceHint")));
@@ -727,7 +727,7 @@ impl Desktop {
 mod tests {
     // Named imports keep the glob-imported GPUI `test` macro out of scope.
     use super::{Identity, Locker, LockerReply, locker_action, locker_reply};
-    use argus_core::ProcessBirthMs;
+    use alcor_core::ProcessBirthMs;
     use serde_json::json;
 
     fn shell() -> Identity {

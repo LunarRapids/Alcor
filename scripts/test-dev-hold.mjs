@@ -34,7 +34,7 @@ const hold = (...args) => {
 const child = spawn(process.execPath, ["scripts/desktop.mjs", "dev", "--hidden", "--identifier", id, "--stop-after", "120"], {
   windowsHide: true,
   stdio: ["ignore", "pipe", "pipe"],
-  env: { ...process.env, ARGUS_LOCALE: "en-US" },
+  env: { ...process.env, ALCOR_LOCALE: "en-US" },
 });
 let output = "";
 child.stdout.on("data", (chunk) => (output += chunk));

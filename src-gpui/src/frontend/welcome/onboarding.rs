@@ -6,8 +6,8 @@ use crate::settings::{
     DesktopMonitorPatch, TaskbarMonitorPatch, Theme, TrayIcon, UpdateChannel, UpdateRoute,
 };
 use crate::updater::UpdatePhase;
-use argus_service::ServiceState;
-use argus_service::taskmgr::TaskmgrState;
+use alcor_service::ServiceState;
+use alcor_service::taskmgr::TaskmgrState;
 use gpui_kit::component::dialog::Dialog;
 use widgets::{ButtonExt, ToastKind, Tone};
 
@@ -70,7 +70,7 @@ impl Desktop {
     }
 
     /// The onboarding was saved as done: it closes, then a deferred
-    /// administrator choice restarts Argus with those permissions.
+    /// administrator choice restarts Alcor with those permissions.
     pub(in crate::frontend) fn onboarding_saved(
         &mut self,
         window: &mut Window,
@@ -510,9 +510,9 @@ impl Desktop {
                 };
                 let svc_control = svc_action.map(|act| {
                     let typed_action = if act == "install" {
-                        argus_service::ManageServiceAction::Install
+                        alcor_service::ManageServiceAction::Install
                     } else {
-                        argus_service::ManageServiceAction::Start
+                        alcor_service::ManageServiceAction::Start
                     };
                     self.btn(
                         format!("onboarding-service-{act}"),
@@ -613,9 +613,9 @@ impl Desktop {
                                 |this, on, window, cx| {
                                     this.task_manager_action(
                                         if on {
-                                            argus_service::taskmgr::ManageTaskmgrAction::Enable
+                                            alcor_service::taskmgr::ManageTaskmgrAction::Enable
                                         } else {
-                                            argus_service::taskmgr::ManageTaskmgrAction::Restore
+                                            alcor_service::taskmgr::ManageTaskmgrAction::Restore
                                         },
                                         window,
                                         cx,
@@ -1277,9 +1277,9 @@ impl Desktop {
                 };
                 let control = action.map(|action| {
                     let typed_action = if action == "install" {
-                        argus_service::ManageServiceAction::Install
+                        alcor_service::ManageServiceAction::Install
                     } else {
-                        argus_service::ManageServiceAction::Start
+                        alcor_service::ManageServiceAction::Start
                     };
                     self.btn(
                         format!("onboarding-service-{action}"),
@@ -1449,7 +1449,7 @@ impl Desktop {
                     .inert(busy || checking)
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.task_manager_action(
-                            argus_service::taskmgr::ManageTaskmgrAction::Enable,
+                            alcor_service::taskmgr::ManageTaskmgrAction::Enable,
                             window,
                             cx,
                         )

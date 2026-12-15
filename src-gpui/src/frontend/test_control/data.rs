@@ -56,7 +56,7 @@ impl Desktop {
                 }
             }
             self.fixture_raw = Some(raw.clone());
-            let snap: argus_core::Snapshot =
+            let snap: alcor_core::Snapshot =
                 serde_json::from_value(raw).expect("valid fixture sample");
             let prev_state = self
                 .snapshot

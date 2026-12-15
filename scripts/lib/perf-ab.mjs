@@ -47,7 +47,7 @@ const quantile = (sorted, q) => (sorted.length ? sorted[Math.floor((sorted.lengt
  * The phases of one perf-native result with the figures compared. Process
  * cycles come from the probe's marks: unlike thread times, which advance in
  * scheduler ticks, they resolve the small CPU use of an idle interface.
- * Draw times are there when the run had ARGUS_GPUI_FRAME_TRACE set: the
+ * Draw times are there when the run had ALCOR_GPUI_FRAME_TRACE set: the
  * duration of each draw on the interface thread (`frame-phases`). Their
  * median hardly moves with other load on the machine, which the per-second
  * figures follow closely.

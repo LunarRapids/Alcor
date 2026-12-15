@@ -1,8 +1,8 @@
 //! Remember normal placement rather than minimized/maximized screen bounds.
 //! A hidden start stays hidden; maximization is applied at its first showing.
-//! The placement lives in `preferences.json` (`argus_app::preferences`).
+//! The placement lives in `preferences.json` (`alcor_app::preferences`).
 
-use argus_app::preferences::WindowPlacement;
+use alcor_app::preferences::WindowPlacement;
 use std::{
     path::PathBuf,
     sync::{
@@ -36,7 +36,7 @@ fn placement(hwnd: HWND) -> Option<WINDOWPLACEMENT> {
 /// Restores the saved placement and saves it again as the window moves.
 /// `file` is the preferences file.
 pub fn install(hwnd: HWND, file: PathBuf) {
-    if let Some(saved) = argus_app::preferences::window(&file) {
+    if let Some(saved) = alcor_app::preferences::window(&file) {
         let [left, top, right, bottom] = saved.rect;
         let visible = unsafe { IsWindowVisible(hwnd).as_bool() };
         let restored = WINDOWPLACEMENT {
@@ -103,10 +103,10 @@ pub fn flush() {
             rect: [r.left, r.top, r.right, r.bottom],
             maximized,
         };
-        if let Err(error) = argus_app::preferences::save_window(file, saved) {
-            argus_core::diagnostics::warn(
+        if let Err(error) = alcor_app::preferences::save_window(file, saved) {
+            alcor_core::diagnostics::warn(
                 "save window placement",
-                argus_core::diagnostics::io(&error),
+                alcor_core::diagnostics::io(&error),
             );
         }
     }

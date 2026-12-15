@@ -1,5 +1,5 @@
 [package]
-name = "argus"
+name = "alcor"
 description = "Alcor enhanced desktop monitor, media control, GameBar & task manager"
 version.workspace = true
 edition.workspace = true
@@ -15,13 +15,13 @@ name = "alcor"
 path = "src/main.rs"
 
 [lib]
-name = "argus_native"
+name = "alcor_native"
 
 [dependencies]
-argus-core = { path = "../crates/argus-core" }
-argus-service = { path = "../crates/argus-service" }
-argus-app = { path = "../crates/argus-app" }
-argus-view-logic = { path = "../crates/argus-view-logic" }
+alcor-core = { path = "../crates/alcor-core" }
+alcor-service = { path = "../crates/alcor-service" }
+alcor-app = { path = "../crates/alcor-app" }
+alcor-view-logic = { path = "../crates/alcor-view-logic" }
 alcor-media = { path = "../crates/alcor-media" }
 alcor-replay = { path = "../crates/alcor-replay" }
 gpui-kit = { version = "=0.12.0", features = ["profiler"] }
@@ -36,7 +36,7 @@ windows-core = "0.101"
 raw-window-handle = "0.6"
 smol = "2"
 log = { version = "0.4", features = ["std"] }
-argus-update-signature = { path = "../crates/argus-update-signature" }
+alcor-update-signature = { path = "../crates/alcor-update-signature" }
 base64 = "0.23.1"
 minisign-verify = "0.3"
 semver = "1"
@@ -50,7 +50,7 @@ rfd = "0.18"
 tempfile = "3"
 
 [dev-dependencies]
-argus-update-signature = { path = "../crates/argus-update-signature", features = ["sign"] }
+alcor-update-signature = { path = "../crates/alcor-update-signature", features = ["sign"] }
 gpui_test = { package = "gpui-pre", version = "=0.3.15", features = ["test-support"] }
 
 [target.'cfg(windows)'.dev-dependencies]

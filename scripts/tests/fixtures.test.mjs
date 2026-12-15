@@ -20,7 +20,7 @@ for (const generator of ["history.mjs", "history-picker.mjs"])
 // its arguments. They must be that whole action, as the step before reads it
 // (`watchAction`), or the instance refuses the answer.
 test("process-watch.mjs answers the watch actions the interface sends", () => {
-  const cwd = mkdtempSync(join(tmpdir(), "argus-process-watch-"));
+  const cwd = mkdtempSync(join(tmpdir(), "alcor-process-watch-"));
   try {
     const result = spawnSync(process.execPath, [resolve(fixtures, "process-watch.mjs")], { cwd, encoding: "utf8" });
     assert.equal(result.status, 0, result.stdout + result.stderr);

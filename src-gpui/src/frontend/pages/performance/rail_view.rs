@@ -98,14 +98,14 @@ pub(in crate::frontend::pages::performance) struct Device {
 }
 
 pub(in crate::frontend::pages::performance) fn available_devices(
-    snapshot: Option<&argus_core::Snapshot>,
+    snapshot: Option<&alcor_core::Snapshot>,
     p: Palette,
 ) -> Vec<Device> {
     let empty;
     let snapshot = match snapshot {
         Some(snapshot) => snapshot,
         None => {
-            empty = argus_core::Snapshot::default();
+            empty = alcor_core::Snapshot::default();
             &empty
         }
     };
@@ -322,7 +322,7 @@ impl Desktop {
     /// device, so that it never offers one that is gone.
     pub(in crate::frontend) fn refresh_device_picker_after_snapshot(
         &mut self,
-        previous: Option<&argus_core::Snapshot>,
+        previous: Option<&alcor_core::Snapshot>,
     ) {
         if !self.device_picker_is_open() {
             return;

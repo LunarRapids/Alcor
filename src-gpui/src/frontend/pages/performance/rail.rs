@@ -229,7 +229,7 @@ impl RowDrag {
     }
 }
 
-pub(in crate::frontend) use argus_view_logic::monitor_projection::{
+pub(in crate::frontend) use alcor_view_logic::monitor_projection::{
     battery_key, disk_key, distinct, gpu_key, nic_key, npu_key,
 };
 

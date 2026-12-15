@@ -17,5 +17,5 @@ const run = (program, argv) => {
 const quick = args.has("--quick");
 const profile = quick ? ["--profile", "quick"] : ["--release"];
 const targetArgs = target.cross ? ["--target", target.rustTarget] : [];
-if (!args.has("--skip-helpers")) run("cargo", ["build", "--locked", ...targetArgs, ...profile, "-p", "argus-service", "--bins"]);
-run("cargo", ["build", "--locked", ...targetArgs, ...profile, "-p", "argus", "--bin", "alcor"]);
+if (!args.has("--skip-helpers")) run("cargo", ["build", "--locked", ...targetArgs, ...profile, "-p", "alcor-service", "--bins"]);
+run("cargo", ["build", "--locked", ...targetArgs, ...profile, "-p", "alcor", "--bin", "alcor"]);

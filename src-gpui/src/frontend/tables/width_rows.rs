@@ -27,7 +27,7 @@ struct WidthShape {
     sections: bool,
     users: model::UserGrouping,
     columns: Vec<String>,
-    locale: argus_core::i18n::Locale,
+    locale: alcor_core::i18n::Locale,
     byte_unit: ByteUnit,
 }
 /// What the measured list is built from besides the sample, taken on the
@@ -44,7 +44,7 @@ pub(in crate::frontend) struct WidthSource {
 impl WidthSource {
     /// The rows of `snapshot`'s processes with every group open and nothing
     /// searched (`model::ProcessOptions::open`), as the widths read them.
-    pub(in crate::frontend) fn build(self, snapshot: &Arc<argus_core::Snapshot>) -> WidthRows {
+    pub(in crate::frontend) fn build(self, snapshot: &Arc<alcor_core::Snapshot>) -> WidthRows {
         let none = HashSet::new();
         let users = model::UserGroups::grouping(&snapshot.sessions, self.shape.users);
         let leaks = crate::frontend::leaks::LeakAnnotations::compute(snapshot, &self.leaks);
@@ -88,7 +88,7 @@ impl Desktop {
             sections: self.process.sorts.processes.0 == columns::ProcessColumn::Name,
             users: self.user_grouping(),
             columns: keys,
-            locale: argus_core::i18n::locale(),
+            locale: alcor_core::i18n::locale(),
             byte_unit: ByteUnit::current(),
         }
     }

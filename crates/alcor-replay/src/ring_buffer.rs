@@ -224,7 +224,7 @@ impl DualModeRingBuffer {
             let worker = std::thread::Builder::new()
                 .name("alcor-seg-io".to_string())
                 .spawn(move || {
-                    argus_core::qos::apply_background_eco_qos();
+                    alcor_core::qos::apply_background_eco_qos();
                     let mut low_disk_warned = false;
                     while let Ok(cmd) = rx.recv() {
                         match cmd {

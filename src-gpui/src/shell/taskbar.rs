@@ -18,7 +18,7 @@
 //! answering holds up only this thread. The window is made with
 //! `WS_EX_NOPARENTNOTIFY`, so that making and closing it sends nothing to the
 //! shell, and what a click asks for is posted to the main window, whose
-//! thread acts on it: a click shows or hides Argus, as on the tray icon; a
+//! thread acts on it: a click shows or hides Alcor, as on the tray icon; a
 //! right click opens the monitor's panel beside it.
 //!
 //! The native Windows 11 taskbar draws its buttons in content of its own; the
@@ -50,8 +50,8 @@ use super::taskbar_draw::{
 // The drawing has a `Target` of its own: what it draws into.
 use super::tray_anchor::Edge;
 use crate::settings::{TaskbarPlace, ValueFormat};
-use argus_view_logic::reading_card::Device;
-use argus_view_logic::taskbar_layout::Target;
+use alcor_view_logic::reading_card::Device;
+use alcor_view_logic::taskbar_layout::Target;
 use classic::ClassicSpace;
 use flags::ShellFlags;
 use std::cell::RefCell;
@@ -290,7 +290,7 @@ impl Monitor {
         let worker = shared.clone();
         let main = main.0 as isize;
         std::thread::Builder::new()
-            .name("argus-taskbar".into())
+            .name("alcor-taskbar".into())
             .spawn(move || {
                 // Keep normal thread priority on the Shell_TrayWnd-attached UI thread so
                 // heavy foreground workloads never priority-invert Explorer's input queue.
@@ -529,7 +529,7 @@ fn sync_timer_cadence(control: HWND, worker: &Worker) {
         150
     } else if settling {
         250
-    } else if argus_core::qos::is_on_ac_power() {
+    } else if alcor_core::qos::is_on_ac_power() {
         6000
     } else {
         15_000
@@ -578,12 +578,12 @@ fn register(class: PCWSTR, procedure: WNDPROC, background: Option<HBRUSH>) {
     }
 }
 
-const CONTROL_CLASS: PCWSTR = w!("ArgusTaskbarMonitorControl");
-const WINDOW_CLASS: PCWSTR = w!("ArgusTaskbarMonitor");
+const CONTROL_CLASS: PCWSTR = w!("AlcorTaskbarMonitorControl");
+const WINDOW_CLASS: PCWSTR = w!("AlcorTaskbarMonitor");
 /// The test stand-in's classes: its tray and start button go by the shell's
 /// class names, local to this process, so that finding them takes the same
 /// path.
-const STAND_IN_CLASS: PCWSTR = w!("ArgusTestTaskbar");
+const STAND_IN_CLASS: PCWSTR = w!("AlcorTestTaskbar");
 const TRAY_CLASS: PCWSTR = w!("TrayNotifyWnd");
 const START_CLASS: PCWSTR = w!("Start");
 
@@ -607,11 +607,11 @@ fn run(shared: Arc<Shared>, main: HWND, test: bool) {
         )
     };
     let Ok(control) = control else {
-        argus_core::diagnostics::warn("taskbar monitor control window", "creation failed");
+        alcor_core::diagnostics::warn("taskbar monitor control window", "creation failed");
         return;
     };
     unsafe {
-        // An elevated Argus still hears the shell restart: the filter drops
+        // An elevated Alcor still hears the shell restart: the filter drops
         // the registered message's broadcast from a process of lower
         // integrity, the shell's among them. Broadcasts of the settings and
         // display changes pass it anyway; allowed too, they come in even
@@ -686,7 +686,7 @@ unsafe extern "system" fn control_procedure(
             LRESULT(0)
         }
         WM_TIMER => {
-            if argus_core::qos::is_display_on() && !argus_core::qos::is_fullscreen_active() {
+            if alcor_core::qos::is_display_on() && !alcor_core::qos::is_fullscreen_active() {
                 with_worker(|worker| {
                     if !worker.test && worker.window.is_none() {
                         worker.sought.last = None;
@@ -930,7 +930,7 @@ unsafe fn is_above_shell_siblings(host: HWND, window: HWND) -> bool {
             let name = String::from_utf16_lossy(&cls[..n]);
             if !matches!(
                 name.as_str(),
-                "ArgusTaskbarMonitor" | "AlcorMediaTaskbarWidget"
+                "AlcorTaskbarMonitor" | "AlcorMediaTaskbarWidget"
             ) {
                 return false;
             }
@@ -1077,12 +1077,12 @@ impl Worker {
                 Edge::Left => (whole.left + width * step, whole.top),
                 Edge::Right => (whole.right - width * (step + 1), whole.top),
             };
-            // "Argus taskbar stand-in" for the primary display, then
+            // "Alcor taskbar stand-in" for the primary display, then
             // "… stand-in 2", "… stand-in 3", for captures to tell apart.
             let title = if index == 0 {
-                "Argus taskbar stand-in".to_owned()
+                "Alcor taskbar stand-in".to_owned()
             } else {
-                format!("Argus taskbar stand-in {}", index + 1)
+                format!("Alcor taskbar stand-in {}", index + 1)
             };
             let title = windows::core::HSTRING::from(title);
             unsafe {
@@ -1272,12 +1272,12 @@ impl Worker {
                 self.placed = None;
                 self.image.clear();
                 self.failed = false;
-                log::info!(target: "argus_taskbar", "taskbar monitor attached");
+                log::info!(target: "alcor_taskbar", "taskbar monitor attached");
                 Some(window)
             }
             Err(error) => {
                 if !std::mem::replace(&mut self.failed, true) {
-                    argus_core::diagnostics::warn(
+                    alcor_core::diagnostics::warn(
                         "taskbar monitor window",
                         format!("code={:#x}", error.code().0),
                     );
@@ -1397,7 +1397,7 @@ impl Worker {
             geometry.tray.is_some(),
         );
         if self.noted.as_deref() != Some(noted.as_str()) {
-            log::info!(target: "argus_taskbar", "taskbar monitor layout: {noted}");
+            log::info!(target: "alcor_taskbar", "taskbar monitor layout: {noted}");
             self.noted = Some(noted);
         }
     }
@@ -1406,7 +1406,7 @@ impl Worker {
     /// taskbar and the pointer now are.
     fn refresh(&mut self, wake: Wake) {
         let now = Instant::now();
-        let locale_tag = argus_core::i18n::locale().tag();
+        let locale_tag = alcor_core::i18n::locale().tag();
         self.sought.woken(wake, &self.shared);
         if wake == Wake::Timer {
             let state_guard = self.shared.state.lock().unwrap();
@@ -1643,7 +1643,7 @@ impl Worker {
         if self.surface.present(window, &self.candidate, width, height) {
             std::mem::swap(&mut self.image, &mut self.candidate);
         } else if !std::mem::replace(&mut self.failed, true) {
-            argus_core::diagnostics::warn("taskbar monitor drawing", "layered update failed");
+            alcor_core::diagnostics::warn("taskbar monitor drawing", "layered update failed");
         }
     }
 
@@ -2194,7 +2194,7 @@ mod tests {
     #[test]
     fn new_readings_leave_a_missing_taskbar_to_be_looked_for_every_two_seconds() {
         use super::{CHECK, Group, Look, Monitor, Shared, Sought, State, ValueFormat, Wake};
-        use argus_view_logic::taskbar_layout::Cell;
+        use alcor_view_logic::taskbar_layout::Cell;
         use std::sync::atomic::AtomicIsize;
         use std::sync::{Arc, Condvar, Mutex};
         use std::time::Instant;
@@ -2265,7 +2265,7 @@ mod tests {
     fn standard_format_drops_tenths_width_with_the_same_widest_sample() {
         use super::{Group, Look, ValueFormat, WidthReserve};
         use crate::settings::{Decimals, TaskbarStyle};
-        use argus_view_logic::taskbar_layout::{Cell, Fonts, lay_out};
+        use alcor_view_logic::taskbar_layout::{Cell, Fonts, lay_out};
         use std::time::{Duration, Instant};
 
         struct Font;

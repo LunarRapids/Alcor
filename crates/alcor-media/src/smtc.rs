@@ -1,4 +1,4 @@
-use argus_core::qos::apply_background_eco_qos;
+use alcor_core::qos::apply_background_eco_qos;
 use parking_lot::RwLock;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};

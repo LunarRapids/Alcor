@@ -1,6 +1,6 @@
-use argus_app::commands as app_commands;
-use argus_core::history;
-use argus_core::tr;
+use alcor_app::commands as app_commands;
+use alcor_core::history;
+use alcor_core::tr;
 
 use super::HostShellPort;
 use super::settings::settings_view;
@@ -64,7 +64,7 @@ pub fn history_usage(app: &Host) -> app_commands::HistoryUsageView {
 }
 
 fn watch_error_message(error: app_commands::WatchCommandError) -> String {
-    use argus_core::watch::WatchError;
+    use alcor_core::watch::WatchError;
     match error {
         app_commands::WatchCommandError::Unavailable => tr!("history.watch.error.unavailable"),
         app_commands::WatchCommandError::Watch(err) => match err {
@@ -95,14 +95,14 @@ pub(super) fn history_error_message(error: app_commands::HistoryCommandError) ->
 /// Explicit observation runs on the sampler, where its file and instance handle live.
 pub fn watch_process(
     app: &Host,
-    action: argus_core::watch::WatchAction,
-) -> Result<Option<argus_core::watch::WatchView>, String> {
+    action: alcor_core::watch::WatchAction,
+) -> Result<Option<alcor_core::watch::WatchView>, String> {
     // The settings the start could not read name the folder the records go
     // to: nothing is watched this run, and the sampler opens no recorder,
     // not even to say so.
     if app.settings().unread() {
         return match action {
-            argus_core::watch::WatchAction::Status => Ok(None),
+            alcor_core::watch::WatchAction::Status => Ok(None),
             _ => Err(tr!("app.settingsUnread")),
         };
     }

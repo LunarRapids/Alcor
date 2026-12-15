@@ -1,5 +1,5 @@
 [package]
-name = "argus-window-probe"
+name = "alcor-window-probe"
 version.workspace = true
 edition.workspace = true
 publish = false

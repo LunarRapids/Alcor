@@ -2,7 +2,7 @@
 use super::*;
 use crate::frontend::charts::{bit_rate, byte_rate};
 use crate::frontend::units::{ByteUnit, ByteUnitExt};
-use argus_core::ExtraCounters;
+use alcor_core::ExtraCounters;
 use gpui_kit::base::ElementExt;
 use gpui_kit::base::SelectableText;
 use sheet::{Fact, Look};
@@ -69,8 +69,8 @@ impl Desktop {
 /// The selected row resolved against the latest processes, so filtering or
 /// folding the table never makes a running process look exited.
 struct Picked<'a> {
-    process: Option<&'a argus_core::ProcessRow>,
-    members: Vec<&'a argus_core::ProcessRow>,
+    process: Option<&'a alcor_core::ProcessRow>,
+    members: Vec<&'a alcor_core::ProcessRow>,
     group: bool,
 }
 
@@ -223,7 +223,7 @@ impl Desktop {
             // An app row inside a user's group stands for that user's processes.
             let (app, group) = model::split_scope(key);
             let users = group.map(|_| model::UserGroups::new(&snapshot.sessions));
-            let mut members: Vec<&argus_core::ProcessRow> = processes
+            let mut members: Vec<&alcor_core::ProcessRow> = processes
                 .iter()
                 .filter(|p| {
                     model::application_key(p) == app
@@ -264,7 +264,7 @@ impl Desktop {
         let rows = if columns::Preferences::load(&self.prefs).needs_extra_counters() {
             ExtraCounters::All
         } else if self.nav.page == Page::Processes && self.details_shown() {
-            let pids = |members: &mut dyn Iterator<Item = &argus_core::ProcessRow>| {
+            let pids = |members: &mut dyn Iterator<Item = &alcor_core::ProcessRow>| {
                 members.map(|member| member.pid).collect()
             };
             // Rows picked together: the pane adds up all of their processes.
@@ -736,14 +736,14 @@ impl Desktop {
         window: &Window,
         cx: &App,
     ) -> f32 {
-        type LabelStyleSig = (argus_core::i18n::Locale, u32, SharedString);
+        type LabelStyleSig = (alcor_core::i18n::Locale, u32, SharedString);
         type LabelWidthCache = (Option<LabelStyleSig>, HashMap<String, f32>);
         thread_local! {
             static LABEL_WIDTHS: RefCell<LabelWidthCache> = RefCell::new((None, HashMap::new()));
         }
         let size = theme::font(13.);
         let style_key = (
-            argus_core::i18n::locale(),
+            alcor_core::i18n::locale(),
             f32::from(size).to_bits(),
             cx.theme().font_family.clone(),
         );
@@ -826,7 +826,7 @@ impl Desktop {
 
     /// Why a process shows no disk reading, of `requests` or of bytes.
     pub(in crate::frontend) fn missing_disk_hint(&self, requests: bool) -> String {
-        use argus_service::ServiceState;
+        use alcor_service::ServiceState;
         let processes = self.snapshot.as_ref().map_or(&[][..], |s| &s.processes);
         let bytes = processes.iter().any(|p| {
             p.disk_read.is_some()
@@ -876,7 +876,7 @@ impl Desktop {
 
     fn details_services(
         &self,
-        hosted: &[&argus_core::services::ServiceInfo],
+        hosted: &[&alcor_core::services::ServiceInfo],
         cx: &Context<Self>,
     ) -> AnyElement {
         let p = self.nav.palette;
@@ -924,7 +924,7 @@ impl Desktop {
     /// An app group's processes, busiest first; a click opens one on its own.
     fn details_members(
         &self,
-        members: &[&argus_core::ProcessRow],
+        members: &[&alcor_core::ProcessRow],
         cx: &Context<Self>,
     ) -> AnyElement {
         let p = self.nav.palette;
@@ -1125,7 +1125,7 @@ impl Desktop {
 
     fn details_process_icon(
         &self,
-        process: &argus_core::ProcessRow,
+        process: &alcor_core::ProcessRow,
         _window: &mut Window,
         cx: &mut App,
     ) -> AnyElement {
@@ -1452,7 +1452,7 @@ fn capacity(bytes: f64) -> String {
 }
 
 /// Media and bus of a disk: "SSD (NVMe)".
-fn disk_kind(info: &argus_core::hardware::DiskInfo) -> String {
+fn disk_kind(info: &alcor_core::hardware::DiskInfo) -> String {
     let bus = match info.bus {
         "nvme" => "NVMe",
         "usb" => "USB",
@@ -1487,7 +1487,7 @@ mod tests {
     // Named imports keep the glob-imported GPUI `test` macro out of scope.
     use super::{bit_rate, byte_rate, capacity, cpu_time, disk_kind, joined};
     use crate::regional;
-    use argus_core::hardware::DiskInfo;
+    use alcor_core::hardware::DiskInfo;
 
     const MB: f64 = 1_048_576.;
     const GB: f64 = 1_073_741_824.;

@@ -1,6 +1,6 @@
-//! Windows ICU collation provider (`icu.dll`), registered with `argus_view_logic::collation`.
-use argus_core::i18n::Locale;
-use argus_view_logic::collation::CollationProvider;
+//! Windows ICU collation provider (`icu.dll`), registered with `alcor_view_logic::collation`.
+use alcor_core::i18n::Locale;
+use alcor_view_logic::collation::CollationProvider;
 use std::sync::{Arc, Mutex};
 
 struct CollatorState {
@@ -149,7 +149,7 @@ mod icu {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use argus_view_logic::collation::key_with;
+    use alcor_view_logic::collation::key_with;
 
     /// Sorts `names` in `locale` without touching the process-wide locale.
     fn sorted(locale: Locale, names: &[&str]) -> Vec<String> {
@@ -164,7 +164,7 @@ mod tests {
 
     // Expected orders are those of ICU's collation for each locale.
     const NAMES: [&str; 14] = [
-        "Argus",
+        "Alcor",
         "东方财富终端",
         "item 10",
         "ACCUserPS",
@@ -194,7 +194,7 @@ mod tests {
                 "中文123",
                 "终端",
                 "ACCUserPS",
-                "Argus",
+                "Alcor",
                 "chrome.exe",
                 "item 9",
                 "item 10",
@@ -211,7 +211,7 @@ mod tests {
                 "9x",
                 "10x",
                 "ACCUserPS",
-                "Argus",
+                "Alcor",
                 "chrome.exe",
                 "item 9",
                 "item 10",

@@ -4,11 +4,11 @@
 //! Every installer and the release notes carry a minisign (Ed25519) signature
 //! whose trusted comment names the version. A build that lists post-quantum
 //! keys (`pqPubkeys`) also checks the ML-DSA-65 signature beside it
-//! (crates/argus-update-signature). With `pqRequired` both must pass; without
+//! (crates/alcor-update-signature). With `pqRequired` both must pass; without
 //! it a missing or failing post-quantum signature is only logged, so the first
 //! release that checks them cannot keep its users from the next update.
 
-use argus_update_signature::{Artifact, PublicKey};
+use alcor_update_signature::{Artifact, PublicKey};
 use serde_json::Value;
 
 /// What the diagnostic log records for a failed signature check.
@@ -27,7 +27,7 @@ pub(crate) struct TrustedKeys {
 impl TrustedKeys {
     /// The keys built into this program.
     pub(crate) fn embedded() -> Self {
-        Self::from_config(&argus_app::config::manifest()["updater"])
+        Self::from_config(&alcor_app::config::manifest()["updater"])
     }
 
     /// From the `updater` section of resources/app.json.
@@ -45,7 +45,7 @@ impl TrustedKeys {
         }
     }
 
-    /// As the release workflow checks with them (`--argus-verify-update`):
+    /// As the release workflow checks with them (`--alcor-verify-update`):
     /// once a build lists post-quantum keys, their signature is required.
     pub(crate) fn strict(mut self) -> Self {
         self.pq_required |= !self.pq.is_empty();
@@ -93,7 +93,7 @@ fn verify_pq(
         .collect();
     let checked = match signature {
         Some(signature) => {
-            argus_update_signature::verify(&trusted, artifact, version, data, signature)
+            alcor_update_signature::verify(&trusted, artifact, version, data, signature)
                 .map_err(|e| e.to_string())
         }
         None => Err("no post-quantum signature".to_owned()),
@@ -157,11 +157,11 @@ pub(crate) fn verify_signed(
 #[cfg(test)]
 pub(crate) mod tests {
     use super::{SIGNATURE, Signatures, TrustedKeys, verify_update};
-    use argus_update_signature::{Arch, Artifact, SecretKey};
+    use alcor_update_signature::{Arch, Artifact, SecretKey};
 
     // Signed with a throwaway key (`tauri signer generate`), never a release key.
     pub(crate) const TEST_KEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDJDNkMyMzZCOTYwN0Q2MTAKUldRUTFnZVdheU5zTElwbGNISW5BM004RDlaYWhmZ1ZRNkFONXFqdmI0YnY1dnZTMnFhWWdiU3gK";
-    pub(crate) const DATA: &[u8] = b"argus signed data";
+    pub(crate) const DATA: &[u8] = b"alcor signed data";
     /// `DATA`, signed for version 1.2.3.
     pub(crate) const DATA_SIG: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRUTFnZVdheU5zTExIN1c3aUMxUE10KzNRblg5eWwvb1J3aFUyZ1VTR1AvdVdTVkxKU1NvL2VRSldYd1FuMjFOUCt6V1dZRmNMNllOM3dwOWdWM3Y2SDRFY2tPekxTM0FVPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzkyMTg2NDc3CWZpbGU6ZGF0YS5iaW4JdmVyc2lvbjoxLjIuMwpqVW1oV3FjNEMvSnFqdHJ3bjFYOVVEMlQ3RnY4TVE4eUg2WVN4YXhQeGtTSWhkWXk5SkZ6cFlVaU1LQUNpSGZyYmUwLy9YWHRjYWFOYmhuM0Ixd2hBdz09Cg==";
 
@@ -199,7 +199,7 @@ pub(crate) mod tests {
             pq: None,
         };
         assert_eq!(
-            verify_update(b"argus signed datA", tampered, &keys, INSTALLER, "1.2.3"),
+            verify_update(b"alcor signed datA", tampered, &keys, INSTALLER, "1.2.3"),
             Err(SIGNATURE)
         );
         // Required without a key to check it with: nothing passes.
@@ -258,13 +258,13 @@ pub(crate) mod tests {
     /// The keys this build trusts must all be readable.
     #[test]
     fn embedded_keys_decode() {
-        let updater = &argus_app::config::manifest()["updater"];
+        let updater = &alcor_app::config::manifest()["updater"];
         assert!(updater["pubkey"].as_str().is_some_and(|k| !k.is_empty()));
         let listed = updater["pqPubkeys"].as_array().cloned().unwrap_or_default();
         for key in &listed {
             assert!(
                 key.as_str()
-                    .and_then(argus_update_signature::PublicKey::decode)
+                    .and_then(alcor_update_signature::PublicKey::decode)
                     .is_some(),
                 "unreadable post-quantum key in resources/app.json"
             );

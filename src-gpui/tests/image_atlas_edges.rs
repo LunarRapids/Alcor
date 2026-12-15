@@ -23,7 +23,7 @@ const CASES: [(u32, u32, u8, u8); 4] = [
     (4, 2, 255, 40),
 ];
 
-// Poses matching Argus's button hover motions (Pop, Blink, Nudge, Spin/Swing)
+// Poses matching Alcor's button hover motions (Pop, Blink, Nudge, Spin/Swing)
 // that place rasterized pixel centers within half a source texel of the tile edge.
 const ICON_CENTERS: [f32; 4] = [48., 112., 176., 240.];
 const FULL_OPAQUE_NEIGHBORS_X: f32 = 320.;

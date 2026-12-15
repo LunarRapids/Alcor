@@ -141,7 +141,7 @@ struct StyleKey {
     small_font: Pixels,
     font_family: SharedString,
     mono_font: SharedString,
-    locale: argus_core::i18n::Locale,
+    locale: alcor_core::i18n::Locale,
     byte_unit: ByteUnit,
 }
 
@@ -157,7 +157,7 @@ impl StyleKey {
             small_font: theme::font(12.),
             font_family: theme.font_family.clone(),
             mono_font: theme::mono_font(),
-            locale: argus_core::i18n::locale(),
+            locale: alcor_core::i18n::locale(),
             byte_unit: ByteUnit::current(),
         }
     }
@@ -280,7 +280,7 @@ impl CellSpec {
                 if processes
                     && field.key == "handles"
                     && row.members().any(|m| {
-                        leaks.process_kind(m) == Some(argus_core::leaks::LeakKind::Handles)
+                        leaks.process_kind(m) == Some(alcor_core::leaks::LeakKind::Handles)
                     })
                 {
                     spec.color = Some(p.io);
@@ -856,7 +856,7 @@ impl NativeTable {
             .when(end, |d| d.justify_end())
     }
 
-    /// The name cell of a row Argus draws (`body`), laid out on its own:
+    /// The name cell of a row Alcor draws (`body`), laid out on its own:
     /// the component's box around a cell (`render_cell`) and the cell's own
     /// box are the same size and clip alike, so they are one box here, the
     /// column's width across the row.
@@ -983,10 +983,10 @@ impl NativeTable {
                 let owner = self.owner.upgrade()?;
                 let app = owner.read(cx);
                 if row.members().any(|m| {
-                    app.process.leaks.process_kind(m) == Some(argus_core::leaks::LeakKind::Handles)
+                    app.process.leaks.process_kind(m) == Some(alcor_core::leaks::LeakKind::Handles)
                 }) {
                     app.row_leak(row)
-                        .filter(|leak| leak.kind == argus_core::leaks::LeakKind::Handles)
+                        .filter(|leak| leak.kind == alcor_core::leaks::LeakKind::Handles)
                         .map(crate::frontend::leaks::describe)
                 } else {
                     None
@@ -1433,7 +1433,7 @@ mod tests {
         CellKind, CellSpec, CellValues, Field, HintArea, NameFacts, Page, Row, Track, display_cell,
     };
     use crate::frontend::leaks::LeakAnnotations;
-    use argus_core::{
+    use alcor_core::{
         ProcessBirthMs, ProcessRow, Snapshot, WebViewInfo, services::ServiceInfo,
         startup::StartupItem,
     };
@@ -1588,9 +1588,9 @@ mod tests {
                     5 => cache.style.as_mut().unwrap().key.small_font = px(99.),
                     _ => {
                         let locale = cache.style.as_mut().unwrap();
-                        locale.key.locale = *argus_core::i18n::Locale::ALL
+                        locale.key.locale = *alcor_core::i18n::Locale::ALL
                             .iter()
-                            .find(|locale| **locale != argus_core::i18n::locale())
+                            .find(|locale| **locale != alcor_core::i18n::locale())
                             .unwrap();
                     }
                 }
@@ -1656,7 +1656,7 @@ mod tests {
                 assert_eq!(spec.hint_area, HintArea::SectionMemory);
             }
             let conn = Row::connection(
-                Arc::new(argus_core::connections::Connection {
+                Arc::new(alcor_core::connections::Connection {
                     local_port: 80,
                     ..Default::default()
                 }),

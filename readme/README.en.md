@@ -141,11 +141,11 @@ Requires `stable-x86_64-pc-windows-msvc` (Rust 1.100.0+) and Visual Studio Build
 
 ```powershell
 # Development build
-cargo build -p argus --bin alcor
+cargo build -p alcor --bin alcor
 
 # Release build
-cargo build --release -p argus-service --bins
-cargo build --release -p argus --bin alcor
+cargo build --release -p alcor-service --bins
+cargo build --release -p alcor --bin alcor
 ```
 
 ## 🙏 Acknowledgments

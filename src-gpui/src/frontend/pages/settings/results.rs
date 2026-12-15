@@ -26,11 +26,11 @@ impl Desktop {
                     _ => None,
                 };
                 let action = self.overlay.privilege_action.take();
-                if action == Some(argus_service::ManageServiceAction::Uninstall) {
+                if action == Some(alcor_service::ManageServiceAction::Uninstall) {
                     // A registration another program still holds is on its
                     // way out: the card says what it waits for.
                     if status.is_some_and(|status| {
-                        status.state == argus_service::ServiceState::NotInstalled
+                        status.state == alcor_service::ServiceState::NotInstalled
                     }) {
                         self.notify_toast(
                             ToastKind::Success,
@@ -58,7 +58,7 @@ impl Desktop {
                 self.notify_toast(
                     ToastKind::Success,
                     label(
-                        if action == Some(argus_service::taskmgr::ManageTaskmgrAction::Restore) {
+                        if action == Some(alcor_service::taskmgr::ManageTaskmgrAction::Restore) {
                             "settings.taskManager.restored"
                         } else {
                             "settings.taskManager.enabled"
@@ -206,7 +206,7 @@ impl Desktop {
         cx: &mut Context<Self>,
     ) -> bool {
         use crate::app_command::{AppCommand, HostActionError, RequestMeta};
-        let wrapped = |key: &str| argus_core::i18n::format(key, &[("error", &message)]);
+        let wrapped = |key: &str| alcor_core::i18n::format(key, &[("error", &message)]);
         match command {
             "manage_privileged_service" => {
                 self.overlay.busy.remove("privilege");

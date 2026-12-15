@@ -260,7 +260,7 @@ impl Desktop {
         if self.options.fixture.is_some()
             && let Some(saved) = control.get("restoreWindow")
             && let Ok(saved) =
-                serde_json::from_value::<argus_app::preferences::WindowPlacement>(saved.clone())
+                serde_json::from_value::<alcor_app::preferences::WindowPlacement>(saved.clone())
             && saved.valid()
             && let Some(native) = self.host.get_window("main")
             && native.is_visible().is_ok_and(|visible| !visible)
@@ -271,7 +271,7 @@ impl Desktop {
                 .app_config_dir()
                 .unwrap()
                 .join("preferences.json");
-            argus_app::preferences::save_window(&file, saved).expect("test window placement");
+            alcor_app::preferences::save_window(&file, saved).expect("test window placement");
             crate::window_state::install(native.hwnd().unwrap(), file);
         }
         if self.options.fixture.is_some()

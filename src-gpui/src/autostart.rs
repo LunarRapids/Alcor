@@ -2,11 +2,11 @@
 //! writes the running executable. Run by the task manager replacement,
 //! that is an interface copy in the privileged service's folder: it never gets
 //! updates, and the next enable or restore of the replacement deletes it. So a
-//! copy names the installed argus.exe instead.
+//! copy names the installed alcor.exe instead.
 
 use std::path::{Path, PathBuf};
 
-use argus_core::{os_message, tr};
+use alcor_core::{os_message, tr};
 use windows::Win32::Foundation::{CloseHandle, HANDLE, HLOCAL, LocalFree, WIN32_ERROR};
 use windows::Win32::Security::Authorization::ConvertSidToStringSidW;
 use windows::Win32::Security::{
@@ -313,12 +313,12 @@ fn approve(name: &str) {
     }
 }
 
-/// `argus-taskmgr-ui.exe`, as the replacement names its copy (Argus 0.5 and
-/// earlier: `argus-taskmgr-ui-<GUID>.exe`), or the name a replaced copy keeps.
+/// `alcor-taskmgr-ui.exe`, as the replacement names its copy (Alcor 0.5 and
+/// earlier: `alcor-taskmgr-ui-<GUID>.exe`), or the name a replaced copy keeps.
 pub fn is_interface_copy(path: &Path) -> bool {
     path.file_name()
         .and_then(|n| n.to_str())
-        .is_some_and(argus_service::taskmgr::is_interface_name)
+        .is_some_and(alcor_service::taskmgr::is_interface_name)
 }
 
 /// The program and the arguments of a `Run` command (`"<exe>" [args]`).
@@ -338,7 +338,7 @@ fn command(program: &Path, args: &str) -> String {
     }
 }
 
-/// The argus.exe the installer put in place: per machine, so recorded under
+/// The alcor.exe the installer put in place: per machine, so recorded under
 /// HKLM, which only administrators can change.
 pub(crate) fn installed(product: &str) -> Option<PathBuf> {
     let key = wide(&format!(
@@ -367,7 +367,7 @@ pub fn running_as_copy() -> bool {
     std::env::current_exe().is_ok_and(|exe| is_interface_copy(&exe))
 }
 
-/// Turns the entry on from an interface copy: for the installed argus.exe,
+/// Turns the entry on from an interface copy: for the installed alcor.exe,
 /// or not at all.
 pub fn enable_installed(product: &str) -> Result<(), String> {
     let exe = installed(product).ok_or_else(|| tr!("host.autostartNotInstalled"))?;
@@ -379,7 +379,7 @@ pub fn enable_path(product: &str, exe: &Path) -> Result<(), String> {
 pub fn enable_admin(app: &crate::native_runtime::Host, path: &Path) -> Result<(), String> {
     let args = format!(
         "{} {ARGS}",
-        argus_service::admin::launcher_arguments(&app.config().identifier)
+        alcor_service::admin::launcher_arguments(&app.config().identifier)
     );
     enable_with_args(&app.package_info().name, path, args.trim(), false)
 }
@@ -391,11 +391,11 @@ pub fn follow_admin(app: &crate::native_runtime::Host, previous_source: Option<&
     if !enabled(product) {
         return;
     }
-    let has_admin = argus_service::admin::launcher(&app.config().identifier);
+    let has_admin = alcor_service::admin::launcher(&app.config().identifier);
     if let Some(path) = has_admin {
         let args = format!(
             "{} {ARGS}",
-            argus_service::admin::launcher_arguments(&app.config().identifier)
+            alcor_service::admin::launcher_arguments(&app.config().identifier)
         );
         if let Err(err) = enable_with_args(product, &path, args.trim(), false) {
             log::warn!("administrator startup entry: {err}");
@@ -418,7 +418,7 @@ pub fn upgrade_legacy_run_if_needed(app: &crate::native_runtime::Host) {
     if read(HKEY_CURRENT_USER, RUN, product).is_none() || logon_task_exists() {
         return;
     }
-    if let Some(path) = argus_service::admin::launcher(&app.config().identifier) {
+    if let Some(path) = alcor_service::admin::launcher(&app.config().identifier) {
         let _ = enable_admin(app, &path);
     } else if !running_as_copy() {
         let _ = enable_current(product);
@@ -455,9 +455,9 @@ mod tests {
     #[test]
     fn interface_copies_are_told_by_name() {
         for copy in [
-            r"C:\Program Files\Argus Privileged\argus-taskmgr-ui.exe",
-            r"C:\Program Files\Argus Privileged\argus-taskmgr-ui.old-2.exe",
-            r"C:\Program Files\Argus Privileged\argus-taskmgr-ui-d0a67540-30bd-4012-a790-1e6626c98fd5.exe",
+            r"C:\Program Files\Alcor Privileged\alcor-taskmgr-ui.exe",
+            r"C:\Program Files\Alcor Privileged\alcor-taskmgr-ui.old-2.exe",
+            r"C:\Program Files\Alcor Privileged\alcor-taskmgr-ui-d0a67540-30bd-4012-a790-1e6626c98fd5.exe",
         ] {
             assert!(is_interface_copy(Path::new(copy)), "{copy}");
             assert!(
@@ -466,41 +466,41 @@ mod tests {
             );
         }
         assert!(!is_interface_copy(Path::new(
-            r"C:\Program Files\Argus\argus.exe"
+            r"C:\Program Files\Alcor\alcor.exe"
         )));
         assert!(!is_interface_copy(Path::new(
-            r"C:\Program Files\Argus Privileged\argus-taskmgr-ui-x.exe"
+            r"C:\Program Files\Alcor Privileged\alcor-taskmgr-ui-x.exe"
         )));
         assert!(!is_interface_copy(Path::new(
-            r"C:\Program Files\Argus Privileged\argus-taskmgr-launcher.exe"
+            r"C:\Program Files\Alcor Privileged\alcor-taskmgr-launcher.exe"
         )));
     }
 
     #[test]
     fn the_installed_path_comes_from_the_uninstall_entry() {
-        let installed = Some(PathBuf::from(r"C:\Program Files\Argus\argus.exe"));
+        let installed = Some(PathBuf::from(r"C:\Program Files\Alcor\alcor.exe"));
         // The installer writes the folder quoted.
         assert_eq!(
-            install_path(r#""C:\Program Files\Argus""#, "argus.exe"),
+            install_path(r#""C:\Program Files\Alcor""#, "alcor.exe"),
             installed
         );
         assert_eq!(
-            install_path(r#" "C:\Program Files\Argus\" "#, "argus.exe"),
+            install_path(r#" "C:\Program Files\Alcor\" "#, "alcor.exe"),
             installed
         );
         assert_eq!(
-            install_path(r"C:\Program Files\Argus", "argus.exe"),
+            install_path(r"C:\Program Files\Alcor", "alcor.exe"),
             installed
         );
         for (location, binary) in [
-            ("", "argus.exe"),
-            (r#""""#, "argus.exe"),
-            (r"C:\Program Files\Argus", ""),
-            (r"C:\Program Files\Argus", r"..\other.exe"),
-            (r"C:\Program Files\Argus", "bin/argus.exe"),
+            ("", "alcor.exe"),
+            (r#""""#, "alcor.exe"),
+            (r"C:\Program Files\Alcor", ""),
+            (r"C:\Program Files\Alcor", r"..\other.exe"),
+            (r"C:\Program Files\Alcor", "bin/alcor.exe"),
             (
-                r"C:\Program Files\Argus Privileged",
-                "argus-taskmgr-ui-d0a67540-30bd-4012-a790-1e6626c98fd5.exe",
+                r"C:\Program Files\Alcor Privileged",
+                "alcor-taskmgr-ui-d0a67540-30bd-4012-a790-1e6626c98fd5.exe",
             ),
         ] {
             assert_eq!(install_path(location, binary), None, "{location} {binary}");
@@ -518,46 +518,46 @@ mod tests {
                 }
             }
         }
-        let scratch = Scratch(wide(&format!(r"Software\ArgusTest-{}", std::process::id())));
+        let scratch = Scratch(wide(&format!(r"Software\AlcorTest-{}", std::process::id())));
         let key = PCWSTR(scratch.0.as_ptr());
         let long = "x".repeat(300);
         for value in [
-            r#""C:\Program Files\Argus\argus.exe" --hidden"#,
+            r#""C:\Program Files\Alcor\alcor.exe" --hidden"#,
             "",
             long.as_str(),
         ] {
-            write(HKEY_CURRENT_USER, key, "Argus", value).unwrap();
+            write(HKEY_CURRENT_USER, key, "Alcor", value).unwrap();
             assert_eq!(
-                read(HKEY_CURRENT_USER, key, "Argus").as_deref(),
+                read(HKEY_CURRENT_USER, key, "Alcor").as_deref(),
                 Some(value)
             );
         }
         assert_eq!(read(HKEY_CURRENT_USER, key, "Missing"), None);
         drop(scratch);
-        let key = wide(&format!(r"Software\ArgusTest-{}", std::process::id()));
-        assert_eq!(read(HKEY_CURRENT_USER, PCWSTR(key.as_ptr()), "Argus"), None);
+        let key = wide(&format!(r"Software\AlcorTest-{}", std::process::id()));
+        assert_eq!(read(HKEY_CURRENT_USER, PCWSTR(key.as_ptr()), "Alcor"), None);
     }
 
     #[test]
     fn run_commands_split_into_program_and_arguments() {
         assert_eq!(
-            split(r#""C:\Program Files\Argus\argus.exe" --hidden"#),
-            Some((r"C:\Program Files\Argus\argus.exe", "--hidden"))
+            split(r#""C:\Program Files\Alcor\alcor.exe" --hidden"#),
+            Some((r"C:\Program Files\Alcor\alcor.exe", "--hidden"))
         );
         assert_eq!(
-            split(r#""C:\Argus\argus.exe""#),
-            Some((r"C:\Argus\argus.exe", ""))
+            split(r#""C:\Alcor\alcor.exe""#),
+            Some((r"C:\Alcor\alcor.exe", ""))
         );
-        assert_eq!(split(r"C:\Program Files\Argus\argus.exe --hidden"), None);
+        assert_eq!(split(r"C:\Program Files\Alcor\alcor.exe --hidden"), None);
         assert_eq!(split(r#""C:\unterminated --hidden"#), None);
         assert_eq!(split("rundll32"), None);
         assert_eq!(
-            command(Path::new(r"C:\Program Files\Argus\argus.exe"), "--hidden"),
-            r#""C:\Program Files\Argus\argus.exe" --hidden"#
+            command(Path::new(r"C:\Program Files\Alcor\alcor.exe"), "--hidden"),
+            r#""C:\Program Files\Alcor\alcor.exe" --hidden"#
         );
         assert_eq!(
-            command(Path::new(r"C:\Argus\argus.exe"), ""),
-            r#""C:\Argus\argus.exe""#
+            command(Path::new(r"C:\Alcor\alcor.exe"), ""),
+            r#""C:\Alcor\alcor.exe""#
         );
     }
 

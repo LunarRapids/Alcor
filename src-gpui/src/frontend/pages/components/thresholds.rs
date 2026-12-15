@@ -8,8 +8,8 @@ use crate::frontend::monitors::{Gauge, Level, MonitorPatch, metric_key, pair_lev
 use crate::frontend::pages::settings::BODY_INDENT;
 use crate::frontend::widgets::{ButtonExt, Field};
 use crate::settings::{LIMIT_HOLDS, Limit, ThresholdsPatch};
-use argus_view_logic::heat::{HIGH, LOW_BATTERY};
-use argus_view_logic::units::{ByteUnit, MEGA};
+use alcor_view_logic::heat::{HIGH, LOW_BATTERY};
+use alcor_view_logic::units::{ByteUnit, MEGA};
 use gpui_kit::base::ElementExt;
 
 /// The columns' widths beside the reading's name, a limit's box and what
@@ -759,7 +759,7 @@ impl Desktop {
             .map(|seconds| match seconds {
                 0 => label("components.thresholds.atOnce"),
                 seconds => {
-                    argus_core::tr!("components.thresholds.seconds", seconds = *seconds).to_string()
+                    alcor_core::tr!("components.thresholds.seconds", seconds = *seconds).to_string()
                 }
             })
             .collect::<Vec<_>>();

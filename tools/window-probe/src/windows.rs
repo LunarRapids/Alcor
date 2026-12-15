@@ -187,7 +187,7 @@ pub fn startup(args: &[String]) -> Result<()> {
             }
         }
     }
-    let name = format!("ArgusStartup-{}-{}", std::process::id(), crate::unix_ms());
+    let name = format!("AlcorStartup-{}-{}", std::process::id(), crate::unix_ms());
     let desktop = Desktop(unsafe {
         CreateDesktopW(
             PCWSTR(wide(&name).as_ptr()),
@@ -964,7 +964,7 @@ pub fn run(args: &[String]) -> Result<()> {
         return Err(anyhow::Error::from(error).context("owned test into its job object"));
     }
     let monitor = ForegroundMonitor::start(root, job.clone());
-    if std::env::var_os("ARGUS_PROBE_HIGH_PRIORITY").is_some() {
+    if std::env::var_os("ALCOR_PROBE_HIGH_PRIORITY").is_some() {
         unsafe {
             SetPriorityClass(
                 windows::Win32::Foundation::HANDLE(child.as_raw_handle()),
@@ -1034,7 +1034,7 @@ pub fn run(args: &[String]) -> Result<()> {
             }
         }
     }
-    let affinity = if std::env::var_os("ARGUS_PROBE_PERFORMANCE_CORES").is_some() {
+    let affinity = if std::env::var_os("ALCOR_PROBE_PERFORMANCE_CORES").is_some() {
         let handle = windows::Win32::Foundation::HANDLE(child.as_raw_handle());
         let (mut allowed, mut system) = (0, 0);
         unsafe { GetProcessAffinityMask(handle, &mut allowed, &mut system)? };
@@ -1097,7 +1097,7 @@ pub fn run(args: &[String]) -> Result<()> {
     let mut measured = Instant::now();
     let mut closing = None;
     let mut clock_installed = false;
-    let mut observed: HashSet<u32> = std::env::var("ARGUS_PROBE_OBSERVE_PIDS")
+    let mut observed: HashSet<u32> = std::env::var("ALCOR_PROBE_OBSERVE_PIDS")
         .unwrap_or_default()
         .split(',')
         .filter_map(|pid| pid.parse().ok())
@@ -1153,7 +1153,7 @@ pub fn run(args: &[String]) -> Result<()> {
                 }
                 if !search.hwnd.0.is_null() {
                     #[cfg(target_arch = "x86_64")]
-                    if let Ok(path) = std::env::var("ARGUS_PROBE_STACK_FILE") {
+                    if let Ok(path) = std::env::var("ALCOR_PROBE_STACK_FILE") {
                         let thread = GetWindowThreadProcessId(search.hwnd, None);
                         stack_sampler =
                             Some(crate::stacks::Sampler::start(search.pid, thread, path));
@@ -1603,7 +1603,7 @@ fn capture_window(
     unsafe {
         let _ = EnumWindows(Some(find), LPARAM((&mut search as *mut Search) as isize));
     }
-    anyhow::ensure!(!search.hwnd.0.is_null(), "owned Argus window missing");
+    anyhow::ensure!(!search.hwnd.0.is_null(), "owned Alcor window missing");
     let wgc = || -> Result<(usize, usize, Vec<u8>)> {
         unsafe {
             RoInitialize(RO_INIT_MULTITHREADED)?;
@@ -1690,8 +1690,8 @@ fn capture_window(
     };
     // Windows.Graphics.Capture refuses windows in some sessions (hosted CI
     // runners answer E_INVALIDARG); stills then come from PrintWindow, which
-    // ARGUS_PROBE_CAPTURE=print also forces for a check against WGC.
-    let forced = std::env::var("ARGUS_PROBE_CAPTURE").is_ok_and(|value| value == "print");
+    // ALCOR_PROBE_CAPTURE=print also forces for a check against WGC.
+    let forced = std::env::var("ALCOR_PROBE_CAPTURE").is_ok_and(|value| value == "print");
     let (method, (w, h, data)) = if forced && preview.is_none() {
         ("print", print_window(search.hwnd)?)
     } else {

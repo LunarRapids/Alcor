@@ -30,7 +30,7 @@ const edge = [
 if (!edge) throw new Error(t("找不到 Microsoft Edge", "Microsoft Edge not found"));
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const temp = mkdtempSync(join(tmpdir(), "argus-icons-"));
+const temp = mkdtempSync(join(tmpdir(), "alcor-icons-"));
 const port = 9300 + Math.floor(Math.random() * 600);
 const browser = spawn(
   edge,

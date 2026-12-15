@@ -12,7 +12,7 @@ enum Counts {
 impl Desktop {
     pub(super) fn disk_legacy_health(
         &self,
-        disk: &argus_core::hardware::DiskStats,
+        disk: &alcor_core::hardware::DiskStats,
         details: &DiskDetails,
         health: &SmartHealth,
         read_at: Option<String>,

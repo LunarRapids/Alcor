@@ -32,9 +32,9 @@ pub(super) enum TipList {
 #[derive(Clone)]
 pub(super) enum TipAnswer {
     /// The frame of a moment.
-    Frame(Rc<argus_core::history::HistoryFrame>),
+    Frame(Rc<alcor_core::history::HistoryFrame>),
     /// The range table over a bucket.
-    Table(Rc<argus_core::history::HistoryTable>),
+    Table(Rc<alcor_core::history::HistoryTable>),
     /// No frame is recorded there.
     Nothing,
 }

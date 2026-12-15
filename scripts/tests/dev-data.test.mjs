@@ -5,10 +5,10 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { clear, developmentIdentifier, developmentProfile, launchIdentifier, prepare } from "../dev-data.mjs";
 
-const release = "dev.argus.taskmanager";
+const release = "dev.alcor.taskmanager";
 
 function environment() {
-  const base = mkdtempSync(join(tmpdir(), "argus-dev-data-"));
+  const base = mkdtempSync(join(tmpdir(), "alcor-dev-data-"));
   return { base, APPDATA: join(base, "roaming"), LOCALAPPDATA: join(base, "local") };
 }
 
@@ -18,9 +18,9 @@ function files(dir, names) {
 }
 
 test("development identifier matches the Rust derivation", () => {
-  // The same vector as argus_app::config's development_profiles test.
-  assert.equal(developmentIdentifier("D:/Projects/Argus", release), `${release}.devbuild.2d4d646ed1c5`);
-  assert.equal(developmentIdentifier("d:\\projects\\argus", release), developmentIdentifier("D:/Projects/Argus", release));
+  // The same vector as alcor_app::config's development_profiles test.
+  assert.equal(developmentIdentifier("D:/Projects/Alcor", release), `${release}.devbuild.2d4d646ed1c5`);
+  assert.equal(developmentIdentifier("d:\\projects\\alcor", release), developmentIdentifier("D:/Projects/Alcor", release));
   assert.equal(launchIdentifier(["--hidden", "--identifier", `${release}.test.a`]), `${release}.test.a`);
 });
 
@@ -52,7 +52,7 @@ test("a raised revision clears that kind's files once", () => {
     const profile = developmentProfile(id, env, release);
     const days = ["2026-11-20.hist", "2026-11-20.proc", "2026-11-20.roll", "2026-11-20.idx", "2026-11-20.measure", "2026-11-12.merge-tmp"];
     const watch = ["process-watch.jsonl", "program-watch.v1.bin"];
-    const kept = ["notes.txt", "2026-11-20.hist.bak", ".argus-history-maintenance.lock"];
+    const kept = ["notes.txt", "2026-11-20.hist.bak", ".alcor-history-maintenance.lock"];
     files(profile.history, [...days, ...watch, ...kept]);
     mkdirSync(join(profile.history, "2026-11-21.hist"));
 

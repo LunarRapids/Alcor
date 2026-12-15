@@ -1,4 +1,4 @@
-//! Components: the parts of Argus that stay on the desktop outside its
+//! Components: the parts of Alcor that stay on the desktop outside its
 //! window: the tray, the desktop monitor, the taskbar monitor and, as it
 //! arrives, the lookout. Each available component has a section of its
 //! settings, and the limits that colour their readings one of their own
@@ -247,7 +247,7 @@ impl Desktop {
     }
 
     /// The tray's look, its hover card, what a right click opens, and how
-    /// Argus stays in the tray.
+    /// Alcor stays in the tray.
     fn tray_cards(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<SectionCard> {
         let settings = &self.held.settings;
         let (look, menu, card, close) = (

@@ -119,7 +119,7 @@ export function parseSteps(value) {
       captures.add(step.captureFlyout);
     }
     // Another visible window of the instance, by class and part of its title:
-    // the desktop monitor ("Zed::Window"), the taskbar stand-in ("ArgusTestTaskbar").
+    // the desktop monitor ("Zed::Window"), the taskbar stand-in ("AlcorTestTaskbar").
     if ("captureWindow" in step) {
       const window = step.captureWindow;
       assert(window && NAME.test(window.name ?? ""), `${where}: captureWindow needs a name`);
@@ -171,7 +171,7 @@ export function aboutOf(plan) {
 /**
  * What a steps file needs to run at all, from its optional `run` object:
  * `live` for real data instead of the fixture, `env` for switches of the test
- * instance (names starting with `ARGUS_`, so a steps file cannot redirect
+ * instance (names starting with `ALCOR_`, so a steps file cannot redirect
  * anything else). Stated in the file, a run needs no remembered flags.
  * `parity` names switches under which every capture must come out the same:
  * scripts/ui-steps.mjs then runs the steps a second time with them set and
@@ -189,7 +189,7 @@ export function runOptions(plan) {
   const switches = (key) => {
     const value = run[key] ?? {};
     assert(value && typeof value === "object" && !Array.isArray(value), `run.${key} maps names to values`);
-    for (const [name, text] of Object.entries(value)) assert(/^ARGUS_[A-Z0-9_]+$/.test(name) && typeof text === "string", `run.${key}: ${name} must be an ARGUS_ switch with a string value`);
+    for (const [name, text] of Object.entries(value)) assert(/^ALCOR_[A-Z0-9_]+$/.test(name) && typeof text === "string", `run.${key}: ${name} must be an ALCOR_ switch with a string value`);
     return value;
   };
   return { live: run.live === true, env: switches("env"), parity: switches("parity"), settings };

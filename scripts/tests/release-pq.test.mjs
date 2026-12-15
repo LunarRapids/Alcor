@@ -24,10 +24,10 @@ test("OpenSSL accepts the Rust signer's signature, and both bind the file, versi
 });
 
 test("statements and artifact names follow the Rust crate", () => {
-  assert.equal(artifactOf("Argus_1.2.3-beta.1_x64-setup.exe"), "windows-x86_64-installer");
-  assert.equal(artifactOf("Argus_1.2.3_arm64-setup.exe"), "windows-aarch64-installer");
+  assert.equal(artifactOf("Alcor_1.2.3-beta.1_x64-setup.exe"), "windows-x86_64-installer");
+  assert.equal(artifactOf("Alcor_1.2.3_arm64-setup.exe"), "windows-aarch64-installer");
   assert.equal(artifactOf("release-notes.json"), "release-notes");
-  assert.equal(artifactOf("Argus_1.2.3_x64.exe"), null);
+  assert.equal(artifactOf("Alcor_1.2.3_x64.exe"), null);
   assert.equal(artifactOf("stable-notes.json"), null);
   const sha512 = createHash("sha512").update("x").digest("hex");
   assert.equal(statement("release-notes", "v1.2.3", Buffer.from("x")).toString(), `artifact:release-notes\nversion:1.2.3\nsha512:${sha512}\n`);
@@ -49,7 +49,7 @@ test("post-quantum key settings are checked before a release", () => {
 test("check-signature and manifest require the ML-DSA signature once keys are listed", async t => {
   const f = await releaseFixture(t);
   await f.configure({ pqPubkeys: [fixture.publicKey] });
-  const installer = "Argus_1.2.3_x64-setup.exe";
+  const installer = "Alcor_1.2.3_x64-setup.exe";
   const body = Buffer.from("fixture installer");
   await writeFile(join(f.root, installer), body);
   await writeFile(join(f.root, `${installer}.sig`), f.minisign(body, "1.2.3"));
@@ -66,23 +66,23 @@ test("check-signature and manifest require the ML-DSA signature once keys are li
   const listed = manifest();
   for (const key of ["windows-x86_64", "windows-x86_64-nsis"])
     assert.equal(listed.platforms[key].pqSignature, readFileSync(join(f.root, `${installer}.pqsig`), "utf8"));
-  assert.equal(listed.argus.pqSignature, readFileSync(join(f.root, "release-notes.json.pqsig"), "utf8"));
+  assert.equal(listed.alcor.pqSignature, readFileSync(join(f.root, "release-notes.json.pqsig"), "utf8"));
 
   // Signed for the other architecture: refused.
   await writeFile(join(f.root, `${installer}.pqsig`), pqSign("windows-aarch64-installer", "1.2.3", body));
   assert.throws(() => f.run("check-signature", "1.2.3", installer, `${installer}.sig`), /does not match/);
   // Missing: refused, unless optional (the website mirrors older releases).
   await rm(join(f.root, `${installer}.pqsig`));
-  assert.throws(() => f.run("check-signature", "1.2.3", installer, `${installer}.sig`), /ARGUS_PQ_SIGNING_KEY/);
+  assert.throws(() => f.run("check-signature", "1.2.3", installer, `${installer}.sig`), /ALCOR_PQ_SIGNING_KEY/);
   assert.match(f.run("check-signature", "1.2.3", installer, `${installer}.sig`, "--pq-optional"), /\[skip\]/);
-  assert.throws(manifest, /ARGUS_PQ_SIGNING_KEY/);
+  assert.throws(manifest, /ALCOR_PQ_SIGNING_KEY/);
 
   // Before keys are listed, releases are signed and checked as before.
   await f.configure({});
   assert.doesNotMatch(f.run("check-signature", "1.2.3", "release-notes.json", "release-notes.json.sig"), /Post-quantum signature by/);
   const plain = manifest();
   assert.equal(plain.platforms["windows-x86_64"].pqSignature, undefined);
-  assert.equal(plain.argus.pqSignature, undefined);
+  assert.equal(plain.alcor.pqSignature, undefined);
   // A tag cannot carry a broken key list.
   await f.configure({ pqRequired: true });
   assert.throws(() => f.run("check-signature", "1.2.3", installer, `${installer}.sig`), /pqPubkeys is empty/);

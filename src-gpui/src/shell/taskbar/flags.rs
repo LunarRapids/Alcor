@@ -216,7 +216,7 @@ mod tests {
     impl TestKey {
         fn new(name: &str) -> Self {
             let path = HSTRING::from(format!(
-                r"Software\ArgusTests\{name}-{}",
+                r"Software\AlcorTests\{name}-{}",
                 std::process::id()
             ));
             let mut key = HKEY::default();
@@ -264,7 +264,7 @@ mod tests {
             unsafe {
                 let _ = RegDeleteTreeW(HKEY_CURRENT_USER, &self.0);
                 // Fails while another test's key is still there.
-                let _ = RegDeleteKeyW(HKEY_CURRENT_USER, w!(r"Software\ArgusTests"));
+                let _ = RegDeleteKeyW(HKEY_CURRENT_USER, w!(r"Software\AlcorTests"));
             }
         }
     }

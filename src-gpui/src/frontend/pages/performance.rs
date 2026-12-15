@@ -678,7 +678,7 @@ mod tests {
 
     #[test]
     fn the_cpu_shows_one_power_figure() {
-        use argus_core::hardware::CpuPower;
+        use alcor_core::hardware::CpuPower;
         let both = CpuPower {
             package: Some(88.4),
             cores: Some(73.1),
@@ -809,7 +809,7 @@ mod tests {
 
     #[test]
     fn npu_selection_survives_another_adapter_leaving() {
-        use argus_core::{
+        use alcor_core::{
             Snapshot,
             hardware::{Hardware, NpuStats},
         };

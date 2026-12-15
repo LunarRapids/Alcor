@@ -219,7 +219,7 @@ pub(in crate::frontend) fn release_all(window: &mut Window, cx: &mut App) {
 }
 
 fn cache(plot: &TimePlot, window: &mut Window, cx: &mut App) -> Entity<Cache> {
-    window.use_keyed_state("argus-curve-texture", cx, |window, cx| {
+    window.use_keyed_state("alcor-curve-texture", cx, |window, cx| {
         let handle = window.window_handle();
         let surface = Rc::downgrade(&plot.image_surface);
         let owner = cx.entity().entity_id();
@@ -305,7 +305,7 @@ pub(super) fn prepare(
             // revision. It has no moving primitive and needs no raster worker.
             static DIAGNOSTICS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
             if !cache.empty
-                && *DIAGNOSTICS.get_or_init(|| std::env::var_os("ARGUS_GPUI_DIAGNOSTICS").is_some())
+                && *DIAGNOSTICS.get_or_init(|| std::env::var_os("ALCOR_GPUI_DIAGNOSTICS").is_some())
             {
                 println!(
                     "{}",
@@ -459,9 +459,9 @@ pub(super) fn paint(plot: &TimePlot, bounds: Bounds<Pixels>, window: &mut Window
                     surface.handle = handle;
                 }
                 Err(error) => {
-                    argus_core::diagnostics::warn(
+                    alcor_core::diagnostics::warn(
                         "chart texture paint",
-                        argus_core::diagnostics::error_chain(error.as_ref()),
+                        alcor_core::diagnostics::error_chain(error.as_ref()),
                     );
                 }
             }

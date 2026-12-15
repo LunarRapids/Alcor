@@ -14,7 +14,7 @@ impl Render for Probe {
         div()
             .size_full()
             .bg(rgb(0x253747))
-            .child("Argus display notification test")
+            .child("Alcor display notification test")
     }
 }
 

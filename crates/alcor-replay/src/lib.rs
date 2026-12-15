@@ -7,7 +7,7 @@ pub mod muxer;
 pub mod ring_buffer;
 pub mod toast;
 
-use argus_app::settings::AlcorReplaySettings;
+use alcor_app::settings::AlcorReplaySettings;
 use std::path::PathBuf;
 
 pub const AUMID: &str = "local.alcor.app";
@@ -216,17 +216,17 @@ pub fn resolve_effective_bitrate_mbps(
 }
 
 pub fn resolve_replay_tmp_dir(custom: &str) -> PathBuf {
-    let resolved = argus_app::settings::ensure_portable_replay_dir(
+    let resolved = alcor_app::settings::ensure_portable_replay_dir(
         custom,
-        argus_app::settings::default_replay_cache_dir(),
+        alcor_app::settings::default_replay_cache_dir(),
     );
     PathBuf::from(resolved)
 }
 
 pub fn resolve_replay_export_dir(custom: &str) -> PathBuf {
-    let resolved = argus_app::settings::ensure_portable_replay_dir(
+    let resolved = alcor_app::settings::ensure_portable_replay_dir(
         custom,
-        argus_app::settings::default_replay_export_dir(),
+        alcor_app::settings::default_replay_export_dir(),
     );
     PathBuf::from(resolved)
 }

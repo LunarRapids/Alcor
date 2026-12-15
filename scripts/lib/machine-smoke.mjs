@@ -1,6 +1,6 @@
 // Shared steps of the smoke tests that change the machine they run on
 // (scripts/upgrade-smoke.mjs, scripts/privileged-smoke.mjs): they install
-// Argus, its service and the task manager replacement for real, so they run
+// Alcor, its service and the task manager replacement for real, so they run
 // only on a disposable machine — a CI runner or a lab VM, never the
 // development machine.
 import assert from "node:assert/strict";
@@ -8,19 +8,19 @@ import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
-export const IDENTIFIER = "dev.argus.taskmanager";
-export const UNINSTALL_KEY = String.raw`HKLM\Software\Microsoft\Windows\CurrentVersion\Uninstall\Argus`;
+export const IDENTIFIER = "dev.alcor.taskmanager";
+export const UNINSTALL_KEY = String.raw`HKLM\Software\Microsoft\Windows\CurrentVersion\Uninstall\Alcor`;
 export const IFEO_KEY = String.raw`HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\taskmgr.exe`;
 
 /** Whether this machine may be changed: GitHub Actions, or a lab VM that says so. */
 export function disposable(environment = process.env) {
-  return environment.GITHUB_ACTIONS === "true" || environment.ARGUS_DISPOSABLE_MACHINE === "1";
+  return environment.GITHUB_ACTIONS === "true" || environment.ALCOR_DISPOSABLE_MACHINE === "1";
 }
 
 export function requireDisposable(environment = process.env) {
   assert(
     disposable(environment),
-    "this test changes the machine it runs on: run it on a CI runner or a lab VM (ARGUS_DISPOSABLE_MACHINE=1), never on the development machine",
+    "this test changes the machine it runs on: run it on a CI runner or a lab VM (ALCOR_DISPOSABLE_MACHINE=1), never on the development machine",
   );
 }
 
@@ -73,7 +73,7 @@ export function shellElevationType(query = run) {
 $ErrorActionPreference = 'Stop'
 Add-Type @'
 using System; using System.Runtime.InteropServices;
-public static class ArgusToken {
+public static class AlcorToken {
   [DllImport("advapi32.dll", SetLastError = true)] public static extern bool OpenProcessToken(IntPtr process, uint access, out IntPtr token);
   [DllImport("advapi32.dll", SetLastError = true)] public static extern bool GetTokenInformation(IntPtr token, int kind, out int value, int length, out int returned);
   [DllImport("kernel32.dll")] public static extern bool CloseHandle(IntPtr handle);
@@ -83,10 +83,10 @@ $session = (Get-Process -Id $PID).SessionId
 $shell = Get-Process explorer -ErrorAction SilentlyContinue | Where-Object SessionId -eq $session | Select-Object -First 1
 if (-not $shell) { 'none'; exit }
 $token = [IntPtr]::Zero
-if (-not [ArgusToken]::OpenProcessToken($shell.Handle, 8, [ref]$token)) { 'none'; exit }
+if (-not [AlcorToken]::OpenProcessToken($shell.Handle, 8, [ref]$token)) { 'none'; exit }
 $value = 0; $returned = 0
-[void][ArgusToken]::GetTokenInformation($token, 18, [ref]$value, 4, [ref]$returned)
-[void][ArgusToken]::CloseHandle($token)
+[void][AlcorToken]::GetTokenInformation($token, 18, [ref]$value, 4, [ref]$returned)
+[void][AlcorToken]::CloseHandle($token)
 $value`;
   const encoded = Buffer.from(script, "utf16le").toString("base64");
   const result = query("powershell.exe", ["-NoProfile", "-NonInteractive", "-EncodedCommand", encoded], { timeout: 60000 });
@@ -135,7 +135,7 @@ export function dataFolders(environment = process.env) {
 export function logSince(path, version) {
   if (!existsSync(path)) return [];
   const lines = readFileSync(path, "utf8").split(/\r?\n/);
-  const start = lines.findLastIndex((line) => line.includes(`Argus ${version} started`));
+  const start = lines.findLastIndex((line) => line.includes(`Alcor ${version} started`));
   return start < 0 ? [] : lines.slice(start);
 }
 
@@ -149,9 +149,9 @@ export function troubles(lines) {
   );
 }
 
-/** `{ version, build }` of an Argus program (`--argus-build-info`), or null when it cannot tell. */
+/** `{ version, build }` of an Alcor program (`--alcor-build-info`), or null when it cannot tell. */
 export function buildInfo(exe, query = run) {
-  const result = query(exe, ["--argus-build-info"], { timeout: 30000 });
+  const result = query(exe, ["--alcor-build-info"], { timeout: 30000 });
   try {
     const info = JSON.parse(result.stdout.trim());
     return typeof info.build === "string" ? info : null;

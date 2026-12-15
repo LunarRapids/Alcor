@@ -11,10 +11,10 @@ import { basename, dirname, join, resolve } from "node:path";
 const repository = resolve(import.meta.dirname, "../..");
 
 export async function releaseFixture(t) {
-  const root = resolve(await mkdtemp(join(tmpdir(), "argus-release-pq-")));
+  const root = resolve(await mkdtemp(join(tmpdir(), "alcor-release-pq-")));
   t.after(async () => {
     assert.equal(dirname(root), resolve(tmpdir()));
-    assert(basename(root).startsWith("argus-release-pq-"));
+    assert(basename(root).startsWith("alcor-release-pq-"));
     await rm(root, { recursive: true, force: true });
   });
   for (const dir of ["scripts/lib", "resources", "changelog"]) await mkdir(join(root, dir), { recursive: true });
@@ -48,7 +48,7 @@ export async function releaseFixture(t) {
       encoding: "utf8",
       windowsHide: true,
       stdio: ["ignore", "pipe", "pipe"],
-      env: { ...process.env, ARGUS_LOCALE: "en-US", GITHUB_REPOSITORY: "fixture/argus", GITHUB_SERVER_URL: "https://github.com" },
+      env: { ...process.env, ALCOR_LOCALE: "en-US", GITHUB_REPOSITORY: "fixture/alcor", GITHUB_SERVER_URL: "https://github.com" },
     });
   return { root, minisign, configure, run };
 }

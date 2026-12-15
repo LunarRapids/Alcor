@@ -6,8 +6,8 @@ use super::*;
 use crate::app_command::UiCommand;
 use crate::frontend::monitors::MonitorPatch;
 use crate::settings::{Decimals, TaskbarMonitorPatch, ValueFormat};
-use argus_view_logic::units::{ByteUnit, MEGA};
-use argus_view_logic::value_format::{self as formats, Figure, PRESETS, Unit};
+use alcor_view_logic::units::{ByteUnit, MEGA};
+use alcor_view_logic::value_format::{self as formats, Figure, PRESETS, Unit};
 
 /// The custom format's radio mark lines up with the presets' marks, and its
 /// items' names with its own name.

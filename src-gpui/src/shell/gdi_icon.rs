@@ -194,7 +194,7 @@ pub(super) struct TextScratch {
     old_font: HGDIOBJ,
 }
 
-// `NativeTray` owns `TextScratch` exclusively on the single `argus-tray` thread.
+// `NativeTray` owns `TextScratch` exclusively on the single `alcor-tray` thread.
 unsafe impl Send for TextScratch {}
 
 impl TextScratch {
@@ -382,8 +382,8 @@ pub fn taskbar_preview(
     scale: f32,
 ) -> Option<(u32, u32, Vec<u8>)> {
     let font = taskbar_draw::font_size(scale * look.size.factor());
-    let locale = argus_core::i18n::locale().tag();
-    let chosen = argus_core::monitors::font_family(family).unwrap_or_default();
+    let locale = alcor_core::i18n::locale().tag();
+    let chosen = alcor_core::monitors::font_family(family).unwrap_or_default();
     PREVIEW_PAINTERS.with_borrow_mut(|painters| {
         painters.retain(|painter| painter.locale_tag == locale);
         let found = painters
@@ -646,7 +646,7 @@ impl NativeTray {
             }
             None => {
                 self.generation = None;
-                argus_core::diagnostics::warn("tray update", "Shell_NotifyIconW returned false");
+                alcor_core::diagnostics::warn("tray update", "Shell_NotifyIconW returned false");
                 false
             }
         }
@@ -781,16 +781,16 @@ mod tray_tests {
         let mut icon = NativeTray::new(
             1,
             tray_identity::guid(
-                "dev.argus.taskmanager.test.tray",
-                Path::new(r"C:\Argus\argus.exe"),
+                "dev.alcor.taskmanager.test.tray",
+                Path::new(r"C:\Alcor\alcor.exe"),
             ),
         );
         let update = tray::Update {
-            title: "Argus".into(),
+            title: "Alcor".into(),
             look: TrayIcon::Logo,
             notification: Some(tray::Notification {
                 number: 1,
-                title: "Argus 1.2.0 已准备就绪".into(),
+                title: "Alcor 1.2.0 已准备就绪".into(),
                 text: "更".repeat(300),
             }),
             ..Default::default()
@@ -803,7 +803,7 @@ mod tray_tests {
                     carried.push(info);
                     if info {
                         let title = data.szInfoTitle.split(|unit| *unit == 0).next().unwrap();
-                        assert_eq!(String::from_utf16_lossy(title), "Argus 1.2.0 已准备就绪");
+                        assert_eq!(String::from_utf16_lossy(title), "Alcor 1.2.0 已准备就绪");
                         // Cut to the field, with room for the terminating null.
                         assert_eq!(data.szInfo.iter().position(|unit| *unit == 0), Some(255));
                         assert!(data.dwInfoFlags.contains(NIIF_RESPECT_QUIET_TIME));
@@ -819,8 +819,8 @@ mod tray_tests {
     #[test]
     fn tray_requests_keep_identity_through_changes_recreation_retry_and_deletion() {
         let guid = tray_identity::guid(
-            "dev.argus.taskmanager.test.tray",
-            Path::new(r"C:\Argus\argus.exe"),
+            "dev.alcor.taskmanager.test.tray",
+            Path::new(r"C:\Alcor\alcor.exe"),
         );
         let mut icon = NativeTray::new(1, guid);
         let mut calls = Vec::new();
@@ -888,15 +888,15 @@ mod tray_tests {
     #[test]
     fn the_runner_reuses_each_frame_handle_and_replaces_them_when_tier_or_look_changes() {
         let guid = tray_identity::guid(
-            "dev.argus.taskmanager.test.runner",
-            Path::new(r"C:\Argus\argus.exe"),
+            "dev.alcor.taskmanager.test.runner",
+            Path::new(r"C:\Alcor\alcor.exe"),
         );
         let mut tray = NativeTray::new(1, guid);
         let mut write = |look: TrayIcon, frame: u8, memory: u8| {
             let mut shown = 0isize;
             tray.write_with(
                 tray::Update {
-                    title: "Argus".into(),
+                    title: "Alcor".into(),
                     look,
                     frame,
                     load: Some(50),
@@ -932,15 +932,15 @@ mod tray_tests {
     #[test]
     fn number_look_reuses_text_gdi_scratch_and_releases_it_on_style_change() {
         let guid = tray_identity::guid(
-            "dev.argus.taskmanager.test.number",
-            Path::new(r"C:\Argus\argus.exe"),
+            "dev.alcor.taskmanager.test.number",
+            Path::new(r"C:\Alcor\alcor.exe"),
         );
         let mut tray = NativeTray::new(1, guid);
         let write = |tray: &mut NativeTray, look: TrayIcon, load: u8| {
             let mut shown = 0isize;
             tray.write_with(
                 tray::Update {
-                    title: "Argus".into(),
+                    title: "Alcor".into(),
                     look,
                     load: Some(load),
                     ..Default::default()

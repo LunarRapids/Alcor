@@ -489,7 +489,7 @@ impl Desktop {
         // The busiest GPU; the first one listed while they are equally busy.
         let gpu =
             hw.gpus.iter().fold(
-                None::<&argus_core::hardware::GpuStats>,
+                None::<&alcor_core::hardware::GpuStats>,
                 |busiest, g| match busiest {
                     Some(b) if g.util <= b.util => Some(b),
                     _ => Some(g),

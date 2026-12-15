@@ -1,4 +1,4 @@
-// CPU/GPU load, a small commit budget, and recovery for an owned Argus window.
+// CPU/GPU load, a small commit budget, and recovery for an owned Alcor window.
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -35,7 +35,7 @@ const output = resolve("target/native-validation", label);
 const logs = [];
 assert(!existsSync(join(output, "result.json")), "use a new label to preserve earlier measurements");
 mkdirSync(output, { recursive: true });
-const identifier = `dev.argus.taskmanager.test.${label}`;
+const identifier = `dev.alcor.taskmanager.test.${label}`;
 const [config] = testDirectories(identifier);
 mkdirSync(config, { recursive: true });
 writeFileSync(
@@ -52,9 +52,9 @@ writeFileSync(
     closeToTray: false,
   }),
 );
-const executable = join(output, "argus.exe");
+const executable = join(output, "alcor.exe");
 copyFileSync(resolve(input), executable);
-const probe = resolve(option("--probe", "target/debug/argus-window-probe.exe"));
+const probe = resolve(option("--probe", "target/debug/alcor-window-probe.exe"));
 const loader = resolve("target/leak-tools/pressure-worker.exe");
 assert(existsSync(loader), "build the load helper: node scripts/build-leak-tools.mjs");
 const child = spawn(
@@ -72,7 +72,7 @@ const child = spawn(
   {
     windowsHide: true,
     stdio: ["pipe", "pipe", "pipe"],
-    env: { ...process.env, ARGUS_PROBE_HIGH_PRIORITY: "1" },
+    env: { ...process.env, ALCOR_PROBE_HIGH_PRIORITY: "1" },
   },
 );
 const report = {
@@ -237,7 +237,7 @@ async function phase(name, loadArgs, limited = false) {
   const until = performance.now() + seconds * 1000;
   let index = 0;
   const states = [
-    { page: "processes", query: "argus" },
+    { page: "processes", query: "alcor" },
     { query: "", page: "performance", deviceKind: "cpu", cpuMode: "logical" },
     { deviceKind: "gpu" },
     { page: "settings" },

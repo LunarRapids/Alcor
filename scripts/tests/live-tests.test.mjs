@@ -21,7 +21,7 @@ function ignoredFunctions(directory, found = []) {
 /** The root file of the test program a group runs (`--lib` or `--test <name>`), and the folder of its module files. */
 function programOf(root, group) {
   const name = group.cargo[group.cargo.indexOf("-p") + 1];
-  const crate = join(root, name === "argus" ? "src-gpui" : join("crates", name));
+  const crate = join(root, name === "alcor" ? "src-gpui" : join("crates", name));
   const test = group.cargo.indexOf("--test");
   if (test === -1) return { file: join(crate, "src", "lib.rs"), folder: join(crate, "src") };
   const target = group.cargo[test + 1];
@@ -64,11 +64,11 @@ test("every listed live test is an ignored test at its full path in its group's 
 });
 
 test("a group runs only its ignored tests, exactly and one at a time", () => {
-  const group = { name: "g", cargo: ["-p", "argus-core", "--lib"], tests: ["a::b", "c"], env: { X: "{argus}", Y: "plain" } };
-  assert.deepEqual(cargoArgs(group), ["test", "--locked", "-p", "argus-core", "--lib", "--", "--ignored", "--exact", "--test-threads=1", "a::b", "c"]);
-  assert.deepEqual(environmentOf(group, { argus: "D:\\a\\argus.exe" }), { X: "D:\\a\\argus.exe", Y: "plain" });
-  assert.throws(() => environmentOf(group, {}), /no value for \{argus\}/);
-  assert.deepEqual([...placeholders(GROUPS)].sort(), ["account", "argus", "secondVolume"]);
+  const group = { name: "g", cargo: ["-p", "alcor-core", "--lib"], tests: ["a::b", "c"], env: { X: "{alcor}", Y: "plain" } };
+  assert.deepEqual(cargoArgs(group), ["test", "--locked", "-p", "alcor-core", "--lib", "--", "--ignored", "--exact", "--test-threads=1", "a::b", "c"]);
+  assert.deepEqual(environmentOf(group, { alcor: "D:\\a\\alcor.exe" }), { X: "D:\\a\\alcor.exe", Y: "plain" });
+  assert.throws(() => environmentOf(group, {}), /no value for \{alcor\}/);
+  assert.deepEqual([...placeholders(GROUPS)].sort(), ["account", "alcor", "secondVolume"]);
 });
 
 test("outcomes come from libtest's lines; a test that never ran is missing", () => {

@@ -19,7 +19,7 @@ use alcor_replay::capability::{
 };
 use alcor_replay::controller::{ReplayController, ReplayNotice};
 use alcor_replay::{ReplayConfig, resolve_replay_tmp_dir};
-use argus_app::settings::{AlcorSettings, ReplayBatteryPolicy, ToastClickMode};
+use alcor_app::settings::{AlcorSettings, ReplayBatteryPolicy, ToastClickMode};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use windows::Win32::Foundation::{ERROR_HOTKEY_ALREADY_REGISTERED, HWND, LPARAM, WPARAM};
@@ -72,7 +72,7 @@ struct ReplayLiveParams {
 }
 
 impl ReplayLiveParams {
-    fn from_settings(s: &argus_app::settings::AlcorReplaySettings) -> Self {
+    fn from_settings(s: &alcor_app::settings::AlcorReplaySettings) -> Self {
         Self {
             temp_dir: s.temp_dir.clone(),
             duration_secs: s.duration_secs,
@@ -138,13 +138,13 @@ pub fn init(app: &Host, main_hwnd: HWND) {
             DEVICE_NOTIFY_WINDOW_HANDLE,
         );
     }
-    let _ = argus_core::qos::refresh_ac_power_status();
+    let _ = alcor_core::qos::refresh_ac_power_status();
     crate::autostart::upgrade_legacy_run_if_needed(app);
 
     let settings = app.settings().get();
     let alcor = settings.alcor.clone();
     apply_power_policy_atomics(&alcor);
-    LAST_EFFECTIVE_AC.store(argus_core::qos::is_on_ac_power(), Ordering::Release);
+    LAST_EFFECTIVE_AC.store(alcor_core::qos::is_on_ac_power(), Ordering::Release);
     super::taskbar::set_interaction_prefs(
         alcor.taskbar_disable_hover_panel,
         alcor.taskbar_disable_left_click,
@@ -227,7 +227,7 @@ pub fn init(app: &Host, main_hwnd: HWND) {
                 if !silent {
                     // Green indicator for "enabled"
                     popups_replay.show_status(
-                        argus_core::tr!("alcor.status.replayOn"),
+                        alcor_core::tr!("alcor.status.replayOn"),
                         StatusTone::Success,
                         2000,
                     );
@@ -239,7 +239,7 @@ pub fn init(app: &Host, main_hwnd: HWND) {
                 app_replay.emit(crate::native_runtime::HostEvent::AlcorSettingsChanged);
                 // Red indicator for "disabled"
                 popups_replay.show_status(
-                    argus_core::tr!("alcor.status.replayOff"),
+                    alcor_core::tr!("alcor.status.replayOff"),
                     StatusTone::Error,
                     2000,
                 );
@@ -252,7 +252,7 @@ pub fn init(app: &Host, main_hwnd: HWND) {
                 let click_mode = app_replay.settings().get().alcor.replay.toast_click_mode;
                 let on_click = build_reveal_click_callback(&path, click_mode);
                 popups_replay.show_status_clickable(
-                    argus_core::tr!("alcor.status.replaySaved", name = fname),
+                    alcor_core::tr!("alcor.status.replaySaved", name = fname),
                     StatusTone::Info,
                     3200,
                     on_click,
@@ -263,7 +263,7 @@ pub fn init(app: &Host, main_hwnd: HWND) {
                 popups_replay.show_status(msg, StatusTone::Info, 4000);
             }
             ReplayNotice::Error(msg) => {
-                argus_core::diagnostics::warn("instant replay", &msg);
+                alcor_core::diagnostics::warn("instant replay", &msg);
                 REPLAY_ACTIVE.store(false, Ordering::Release);
                 super::sync_tray_badge();
                 app_replay.emit(crate::native_runtime::HostEvent::AlcorSettingsChanged);
@@ -297,14 +297,14 @@ pub fn init(app: &Host, main_hwnd: HWND) {
     sync_hotkeys_on_main_thread(main_hwnd, app, false);
     alcor_rtss::sync_lifecycle(
         &alcor.rtss,
-        argus_core::qos::is_display_on(),
+        alcor_core::qos::is_display_on(),
         LID_CLOSED.load(Ordering::Acquire),
     );
 
     // If Instant Replay was enabled before shutdown/restart, automatically restore it
     // once the desktop shell (DWM/DXGI + WASAPI) is ready (unless DC PauseAndRelease applies).
     if alcor.replay.enabled {
-        let paused_by_dc = !argus_core::qos::is_on_ac_power()
+        let paused_by_dc = !alcor_core::qos::is_on_ac_power()
             && alcor.power.replay_battery_policy == ReplayBatteryPolicy::PauseAndRelease;
         if paused_by_dc {
             REPLAY_SUSPENDED_BY_DC_POLICY.store(true, Ordering::Release);
@@ -315,8 +315,8 @@ pub fn init(app: &Host, main_hwnd: HWND) {
 }
 
 fn apply_power_policy_atomics(alcor: &AlcorSettings) {
-    argus_core::qos::set_power_policy_mode(alcor.power.mode.as_qos_u8());
-    argus_core::qos::set_dc_policy_flags(
+    alcor_core::qos::set_power_policy_mode(alcor.power.mode.as_qos_u8());
+    alcor_core::qos::set_dc_policy_flags(
         alcor.power.dc_hardware_power_save,
         alcor.power.dc_sleep_fps_monitor,
         alcor.power.dc_balanced_animations,
@@ -329,7 +329,7 @@ fn build_reveal_click_callback(
 ) -> Option<Arc<dyn Fn() + Send + Sync>> {
     let allow = match mode {
         ToastClickMode::Off => false,
-        ToastClickMode::DesktopOnly => !argus_core::qos::is_fullscreen_active(),
+        ToastClickMode::DesktopOnly => !alcor_core::qos::is_fullscreen_active(),
         ToastClickMode::Always => true,
     };
     if !allow {
@@ -337,7 +337,7 @@ fn build_reveal_click_callback(
     }
     let path_str = path.to_string_lossy().into_owned();
     Some(Arc::new(move || {
-        let _ = argus_app::reveal::reveal(&path_str);
+        let _ = alcor_app::reveal::reveal(&path_str);
     }))
 }
 
@@ -356,7 +356,7 @@ fn schedule_boot_replay_restore(app: &Host) {
     std::thread::Builder::new()
         .name("alcor-replay-boot".into())
         .spawn(move || {
-            argus_core::qos::apply_background_eco_qos();
+            alcor_core::qos::apply_background_eco_qos();
             // Wait up to 15s for Explorer / DWM desktop to come online on Priority-1 logon startup.
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
             while std::time::Instant::now() < deadline {
@@ -396,11 +396,11 @@ fn schedule_boot_replay_restore(app: &Host) {
                 if !app_boot.settings().get().alcor.replay.enabled || is_replay_active() {
                     return;
                 }
-                if LID_CLOSED.load(Ordering::Acquire) || !argus_core::qos::is_display_on() {
+                if LID_CLOSED.load(Ordering::Acquire) || !alcor_core::qos::is_display_on() {
                     REPLAY_SUSPENDED_BY_POWER.store(true, Ordering::Release);
                     return;
                 }
-                if !argus_core::qos::is_on_ac_power()
+                if !alcor_core::qos::is_on_ac_power()
                     && app_boot.settings().get().alcor.power.replay_battery_policy
                         == ReplayBatteryPolicy::PauseAndRelease
                 {
@@ -463,7 +463,7 @@ pub fn shutdown() {
 pub fn apply_settings(app: &Host, alcor: &AlcorSettings) {
     let prev_ac = LAST_EFFECTIVE_AC.load(Ordering::Acquire);
     apply_power_policy_atomics(alcor);
-    let now_ac = argus_core::qos::is_on_ac_power();
+    let now_ac = alcor_core::qos::is_on_ac_power();
     LAST_EFFECTIVE_AC.store(now_ac, Ordering::Release);
     super::taskbar::set_interaction_prefs(
         alcor.taskbar_disable_hover_panel,
@@ -473,7 +473,7 @@ pub fn apply_settings(app: &Host, alcor: &AlcorSettings) {
     // Sync RTSS managed lifecycle immediately on settings changes.
     alcor_rtss::sync_lifecycle(
         &alcor.rtss,
-        argus_core::qos::is_display_on(),
+        alcor_core::qos::is_display_on(),
         LID_CLOSED.load(Ordering::Acquire),
     );
     // Apply immediate Replay DC policy changes (e.g. user switched AlwaysAc / AlwaysDc / PauseAndRelease).
@@ -621,7 +621,7 @@ pub fn on_display_change(app: &Host) {
 
             // 1. Automatically turn off Desktop Monitor when the primary display changes.
             if app_c.settings().get().desktop_monitor.enabled {
-                argus_core::qos::set_gamebar_active(false);
+                alcor_core::qos::set_gamebar_active(false);
                 let unsaved = app_c.settings().change(|s| {
                     s.desktop_monitor.enabled = false;
                 });
@@ -724,7 +724,7 @@ pub(super) fn sync_hotkeys_on_main_thread(main_hwnd: HWND, app: &Host, notify_co
                             if notify_conflict && code == ERROR_HOTKEY_ALREADY_REGISTERED.0 {
                                 if let Some(st) = STATE.get() {
                                     st.popups.show_status(
-                                        argus_core::tr!("alcor.status.hotkeyBusy", key = trimmed),
+                                        alcor_core::tr!("alcor.status.hotkeyBusy", key = trimmed),
                                         StatusTone::Info,
                                         3000,
                                     );
@@ -824,16 +824,16 @@ pub fn take_screenshot(app: &Host) {
                 .unwrap_or("screenshot.png");
             let on_click = build_reveal_click_callback(&path, click_mode);
             popups.show_status_clickable(
-                argus_core::tr!("alcor.status.screenshotSaved", name = fname),
+                alcor_core::tr!("alcor.status.screenshotSaved", name = fname),
                 StatusTone::Success,
                 2600,
                 on_click,
             );
         }
         Err(err) => {
-            argus_core::diagnostics::warn("quick screenshot", &err);
+            alcor_core::diagnostics::warn("quick screenshot", &err);
             popups.show_status(
-                argus_core::tr!("alcor.status.screenshotFailed"),
+                alcor_core::tr!("alcor.status.screenshotFailed"),
                 StatusTone::Error,
                 3200,
             );
@@ -871,9 +871,9 @@ pub fn toggle_gamebar(app: &Host) {
     if let Some(st) = STATE.get() {
         st.popups.show_status(
             if next_enabled {
-                argus_core::tr!("alcor.status.desktopOn")
+                alcor_core::tr!("alcor.status.desktopOn")
             } else {
-                argus_core::tr!("alcor.status.desktopOff")
+                alcor_core::tr!("alcor.status.desktopOff")
             },
             // Green for enabled, Red for disabled
             if next_enabled {
@@ -940,7 +940,7 @@ fn suspend_replay_for_power(app: &Host) {
     POWER_RESUME_GEN.fetch_add(1, Ordering::AcqRel);
     // Also stop ETW FPS capture while lid is closed / display is off / suspended
     std::thread::spawn(|| {
-        let _ = argus_service::request_fps_control(false, None);
+        let _ = alcor_service::request_fps_control(false, None);
     });
     if !is_replay_active() {
         return;
@@ -960,7 +960,7 @@ fn suspend_replay_for_power(app: &Host) {
 }
 
 fn try_resume_replay_after_power(app: &Host) {
-    if LID_CLOSED.load(Ordering::Acquire) || !argus_core::qos::is_display_on() {
+    if LID_CLOSED.load(Ordering::Acquire) || !alcor_core::qos::is_display_on() {
         return;
     }
     if !REPLAY_SUSPENDED_BY_POWER.swap(false, Ordering::AcqRel) {
@@ -978,7 +978,7 @@ fn try_resume_replay_after_power(app: &Host) {
             std::thread::sleep(std::time::Duration::from_millis(650));
             if POWER_RESUME_GEN.load(Ordering::Acquire) != generation
                 || LID_CLOSED.load(Ordering::Acquire)
-                || !argus_core::qos::is_display_on()
+                || !alcor_core::qos::is_display_on()
                 || is_replay_active()
             {
                 return;
@@ -1015,14 +1015,14 @@ fn try_resume_replay_after_power(app: &Host) {
 pub fn handle_power_broadcast_event(app: &Host, event: u32, lparam: isize) {
     match event {
         PBT_APMSUSPEND => {
-            argus_core::qos::set_display_on(false);
+            alcor_core::qos::set_display_on(false);
             suspend_replay_for_power(app);
             alcor_rtss::sync_lifecycle(&app.settings().get().alcor.rtss, false, true);
         }
         PBT_APMRESUMEAUTOMATIC | PBT_APMRESUMESUSPEND => {
             if !LID_CLOSED.load(Ordering::Acquire) {
-                argus_core::qos::set_display_on(true);
-                let _ = argus_core::qos::refresh_ac_power_status();
+                alcor_core::qos::set_display_on(true);
+                let _ = alcor_core::qos::refresh_ac_power_status();
                 app.app().sampler.send(crate::sampler::Control::Refresh);
                 if let Some(st) = STATE.get() {
                     st.media_widget.notify_media_changed();
@@ -1050,15 +1050,15 @@ pub fn handle_power_broadcast_event(app: &Host, event: u32, lparam: isize) {
                     }
                     alcor_rtss::sync_lifecycle(
                         &app.settings().get().alcor.rtss,
-                        argus_core::qos::is_display_on(),
+                        alcor_core::qos::is_display_on(),
                         closed,
                     );
                 } else if pbs.PowerSetting == GUID_CONSOLE_DISPLAY_STATE && pbs.DataLength >= 4 {
                     let state = *(pbs.Data.as_ptr() as *const u32);
                     // 0 = display off, 1 = on, 2 = dimmed
                     let now_on = state != 0;
-                    let was_on = argus_core::qos::is_display_on();
-                    argus_core::qos::set_display_on(now_on);
+                    let was_on = alcor_core::qos::is_display_on();
+                    alcor_core::qos::set_display_on(now_on);
                     if !now_on {
                         suspend_replay_for_power(app);
                     } else {
@@ -1079,7 +1079,7 @@ pub fn handle_power_broadcast_event(app: &Host, event: u32, lparam: isize) {
                     let src = *(pbs.Data.as_ptr() as *const u32);
                     // 0 = AC, 1 = DC Battery, 2 = Short-term UPS
                     let physical_ac = src == 0;
-                    argus_core::qos::set_on_ac_power(physical_ac);
+                    alcor_core::qos::set_on_ac_power(physical_ac);
                     // Debounce AC<->DC transitions by 1.5s to filter transient USB-C PD renegotiations.
                     let gen_id = ACDC_DEBOUNCE_GEN.fetch_add(1, Ordering::AcqRel) + 1;
                     let app_c = app.clone();
@@ -1090,7 +1090,7 @@ pub fn handle_power_broadcast_event(app: &Host, event: u32, lparam: isize) {
                             if ACDC_DEBOUNCE_GEN.load(Ordering::Acquire) != gen_id {
                                 return;
                             }
-                            let now_ac = argus_core::qos::is_on_ac_power();
+                            let now_ac = alcor_core::qos::is_on_ac_power();
                             let prev_ac = LAST_EFFECTIVE_AC.swap(now_ac, Ordering::AcqRel);
                             if prev_ac != now_ac {
                                 handle_effective_power_transition(&app_c, now_ac);
@@ -1109,18 +1109,18 @@ fn handle_effective_power_transition(app: &Host, now_ac: bool) {
     // Always sync managed RTSS lifecycle and notify frontend so Power/Components UI updates live.
     alcor_rtss::sync_lifecycle(
         &alcor.rtss,
-        argus_core::qos::is_display_on(),
+        alcor_core::qos::is_display_on(),
         LID_CLOSED.load(Ordering::Acquire),
     );
     app.app().sampler.send(crate::sampler::Control::Refresh);
     app.emit(crate::native_runtime::HostEvent::AlcorSettingsChanged);
 
     if !now_ac {
-        if argus_core::qos::dc_sleep_fps_monitor_active()
-            && !argus_core::qos::is_fullscreen_active()
+        if alcor_core::qos::dc_sleep_fps_monitor_active()
+            && !alcor_core::qos::is_fullscreen_active()
         {
             std::thread::spawn(|| {
-                let _ = argus_service::request_fps_control(false, None);
+                let _ = alcor_service::request_fps_control(false, None);
             });
         }
         match alcor.power.replay_battery_policy {
@@ -1156,7 +1156,7 @@ fn try_resume_replay_after_dc_policy(app: &Host) {
         return;
     }
     if LID_CLOSED.load(Ordering::Acquire)
-        || !argus_core::qos::is_display_on()
+        || !alcor_core::qos::is_display_on()
         || is_replay_active()
     {
         return;
@@ -1204,12 +1204,12 @@ fn on_switched_to_dc(app: &Host) {
     let app_sup = app.clone();
     let app_stop = app.clone();
     st.popups.show_status_with_actions(
-        argus_core::tr!("alcor.status.batteryReplay"),
+        alcor_core::tr!("alcor.status.batteryReplay"),
         StatusTone::Info,
         12_000,
         vec![
             PopupAction {
-                label: argus_core::tr!("alcor.status.stopReplayBtn"),
+                label: alcor_core::tr!("alcor.status.stopReplayBtn"),
                 primary: true,
                 on_click: Arc::new(move || {
                     REPLAY_SUSPENDED_BY_POWER.store(false, Ordering::Release);
@@ -1222,7 +1222,7 @@ fn on_switched_to_dc(app: &Host) {
                 }),
             },
             PopupAction {
-                label: argus_core::tr!("alcor.status.dismissToday"),
+                label: alcor_core::tr!("alcor.status.dismissToday"),
                 primary: false,
                 on_click: Arc::new(move || {
                     let today = alcor_replay::toast::today_local_date_string();

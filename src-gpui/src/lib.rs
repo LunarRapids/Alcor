@@ -41,8 +41,8 @@ mod window_state;
 
 include!(concat!(env!("OUT_DIR"), "/taskmgr-assets.rs"));
 
-use argus_core::{Collector, MetaStore, Snapshot, services::ServiceCatalog};
-use argus_service::RuleRunner;
+use alcor_core::{Collector, MetaStore, Snapshot, services::ServiceCatalog};
+use alcor_service::RuleRunner;
 use native_runtime::{Channel, Host};
 use sampler::{Control, Sampler};
 use settings::SettingsStore;
@@ -60,7 +60,7 @@ pub(crate) fn stop_network_session() {
     if NETWORK_OWNED.swap(false, Ordering::AcqRel)
         && let Some(session) = NETWORK_SESSION.get()
     {
-        argus_core::net_process::stop_session(session);
+        alcor_core::net_process::stop_session(session);
     }
 }
 pub struct HistoryDir {
@@ -106,7 +106,7 @@ impl Options {
         };
         let fixture = value("--fixture").map(PathBuf::from);
         let identifier = value("--identifier").unwrap_or_else(default_identifier);
-        let window = &argus_app::config::manifest()["window"];
+        let window = &alcor_app::config::manifest()["window"];
         Self {
             hidden: args.iter().any(|s| s == "--hidden"),
             test: args.iter().any(|s| s == "--test") || fixture.is_some(),
@@ -128,15 +128,15 @@ impl Options {
 /// The identifier this program has without `--identifier`.
 pub(crate) fn default_identifier() -> String {
     if cfg!(debug_assertions) {
-        argus_app::config::development_identifier(env!("CARGO_MANIFEST_DIR"))
+        alcor_app::config::development_identifier(env!("CARGO_MANIFEST_DIR"))
     } else {
-        argus_app::config::identifier().into()
+        alcor_app::config::identifier().into()
     }
 }
 
 pub fn run() -> anyhow::Result<()> {
     // Development builds never install the per-account administrator grant.
-    argus_service::admin::configure_support(!cfg!(debug_assertions));
+    alcor_service::admin::configure_support(!cfg!(debug_assertions));
     for mode in [
         updater::run_mode,
         update_check::run_mode,
@@ -144,16 +144,16 @@ pub fn run() -> anyhow::Result<()> {
         installer::run_mode,
         explorer::run_mode,
         tasks::run_mode,
-        argus_app::reveal::run_mode,
+        alcor_app::reveal::run_mode,
     ] {
         if let Some(code) = mode() {
             std::process::exit(code);
         }
     }
-    if let Some(code) = argus_service::taskmgr::run_mode(ASSETS) {
+    if let Some(code) = alcor_service::taskmgr::run_mode(ASSETS) {
         std::process::exit(code);
     }
-    if let Some(code) = argus_service::run_mode() {
+    if let Some(code) = alcor_service::run_mode() {
         std::process::exit(code);
     }
     let mut options = Options::parse();
@@ -161,14 +161,14 @@ pub fn run() -> anyhow::Result<()> {
         !options.test
             || (!options
                 .identifier
-                .eq_ignore_ascii_case(argus_app::config::identifier())
+                .eq_ignore_ascii_case(alcor_app::config::identifier())
                 && !options.identifier.eq_ignore_ascii_case(
-                    &argus_app::config::development_identifier(env!("CARGO_MANIFEST_DIR"))
+                    &alcor_app::config::development_identifier(env!("CARGO_MANIFEST_DIR"))
                 )),
         "tests require an isolated identifier"
     );
     anyhow::ensure!(
-        argus_app::config::valid_identifier(&options.identifier),
+        alcor_app::config::valid_identifier(&options.identifier),
         "invalid application identifier"
     );
     anyhow::ensure!(
@@ -185,16 +185,16 @@ pub fn run() -> anyhow::Result<()> {
     }
     let _ = NETWORK_SESSION.set(format!(
         "{} Network ({})",
-        argus_app::config::product_name(),
+        alcor_app::config::product_name(),
         options.identifier
     ));
-    if let Some(code) = argus_service::admin::run_mode(&options.identifier) {
+    if let Some(code) = alcor_service::admin::run_mode(&options.identifier) {
         std::process::exit(code);
     }
     let paths = native_runtime::Paths::new(options.identifier.clone());
     if !options.test {
         if let Ok(data_dir) = paths.app_local_data_dir() {
-            argus_app::settings::set_portable_data_dir(data_dir);
+            alcor_app::settings::set_portable_data_dir(data_dir);
         }
     }
     if std::env::args().any(|a| leftovers::is_close_arg(&a)) {
@@ -216,7 +216,7 @@ pub fn run() -> anyhow::Result<()> {
             ));
         }
     };
-    argus_core::qos::apply_process_low_power_policy();
+    alcor_core::qos::apply_process_low_power_policy();
     catalog::register();
     platform::register_view_providers();
     // A start that shows no window waits longer for a file another program
@@ -238,18 +238,18 @@ pub fn run() -> anyhow::Result<()> {
     )?;
     // Read before the log opened, the failure was not logged then.
     if let Some(failure) = settings.start_failure() {
-        argus_core::diagnostics::warn("read settings", failure);
+        alcor_core::diagnostics::warn("read settings", failure);
         log::warn!("settings: not read at start; this run uses the defaults and saves nothing");
     }
     log::info!(
         "Alcor {} started; renderer=GPUI; hardware_acceleration={}; graphics_adapter={}; hidden={}; isolated_test={}",
-        env!("ARGUS_VERSION"),
+        env!("ALCOR_VERSION"),
         initial_settings.hardware_acceleration,
         settings::graphics_adapter_log(&initial_settings.graphics_adapter),
         options.hidden,
         options.test
     );
-    let elevated = argus_core::privilege::is_elevated();
+    let elevated = alcor_core::privilege::is_elevated();
     diagnostics::log_environment(elevated);
     if let Err(session) = platform::require_interactive_desktop() {
         log::error!(
@@ -264,15 +264,15 @@ pub fn run() -> anyhow::Result<()> {
         diagnostics::log_privileged_state();
     }
     if !options.test {
-        argus_core::privilege::raise_self_priority();
+        alcor_core::privilege::raise_self_priority();
         if elevated {
-            argus_core::privilege::enable_debug_privilege();
+            alcor_core::privilege::enable_debug_privilege();
         }
     }
-    let meta = argus_core::diagnostics::startup_phase("host.metadata", MetaStore::new);
+    let meta = alcor_core::diagnostics::startup_phase("host.metadata", MetaStore::new);
     let rules = Arc::new(RuleRunner::spawn(elevated));
     let sampler = if options.fixture.is_some() {
-        log::info!(target: "argus_startup", "phase=host.sampler; fixture=true; native_collection=false");
+        log::info!(target: "alcor_startup", "phase=host.sampler; fixture=true; native_collection=false");
         Sampler::inactive()
     } else {
         Sampler::spawn(
@@ -281,7 +281,7 @@ pub fn run() -> anyhow::Result<()> {
                 let test = options.test;
                 move || {
                     let mut collector =
-                        argus_core::diagnostics::startup_phase("collector.construct", || {
+                        alcor_core::diagnostics::startup_phase("collector.construct", || {
                             Collector::new(meta)
                         });
                     if !test {
@@ -297,7 +297,7 @@ pub fn run() -> anyhow::Result<()> {
         )
     };
     let task_manager_start =
-        argus_service::taskmgr::ready::queue(&std::env::args().collect::<Vec<_>>());
+        alcor_service::taskmgr::ready::queue(&std::env::args().collect::<Vec<_>>());
     options.hidden |= task_manager_start;
     let app_state = AppState {
         sampler,
@@ -318,23 +318,23 @@ pub fn run() -> anyhow::Result<()> {
     let history = if unread {
         configured.to_owned()
     } else {
-        match argus_core::history::prepare_directory(&default, saved.history_dir.as_deref()) {
+        match alcor_core::history::prepare_directory(&default, saved.history_dir.as_deref()) {
             Ok(actual) => {
                 if actual != configured
                     && let Err(e) = settings.update(|s| s.history_dir = Some(actual.clone()))
                 {
-                    argus_core::diagnostics::file_failure("history save directory", &actual, &e);
+                    alcor_core::diagnostics::file_failure("history save directory", &actual, &e);
                 }
                 actual
             }
             Err(e) => {
-                argus_core::diagnostics::file_failure("history prepare directory", configured, &e);
+                alcor_core::diagnostics::file_failure("history prepare directory", configured, &e);
                 configured.to_owned()
             }
         }
     };
     let record_history = !unread
-        && (!options.test || std::env::var_os("ARGUS_TEST_HISTORY").is_some_and(|v| v == "1"));
+        && (!options.test || std::env::var_os("ALCOR_TEST_HISTORY").is_some_and(|v| v == "1"));
     // Before the interface restores a disk's details page and reads for it.
     disk_reads::install(&local_data);
     let history_dir = HistoryDir {
@@ -409,7 +409,7 @@ pub fn run() -> anyhow::Result<()> {
             host.exit(0);
         });
     }
-    let output = argus_core::diagnostics::startup_phase("graphics.event-loop", || {
+    let output = alcor_core::diagnostics::startup_phase("graphics.event-loop", || {
         frontend::run(host.clone(), options)
     });
     shutdown_all(&host);

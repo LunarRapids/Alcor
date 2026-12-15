@@ -3,7 +3,7 @@ use std::{future::Future, sync::LazyLock};
 static RUNTIME: LazyLock<tokio::runtime::Runtime> = LazyLock::new(|| {
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()
-        .thread_name("argus-worker")
+        .thread_name("alcor-worker")
         .build()
         .expect("background runtime")
 });

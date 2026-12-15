@@ -11346,7 +11346,7 @@
     "state": "disabled",
     "canEnable": true,
     "canRestore": false,
-    "recoveryPath": "C:\\Program Files\\Argus Privileged\\argus-taskmgr-recover.exe",
+    "recoveryPath": "C:\\Program Files\\Alcor Privileged\\alcor-taskmgr-recover.exe",
     "detail": "当前使用 Windows 任务管理器。"
   },
   "administrator": {
@@ -11372,7 +11372,7 @@
   "aiAccess": {
     "listening": false,
     "failure": null,
-    "program": "C:\\Program Files\\Argus\\argus.exe",
+    "program": "C:\\Program Files\\Alcor\\alcor.exe",
     "args": [
       "--mcp"
     ],

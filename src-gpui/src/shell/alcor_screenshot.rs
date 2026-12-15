@@ -5,7 +5,7 @@
 //!   configurable target display (`cursor` / `primary` / fixed device with primary fallback),
 //!   cursor mode (`hidden` / `followScreen`), per-app folder archiving, and optional clipboard copy.
 
-use argus_app::settings::{
+use alcor_app::settings::{
     AlcorScreenshotSettings, default_screenshot_save_dir, ensure_portable_replay_dir,
     resolve_app_archive_dir,
 };

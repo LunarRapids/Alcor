@@ -9,9 +9,9 @@
 //! pointer can go over to it.
 
 use super::*;
-use argus_core::monitors::Reading;
-use argus_view_logic::monitor_projection::{history_of, pair_history};
-use argus_view_logic::reading_card::{self, Device, figure_parts};
+use alcor_core::monitors::Reading;
+use alcor_view_logic::monitor_projection::{history_of, pair_history};
+use alcor_view_logic::reading_card::{self, Device, figure_parts};
 
 /// How many applications a card lists.
 const LISTED: usize = 5;

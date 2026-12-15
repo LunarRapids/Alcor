@@ -14,11 +14,11 @@ impl Desktop {
     ) {
         #[cfg(debug_assertions)]
         if let Some(delay) = control["delayProcessQuery"].as_u64() {
-            argus_core::process::testing::delay_next_counter_reply(delay);
+            alcor_core::process::testing::delay_next_counter_reply(delay);
         }
         if let Some(label) = control["inspectProcessSampling"].as_str() {
             #[cfg(debug_assertions)]
-            let delayed = argus_core::process::testing::counter_reply_delayed();
+            let delayed = alcor_core::process::testing::counter_reply_delayed();
             #[cfg(not(debug_assertions))]
             let delayed = false;
             let requested: Vec<u32> = values(&control["pids"])

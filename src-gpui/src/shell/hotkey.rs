@@ -355,7 +355,7 @@ mod tests {
     #[test]
     fn settings_unread_register_no_hotkey() {
         let directory = std::env::temp_dir().join(format!(
-            "argus-hotkey-unread-{}-{}",
+            "alcor-hotkey-unread-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)

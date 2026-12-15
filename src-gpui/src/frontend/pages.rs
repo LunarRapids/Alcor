@@ -10,7 +10,7 @@ mod system;
 mod vitals;
 pub(in crate::frontend) mod watch;
 use super::*;
-use argus_view_logic::fonts::FontRole;
+use alcor_view_logic::fonts::FontRole;
 pub(super) use details::{cpu_time, date_time};
 use gpui_kit::component::ActiveTheme;
 pub(super) use settings::AdapterListing;
@@ -351,7 +351,7 @@ impl Desktop {
         if self.options.fixture.is_some() {
             self.trace.watch_action = Some(value.clone());
         }
-        if let Ok(action) = serde_json::from_value::<argus_core::watch::WatchAction>(value) {
+        if let Ok(action) = serde_json::from_value::<alcor_core::watch::WatchAction>(value) {
             self.request(
                 crate::app_command::AppCommand::WatchProcess { action },
                 None,
@@ -637,7 +637,7 @@ impl Desktop {
                 };
                 // Null for the theme's family: a name that is no family's
                 // saves as that too.
-                let family = argus_view_logic::fonts::saved(&value);
+                let family = alcor_view_logic::fonts::saved(&value);
                 self.prefs.set(key, &family);
                 theme::choose_font(role, family);
                 // As for the font size; measurements kept across frames
@@ -703,7 +703,7 @@ impl Desktop {
     /// and ancestors, selects it, opens the details and scrolls to it.
     pub(in crate::frontend) fn reveal(
         &mut self,
-        process: &argus_core::ProcessRow,
+        process: &alcor_core::ProcessRow,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {

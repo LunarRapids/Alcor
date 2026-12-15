@@ -8,7 +8,7 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::{fs::File, io::Read};
 
-use argus_core::{Snapshot, hardware::GpuPowerSource};
+use alcor_core::{Snapshot, hardware::GpuPowerSource};
 use sha2::{Digest, Sha256};
 use windows::Win32::Foundation::{CloseHandle, HANDLE};
 use windows::Win32::Security::{
@@ -21,7 +21,7 @@ use windows::Win32::System::Registry::{
 use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 use windows::core::{PCWSTR, w};
 
-/// One line about the system Argus runs on.
+/// One line about the system Alcor runs on.
 pub fn log_environment(elevated: bool) {
     log::info!(
         "environment: {}, arch {}, renderer {}, {} ({}), language {}",
@@ -34,7 +34,7 @@ pub fn log_environment(elevated: bool) {
             "standard user"
         },
         token_kind(),
-        argus_core::i18n::locale().tag(),
+        alcor_core::i18n::locale().tag(),
     );
 }
 
@@ -97,7 +97,7 @@ fn read_windows_version() -> Option<String> {
     Some(format!("{name}{release} (build {build}{ubr})"))
 }
 
-/// Whether the account has a split token (UAC) and which half Argus runs with:
+/// Whether the account has a split token (UAC) and which half Alcor runs with:
 /// it decides how the task manager replacement starts the interface.
 fn token_kind() -> &'static str {
     let mut token = HANDLE::default();
@@ -260,7 +260,7 @@ fn executable_fingerprint() -> std::io::Result<String> {
     }
 }
 
-/// The privileged service and the task manager replacement, as Argus finds
+/// The privileged service and the task manager replacement, as Alcor finds
 /// them at start. Both checks can take a moment, so this runs on its own thread.
 pub fn log_privileged_state() {
     std::thread::spawn(|| {
@@ -273,7 +273,7 @@ pub fn log_privileged_state() {
                 error.raw_os_error()
             ),
         }
-        match argus_service::status() {
+        match alcor_service::status() {
             Ok(s) => log::info!(
                 "privileged service: {}{}{}{}{}",
                 s.state,
@@ -292,13 +292,13 @@ pub fn log_privileged_state() {
                 } else {
                     ""
                 },
-                argus_service::status_issue(&s)
+                alcor_service::status_issue(&s)
                     .map(|issue| format!(", error: {issue}"))
                     .unwrap_or_default(),
             ),
             Err(e) => log::warn!("privileged service status unavailable: {}", e.diagnostic()),
         }
-        match argus_service::taskmgr::status() {
+        match alcor_service::taskmgr::status() {
             Ok(s) => log::info!("task manager replacement: {}", s.summary()),
             Err(e) => log::warn!(
                 "task manager replacement status unavailable: {}",

@@ -2,11 +2,11 @@
 //! state the notice reads names from.
 
 use crate::app_command::{HostActionError, RequestMeta};
-use argus_core::actions::ActionError;
-use argus_core::services::ServiceAction;
+use alcor_core::actions::ActionError;
+use alcor_core::services::ServiceAction;
 
 /// The group of a process action with its own `actions.<group>.error.<kind>`
-/// texts for the causes of Argus's own.
+/// texts for the causes of Alcor's own.
 pub(super) fn own_error_texts(command: &str) -> Option<&'static str> {
     match command {
         // A process and its tree fail for the same causes.
@@ -47,7 +47,7 @@ pub(super) fn names_what_failed(error: &HostActionError) -> bool {
 
 /// The text that names the connection that could not be closed, from its
 /// two ends, before the cause: in Windows's or the host's words, or of
-/// Argus's own (`connections.close.error.<kind>`).
+/// Alcor's own (`connections.close.error.<kind>`).
 pub(super) fn connection_failure(command: &str) -> Option<&'static str> {
     (command == "close_connection").then_some("connections.close.failed")
 }
@@ -58,7 +58,7 @@ pub(super) fn connection_failure(command: &str) -> Option<&'static str> {
 pub(super) fn connection_notice(command: &str, meta: &RequestMeta, cause: &str) -> Option<String> {
     let key = connection_failure(command)?;
     let (local, remote) = meta.connection.clone().unwrap_or_default();
-    Some(argus_core::i18n::format(
+    Some(alcor_core::i18n::format(
         key,
         &[
             ("local", &local),
@@ -103,9 +103,9 @@ mod tests {
         process_failure, service_failure,
     };
     use crate::app_command::{HostActionError, RequestMeta, UiCommand};
-    use argus_core::actions::ActionError;
-    use argus_core::i18n::{Locale, format_in, text_in};
-    use argus_core::services::ServiceAction;
+    use alcor_core::actions::ActionError;
+    use alcor_core::i18n::{Locale, format_in, text_in};
+    use alcor_core::services::ServiceAction;
 
     const KINDS: [&str; 9] = [
         "accessDenied",
@@ -155,7 +155,7 @@ mod tests {
     }
 
     /// Ending a process or its tree, and controlling a window, have a text
-    /// for every cause of Argus's own they can meet, said after what failed
+    /// for every cause of Alcor's own they can meet, said after what failed
     /// (`process_failure`), as other process actions say theirs.
     #[test]
     fn ending_and_windows_have_their_own_text_for_each_cause() {
@@ -304,7 +304,7 @@ mod tests {
         }
     }
 
-    /// What failed is said before any cause, Argus's own included, but for
+    /// What failed is said before any cause, Alcor's own included, but for
     /// Explorer's own sentence, which says it.
     #[test]
     fn what_failed_is_named_before_every_cause_but_explorers() {
@@ -324,7 +324,7 @@ mod tests {
     }
 
     /// Closing a connection names its two ends before the cause, in every
-    /// language, with texts of its own for the causes of Argus's own.
+    /// language, with texts of its own for the causes of Alcor's own.
     #[test]
     fn a_failed_close_names_the_connection() {
         crate::catalog::register();
@@ -432,11 +432,11 @@ mod tests {
         assert!(!changes_service("delete_service"));
     }
 
-    /// A service's operation is named before a cause of Argus's own too
+    /// A service's operation is named before a cause of Alcor's own too
     /// (`services.cause.<kind>`), and a denial with administrator rights has
     /// a text for every process action that can meet it.
     #[test]
-    fn causes_of_argus_own_have_texts_wherever_the_notice_names_the_action() {
+    fn causes_of_alcor_own_have_texts_wherever_the_notice_names_the_action() {
         crate::catalog::register();
         for locale in Locale::ALL {
             for kind in [

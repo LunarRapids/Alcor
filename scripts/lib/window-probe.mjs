@@ -6,7 +6,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 
-export const PROBE = "target/release/argus-window-probe.exe";
+export const PROBE = "target/release/alcor-window-probe.exe";
 
 /**
  * Why the probe at `path`, whose `started` event this is, cannot take this
@@ -16,7 +16,7 @@ export const PROBE = "target/release/argus-window-probe.exe";
  */
 export function outdatedSize(started, path) {
   if (started?.logicalSize) return null;
-  return `${path} predates "size" in logical pixels: rebuild it, e.g. cargo build --release -p argus-window-probe --features capture`;
+  return `${path} predates "size" in logical pixels: rebuild it, e.g. cargo build --release -p alcor-window-probe --features capture`;
 }
 
 /** The folder of the main checkout of the repository at `cwd`, or null. */

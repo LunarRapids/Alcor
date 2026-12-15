@@ -7,8 +7,8 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::Instant;
 
-use argus_core::diagnostics::startup_phase;
-use argus_core::{Collector, MetaStore};
+use alcor_core::diagnostics::startup_phase;
+use alcor_core::{Collector, MetaStore};
 
 struct Journal {
     file: Mutex<File>,
@@ -17,7 +17,7 @@ struct Journal {
 
 impl log::Log for Journal {
     fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
-        metadata.target().starts_with("argus") && metadata.level() <= log::Level::Info
+        metadata.target().starts_with("alcor") && metadata.level() <= log::Level::Info
     }
 
     fn log(&self, record: &log::Record<'_>) {
@@ -80,10 +80,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     log::set_max_level(log::LevelFilter::Info);
     std::panic::set_hook(Box::new(|panic| {
         if let Some(at) = panic.location() {
-            log::error!(target: "argus_startup", "phase=probe.panic; source={}:{}", argus_core::diagnostics::source_file(at.file()), at.line());
+            log::error!(target: "alcor_startup", "phase=probe.panic; source={}:{}", alcor_core::diagnostics::source_file(at.file()), at.line());
         }
     }));
-    log::info!(target: "argus_startup", "phase=probe.start; stage={stage}; version={}", env!("CARGO_PKG_VERSION"));
+    log::info!(target: "alcor_startup", "phase=probe.start; stage={stage}; version={}", env!("CARGO_PKG_VERSION"));
     let result = match stage.as_str() {
         "collector" => {
             let mut collector = startup_phase("collector.construct", || {
@@ -99,10 +99,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             result
         }
         "gpu-windows" => serde_json::json!({
-            "adapters": argus_core::hardware::startup_probe::windows_gpu(),
+            "adapters": alcor_core::hardware::startup_probe::windows_gpu(),
         }),
         "nvml" => serde_json::json!({
-            "devices": argus_core::hardware::startup_probe::nvidia(),
+            "devices": alcor_core::hardware::startup_probe::nvidia(),
         }),
         "verify-journal" => {
             // Exercise deduplication without querying any hardware.
@@ -113,7 +113,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         _ => unreachable!(),
     };
-    log::info!(target: "argus_startup", "phase=probe.complete; stage={stage}; counts={result}");
+    log::info!(target: "alcor_startup", "phase=probe.complete; stage={stage}; counts={result}");
     println!("{result}");
     Ok(())
 }

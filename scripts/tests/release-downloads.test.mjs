@@ -6,10 +6,10 @@ import { basename, dirname, join, resolve } from "node:path";
 import test from "node:test";
 
 async function fixture(t, version, translated = true, others = {}) {
-  const root = resolve(await mkdtemp(join(tmpdir(), "argus-release-downloads-")));
+  const root = resolve(await mkdtemp(join(tmpdir(), "alcor-release-downloads-")));
   t.after(async () => {
     assert.equal(dirname(root), resolve(tmpdir()));
-    assert(basename(root).startsWith("argus-release-downloads-"));
+    assert(basename(root).startsWith("alcor-release-downloads-"));
     await rm(root, { recursive: true, force: true });
   });
   const repository = resolve(import.meta.dirname, "../..");
@@ -29,7 +29,7 @@ async function fixture(t, version, translated = true, others = {}) {
   for (const [locale, text] of Object.entries(others)) await writeFile(join(root, `changelog/${locale}.md`), text);
   const run = (...args) => execFileSync(process.execPath, [join(root, "scripts/release.mjs"), ...args], {
     cwd: root, encoding: "utf8", windowsHide: true,
-    env: { ...process.env, GITHUB_REPOSITORY: "fixture/argus", GITHUB_SERVER_URL: "https://github.com" },
+    env: { ...process.env, GITHUB_REPOSITORY: "fixture/alcor", GITHUB_SERVER_URL: "https://github.com" },
   });
   return { root, zh, en, run };
 }
@@ -42,10 +42,10 @@ test("stable and prerelease GitHub notes include both artifact names and the bil
     assert(body.includes("- Example release change."));
     assert.equal(body.split("## 下载文件说明 / Download files").length - 1, 1);
     for (const file of [
-      `Argus_${version}_x64-setup.exe`,
-      `Argus_${version}_arm64-setup.exe`,
-      `Argus_${version}_x64.exe`,
-      `Argus_${version}_arm64.exe`,
+      `Alcor_${version}_x64-setup.exe`,
+      `Alcor_${version}_arm64-setup.exe`,
+      `Alcor_${version}_x64.exe`,
+      `Alcor_${version}_arm64.exe`,
     ])
       assert.equal(body.split(file).length - 1, 2, file);
     assert(body.includes("安装版（推荐）"));
@@ -70,7 +70,7 @@ test("the guide stays bilingual when an older release has no translated changes"
   const body = f.run("notes", "0.1.0");
   assert(body.includes("### 简体中文"));
   assert(body.includes("### English"));
-  assert(body.includes("Argus_0.1.0_x64-setup.exe"));
+  assert(body.includes("Alcor_0.1.0_x64-setup.exe"));
 });
 
 test("the GitHub download guide does not enter signed in-app release notes", async t => {
@@ -90,7 +90,7 @@ test("other languages are linked at the top of the GitHub notes, as in the READM
   const [first, blank, ...rest] = f.run("notes", "1.2.3").split("\n");
   assert.equal(
     first,
-    "**简体中文** · **English** · [Deutsch](https://github.com/fixture/argus/blob/v1.2.3/changelog/de-DE.md#123---2026-11-10) · [日本語](https://github.com/fixture/argus/blob/v1.2.3/changelog/ja-JP.md#123---2026-11-10)",
+    "**简体中文** · **English** · [Deutsch](https://github.com/fixture/alcor/blob/v1.2.3/changelog/de-DE.md#123---2026-11-10) · [日本語](https://github.com/fixture/alcor/blob/v1.2.3/changelog/ja-JP.md#123---2026-11-10)",
   );
   assert.equal(blank, "");
   const body = rest.join("\n");
@@ -111,21 +111,21 @@ test("signed in-app notes carry every finished translation and leave drafts out"
 
 test("manifest includes both x64 and arm64 platforms when --arm64 is supplied", async t => {
   const f = await fixture(t, "1.2.3");
-  await writeFile(join(f.root, "Argus_1.2.3_x64-setup.exe.sig"), "sig-x64\n");
-  await writeFile(join(f.root, "Argus_1.2.3_arm64-setup.exe.sig"), "sig-arm64\n");
+  await writeFile(join(f.root, "Alcor_1.2.3_x64-setup.exe.sig"), "sig-x64\n");
+  await writeFile(join(f.root, "Alcor_1.2.3_arm64-setup.exe.sig"), "sig-arm64\n");
   const out = JSON.parse(
     f.run(
       "manifest",
       "1.2.3",
-      "Argus_1.2.3_x64-setup.exe",
-      "Argus_1.2.3_x64-setup.exe.sig",
+      "Alcor_1.2.3_x64-setup.exe",
+      "Alcor_1.2.3_x64-setup.exe.sig",
       "--arm64",
-      "Argus_1.2.3_arm64-setup.exe",
-      "Argus_1.2.3_arm64-setup.exe.sig",
+      "Alcor_1.2.3_arm64-setup.exe",
+      "Alcor_1.2.3_arm64-setup.exe.sig",
     ),
   );
   assert.equal(out.platforms["windows-x86_64-nsis"].signature, "sig-x64");
-  assert.equal(out.platforms["windows-x86_64"].url, "https://github.com/fixture/argus/releases/download/v1.2.3/Argus_1.2.3_x64-setup.exe");
+  assert.equal(out.platforms["windows-x86_64"].url, "https://github.com/fixture/alcor/releases/download/v1.2.3/Alcor_1.2.3_x64-setup.exe");
   assert.equal(out.platforms["windows-aarch64-nsis"].signature, "sig-arm64");
-  assert.equal(out.platforms["windows-aarch64"].url, "https://github.com/fixture/argus/releases/download/v1.2.3/Argus_1.2.3_arm64-setup.exe");
+  assert.equal(out.platforms["windows-aarch64"].url, "https://github.com/fixture/alcor/releases/download/v1.2.3/Alcor_1.2.3_arm64-setup.exe");
 });

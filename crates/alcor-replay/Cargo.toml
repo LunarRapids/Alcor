@@ -4,8 +4,8 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
-argus-core = { path = "../argus-core" }
-argus-app = { path = "../argus-app" }
+alcor-core = { path = "../alcor-core" }
+alcor-app = { path = "../alcor-app" }
 anyhow = "1"
 log = "0.4"
 parking_lot = "0.12"

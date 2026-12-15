@@ -74,7 +74,7 @@ function parseFlags(args) {
 async function fetchText(url, token) {
   const res = await fetch(url, {
     headers: {
-      "User-Agent": "argus-packages-script",
+      "User-Agent": "alcor-packages-script",
       ...(token && new URL(url).origin === "https://api.github.com"
         ? { Authorization: `Bearer ${token}`, Accept: "application/vnd.github+json" }
         : {}),
@@ -90,7 +90,7 @@ async function fetchText(url, token) {
 async function fetchReleaseFromGitHub(version) {
   const tag = `v${version}`;
   const token = process.env.GITHUB_TOKEN || process.env.GH_TOKEN || "";
-  const apiUrl = `https://api.github.com/repos/Ray-lea/Argus/releases/tags/${tag}`;
+  const apiUrl = `https://api.github.com/repos/Ray-lea/Alcor/releases/tags/${tag}`;
   const release = JSON.parse(await fetchText(apiUrl, token));
   if (release.draft || release.prerelease) {
     throw new Error(
@@ -178,7 +178,7 @@ async function cmdGenerate(args) {
     mkdirSync(dirname(full), { recursive: true });
     writeFileSync(full, content, "utf8");
   }
-  const scoopPath = join(outDir, "scoop/argus.json");
+  const scoopPath = join(outDir, "scoop/alcor.json");
   mkdirSync(dirname(scoopPath), { recursive: true });
   writeFileSync(scoopPath, scoopJson, "utf8");
 
@@ -248,7 +248,7 @@ async function cmdSubmitWinget(args) {
     version,
     files,
     token: process.env.WINGET_GITHUB_TOKEN || "",
-    forkOwner: flags["fork-owner"] || process.env.ARGUS_WINGET_FORK_OWNER || null,
+    forkOwner: flags["fork-owner"] || process.env.ALCOR_WINGET_FORK_OWNER || null,
     dryRun: Boolean(flags["dry-run"]),
   });
 

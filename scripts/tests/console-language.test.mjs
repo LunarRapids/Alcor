@@ -13,8 +13,8 @@ test("the user's display language overrides the machine's", () => {
   assert.equal(displayLanguage(output([])), undefined);
 });
 
-test("ARGUS_LOCALE comes first, as in the application", () => {
-  assert.equal(consoleLocale({ ARGUS_LOCALE: "zh-CN" }, () => "en-US"), "zh-CN");
+test("ALCOR_LOCALE comes first, as in the application", () => {
+  assert.equal(consoleLocale({ ALCOR_LOCALE: "zh-CN" }, () => "en-US"), "zh-CN");
   assert.equal(consoleLocale({}, () => "ru-RU"), "ru-RU");
   assert.ok(consoleLocale({}, () => undefined));
 });

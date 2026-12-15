@@ -9,9 +9,9 @@
 //
 // Each pair measures both sides back to back, and the side that goes first
 // alternates. Runs are confined to the performance cores (see
-// ARGUS_PROBE_PERFORMANCE_CORES) unless --default-scheduling is given. The
+// ALCOR_PROBE_PERFORMANCE_CORES) unless --default-scheduling is given. The
 // same executable may stand on both sides with --base-env / --new-env, to
-// compare a switch such as ARGUS_TABLE_ROWS=component. Everything after `--`
+// compare a switch such as ALCOR_TABLE_ROWS=component. Everything after `--`
 // goes to every run: --scenario, --fixture, --stream-fixture, --seconds,
 // --width, --no-capture and so on.
 //
@@ -62,7 +62,7 @@ async function measure(side, pair) {
   const child = spawn(process.execPath, ["scripts/perf-native.mjs", name, executables[side], ...passed], {
     windowsHide: true,
     stdio: ["ignore", "pipe", "pipe"],
-    env: { ...process.env, ...(performanceCores ? { ARGUS_PROBE_PERFORMANCE_CORES: "1" } : {}), ...env[side] },
+    env: { ...process.env, ...(performanceCores ? { ALCOR_PROBE_PERFORMANCE_CORES: "1" } : {}), ...env[side] },
   });
   let text = "";
   child.stdout.on("data", (chunk) => (text += chunk));
@@ -71,7 +71,7 @@ async function measure(side, pair) {
   writeFileSync(resolve(output, `${name}.log`), text);
   const run = resolve("target/native-validation", name);
   // Each run works on its own copy of the executable.
-  for (const file of ["argus.exe", "argus.pdb"]) rmSync(resolve(run, file), { force: true, maxRetries: 5, retryDelay: 200 });
+  for (const file of ["alcor.exe", "alcor.pdb"]) rmSync(resolve(run, file), { force: true, maxRetries: 5, retryDelay: 200 });
   if (code !== 0) throw new Error(`${name} failed (${code}):\n${text.trim().split(/\r?\n/).slice(-12).join("\n")}`);
   const figures = phaseFigures(JSON.parse(readFileSync(resolve(run, "result.json"), "utf8")));
   console.log(`${name}: ${figures.map((entry) => `${entry.phase} ${entry.figures.cpuMsPerSecond?.toFixed(0) ?? "-"} ms/s ${entry.figures.presentedFps?.toFixed(0) ?? "-"} fps`).join(", ")}`);

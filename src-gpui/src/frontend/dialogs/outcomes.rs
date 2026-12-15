@@ -78,7 +78,7 @@ pub(in crate::frontend::dialogs) fn hex_code(code: &Value) -> Option<String> {
     code.as_i64().filter(|code| *code != 0).map(|code| {
         let code = code as u32;
         let hresult = if code <= u32::from(u16::MAX) {
-            argus_core::os_message::win32_to_hresult(code)
+            alcor_core::os_message::win32_to_hresult(code)
         } else {
             code
         };
@@ -87,7 +87,7 @@ pub(in crate::frontend::dialogs) fn hex_code(code: &Value) -> Option<String> {
 }
 
 /// The executable name as the processes report it, else as given.
-pub(in crate::frontend::dialogs) fn name_of(same: &[&argus_core::ProcessRow]) -> Option<String> {
+pub(in crate::frontend::dialogs) fn name_of(same: &[&alcor_core::ProcessRow]) -> Option<String> {
     same.first().map(|p| p.name.to_string())
 }
 
@@ -370,7 +370,7 @@ mod delete_tests {
         use serde_json::json;
         crate::catalog::register();
         let hresult = |bits: u32| {
-            Some(argus_core::tr!(
+            Some(alcor_core::tr!(
                 "tasks.code",
                 code = format!("0x{bits:08X}")
             ))

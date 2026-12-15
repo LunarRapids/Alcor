@@ -54,15 +54,15 @@ writeFileSync(scenario, JSON.stringify(phases, null, 2));
 const clockLog = join(output, "clock.ndjson");
 const observed = option("--observe", "");
 assert(!observed || /^\d+(,\d+)*$/.test(observed), "invalid observed PIDs");
-const env = { ...process.env, ARGUS_PROBE_OBSERVE_PIDS: observed };
+const env = { ...process.env, ALCOR_PROBE_OBSERVE_PIDS: observed };
 // A rate-one control starts without injecting a DLL.
-for (const key of ["ARGUS_PROBE_CLOCK_DLL", "ARGUS_TEST_CLOCK_RATE", "ARGUS_TEST_CLOCK_LOG"]) delete env[key];
+for (const key of ["ALCOR_PROBE_CLOCK_DLL", "ALCOR_TEST_CLOCK_RATE", "ALCOR_TEST_CLOCK_LOG"]) delete env[key];
 if (rate > 1) Object.assign(env, {
-  ARGUS_PROBE_CLOCK_DLL: join(helper, "clock-hook.dll"),
-  ARGUS_TEST_CLOCK_RATE: String(rate), ARGUS_TEST_CLOCK_LOG: clockLog,
+  ALCOR_PROBE_CLOCK_DLL: join(helper, "clock-hook.dll"),
+  ALCOR_TEST_CLOCK_RATE: String(rate), ALCOR_TEST_CLOCK_LOG: clockLog,
 });
 const args = ["scripts/perf-native.mjs", label, executable, "--scenario", scenario, "--warmup", "15",
-  "--probe", option("--probe", "target/release/argus-window-probe.exe")];
+  "--probe", option("--probe", "target/release/alcor-window-probe.exe")];
 if (!process.argv.includes("--capture")) args.push("--no-capture");
 const log = createWriteStream(join(output, "run.log"));
 const perf = spawn(process.execPath, args, { env, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });

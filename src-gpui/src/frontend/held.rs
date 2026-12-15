@@ -10,16 +10,16 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use argus_app::commands::{AppInfo, HistoryUsageView};
-use argus_core::details::ProcessDetails;
-use argus_core::filelock::LockReport;
-use argus_core::hardware::disk_details::DiskDetails;
-use argus_core::history::{
+use alcor_app::commands::{AppInfo, HistoryUsageView};
+use alcor_core::details::ProcessDetails;
+use alcor_core::filelock::LockReport;
+use alcor_core::hardware::disk_details::DiskDetails;
+use alcor_core::history::{
     HistoryChannel, HistoryEvents, HistoryFrame, HistorySeries, HistoryTable,
 };
-use argus_core::rules::RuleStats;
-use argus_core::watch::WatchView;
-use argus_service::ServiceStatus;
+use alcor_core::rules::RuleStats;
+use alcor_core::watch::WatchView;
+use alcor_service::ServiceStatus;
 
 use super::answers::Answer;
 use crate::app_command::AppReply;
@@ -112,9 +112,9 @@ pub(in crate::frontend) struct Held {
     pub(in crate::frontend) info: AppInfo,
     pub(in crate::frontend) privilege: Heard<ServiceStatus>,
     pub(in crate::frontend) updates: Heard<UpdateStatus>,
-    pub(in crate::frontend) taskmgr: Heard<argus_service::taskmgr::Status>,
-    pub(in crate::frontend) administrator: Heard<argus_service::admin::Status>,
-    pub(in crate::frontend) ai_access: Heard<argus_app::automation::AccessStatus>,
+    pub(in crate::frontend) taskmgr: Heard<alcor_service::taskmgr::Status>,
+    pub(in crate::frontend) administrator: Heard<alcor_service::admin::Status>,
+    pub(in crate::frontend) ai_access: Heard<alcor_app::automation::AccessStatus>,
     /// The process watch; nothing while no process is watched.
     pub(in crate::frontend) process_watch: Heard<WatchView>,
     pub(in crate::frontend) lockers: Heard<LockReport>,
@@ -303,7 +303,7 @@ impl Held {
             AppInfo {
                 version: "1.0.0".into(),
                 build: "1.0.0".into(),
-                build_kind: argus_app::config::BuildKind::Stable,
+                build_kind: alcor_app::config::BuildKind::Stable,
                 windows: None,
                 elevated: false,
                 updated: false,
@@ -362,7 +362,7 @@ mod tests {
     #[test]
     fn the_range_pickers_hours_and_events_are_held() {
         let mut held = Held::fresh();
-        let hours = AppReply::Series(argus_core::history::HistorySeries {
+        let hours = AppReply::Series(alcor_core::history::HistorySeries {
             ts: vec![3_600_000],
             ..Default::default()
         });

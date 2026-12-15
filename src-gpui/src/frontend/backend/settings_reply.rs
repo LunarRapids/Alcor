@@ -18,7 +18,7 @@ pub(super) fn with_appearance_of(mut view: SettingsView, now: &Settings) -> Sett
 mod tests {
     use super::with_appearance_of;
     use crate::settings::{Language, Settings, SettingsView, Theme};
-    use argus_core::i18n::Locale;
+    use alcor_core::i18n::Locale;
 
     /// An answer read before the theme and language changed lands after
     /// them: it keeps its own settings, and the theme and language chosen

@@ -133,9 +133,9 @@ const overviewStates = [
 ];
 const probeFlag = process.argv.indexOf("--probe");
 const probe = windowProbe(probeFlag >= 0 ? process.argv[probeFlag + 1] : undefined).path;
-const executable = resolve(output, "argus.exe");
+const executable = resolve(output, "alcor.exe");
 const executableFlag = process.argv.indexOf("--executable");
-copyFileSync(resolve(executableFlag >= 0 ? process.argv[executableFlag + 1] : process.argv.includes("--dev") ? "target/debug/argus.exe" : "target/release/argus.exe"), executable);
+copyFileSync(resolve(executableFlag >= 0 ? process.argv[executableFlag + 1] : process.argv.includes("--dev") ? "target/debug/alcor.exe" : "target/release/alcor.exe"), executable);
 const child = spawn(
   probe,
   [
@@ -156,11 +156,11 @@ const child = spawn(
   ],
   { windowsHide: true, stdio: ["pipe", "pipe", "pipe"], env: {
     ...process.env,
-    ...(retained || chartScroll || chartGap || scrollCopy ? { ARGUS_GPUI_DIAGNOSTICS: "1" } : {}),
+    ...(retained || chartScroll || chartGap || scrollCopy ? { ALCOR_GPUI_DIAGNOSTICS: "1" } : {}),
     // Measure exact copies on the swap chain. Combined chart composition
     // and pane scrolling are compared with full paints by --interactions.
-    ...(scrollCopy ? { ARGUS_GPUI_DISABLE_CHART_LAYERS: "1" } : {}),
-    ...(snapshots || chartGap ? { ARGUS_GPUI_FRAME_TRACE: "1" } : {}),
+    ...(scrollCopy ? { ALCOR_GPUI_DISABLE_CHART_LAYERS: "1" } : {}),
+    ...(snapshots || chartGap ? { ALCOR_GPUI_FRAME_TRACE: "1" } : {}),
   } },
 );
 const events = [];
@@ -319,10 +319,10 @@ try {
   } else if (live) {
     if (process.argv.includes("--exercise-updates")) {
       for (let step=0;step<80;step++) {
-        send({page:"processes",query:step%2?"argus":"__argus_snapshot_no_match__",view:step%2?"apps":"tree",sort:step%2?"cpu":"mem"});
+        send({page:"processes",query:step%2?"alcor":"__alcor_snapshot_no_match__",view:step%2?"apps":"tree",sort:step%2?"cpu":"mem"});
         await sleep(25);
       }
-      send({query:"__argus_snapshot_no_match__",view:"tree",sort:"mem"});
+      send({query:"__alcor_snapshot_no_match__",view:"tree",sort:"mem"});
       await sleep(2500);
       await capture("empty-query");
       send({query:"",view:"apps",sort:"cpu"});
@@ -687,9 +687,9 @@ try {
       }
       // The list scrolled: some frames were copied (the sideways steps move
       // each row on its own and are drawn the usual way).
-      if (!process.env.ARGUS_GPUI_DISABLE_SCROLL_COPY) assert(caseCopied > 0, `${name}: no scroll frame was copied`);
+      if (!process.env.ALCOR_GPUI_DISABLE_SCROLL_COPY) assert(caseCopied > 0, `${name}: no scroll frame was copied`);
     }
-    if (process.env.ARGUS_GPUI_DISABLE_SCROLL_COPY) assert.equal(copied, 0, "scroll copy ran while disabled");
+    if (process.env.ALCOR_GPUI_DISABLE_SCROLL_COPY) assert.equal(copied, 0, "scroll copy ran while disabled");
     else assert(copied > 0, "no scroll frame was copied");
   } else if (interactions) {
     for (const theme of ["dark", "light"]) {
@@ -819,7 +819,7 @@ try {
       }
       if (process.argv.includes("--require-chart-layers")) {
         const layers = events.slice(settled).filter((event) => event.event === "gpu-chart-layers" && event.images > 0);
-        if (process.env.ARGUS_GPUI_DISABLE_CHART_BACKDROP_CACHE) {
+        if (process.env.ALCOR_GPUI_DISABLE_CHART_BACKDROP_CACHE) {
           assert.equal(layers.length, 0, `${name}: expected the in-scene control`);
         } else {
           assert(layers.length > 0, `${name}: missing filled chart visuals`);
@@ -840,8 +840,8 @@ try {
     const steps = events.filter((event) => event.event === "ui-chart-step");
     assert.equal(steps.length, expectedSteps);
     const chartLayers = events.some((event) => event.event === "gpu-chart-layers" && event.images > 0);
-    if (process.env.ARGUS_GPUI_DISABLE_CHART_LAYERS) assert(!chartLayers, "disabled chart visuals were presented");
-    if (!process.env.ARGUS_GPUI_DISABLE_PREFIX_COMPOSITION)
+    if (process.env.ALCOR_GPUI_DISABLE_CHART_LAYERS) assert(!chartLayers, "disabled chart visuals were presented");
+    if (!process.env.ALCOR_GPUI_DISABLE_PREFIX_COMPOSITION)
       assert(chartLayers || events.some((event) => event.event === "gpu-scene-cache" && event.composed),
         "comparison did not exercise a retained composition path");
   } else {

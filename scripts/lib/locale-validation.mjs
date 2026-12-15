@@ -24,7 +24,7 @@ export function textErrors(source, text, context = {}) {
 }
 
 export function technicalLiterals(source) {
-  const fixed = ["before.debugger", "Program Files\\Argus Privileged\\setup",
+  const fixed = ["before.debugger", "Program Files\\Alcor Privileged\\setup",
     "HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Image File Execution Options\\taskmgr.exe"];
   return new Set([
     ...fixed.filter(value => source.includes(value)),
@@ -41,7 +41,7 @@ export function maySpellOne(locale) {
 const PLURAL_FORM = /\.(?:zero|one|two|few|many|other)$/;
 /**
  * Keys of native.json that a desktop catalog also defines. Both are looked up
- * in one key space with native.json first (argus_core::i18n::entry), so the
+ * in one key space with native.json first (alcor_core::i18n::entry), so the
  * window would show the native text. A plural form ("x.other") meets the key
  * it is looked up for ("x").
  */

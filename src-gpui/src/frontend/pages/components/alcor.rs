@@ -444,7 +444,7 @@ impl Desktop {
         let main_gpu_key = self
             .snapshot
             .as_deref()
-            .and_then(|s| argus_view_logic::monitor_projection::main_gpu(&s.hardware))
+            .and_then(|s| alcor_view_logic::monitor_projection::main_gpu(&s.hardware))
             .map(|g| g.info.id.clone())
             .unwrap_or_default();
         let gpu_label_prefix = |dev: Option<&str>| -> String {

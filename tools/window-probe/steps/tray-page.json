@@ -21,7 +21,7 @@
     {"control":{"dismiss":true}},
     {"probe":"hide","wait":250},
     {"probe":"show","wait":500,"inspect":"layout","label":"next-reopen-uses-default","expect":{"page":"processes","dialog":null}},
-    {"control":{"query":"Argus","sort":"name"},"wait":300},
+    {"control":{"query":"Alcor","sort":"name"},"wait":300},
     {"probe":"hide","wait":250},
     {"probe":"show","wait":500,"inspect":"layout","label":"current-default-keeps-filter","expect":{"page":"processes","processTree.searching":true}},
     {"control":{"page":"network"}},

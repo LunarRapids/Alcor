@@ -11,7 +11,7 @@ impl Desktop {
         cx: &mut Context<Self>,
     ) {
         if let Some(label) = control["inspectLayout"].as_str() {
-            if std::env::var_os("ARGUS_GPUI_VIEW_TRACE").is_some() {
+            if std::env::var_os("ALCOR_GPUI_VIEW_TRACE").is_some() {
                 use gpui_kit::gpui::profiler::{self, FrameEvent, FrameTimingCollector};
                 let collector = self.frame_trace.get_or_insert_with(|| {
                     profiler::set_trace_enabled(true);

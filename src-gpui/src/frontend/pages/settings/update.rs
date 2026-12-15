@@ -69,7 +69,7 @@ impl Desktop {
                 version = version,
                 percent = ((received / total) * 100.).floor() as u64
             ),
-            (Some(state), _) => argus_core::i18n::format(
+            (Some(state), _) => alcor_core::i18n::format(
                 match state {
                     UpdatePhase::Disabled => "settings.update.status.disabled",
                     UpdatePhase::Idle => "settings.update.status.idle",

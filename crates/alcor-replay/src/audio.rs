@@ -368,7 +368,7 @@ fn run_wasapi_session(
             // Adaptive poll against 200ms loopback ring buffer:
             // - Active audio: 30ms AC / 40ms DC (5x-6.6x buffer headroom, zero drops).
             // - Silent desktop (>= 0.5s quiet): 50ms AC / 65ms DC (3x-4x headroom, cuts wakeups >2x).
-            let on_ac = argus_core::qos::is_on_ac_power();
+            let on_ac = alcor_core::qos::is_on_ac_power();
             let poll_ms: u32 = if quiet_polls >= 15 {
                 if on_ac { 50 } else { 65 }
             } else if on_ac {
@@ -567,7 +567,7 @@ fn run_wasapi_session(
 
             // Detect default audio output switch (e.g. speakers <-> headphones <-> Bluetooth)
             // and refresh software-volume compensation gain (500ms AC / 1000ms battery DC).
-            let dev_check_interval_us = if argus_core::qos::is_on_ac_power() {
+            let dev_check_interval_us = if alcor_core::qos::is_on_ac_power() {
                 500_000
             } else {
                 1_000_000

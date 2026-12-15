@@ -1,1 +1,1 @@
-pub use argus_app::explorer::*;
+pub use alcor_app::explorer::*;

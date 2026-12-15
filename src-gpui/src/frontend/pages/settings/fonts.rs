@@ -11,7 +11,7 @@ use super::*;
 use crate::frontend::monitors::{MonitorPatch, taskbar_ground};
 use crate::frontend::theme::Chosen;
 use crate::frontend::widgets::{ButtonExt, Field, Tone};
-use argus_view_logic::fonts::{self, Family, FontRole};
+use alcor_view_logic::fonts::{self, Family, FontRole};
 use gpui_kit::component::dialog::Dialog;
 use std::cell::RefCell;
 
@@ -178,7 +178,7 @@ impl Desktop {
         match target {
             FontTarget::Theme(role) => appearance::saved_family(&self.prefs, role),
             FontTarget::Taskbar => {
-                argus_core::monitors::font_family(&self.held.settings.taskbar_monitor.font)
+                alcor_core::monitors::font_family(&self.held.settings.taskbar_monitor.font)
             }
         }
     }
@@ -384,13 +384,13 @@ impl Desktop {
         if self.overlay.fonts.reading.is_some() {
             return;
         }
-        let locale = argus_core::i18n::locale();
+        let locale = alcor_core::i18n::locale();
         self.overlay.fonts.reading = Some(cx.spawn_in(window, async move |this, cx| {
             let families = cx
                 .background_executor()
                 .spawn(async move {
                     let mut families = crate::system_fonts::installed_families(locale);
-                    fonts::sort(&mut families, argus_view_logic::collation::compare);
+                    fonts::sort(&mut families, alcor_view_logic::collation::compare);
                     families
                 })
                 .await;
@@ -408,7 +408,7 @@ impl Desktop {
     /// The list the dialog shows: the default family first while nothing is
     /// searched for, then the families offered for the target.
     fn font_rows(&self, target: FontTarget, query: &str) -> Option<Rc<Vec<FontRow>>> {
-        let locale = argus_core::i18n::locale();
+        let locale = alcor_core::i18n::locale();
         let (read_in, families) = self.overlay.fonts.families.as_ref()?;
         // Named in another language: read again (`read_fonts`) and wait.
         if *read_in != locale {

@@ -1,10 +1,10 @@
 {
-  "about": "以 `ARGUS_GPUI_TEST_STALL_COMPOSITOR_CLOCK=1`（仅开发构建的测试实例）模拟合成器时钟持续等待超时（issue 269），核对帧时钟在两次超时后切换至 `DwmFlush`（`gpu-frame-clock` 输出 `compositor-timeout`），且设置、服务、历史和关于页的滚轮平滑滑动均能按帧推进并停在目标位置。读取 `scrollTrace` 的 `scroll` 事件、`inspect columns` 的 `state.scroll.y`、`inspectLayout.sections.settings` 与 `aboutScroll.offset`。",
+  "about": "以 `ALCOR_GPUI_TEST_STALL_COMPOSITOR_CLOCK=1`（仅开发构建的测试实例）模拟合成器时钟持续等待超时（issue 269），核对帧时钟在两次超时后切换至 `DwmFlush`（`gpu-frame-clock` 输出 `compositor-timeout`），且设置、服务、历史和关于页的滚轮平滑滑动均能按帧推进并停在目标位置。读取 `scrollTrace` 的 `scroll` 事件、`inspect columns` 的 `state.scroll.y`、`inspectLayout.sections.settings` 与 `aboutScroll.offset`。",
   "window": [1120, 740],
   "run": {
     "env": {
-      "ARGUS_GPUI_TEST_STALL_COMPOSITOR_CLOCK": "1",
-      "ARGUS_GPUI_DIAGNOSTICS": "1"
+      "ALCOR_GPUI_TEST_STALL_COMPOSITOR_CLOCK": "1",
+      "ALCOR_GPUI_DIAGNOSTICS": "1"
     }
   },
   "steps": [

@@ -1,5 +1,5 @@
 [package]
-name = "argus-update-signer"
+name = "alcor-update-signer"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,7 +8,7 @@ publish = false
 
 [dependencies]
 anyhow = "1"
-argus-update-signature = { path = "../../crates/argus-update-signature", features = ["sign"] }
+alcor-update-signature = { path = "../../crates/alcor-update-signature", features = ["sign"] }
 base64 = "0.23.1"
 getrandom = "0.4"
 minisign = "0.10"

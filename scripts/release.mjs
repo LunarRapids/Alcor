@@ -621,7 +621,7 @@ function cmdBump(args) {
   // Empty when nothing changed: a first release of the current version with
   // its notes written ahead of time on the same day.
   git("commit", "--quiet", "--allow-empty", "-m", `chore(release): ${tag}`);
-  git("tag", "-a", tag, "-m", `Argus ${tag}`);
+  git("tag", "-a", tag, "-m", `Alcor ${tag}`);
   const list = pending.join("\n  ");
   const translate = pending.length
     ? t(
@@ -632,7 +632,7 @@ function cmdBump(args) {
   console.log(
     t(
       `已提交 chore(release): ${tag} 并创建标签 ${tag}。检查 changelog/ 下的各语言更新日志，修改后用
-git commit --amend 提交、git tag -fa ${tag} -m "Argus ${tag}" 移动标签。${translate}
+git commit --amend 提交、git tag -fa ${tag} -m "Alcor ${tag}" 移动标签。${translate}
 推送前核对，推送标签即开始发布：
 
   node scripts/release.mjs verify ${tag}
@@ -640,7 +640,7 @@ git commit --amend 提交、git tag -fa ${tag} -m "Argus ${tag}" 移动标签。
 
 推送前撤销：git tag -d ${tag} && git reset --hard HEAD~1`,
       `Committed chore(release): ${tag} and created tag ${tag}. Check the changelogs under changelog/; after editing,
-commit with git commit --amend and move the tag with git tag -fa ${tag} -m "Argus ${tag}".${translate}
+commit with git commit --amend and move the tag with git tag -fa ${tag} -m "Alcor ${tag}".${translate}
 Check before pushing; pushing the tag starts the release:
 
   node scripts/release.mjs verify ${tag}
@@ -711,8 +711,8 @@ function cmdVerify([tag]) {
   if (tagged !== requiredGit(["rev-parse", "HEAD"])) {
     fail(
       t(
-        `标签 ${tag} 没有指向当前提交。修改发布提交后用 git tag -fa ${tag} -m "Argus ${tag}" 移动标签`,
-        `Tag ${tag} does not point at the current commit. After changing the release commit, move the tag with git tag -fa ${tag} -m "Argus ${tag}"`,
+        `标签 ${tag} 没有指向当前提交。修改发布提交后用 git tag -fa ${tag} -m "Alcor ${tag}" 移动标签`,
+        `Tag ${tag} does not point at the current commit. After changing the release commit, move the tag with git tag -fa ${tag} -m "Alcor ${tag}"`,
       ),
     );
   }
@@ -760,8 +760,8 @@ function pqSignatureOf(file) {
   if (!existsSync(path))
     fail(
       t(
-        `缺少 ${path}：${APP_CONF} 列有后量子公钥，发布文件须同时有 ML-DSA 签名（发布作业是否设置了 ARGUS_PQ_SIGNING_KEY？）`,
-        `${path} is missing: ${APP_CONF} lists post-quantum keys, so release files need an ML-DSA signature too (is ARGUS_PQ_SIGNING_KEY set for the release job?)`,
+        `缺少 ${path}：${APP_CONF} 列有后量子公钥，发布文件须同时有 ML-DSA 签名（发布作业是否设置了 ALCOR_PQ_SIGNING_KEY？）`,
+        `${path} is missing: ${APP_CONF} lists post-quantum keys, so release files need an ML-DSA signature too (is ALCOR_PQ_SIGNING_KEY set for the release job?)`,
       ),
     );
   return readFileSync(path, "utf8").trim();
@@ -920,7 +920,7 @@ function cmdManifest(rawArgs) {
     const text = readFileSync(releaseNotes, "utf8");
     if (JSON.parse(text).version !== version)
       fail(t(`${releaseNotes} 不是 ${version} 的更新内容`, `${releaseNotes} is not the notes for ${version}`));
-    manifest.argus = {
+    manifest.alcor = {
       releaseNotes: text,
       signature: readFileSync(releaseNotesSignature, "utf8").trim(),
       ...(pq && { pqSignature: pqSignatureOf(releaseNotes) }),

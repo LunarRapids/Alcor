@@ -204,7 +204,7 @@ impl Desktop {
                     let seconds = crate::regional::seconds(ms);
                     this.ask(
                         label(&format!("shell.background.confirm.{label_key}.title")),
-                        argus_core::i18n::format(
+                        alcor_core::i18n::format(
                             &format!("shell.background.confirm.{label_key}.body"),
                             &[("seconds", &seconds)],
                         ),

@@ -79,8 +79,8 @@ const catalogs = new Map(locales.map((l) => [l, load(l)]));
 const source = catalogs.get(SOURCE);
 if (!source) throw new Error(`locales/${SOURCE} is missing`);
 
-const registered = [...readFileSync(join(root, "crates/argus-view-logic/src/catalog.rs"), "utf8").matchAll(/register!\(\w+,\s*"([^"]+)"\)/g)].map(m => m[1]);
-const nativeLocales = [...readFileSync(join(root, "crates/argus-core/src/i18n.rs"), "utf8").matchAll(/#\[serde\(rename = "([^"]+)"\)\]/g)].map(m => m[1]);
+const registered = [...readFileSync(join(root, "crates/alcor-view-logic/src/catalog.rs"), "utf8").matchAll(/register!\(\w+,\s*"([^"]+)"\)/g)].map(m => m[1]);
+const nativeLocales = [...readFileSync(join(root, "crates/alcor-core/src/i18n.rs"), "utf8").matchAll(/#\[serde\(rename = "([^"]+)"\)\]/g)].map(m => m[1]);
 for (const [where, tags] of [["desktop catalogs", registered], ["native locales", nativeLocales]]) {
   if (tags.length !== locales.length || !same(new Set(locales), new Set(tags))) error(where, "registered languages differ from locales/");
 }
@@ -150,11 +150,11 @@ for (const key of [...Object.keys(terminology.exactLabels), ...Object.keys(termi
 
 // ---- Code ----------------------------------------------------------------------------
 
-const rustDirs = ["src-gpui/src", "crates/argus-view-logic/src", "crates/argus-core/src", "crates/argus-service/src", "crates/argus-app/src"];
+const rustDirs = ["src-gpui/src", "crates/alcor-view-logic/src", "crates/alcor-core/src", "crates/alcor-service/src", "crates/alcor-app/src"];
 const rustFiles = rustDirs.flatMap((d) => walk(join(root, d))).filter((f) => f.endsWith(".rs"));
 // The interface and its logic outside GPUI read the desktop catalogs.
-const desktop = (file) => rel(file).startsWith("src-gpui/") || rel(file).startsWith("crates/argus-view-logic/");
-const views = (file) => rel(file).startsWith("src-gpui/src/frontend") || rel(file).startsWith("crates/argus-view-logic/");
+const desktop = (file) => rel(file).startsWith("src-gpui/") || rel(file).startsWith("crates/alcor-view-logic/");
+const views = (file) => rel(file).startsWith("src-gpui/src/frontend") || rel(file).startsWith("crates/alcor-view-logic/");
 
 // Rust lookups: tr!("key") and tr!("key", name = value, …).
 const native = source.get("native") ?? new Map();

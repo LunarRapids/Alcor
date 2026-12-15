@@ -6,8 +6,8 @@ fn vector_bytes<T>(v: &Vec<T>) -> usize {
 }
 
 fn snapshot_memory(
-    displayed: Option<&Arc<argus_core::Snapshot>>,
-    latest: Option<&Arc<argus_core::Snapshot>>,
+    displayed: Option<&Arc<alcor_core::Snapshot>>,
+    latest: Option<&Arc<alcor_core::Snapshot>>,
 ) -> Value {
     let shared = displayed
         .zip(latest)
@@ -48,7 +48,7 @@ impl Desktop {
             "icons":self.process.icons.borrow().memory_snapshot(cx),
             "metadata":self.host.app().meta.icon_cache_memory(),
             "tables":self.table_memory(cx), "timeline":self.charts.timeline.memory_snapshot(),
-            "recentHistory":argus_core::history::recent_memory(&self.host.history_dir().read()),
+            "recentHistory":alcor_core::history::recent_memory(&self.host.history_dir().read()),
             "snapshots":snapshot_memory(self.snapshot.as_ref(), latest.as_ref())
         });
         println!("{memory}");
@@ -62,7 +62,7 @@ mod tests {
 
     #[::core::prelude::v1::test]
     fn duplicate_snapshot_owners_count_the_same_buffer_once() {
-        let snapshot = Arc::new(argus_core::Snapshot {
+        let snapshot = Arc::new(alcor_core::Snapshot {
             processes: Vec::with_capacity(15),
             ..Default::default()
         });
@@ -70,9 +70,9 @@ mod tests {
         assert_eq!(same["uniqueSnapshots"], 1);
         assert_eq!(
             same["processRowCapacityBytes"],
-            15 * size_of::<argus_core::ProcessRow>()
+            15 * size_of::<alcor_core::ProcessRow>()
         );
-        let next = Arc::new(argus_core::Snapshot::default());
+        let next = Arc::new(alcor_core::Snapshot::default());
         assert_eq!(
             snapshot_memory(Some(&snapshot), Some(&next))["uniqueSnapshots"],
             2

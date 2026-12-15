@@ -1,4 +1,4 @@
-//! Route table long presses to Argus's row and header menus before the
+//! Route table long presses to Alcor's row and header menus before the
 //! component's empty context menu or a header tooltip claims the gesture.
 use super::*;
 

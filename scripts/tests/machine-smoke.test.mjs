@@ -7,39 +7,39 @@ import { buildInfo, currentSid, disposable, logSince, parseRegistryValue, requir
 
 test("machine-changing smoke tests run only where the machine is disposable", () => {
   assert(disposable({ GITHUB_ACTIONS: "true" }));
-  assert(disposable({ ARGUS_DISPOSABLE_MACHINE: "1" }));
+  assert(disposable({ ALCOR_DISPOSABLE_MACHINE: "1" }));
   assert(!disposable({}));
-  assert(!disposable({ ARGUS_DISPOSABLE_MACHINE: "true", CI: "true" }));
+  assert(!disposable({ ALCOR_DISPOSABLE_MACHINE: "true", CI: "true" }));
   assert.throws(() => requireDisposable({}), /never on the development machine/);
 });
 
 test("registry values, service states and the SID are read from the tools' output", () => {
-  const reg = "\r\nHKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Image File Execution Options\\taskmgr.exe\r\n    Debugger    REG_SZ    \"C:\\Program Files\\Argus Privileged\\argus-taskmgr-launcher.exe\"\r\n    Empty    REG_SZ\r\n";
-  assert.equal(parseRegistryValue(reg, "debugger"), '"C:\\Program Files\\Argus Privileged\\argus-taskmgr-launcher.exe"');
+  const reg = "\r\nHKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Image File Execution Options\\taskmgr.exe\r\n    Debugger    REG_SZ    \"C:\\Program Files\\Alcor Privileged\\alcor-taskmgr-launcher.exe\"\r\n    Empty    REG_SZ\r\n";
+  assert.equal(parseRegistryValue(reg, "debugger"), '"C:\\Program Files\\Alcor Privileged\\alcor-taskmgr-launcher.exe"');
   assert.equal(parseRegistryValue(reg, "Empty"), "");
   assert.equal(parseRegistryValue(reg, "Other"), null);
 
-  const sc = "\r\nSERVICE_NAME: ArgusPrivileged\r\n        TYPE               : 10  WIN32_OWN_PROCESS\r\n        STATE              : 4  RUNNING\r\n";
-  assert.equal(serviceState("ArgusPrivileged", () => ({ status: 0, stdout: sc })), "RUNNING");
-  assert.equal(serviceState("ArgusPrivileged", () => ({ status: 1060, stdout: "" })), null);
+  const sc = "\r\nSERVICE_NAME: AlcorPrivileged\r\n        TYPE               : 10  WIN32_OWN_PROCESS\r\n        STATE              : 4  RUNNING\r\n";
+  assert.equal(serviceState("AlcorPrivileged", () => ({ status: 0, stdout: sc })), "RUNNING");
+  assert.equal(serviceState("AlcorPrivileged", () => ({ status: 1060, stdout: "" })), null);
 
   assert.equal(currentSid(() => ({ status: 0, stdout: '"runner\\runneradmin","S-1-5-21-1-2-3-500"\r\n' })), "S-1-5-21-1-2-3-500");
   assert.throws(() => currentSid(() => ({ status: 1, stdout: "", stderr: "denied" })));
 
-  assert.deepEqual(buildInfo("argus.exe", () => ({ status: 0, stdout: '{"version":"0.6.0","build":"0.6.0+12.gabc"}\n' })), { version: "0.6.0", build: "0.6.0+12.gabc" });
-  assert.equal(buildInfo("argus.exe", () => ({ status: 87, stdout: "" })), null);
+  assert.deepEqual(buildInfo("alcor.exe", () => ({ status: 0, stdout: '{"version":"0.6.0","build":"0.6.0+12.gabc"}\n' })), { version: "0.6.0", build: "0.6.0+12.gabc" });
+  assert.equal(buildInfo("alcor.exe", () => ({ status: 87, stdout: "" })), null);
 });
 
 test("the log of the last start is checked for panics, errors and unreadable data", () => {
-  const root = mkdtempSync(join(tmpdir(), "argus-machine-smoke-"));
+  const root = mkdtempSync(join(tmpdir(), "alcor-machine-smoke-"));
   try {
-    const log = join(root, "argus.log");
+    const log = join(root, "alcor.log");
     writeFileSync(
       log,
       [
-        "t INFO Argus 0.6.0 started; renderer=GPUI",
+        "t INFO Alcor 0.6.0 started; renderer=GPUI",
         "t ERROR old trouble",
-        "t INFO Argus 0.7.0+3.gabc started; renderer=GPUI",
+        "t INFO Alcor 0.7.0+3.gabc started; renderer=GPUI",
         "t INFO settings: loaded (onboarding 1)",
         "t WARN history read: kind=InvalidData; path=...",
         "t WARN gpu: no adapter",

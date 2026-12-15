@@ -2,7 +2,7 @@
 //! tray icon, the quick panel a right click opens, and the taskbar monitor's
 //! panel a right click on the monitor opens (`monitor`). All use one window,
 //! made ahead of time (when the pointer first reaches the tray icon, when
-//! the main window goes to the tray, or when Argus starts there) and kept
+//! the main window goes to the tray, or when Alcor starts there) and kept
 //! hidden between uses: making a window costs far more than showing one
 //! (a new renderer, swap chain and glyph atlas; in development builds the
 //! shaders are compiled too), and a right click must answer at once. They
@@ -261,7 +261,7 @@ pub(in crate::frontend) struct Flyout {
     /// kinds shows the options of.
     monitor: TaskbarPanel,
     /// Current taskbar media widget config shown by `Kind::Media`.
-    media_cfg: argus_app::settings::AlcorMediaSettings,
+    media_cfg: alcor_app::settings::AlcorMediaSettings,
     tabs: HashMap<&'static str, usize>,
     /// A kind of reading or a reading of the taskbar monitor's panel being
     /// dragged to another place.
@@ -354,7 +354,7 @@ impl Flyout {
             },
             readings: Readings::default(),
             monitor: TaskbarPanel::default(),
-            media_cfg: argus_app::settings::AlcorMediaSettings::default(),
+            media_cfg: alcor_app::settings::AlcorMediaSettings::default(),
             tabs: HashMap::new(),
             order: Default::default(),
             desktop,
@@ -895,7 +895,7 @@ impl Flyout {
             static CARD_NAME_WIDTH: Cell<Option<(&'static str, u32, Pixels)>> =
                 const { Cell::new(None) };
         }
-        let key = (argus_core::i18n::locale().tag(), f32::from(size).to_bits());
+        let key = (alcor_core::i18n::locale().tag(), f32::from(size).to_bits());
         let name_width = CARD_NAME_WIDTH.with(|slot| match slot.get() {
             Some((locale, bits, width)) if locale == key.0 && bits == key.1 => width,
             _ => {
@@ -1485,7 +1485,7 @@ impl Desktop {
     pub(in crate::frontend) fn tray_test_state(&self, cx: &App) -> Value {
         let sampling_shown = self.host.get_window("main").is_some_and(|window| {
             window.hwnd().is_ok_and(|hwnd| {
-                crate::shell::sampling_state(hwnd) == argus_app::sampler::WindowState::Shown
+                crate::shell::sampling_state(hwnd) == alcor_app::sampler::WindowState::Shown
             })
         });
         let Some(open) = &self.tray.open else {
@@ -1561,7 +1561,7 @@ impl Desktop {
         let mem_used = sys.mem_used as f64;
         let gpu =
             hw.gpus.iter().fold(
-                None::<&argus_core::hardware::GpuStats>,
+                None::<&alcor_core::hardware::GpuStats>,
                 |busiest, g| match busiest {
                     Some(b) if g.util <= b.util => Some(b),
                     _ => Some(g),
@@ -1663,7 +1663,7 @@ impl Desktop {
                 ),
             },
         ];
-        let mut top: [Option<&argus_core::ProcessRow>; 3] = [None; 3];
+        let mut top: [Option<&alcor_core::ProcessRow>; 3] = [None; 3];
         for p in snapshot.processes.iter().filter(|p| p.pid > 0) {
             for slot in 0..top.len() {
                 if top[slot].is_none_or(|cur| p.cpu.total_cmp(&cur.cpu).is_gt()) {
@@ -1758,16 +1758,16 @@ impl Desktop {
                 });
                 self.tray.open = Some(Open { window, flyout });
             }
-            Err(error) => argus_core::diagnostics::warn(
+            Err(error) => alcor_core::diagnostics::warn(
                 "tray flyout creation",
-                argus_core::diagnostics::error_chain(error.as_ref()),
+                alcor_core::diagnostics::error_chain(error.as_ref()),
             ),
         }
     }
 
     /// The shell asks for the flyout window ahead of use: now when a flyout
     /// may be asked for in a moment, otherwise a little later, when the
-    /// window has gone to the tray or Argus has just started there.
+    /// window has gone to the tray or Alcor has just started there.
     pub(in crate::frontend) fn schedule_tray_warm(
         &mut self,
         soon: bool,
@@ -1794,7 +1794,7 @@ impl Desktop {
         .detach();
     }
 
-    /// Gives the flyout window back, unless a flyout shows: Argus has been
+    /// Gives the flyout window back, unless a flyout shows: Alcor has been
     /// hidden long enough to return its memory (`memory.releaseHidden`).
     pub(in crate::frontend) fn release_tray(
         &mut self,

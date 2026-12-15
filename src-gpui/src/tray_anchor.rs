@@ -22,7 +22,7 @@ pub struct Anchor {
     pub aside: Option<[i32; 4]>,
 }
 
-/// The shell's flyout of hidden tray icons: a flyout of Argus opened from
+/// The shell's flyout of hidden tray icons: a flyout of Alcor opened from
 /// it sits beside it rather than over it, and leaves it active, since it
 /// closes when another window takes the foreground.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]

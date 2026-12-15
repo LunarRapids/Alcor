@@ -4,7 +4,7 @@
 //! once. The request cannot reach the App then. Next-frame callbacks queued
 //! before it (the charts' animation tick, queued before the window was
 //! hidden) must survive it and run at the next frame; they were once taken
-//! and dropped, which stopped the curve animation until a restart (Argus
+//! and dropped, which stopped the curve animation until a restart (Alcor
 //! issue 288).
 use gpui_test::{Context, IntoElement, Render, RequestFrameOptions, TestAppContext, Window, div};
 use std::{cell::Cell, rc::Rc};

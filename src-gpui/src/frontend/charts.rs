@@ -1108,7 +1108,7 @@ struct ChartRevision {
     lines: Vec<Line>,
     scale: Option<Scale>,
     interval: u64,
-    locale: argus_core::i18n::Locale,
+    locale: alcor_core::i18n::Locale,
     mode: motion::Mode,
     paused: bool,
     interactive: bool,
@@ -1745,7 +1745,7 @@ impl Desktop {
             lines: lines.to_vec(),
             scale,
             interval: self.interval,
-            locale: argus_core::i18n::locale(),
+            locale: alcor_core::i18n::locale(),
             mode: self.charts.clock.borrow().mode,
             paused: self.paused || self.control_paused,
             interactive: look.tooltip,
@@ -1998,7 +1998,7 @@ impl Desktop {
         }
         let raw_mode = self.charts.clock.borrow().mode;
         let mode = if raw_mode == motion::Mode::Fluid
-            && argus_core::qos::dc_balanced_animations_active()
+            && alcor_core::qos::dc_balanced_animations_active()
         {
             motion::Mode::Balanced
         } else {
@@ -2076,7 +2076,7 @@ impl Desktop {
                 this.charts.frame = this.charts.frame.wrapping_add(1);
                 let raw_mode = this.charts.clock.borrow().mode;
                 let mode = if raw_mode == motion::Mode::Fluid
-                    && argus_core::qos::dc_balanced_animations_active()
+                    && alcor_core::qos::dc_balanced_animations_active()
                 {
                     motion::Mode::Balanced
                 } else {
@@ -2243,7 +2243,7 @@ pub(super) fn series_format(key: &str) -> MetricFormat {
         MetricFormat::Count
     }
 }
-fn series_name(snapshot: Option<&argus_core::Snapshot>, key: &str) -> String {
+fn series_name(snapshot: Option<&alcor_core::Snapshot>, key: &str) -> String {
     let field = key.rsplit('.').next().unwrap_or(key);
     let name = match field {
         "packageCelsius" => "common.resource.temperature",

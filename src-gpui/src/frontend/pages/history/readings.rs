@@ -5,7 +5,7 @@ use super::series::{Part, Points, nice_top};
 use crate::frontend::charts;
 use crate::frontend::theme::{self, Palette, label};
 use crate::frontend::units::{ByteUnit, GIGA, KILO, MEGA};
-use argus_core::tr;
+use alcor_core::tr;
 use gpui_kit::gpui::Hsla;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -455,7 +455,7 @@ pub(super) struct Channel {
 }
 
 /// What the page keeps of the channels `history_channels` answers with.
-pub(super) fn channels(answer: &[argus_core::history::HistoryChannel]) -> Vec<Channel> {
+pub(super) fn channels(answer: &[alcor_core::history::HistoryChannel]) -> Vec<Channel> {
     answer
         .iter()
         .map(|channel| Channel {
@@ -476,7 +476,7 @@ fn device_of<'a>(key: &'a str, prefix: &str) -> Option<(&'a str, &'a str)> {
 
 /// A device's reading named by `key` (`history.device.diskActive`: "{name} 活动时间").
 fn named(key: &str, name: &str) -> String {
-    argus_core::i18n::format(key, &[("name", &name as &dyn std::fmt::Display)])
+    alcor_core::i18n::format(key, &[("name", &name as &dyn std::fmt::Display)])
 }
 
 /// Every reading there is to draw: the base readings, then what was recorded.
@@ -894,7 +894,7 @@ pub(super) fn catalogue(channels: &[Channel], p: &Palette) -> Vec<Reading> {
 
 /// The tabs: CPU, memory, disk, network, GPU (each adapter when there are
 /// several), battery when recorded.
-/// What an observed process's run records (`argus_core::watch::WatchPoint`),
+/// What an observed process's run records (`alcor_core::watch::WatchPoint`),
 /// as readings: memory, processor, graphics, I/O and counts, in that order.
 pub(super) fn watch_catalogue(p: &Palette) -> Vec<Reading> {
     let column = |id: &str| label(&format!("history.column.moment.{id}"));

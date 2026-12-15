@@ -23,7 +23,7 @@ impl Desktop {
     /// Each second: brings the notice in on a portable copy that has not
     /// shown it yet, once the onboarding is saved as done and the window is
     /// free. Not while a deferred administrator choice may still restart
-    /// Argus, which would take the notice with it; it then comes in after
+    /// Alcor, which would take the notice with it; it then comes in after
     /// that restart. Nor in a run of the task manager replacement
     /// (`holds_back`): it comes at a later start.
     pub(in crate::frontend) fn announce_portable(&mut self) -> bool {

@@ -499,7 +499,7 @@ impl BandPool {
             state.live += 1;
             drop(state);
             if std::thread::Builder::new()
-                .name("argus-chart-band".into())
+                .name("alcor-chart-band".into())
                 .spawn(move || self.worker_loop())
                 .is_err()
             {

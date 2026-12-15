@@ -1,13 +1,13 @@
 use std::path::Path;
 use std::time::Duration;
 
-use argus_core::{ProcessBirthMs, actions, details, process};
+use alcor_core::{ProcessBirthMs, actions, details, process};
 
 /// Longest wait for the leftovers to finish exiting before starting anyway.
 const WAIT: Duration = Duration::from_secs(3);
 
-/// The installer and the uninstaller run Argus with this; see `close_copies`.
-pub const CLOSE_COPIES_ARG: &str = "--argus-close-copies";
+/// The installer and the uninstaller run Alcor with this; see `close_copies`.
+pub const CLOSE_COPIES_ARG: &str = "--alcor-close-copies";
 
 pub fn is_close_arg(arg: &str) -> bool {
     arg == CLOSE_COPIES_ARG
@@ -19,13 +19,13 @@ pub fn close_copies(identifier: &str) {
     // A copy an update replaced while it ran is listed under its new name.
     let copies: Vec<(u32, ProcessBirthMs)> = process::find_by(|name| {
         let name = name.to_ascii_lowercase();
-        name.starts_with("argus-taskmgr-ui") || name.starts_with("argus-admin")
+        name.starts_with("alcor-taskmgr-ui") || name.starts_with("alcor-admin")
     })
     .into_iter()
     .filter(|p| {
         details::image_path_of(p.pid).is_some_and(|path| {
-            argus_service::taskmgr::is_interface_copy(Path::new(&path))
-                || argus_service::admin::is_copy(Path::new(&path), identifier)
+            alcor_service::taskmgr::is_interface_copy(Path::new(&path))
+                || alcor_service::admin::is_copy(Path::new(&path), identifier)
         })
     })
     .map(|p| (p.pid, p.create_time))

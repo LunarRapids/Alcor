@@ -8,8 +8,8 @@ pub(in crate::frontend) fn list_widths_preference(page: Page) -> String {
     format!("tableWidths.{page}")
 }
 pub(super) enum ListEntries<'a> {
-    Services(&'a [Arc<argus_core::services::ServiceInfo>]),
-    Startup(&'a [Arc<argus_core::startup::StartupItem>]),
+    Services(&'a [Arc<alcor_core::services::ServiceInfo>]),
+    Startup(&'a [Arc<alcor_core::startup::StartupItem>]),
 }
 
 pub(super) struct TableLayout<'a> {
@@ -150,7 +150,7 @@ impl NativeTable {
             .as_ref()
             .is_some_and(|measured| !Arc::ptr_eq(&self.measured, measured));
         let totals_changed = self.totals != totals;
-        let locale = argus_core::i18n::locale();
+        let locale = alcor_core::i18n::locale();
         let byte_unit = ByteUnit::current();
         self.cell_values.configure(&rows, page, bits, leaks, cx);
         if rows_changed || self.page != page {

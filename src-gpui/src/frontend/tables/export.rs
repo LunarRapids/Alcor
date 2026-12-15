@@ -84,9 +84,9 @@ fn suggested_name(page: Page, view: &str, rows: usize, now: OffsetDateTime) -> S
         name.push('-');
         name.push_str(&label(&format!("shell.viewMode.{view}.label")));
     }
-    let count = argus_core::tr!("shell.more.csvRows", count = rows);
+    let count = alcor_core::tr!("shell.more.csvRows", count = rows);
     format!(
-        "Argus-{name}-{}_{:02}-{:02}-{:02}-{count}.csv",
+        "Alcor-{name}-{}_{:02}-{:02}-{:02}-{count}.csv",
         now.date(),
         now.hour(),
         now.minute(),
@@ -153,7 +153,7 @@ impl Desktop {
 mod tests {
     use super::{CellKind, CsvTable, Field, Page, Row, suggested_name};
     use crate::frontend::tables::Track;
-    use argus_core::{connections::Connection, startup::StartupItem};
+    use alcor_core::{connections::Connection, startup::StartupItem};
     use std::sync::Arc;
 
     #[test]

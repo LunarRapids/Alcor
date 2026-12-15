@@ -35,7 +35,7 @@ test("figures come from the marks and the phase summary", () => {
 
 test("sides take turns and assignments split at the first equals sign", () => {
   assert.deepEqual([sides(0), sides(1), sides(2)], [["base", "new"], ["new", "base"], ["base", "new"]]);
-  assert.deepEqual(assignments(["ARGUS_TABLE_ROWS=component", "A=b=c", "EMPTY="]), { ARGUS_TABLE_ROWS: "component", A: "b=c", EMPTY: "" });
+  assert.deepEqual(assignments(["ALCOR_TABLE_ROWS=component", "A=b=c", "EMPTY="]), { ALCOR_TABLE_ROWS: "component", A: "b=c", EMPTY: "" });
   assert.throws(() => assignments(["NOVALUE"]), /NAME=VALUE/);
 });
 

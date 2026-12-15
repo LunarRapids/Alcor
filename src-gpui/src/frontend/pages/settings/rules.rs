@@ -1,7 +1,7 @@
 //! Rules: the priority and efficiency mode given to processes by name, and
 //! how often each rule was applied, denied or failed.
-use argus_core::actions::Priority;
-use argus_core::rules::{ProcessRule, RuleStats};
+use alcor_core::actions::Priority;
+use alcor_core::rules::{ProcessRule, RuleStats};
 
 use super::super::section_rail::SectionCard;
 use super::*;

@@ -127,7 +127,7 @@ impl Desktop {
     }
 
     /// One instruction for an AI client that can change its own setup:
-    /// pasted into it, the client adds Argus to its MCP configuration.
+    /// pasted into it, the client adds Alcor to its MCP configuration.
     fn ai_prompt_card(&self, cx: &mut Context<Self>) -> SectionCard {
         let prompt = self
             .held
@@ -183,7 +183,7 @@ impl Desktop {
             ("settings.ai.state.checking", "busy")
         };
         // The last question is told while the switch is off too: it says
-        // whether anything asked since Argus started.
+        // whether anything asked since Alcor started.
         let said = match status.and_then(|s| s.last.as_ref()) {
             Some(last) => tr!(
                 "settings.ai.status.last",

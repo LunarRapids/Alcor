@@ -2,7 +2,7 @@
 //! Keep the field allowlist explicit: settings and snapshots contain private data.
 use super::held::Held;
 use super::{Desktop, theme, theme::label, widgets};
-use argus_app::config::BuildKind;
+use alcor_app::config::BuildKind;
 use gpui_kit::{App, Window};
 
 struct ViewState {
@@ -29,7 +29,7 @@ impl Desktop {
             scale: window.scale_factor(),
             ui_scale: self.nav.ui_scale,
             font_size: self.nav.font_size,
-            fonts: argus_view_logic::fonts::FontRole::ALL.map(super::appearance::described_family),
+            fonts: alcor_view_logic::fonts::FontRole::ALL.map(super::appearance::described_family),
             interval: self.interval,
             paused: self.paused,
         };
@@ -93,13 +93,13 @@ fn milliseconds(ms: u64) -> String {
     }
 }
 
-fn summary(held: &Held, snapshot: Option<&argus_core::Snapshot>, view: &ViewState) -> String {
+fn summary(held: &Held, snapshot: Option<&alcor_core::Snapshot>, view: &ViewState) -> String {
     let info = &held.info;
     let settings = &held.settings;
     let hardware = snapshot.map(|s| &s.hardware);
     let mut lines = Vec::new();
     let mut row = |key: &str, value: String| {
-        lines.push(argus_core::tr!(
+        lines.push(alcor_core::tr!(
             "settings.about.diagnostics.row",
             name = label(key),
             value = clean(&value)
@@ -220,7 +220,7 @@ fn summary(held: &Held, snapshot: Option<&argus_core::Snapshot>, view: &ViewStat
             ),
         );
     }
-    // Window scale includes Argus's content zoom; monitor bounds do not.
+    // Window scale includes Alcor's content zoom; monitor bounds do not.
     let system_scale = view.scale / (view.ui_scale as f32 / 100.);
     row(
         "settings.about.diagnostics.display",
@@ -253,7 +253,7 @@ fn summary(held: &Held, snapshot: Option<&argus_core::Snapshot>, view: &ViewStat
     row("settings.appearance.monoTitle", view.fonts[1].clone());
     row(
         "settings.about.diagnostics.language",
-        argus_core::i18n::locale().tag().into(),
+        alcor_core::i18n::locale().tag().into(),
     );
     row(
         "settings.about.diagnostics.refresh",
@@ -280,9 +280,9 @@ mod tests {
     use super::{ViewState, clean, dimension, summary, switch, unknown};
     use crate::frontend::held::{Heard, Held};
     use crate::settings::SettingsView;
-    use argus_app::commands::AppInfo;
-    use argus_app::config::BuildKind;
-    use argus_service::taskmgr::{TaskmgrDetail, TaskmgrState};
+    use alcor_app::commands::AppInfo;
+    use alcor_app::config::BuildKind;
+    use alcor_service::taskmgr::{TaskmgrDetail, TaskmgrState};
     use serde_json::json;
 
     /// What is held when a test build starts: fresh settings, and no answer
@@ -325,21 +325,21 @@ mod tests {
         settings.minimized_interval = 10000;
         settings.tray_interval = 5000;
         settings.update_proxy = "private-proxy".into();
-        settings.rules = vec![argus_core::rules::ProcessRule {
+        settings.rules = vec![alcor_core::rules::ProcessRule {
             id: "private-rule".into(),
             name: "private-rule.exe".into(),
             enabled: true,
             priority: None,
             efficiency: None,
         }];
-        let mut replacement = argus_service::taskmgr::Status::default();
+        let mut replacement = alcor_service::taskmgr::Status::default();
         replacement.state = TaskmgrState::Conflict;
         replacement.detail = TaskmgrDetail::Text {
             message: "private-error".into(),
         };
         replacement.recovery_path = "private-path".into();
         held.taskmgr = Heard::Told(replacement);
-        let snapshot: argus_core::Snapshot = serde_json::from_value(json!({
+        let snapshot: alcor_core::Snapshot = serde_json::from_value(json!({
             "hardware": {
                 "cpu": {"name": "Example CPU", "cores": 14, "logical": 20},
                 "gpus": [{"info": {"name": "Example GPU", "driverVersion": "610.88", "id": "private-id"}}],
@@ -395,10 +395,10 @@ mod tests {
         // for yet, and neither reads as the state a status starts from.
         held.privilege = Heard::Nothing;
         assert_eq!(summary(&held, None, &view()), report);
-        held.privilege = Heard::Told(argus_service::ServiceStatus::default());
+        held.privilege = Heard::Told(alcor_service::ServiceStatus::default());
         assert_ne!(summary(&held, None, &view()), report);
         held.privilege = Heard::NotYet;
-        held.taskmgr = Heard::Told(argus_service::taskmgr::Status::default());
+        held.taskmgr = Heard::Told(alcor_service::taskmgr::Status::default());
         assert_ne!(summary(&held, None, &view()), report);
     }
 
@@ -407,7 +407,7 @@ mod tests {
         crate::catalog::register();
         assert_eq!(clean("  CPU\n\r\t```\u{202e}X  "), "CPU   ''' X");
         assert_eq!(clean(&"x".repeat(512)).len(), 256);
-        let mut snapshot = argus_core::Snapshot::default();
+        let mut snapshot = alcor_core::Snapshot::default();
         std::sync::Arc::make_mut(&mut snapshot.hardware.cpu).name = "CPU\n```\nInjected".into();
         let report = summary(&held(), Some(&snapshot), &view());
         assert_eq!(report.matches("```").count(), 2);

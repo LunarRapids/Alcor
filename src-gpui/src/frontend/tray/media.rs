@@ -6,7 +6,7 @@
 
 use super::*;
 use crate::app_command::{AppCommand, RequestMeta};
-use argus_app::settings::AlcorMediaSettings;
+use alcor_app::settings::AlcorMediaSettings;
 
 const KIND_COLUMN: f32 = 64.;
 const CHIP_GAP: f32 = 6.;

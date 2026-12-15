@@ -11,7 +11,7 @@ use super::state::Range;
 use super::*;
 use crate::frontend::dialogs::Modal;
 use crate::frontend::widgets::{Field, Tone};
-use argus_core::history::{HistoryEvent, ResourceKind};
+use alcor_core::history::{HistoryEvent, ResourceKind};
 use gpui_kit::component::dialog::Dialog;
 use gpui_kit::component::input::{InputEvent, InputState};
 use std::cell::Cell;

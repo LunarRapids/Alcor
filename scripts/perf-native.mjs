@@ -22,12 +22,12 @@ const flag = (name, fallback) => {
 const output = resolve("target/native-validation", label);
 const logs = [];
 mkdirSync(output, { recursive: true });
-const executable = resolve(output, "argus.exe");
-const sourceExecutable = resolve(input ?? "target/release/argus.exe");
+const executable = resolve(output, "alcor.exe");
+const sourceExecutable = resolve(input ?? "target/release/alcor.exe");
 copyFileSync(sourceExecutable, executable);
-if (process.env.ARGUS_PROBE_STACK_FILE && existsSync(resolve(dirname(sourceExecutable), "argus.pdb")))
-  copyFileSync(resolve(dirname(sourceExecutable), "argus.pdb"), resolve(output, "argus.pdb"));
-const identifier = flag("--identifier", `dev.argus.taskmanager.test.${label}`);
+if (process.env.ALCOR_PROBE_STACK_FILE && existsSync(resolve(dirname(sourceExecutable), "alcor.pdb")))
+  copyFileSync(resolve(dirname(sourceExecutable), "alcor.pdb"), resolve(output, "alcor.pdb"));
+const identifier = flag("--identifier", `dev.alcor.taskmanager.test.${label}`);
 const backgroundInterval = Number(flag("--background-interval", 5000));
 assert([500, 1000, 2000, 5000, 10000, 30000].includes(backgroundInterval), "invalid background interval");
 const recordHistory = process.argv.includes("--history");
@@ -112,18 +112,18 @@ const result = {
   streamFixture,
   fixtureOffsetMs,
   instrumentation: {
-    frameTrace: !!process.env.ARGUS_GPUI_FRAME_TRACE,
-    viewTrace: !!process.env.ARGUS_GPUI_VIEW_TRACE,
-    gpuTiming: !!process.env.ARGUS_GPUI_GPU_TIMING,
-    chartLayersDisabled: Object.hasOwn(process.env, "ARGUS_GPUI_DISABLE_CHART_LAYERS"),
-    chartBackdropCacheDisabled: Object.hasOwn(process.env, "ARGUS_GPUI_DISABLE_CHART_BACKDROP_CACHE"),
-    opaqueWindow: process.argv.includes("--opaque-window") || ["1", "true"].includes(process.env.ARGUS_GPUI_OPAQUE_WINDOW),
-    prefixCompositionDisabled: Object.hasOwn(process.env, "ARGUS_GPUI_DISABLE_PREFIX_COMPOSITION"),
-    linearAreaDisabled: Object.hasOwn(process.env, "ARGUS_GPUI_DISABLE_LINEAR_AREA"),
+    frameTrace: !!process.env.ALCOR_GPUI_FRAME_TRACE,
+    viewTrace: !!process.env.ALCOR_GPUI_VIEW_TRACE,
+    gpuTiming: !!process.env.ALCOR_GPUI_GPU_TIMING,
+    chartLayersDisabled: Object.hasOwn(process.env, "ALCOR_GPUI_DISABLE_CHART_LAYERS"),
+    chartBackdropCacheDisabled: Object.hasOwn(process.env, "ALCOR_GPUI_DISABLE_CHART_BACKDROP_CACHE"),
+    opaqueWindow: process.argv.includes("--opaque-window") || ["1", "true"].includes(process.env.ALCOR_GPUI_OPAQUE_WINDOW),
+    prefixCompositionDisabled: Object.hasOwn(process.env, "ALCOR_GPUI_DISABLE_PREFIX_COMPOSITION"),
+    linearAreaDisabled: Object.hasOwn(process.env, "ALCOR_GPUI_DISABLE_LINEAR_AREA"),
     softwareRendering,
-    sceneCacheDisabled: Object.hasOwn(process.env, "ARGUS_GPUI_DISABLE_SCENE_CACHE"),
-    performanceCores: !!process.env.ARGUS_PROBE_PERFORMANCE_CORES,
-    clockRate: process.env.ARGUS_PROBE_CLOCK_DLL ? Number(process.env.ARGUS_TEST_CLOCK_RATE) : null,
+    sceneCacheDisabled: Object.hasOwn(process.env, "ALCOR_GPUI_DISABLE_SCENE_CACHE"),
+    performanceCores: !!process.env.ALCOR_PROBE_PERFORMANCE_CORES,
+    clockRate: process.env.ALCOR_PROBE_CLOCK_DLL ? Number(process.env.ALCOR_TEST_CLOCK_RATE) : null,
   },
   events: [],
   summaries: [],
@@ -143,7 +143,7 @@ const child = spawn(
     windowsHide: true,
     stdio: ["pipe", "pipe", "pipe"],
     // A test instance records history only when told to; the setting alone is not enough.
-    env: recordHistory ? { ...process.env, ARGUS_TEST_HISTORY: "1" } : process.env,
+    env: recordHistory ? { ...process.env, ALCOR_TEST_HISTORY: "1" } : process.env,
   },
 );
 let shown,
@@ -269,7 +269,7 @@ try {
       await sleep(Math.min(1000, Math.max(0, until - performance.now())));
     }
   } else await sleep(warmup * 1000);
-  if (process.env.ARGUS_PROBE_CLOCK_DLL) {
+  if (process.env.ALCOR_PROBE_CLOCK_DLL) {
     send("clock");
     for (let i = 0; i < 400 && !exited && !result.events.some(e => e.event === "clock-hook"); i++) await sleep(50);
     assert(result.events.some(e => e.event === "clock-hook"), "clock hook did not initialize");

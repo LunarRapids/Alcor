@@ -1,7 +1,7 @@
-//! The rows of a table, with their cells drawn by Argus itself.
+//! The rows of a table, with their cells drawn by Alcor itself.
 //!
 //! The component's `TableRowCells` wraps each visible scrolled cell and
-//! lays it out as a separate root. Argus keeps the component row's fill,
+//! lays it out as a separate root. Alcor keeps the component row's fill,
 //! hover, marks and listeners around one element that draws all its cells.
 //! It lays out the name cell's elements once and paints ordinary text
 //! directly (`cell_text`). Cells with marks or a switch keep their elements.
@@ -24,16 +24,16 @@ use gpui_kit::gpui::round_half_toward_zero;
 use std::ops::Range;
 
 /// The rows the component's table draws itself, whatever else would have
-/// Argus draw them: `ARGUS_TABLE_ROWS=component`, to compare the two.
+/// Alcor draw them: `ALCOR_TABLE_ROWS=component`, to compare the two.
 fn component_rows() -> bool {
     static FORCED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *FORCED.get_or_init(|| {
-        std::env::var_os("ARGUS_TABLE_ROWS").is_some_and(|rows| rows == "component")
+        std::env::var_os("ALCOR_TABLE_ROWS").is_some_and(|rows| rows == "component")
     })
 }
 
 impl NativeTable {
-    /// Whether Argus draws this frame's rows. The component draws them for
+    /// Whether Alcor draws this frame's rows. The component draws them for
     /// assistive technology, which reads its rows and cells, and while
     /// columns trade places, where each cell is drawn apart from its column
     /// (`gliding_cell`).
@@ -439,7 +439,7 @@ fn column_at(
 }
 
 /// A row of the table: the row the component builds around the delegate's
-/// (`render_table_row`), with the cells Argus draws in place of its own.
+/// (`render_table_row`), with the cells Alcor draws in place of its own.
 fn row(
     state: &mut TableState<NativeTable>,
     index: usize,

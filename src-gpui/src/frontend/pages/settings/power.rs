@@ -8,7 +8,7 @@
 use super::section_rail::SectionCard;
 use super::*;
 use crate::settings::{PowerPolicyMode, ReplayBatteryPolicy};
-use argus_core::qos;
+use alcor_core::qos;
 
 impl Desktop {
     pub(super) fn power_section_cards(

@@ -25,9 +25,9 @@ pub(super) fn current(down: bool) -> Option<Stroke> {
 
 pub(crate) fn install_key_context(hwnd: HWND) {
     if !unsafe { SetWindowSubclass(hwnd, Some(input_proc), 0x4152_4b49, 0) }.as_bool() {
-        argus_core::diagnostics::warn(
+        alcor_core::diagnostics::warn(
             "hotkey.input",
-            argus_core::diagnostics::code(unsafe { windows::Win32::Foundation::GetLastError() }.0),
+            alcor_core::diagnostics::code(unsafe { windows::Win32::Foundation::GetLastError() }.0),
         );
     }
 }
@@ -100,7 +100,7 @@ mod tests {
         let class = WNDCLASSW {
             lpfnWndProc: Some(procedure),
             hInstance: instance.into(),
-            lpszClassName: w!("ArgusHotkeyInputTest"),
+            lpszClassName: w!("AlcorHotkeyInputTest"),
             ..Default::default()
         };
         assert_ne!(unsafe { RegisterClassW(&class) }, 0);

@@ -168,7 +168,7 @@ pub(crate) fn decommit_unused_heaps() {
             Some((&raw const info).cast()),
             size_of_val(&info),
         ) {
-            argus_core::diagnostics::windows_failure("hidden heap optimization", &error);
+            alcor_core::diagnostics::windows_failure("hidden heap optimization", &error);
         }
     }
 }
@@ -181,7 +181,7 @@ pub(crate) fn release_process_memory() {
     decommit_unused_heaps();
     unsafe {
         if let Err(error) = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX) {
-            argus_core::diagnostics::windows_failure("hidden working set trim", &error);
+            alcor_core::diagnostics::windows_failure("hidden working set trim", &error);
         }
     }
 }
@@ -255,7 +255,7 @@ mod tests {
                 Threading::{CREATE_NO_WINDOW, GetCurrentProcess},
             },
         };
-        const CHILD: &str = "ARGUS_TEST_MEMORY_JOB_CHILD";
+        const CHILD: &str = "ALCOR_TEST_MEMORY_JOB_CHILD";
         if std::env::var_os(CHILD).is_none() {
             let output = std::process::Command::new(std::env::current_exe().unwrap())
                 .args([

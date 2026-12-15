@@ -95,7 +95,7 @@ pub(super) struct Contents<'a> {
 fn envelope(field: &Field, bits: bool) -> Vec<Cow<'static, str>> {
     if field.kind == CellKind::Power {
         // Every level, in the interface language.
-        return argus_core::power::LEVELS
+        return alcor_core::power::LEVELS
             .iter()
             .map(|level| Cow::Owned(label(&format!("processes.power.{level}"))))
             .collect();
@@ -918,7 +918,7 @@ impl AutoWidths {
     /// name, and its mark for a missing file after it.
     fn service_name_width(
         &mut self,
-        entry: &argus_core::services::ServiceInfo,
+        entry: &alcor_core::services::ServiceInfo,
         system: &gpui_kit::gpui::WindowTextSystem,
         cx: &App,
     ) -> f32 {
@@ -927,7 +927,7 @@ impl AutoWidths {
 
     fn startup_name_width(
         &mut self,
-        entry: &argus_core::startup::StartupItem,
+        entry: &alcor_core::startup::StartupItem,
         system: &gpui_kit::gpui::WindowTextSystem,
         cx: &App,
     ) -> f32 {

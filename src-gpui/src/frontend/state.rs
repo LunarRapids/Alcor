@@ -38,7 +38,7 @@ pub(in crate::frontend) struct ProcessPageState {
     pub regular_chrome: Rc<Cell<Option<ProcessChromeMeasurement>>>,
     pub selected: HashMap<Page, String>,
     /// Process rows picked together with the selected one (`picks`).
-    pub picks: argus_view_logic::selection::Picks,
+    pub picks: alcor_view_logic::selection::Picks,
     pub last_select: Option<(String, Instant)>,
     /// Pending click on the selected process row that will deselect it unless a
     /// second click makes it a double-click (`Desktop::deselect_later`).
@@ -61,9 +61,9 @@ pub(in crate::frontend) struct ProcessPageState {
 /// Secondary list pages state: services, startup entries, and network connections.
 pub(in crate::frontend) struct NetworkListState {
     pub services: Option<lists::ServiceList>,
-    pub startup: Option<Arc<Vec<Arc<argus_core::startup::StartupItem>>>>,
+    pub startup: Option<Arc<Vec<Arc<alcor_core::startup::StartupItem>>>>,
     /// Connection list as last read, shared with row builds off the UI thread.
-    pub connections: Option<Arc<Vec<Arc<argus_core::connections::Connection>>>>,
+    pub connections: Option<Arc<Vec<Arc<alcor_core::connections::Connection>>>>,
     /// Reads of the connection list that changed it.
     pub connections_read: u64,
     /// Owners of the connections in the current snapshot, and how often they changed.
@@ -330,9 +330,9 @@ pub(in crate::frontend) struct OverlayModalState {
     /// Whether the hotkey action in flight is disabling the global shortcut.
     pub hotkey_off: bool,
     /// Last requested privileged service action (`install`, `update`, `uninstall`, etc.).
-    pub privilege_action: Option<argus_service::ManageServiceAction>,
+    pub privilege_action: Option<alcor_service::ManageServiceAction>,
     /// Last requested Task Manager replacement action (`enable` / `restore`).
-    pub taskmgr_action: Option<argus_service::taskmgr::ManageTaskmgrAction>,
+    pub taskmgr_action: Option<alcor_service::taskmgr::ManageTaskmgrAction>,
     /// Whether a damaged service registration warning toast was already shown this run.
     pub privilege_damage_noticed: bool,
     /// Whether an unexpected service stop warning toast was already shown this run.
@@ -352,8 +352,8 @@ pub(in crate::frontend) struct OverlayModalState {
 #[derive(Default)]
 pub(in crate::frontend) struct FontCatalog {
     pub families: Option<(
-        argus_core::i18n::Locale,
-        Rc<Vec<argus_view_logic::fonts::Family>>,
+        alcor_core::i18n::Locale,
+        Rc<Vec<alcor_view_logic::fonts::Family>>,
     )>,
     pub reading: Option<Task<()>>,
     pub scroll: UniformListScrollHandle,

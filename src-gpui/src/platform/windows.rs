@@ -65,7 +65,7 @@ pub(crate) fn attach_window(host: &Host, options: &Options, window: &mut Window,
         {
             log::warn!(
                 "initial native size failed: {}",
-                argus_core::diagnostics::failure(&error.to_string())
+                alcor_core::diagnostics::failure(&error.to_string())
             );
         }
         if options.hidden {
@@ -83,7 +83,7 @@ pub(crate) fn attach_window(host: &Host, options: &Options, window: &mut Window,
             apply_window_icon(hwnd);
             crate::hotkey::install_key_context(hwnd);
             file_drop::install(host, hwnd);
-            argus_service::admin::window_relaunch(&host.config().identifier, hwnd);
+            alcor_service::admin::window_relaunch(&host.config().identifier, hwnd);
             crate::window_motion::install(hwnd, crate::shell::resync_visibility);
             crate::activation::install(hwnd);
             if !options.test {
@@ -111,14 +111,14 @@ pub(crate) fn attach_window(host: &Host, options: &Options, window: &mut Window,
     }
     if let Err(error) = crate::instance::install(host, |app, args| {
         // An administrator start's verified handoff replaces this process.
-        if !argus_core::privilege::is_elevated()
-            && argus_service::admin::trusted_handoff(&app.config().identifier, &args)
+        if !alcor_core::privilege::is_elevated()
+            && alcor_service::admin::trusted_handoff(&app.config().identifier, &args)
         {
             app.exit(0);
             return;
         }
-        argus_service::admin::acknowledge(&args);
-        if argus_service::taskmgr::ready::queue(&args) {
+        alcor_service::admin::acknowledge(&args);
+        if alcor_service::taskmgr::ready::queue(&args) {
             app.emit(HostEvent::TaskManagerReady);
         } else if !args.iter().any(|arg| arg == "--hidden") {
             crate::shell::show_main(app);
@@ -135,7 +135,7 @@ pub(crate) fn keep_on_top(host: &Host, on: bool) {
         .and_then(|native| native.hwnd().ok())
         && let Err(error) = crate::activation::keep_on_top(hwnd, on)
     {
-        argus_core::diagnostics::warn(
+        alcor_core::diagnostics::warn(
             "keep window on top",
             format!("on={on} code={:#010x}", error.code().0),
         );
@@ -152,8 +152,8 @@ pub(crate) fn system_motion() -> bool {
 }
 /// `pid`'s front-most taskbar window, its handle and placement, or `None`
 /// when none is available.
-pub(crate) fn process_window(pid: u32) -> Option<argus_core::app_windows::ProcessWindow> {
-    argus_core::app_windows::window(pid)
+pub(crate) fn process_window(pid: u32) -> Option<alcor_core::app_windows::ProcessWindow> {
+    alcor_core::app_windows::window(pid)
 }
 /// Starts the crosshair window picker session on the main window.
 pub(crate) fn start_window_picker(host: &Host) {
@@ -168,7 +168,7 @@ pub(crate) fn double_click_time() -> std::time::Duration {
     let ms = unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime() };
     std::time::Duration::from_millis(u64::from(ms))
 }
-pub(crate) const KERNEL_SENSORS_SUPPORTED: bool = argus_service::driver::SUPPORTED;
+pub(crate) const KERNEL_SENSORS_SUPPORTED: bool = alcor_service::driver::SUPPORTED;
 pub(crate) const INSTALLER_ARCH: &str = if cfg!(target_arch = "aarch64") {
     "arm64"
 } else {
@@ -204,11 +204,11 @@ impl std::fmt::Display for NonInteractiveSession {
         match self.session_id {
             Some(id) => write!(
                 f,
-                "cannot start Argus in a non-interactive Windows session (session {id}); launch it from an interactive desktop session"
+                "cannot start Alcor in a non-interactive Windows session (session {id}); launch it from an interactive desktop session"
             ),
             None => write!(
                 f,
-                "cannot start Argus in a non-interactive Windows session; launch it from an interactive desktop session"
+                "cannot start Alcor in a non-interactive Windows session; launch it from an interactive desktop session"
             ),
         }
     }

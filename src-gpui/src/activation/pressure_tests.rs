@@ -26,7 +26,7 @@ impl Desktop {
         static DESKTOP: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
         let raw = *DESKTOP.get_or_init(|| {
             let name = wide(&format!(
-                "ArgusPressure-{}-{}",
+                "AlcorPressure-{}-{}",
                 std::process::id(),
                 unsafe { GetCurrentThreadId() }
             ));
@@ -94,7 +94,7 @@ unsafe extern "system" fn procedure(hwnd: HWND, message: u32, w: WPARAM, l: LPAR
 }
 fn window(topmost: bool) -> Window {
     unsafe {
-        let class = w!("ArgusPressureTestWindow");
+        let class = w!("AlcorPressureTestWindow");
         let module = GetModuleHandleW(None).unwrap();
         let definition = WNDCLASSW {
             lpfnWndProc: Some(procedure),
@@ -249,7 +249,7 @@ fn normal_and_previously_pinned_windows_keep_their_placement_policy() {
 
 #[test]
 #[ignore = "creates windows on an inactive desktop"]
-fn deactivation_keeps_the_newly_active_normal_window_above_argus() {
+fn deactivation_keeps_the_newly_active_normal_window_above_alcor() {
     on_desktop(|_| {
         let target = window(false);
         activation::install(target.0);
@@ -390,7 +390,7 @@ fn keeping_on_top_outlasts_deactivation_and_ends_when_turned_off() {
 
 #[test]
 #[ignore = "creates windows on an inactive desktop"]
-fn only_an_ordinary_window_above_covers_argus() {
+fn only_an_ordinary_window_above_covers_alcor() {
     on_desktop(|_| {
         let target = window(false);
         let other = window(false);
@@ -411,7 +411,7 @@ fn only_an_ordinary_window_above_covers_argus() {
             place(other.0, HWND_TOP, 80, SWP_FRAMECHANGED);
         };
         assert!(!activation::cloaked(target.0));
-        // A window opened over Argus, over its middle.
+        // A window opened over Alcor, over its middle.
         place(other.0, HWND_TOP, 80, SET_WINDOW_POS_FLAGS(0));
         assert!(activation::covered(target.0));
         // Beside it, off its middle.

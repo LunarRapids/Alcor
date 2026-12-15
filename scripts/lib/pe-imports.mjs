@@ -1,7 +1,7 @@
 // Import and export tables of PE files, for checking that an executable still
 // loads against the DLL versions Windows gives a process by default.
 //
-// argus.exe also runs from the installer's temporary folder (argus-version.exe),
+// alcor.exe also runs from the installer's temporary folder (alcor-version.exe),
 // where a user's machine did not apply the manifest's Common Controls 6
 // dependency. Such a process binds the system's comctl32.dll 5.82, and a
 // single import that version lacks keeps the executable from loading at all:
@@ -123,8 +123,8 @@ export function verifyComctl32Imports(executable, systemComctl32) {
   const missing = missingImports(peImports(executable), "comctl32.dll", peExports(systemComctl32));
   if (missing.length)
     throw new Error(
-      `argus.exe imports ${missing.join(", ")} from comctl32.dll, which the system's comctl32.dll 5.82 does not export: ` +
-        "without a Common Controls 6 activation context (as for the installer's argus-version.exe on some machines) it would not load. " +
+      `alcor.exe imports ${missing.join(", ")} from comctl32.dll, which the system's comctl32.dll 5.82 does not export: ` +
+        "without a Common Controls 6 activation context (as for the installer's alcor-version.exe on some machines) it would not load. " +
         "Import by ordinal or resolve at run time.",
     );
 }

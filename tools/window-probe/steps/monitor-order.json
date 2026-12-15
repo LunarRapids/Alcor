@@ -64,7 +64,7 @@
       "monitors.taskbarPanel.2.devices.0.options.0.key":"memoryUsed",
       "monitors.taskbarPanel.2.devices.0.options.1.key":"memory"
     }},
-    {"captureWindow":{"name":"taskbar-arranged-dark","class":"ArgusTestTaskbar"}},
+    {"captureWindow":{"name":"taskbar-arranged-dark","class":"AlcorTestTaskbar"}},
     {"control":{"taskbarPanel":"kinds:cpu,memory,network"},"wait":900},
     {"inspect":"layout","label":"panel-control","expect":{
       "monitors.kinds.taskbar.0":"cpu",

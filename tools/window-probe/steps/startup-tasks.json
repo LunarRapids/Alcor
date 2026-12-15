@@ -216,7 +216,7 @@
       "label": "toggle-system-denied",
       "expect": {
         "toasts": [
-          "没有权限更改计划任务 Contoso System Updater。可以管理员身份运行 Argus 后重试。"
+          "没有权限更改计划任务 Contoso System Updater。可以管理员身份运行 Alcor 后重试。"
         ]
       },
       "capture": "startup-system-denied"
@@ -278,7 +278,7 @@
       "label": "run-entry-denied-after-relist",
       "expect": {
         "toasts": [
-          "没有权限删除启动项 Contoso Updater。“所有用户”的项需要以管理员身份运行 Argus；其他项可能受文件或注册表权限保护。"
+          "没有权限删除启动项 Contoso Updater。“所有用户”的项需要以管理员身份运行 Alcor；其他项可能受文件或注册表权限保护。"
         ]
       }
     },
@@ -314,7 +314,7 @@
       },
       "inspect": "layout",
       "label": "task-denied-after-relist",
-      "expect": { "toasts.1": "没有权限更改计划任务 Contoso Updater。可以管理员身份运行 Argus 后重试。" }
+      "expect": { "toasts.1": "没有权限更改计划任务 Contoso Updater。可以管理员身份运行 Alcor 后重试。" }
     },
     {
       "control": {

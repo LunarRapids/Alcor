@@ -20,7 +20,7 @@ use crate::{
 /// leaves it out: a test instance answers its test controls alone, so the
 /// pointer of whoever uses the desktop neither hovers nor clicks its windows
 /// (`gpui::set_windows_system_pointer_ignored`; GPUI's own windows do the
-/// same in the platform). For the windows Argus handles the pointer of itself.
+/// same in the platform). For the windows Alcor handles the pointer of itself.
 pub(crate) fn ignores_pointer(message: u32) -> bool {
     gpui_kit::gpui::windows_system_pointer_ignored()
         && matches!(
@@ -77,7 +77,7 @@ pub fn open_url(url: &str) -> Result<(), String> {
         ..Default::default()
     };
     let opened = unsafe { ShellExecuteExW(&mut info) }
-        .map_err(|e| argus_core::os_message::hresult_text(e.code().0 as u32));
+        .map_err(|e| alcor_core::os_message::hresult_text(e.code().0 as u32));
     if com.is_ok() {
         unsafe { CoUninitialize() };
     }
@@ -85,7 +85,7 @@ pub fn open_url(url: &str) -> Result<(), String> {
 }
 
 pub fn show_main(app: &Host) {
-    argus_core::qos::set_main_window_visible(true);
+    alcor_core::qos::set_main_window_visible(true);
     if let Some(window) = app.get_window("main") {
         if let Ok(hwnd) = window.hwnd() {
             crate::window_state::prepare_show(hwnd);
@@ -97,7 +97,7 @@ pub fn show_main(app: &Host) {
 }
 
 pub fn hide_main(window: &NativeWindow) {
-    argus_core::qos::set_main_window_visible(false);
+    alcor_core::qos::set_main_window_visible(false);
     if let Ok(hwnd) = window.hwnd() {
         crate::window_motion::hide(hwnd);
     }
@@ -269,7 +269,7 @@ pub fn started_hidden(shown_when_ready: bool) {
 
 pub fn resync_visibility(hwnd: HWND) {
     let next = window_state(hwnd);
-    argus_core::qos::set_main_window_visible(next == WindowState::Shown);
+    alcor_core::qos::set_main_window_visible(next == WindowState::Shown);
     let before = RUNTIME.view.swap(next as u8, Ordering::Relaxed);
     if before == next as u8 {
         return;
@@ -336,7 +336,7 @@ pub fn follow_visibility(window: &NativeWindow) {
 
 /// While `watch` holds a flyout and the window it opened from, another
 /// window taking the foreground asks the interface to close the flyout
-/// (`argus-tray-dismiss`): it did not take the foreground itself, so it
+/// (`alcor-tray-dismiss`): it did not take the foreground itself, so it
 /// sees no deactivation. None stops watching.
 pub fn dismiss_on_foreground(watch: Option<(isize, isize)>) {
     use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
@@ -396,10 +396,10 @@ mod toggle_tests {
         let (main, other, taskbar) = (1, 2, 3);
         // Active: hidden by a hotkey, or a click that left it active.
         assert!(active_before(main, main, false, main));
-        // The click made the taskbar the foreground window; Argus was the
+        // The click made the taskbar the foreground window; Alcor was the
         // application in use before it.
         assert!(active_before(main, taskbar, true, main));
-        // Another application was: Argus comes forward instead.
+        // Another application was: Alcor comes forward instead.
         assert!(!active_before(main, taskbar, true, other));
         assert!(!active_before(main, other, false, main));
     }

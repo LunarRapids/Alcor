@@ -5,7 +5,7 @@
 //! `resources/changelog.json`, which `scripts/release.mjs` writes, in every
 //! language of the changelog.
 
-use argus_core::i18n::Locale;
+use alcor_core::i18n::Locale;
 use std::sync::OnceLock;
 
 /// The changelog compiled into the app in `locale`: one file per language,

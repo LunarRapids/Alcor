@@ -9,14 +9,14 @@ import { cleanupTestProfile, panics, testDirectories } from "./lib/owned-test.mj
 import { windowProbe } from "./lib/window-probe.mjs";
 
 process.chdir(resolve(import.meta.dirname, ".."));
-const [label = "process-roster", input = "target/debug/argus.exe"] = process.argv.slice(2);
+const [label = "process-roster", input = "target/debug/alcor.exe"] = process.argv.slice(2);
 assert(/^[a-z0-9-]+$/.test(label));
 const output = resolve("target/native-validation", label);
 const logs = [];
 mkdirSync(output, { recursive: true });
-const executable = join(output, "argus.exe");
+const executable = join(output, "alcor.exe");
 copyFileSync(resolve(input), executable);
-const identifier = `dev.argus.taskmanager.test.${label}`;
+const identifier = `dev.alcor.taskmanager.test.${label}`;
 const [config] = testDirectories(identifier);
 mkdirSync(config, { recursive: true });
 writeFileSync(join(config, "settings.json"), JSON.stringify({

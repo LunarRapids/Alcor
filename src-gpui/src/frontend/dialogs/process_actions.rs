@@ -5,7 +5,7 @@ use super::*;
 
 fn priority_warning(
     results: &[crate::app_command::BatchItemResult],
-    wanted: Option<argus_core::actions::Priority>,
+    wanted: Option<alcor_core::actions::Priority>,
     first_error: &str,
 ) -> Option<String> {
     use crate::app_command::BatchItemValue;
@@ -46,7 +46,7 @@ impl Desktop {
         else {
             return 0;
         };
-        let mut children: HashMap<u32, Vec<&argus_core::ProcessRow>> = HashMap::new();
+        let mut children: HashMap<u32, Vec<&alcor_core::ProcessRow>> = HashMap::new();
         for p in &snapshot.processes {
             children.entry(p.ppid).or_default().push(p);
         }
@@ -270,14 +270,14 @@ impl Desktop {
                     .as_ref()
                     .and_then(Value::as_str)
                     .unwrap_or_default();
-                let wanted_typed: Option<argus_core::actions::Priority> = batch
+                let wanted_typed: Option<alcor_core::actions::Priority> = batch
                     .priority
                     .as_ref()
                     .and_then(|v| serde_json::from_value(v.clone()).ok());
                 if failed.len() == total {
                     (
                         ToastKind::Error,
-                        argus_core::i18n::format(
+                        alcor_core::i18n::format(
                             &format!("{scope}.priority.failed"),
                             &[("name", &name), ("error", &first_error)],
                         ),
@@ -289,7 +289,7 @@ impl Desktop {
                 } else {
                     (
                         ToastKind::Success,
-                        argus_core::i18n::format(
+                        alcor_core::i18n::format(
                             &format!("{scope}.priority.done"),
                             &[
                                 ("name", &name),
@@ -312,7 +312,7 @@ impl Desktop {
                     // locale, its punctuation too.
                     (
                         ToastKind::Error,
-                        argus_core::i18n::format(
+                        alcor_core::i18n::format(
                             &format!("{scope}.{kind}.failed"),
                             &[("name", &name), ("error", &first_error)],
                         ),
@@ -321,7 +321,7 @@ impl Desktop {
                 } else if !failed.is_empty() {
                     (
                         ToastKind::Error,
-                        argus_core::i18n::format(
+                        alcor_core::i18n::format(
                             &format!("actions.{kind}.partial"),
                             &[
                                 ("count", &(total - failed.len())),
@@ -334,7 +334,7 @@ impl Desktop {
                 } else {
                     (
                         ToastKind::Success,
-                        argus_core::i18n::format(
+                        alcor_core::i18n::format(
                             &format!("{scope}.{kind}.done"),
                             &[
                                 ("name", &name),
@@ -357,7 +357,7 @@ impl Desktop {
                 if failed.len() == total {
                     (
                         ToastKind::Error,
-                        argus_core::i18n::format(
+                        alcor_core::i18n::format(
                             &format!("{scope}.{action}.{state}.failed"),
                             &[("name", &name), ("error", &first_error)],
                         ),
@@ -366,7 +366,7 @@ impl Desktop {
                 } else if !failed.is_empty() {
                     (
                         ToastKind::Error,
-                        argus_core::i18n::format(
+                        alcor_core::i18n::format(
                             &format!("actions.{action}.{state}.partial"),
                             // Suspension texts name the first cause; efficiency's ignore it.
                             &[
@@ -380,7 +380,7 @@ impl Desktop {
                 } else {
                     (
                         ToastKind::Success,
-                        argus_core::i18n::format(
+                        alcor_core::i18n::format(
                             &format!("{scope}.{action}.{state}.done"),
                             &[("name", &name), ("count", &total)],
                         ),
@@ -470,7 +470,7 @@ impl Desktop {
                 .and_then(model::priority_class)
                 .filter(|p| *p != "normal" && PRIORITIES.contains(p))
                 .and_then(|p| serde_json::from_value(json!(p)).ok());
-            let rule = argus_core::rules::ProcessRule {
+            let rule = alcor_core::rules::ProcessRule {
                 id: id.clone(),
                 name: name.clone(),
                 enabled: true,
@@ -606,7 +606,7 @@ impl Desktop {
         error: &crate::app_command::HostActionError,
     ) -> String {
         match error.cause() {
-            Some(reason) => argus_core::i18n::format(
+            Some(reason) => alcor_core::i18n::format(
                 &format!("actions.{action}.failed"),
                 &[("name", &name), ("error", &reason)],
             ),
@@ -744,7 +744,7 @@ mod tests {
     fn priority_warning_includes_partial_failure_cause_and_downgrade() {
         use super::{label, priority_warning};
         use crate::app_command::{BatchItemResult, BatchItemValue, HostActionError};
-        use argus_core::actions::Priority::{High, Realtime};
+        use alcor_core::actions::Priority::{High, Realtime};
         crate::catalog::register();
         let reason = "case-42";
         let results = [
@@ -761,7 +761,7 @@ mod tests {
                 result: Err(HostActionError::Message(reason.into())),
             },
         ];
-        let partial = argus_core::tr!("actions.priority.partial", count = 2, failed = 1);
+        let partial = alcor_core::tr!("actions.priority.partial", count = 2, failed = 1);
         let downgraded = label("actions.priority.downgraded");
         let mixed = priority_warning(&results, Some(Realtime), reason).unwrap();
         assert_eq!(

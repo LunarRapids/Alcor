@@ -40,7 +40,7 @@ pub(in crate::frontend::pages::performance) enum CoreKind {
 
 impl CoreKind {
     pub(in crate::frontend::pages::performance) fn of(
-        thread: Option<&argus_core::hardware::CpuThread>,
+        thread: Option<&alcor_core::hardware::CpuThread>,
     ) -> Self {
         match thread {
             Some(thread) if thread.low_power => Self::LowPower,
@@ -51,7 +51,7 @@ impl CoreKind {
 
     /// The core types of `cpu` in the order they are named; none unless it is
     /// hybrid.
-    pub(super) fn present(cpu: &argus_core::hardware::CpuInfo) -> Vec<Self> {
+    pub(super) fn present(cpu: &alcor_core::hardware::CpuInfo) -> Vec<Self> {
         let kinds = [Self::Performance, Self::Efficient, Self::LowPower]
             .into_iter()
             .filter(|kind| kind.cores(cpu) > 0)
@@ -64,7 +64,7 @@ impl CoreKind {
     }
 
     /// How many of `cpu`'s cores are of this type.
-    fn cores(self, cpu: &argus_core::hardware::CpuInfo) -> u64 {
+    fn cores(self, cpu: &alcor_core::hardware::CpuInfo) -> u64 {
         u64::from(match self {
             Self::Performance => cpu.performance_cores,
             Self::Efficient => cpu.efficiency_cores,
@@ -104,7 +104,7 @@ pub(in crate::frontend) use model::cpu_temperature;
 /// The CPU's one power figure and the label naming its source: the package,
 /// or the cores where the package has no reading.
 pub(in crate::frontend) fn cpu_power(
-    power: &argus_core::hardware::CpuPower,
+    power: &alcor_core::hardware::CpuPower,
 ) -> Option<(f64, &'static str)> {
     power
         .package
@@ -117,7 +117,7 @@ pub(in crate::frontend) fn cpu_power(
 }
 
 pub(in crate::frontend::pages::performance) fn has_die_temperature(
-    hw: &argus_core::hardware::Hardware,
+    hw: &alcor_core::hardware::Hardware,
 ) -> bool {
     hw.cpu_sensors.as_ref().is_some_and(|sensors| {
         sensors.package_celsius.is_some() || !sensors.core_temperatures.is_empty()
@@ -396,7 +396,7 @@ impl Desktop {
             sensors
                 .metrics
                 .iter()
-                .find(|m| m.kind == argus_core::hardware::CpuMetricKind::ThermalLimitCelsius)
+                .find(|m| m.kind == alcor_core::hardware::CpuMetricKind::ThermalLimitCelsius)
         }) {
             let limit = metric
                 .value
@@ -1232,7 +1232,7 @@ impl Desktop {
 /// name and core, what its caption leaves out, its temperature and its
 /// kernel time, by the sample and the grid the page shows.
 struct CoreTip {
-    snapshot: Option<Arc<argus_core::Snapshot>>,
+    snapshot: Option<Arc<alcor_core::Snapshot>>,
     index: usize,
     /// What the grid's captions show (`perf.core_caption`); the tooltip
     /// tells what they leave out.
@@ -1429,19 +1429,19 @@ mod tests {
     };
     use std::{cell::RefCell, rc::Rc, sync::Arc, time::Duration};
 
-    fn with_load(load: f32) -> Arc<argus_core::Snapshot> {
-        let mut snapshot = argus_core::Snapshot::default();
+    fn with_load(load: f32) -> Arc<alcor_core::Snapshot> {
+        let mut snapshot = alcor_core::Snapshot::default();
         snapshot.system.cores = vec![Some(load)];
         Arc::new(snapshot)
     }
 
     /// A hybrid CPU's sample, its first processor an efficiency core.
-    fn efficient(load: f32) -> Arc<argus_core::Snapshot> {
-        let mut snapshot = argus_core::Snapshot::default();
+    fn efficient(load: f32) -> Arc<alcor_core::Snapshot> {
+        let mut snapshot = alcor_core::Snapshot::default();
         snapshot.system.cores = vec![Some(load)];
-        let mut cpu = argus_core::hardware::CpuInfo::default();
+        let mut cpu = alcor_core::hardware::CpuInfo::default();
         (cpu.performance_cores, cpu.efficiency_cores) = (1, 1);
-        cpu.threads = vec![argus_core::hardware::CpuThread {
+        cpu.threads = vec![alcor_core::hardware::CpuThread {
             efficient: true,
             ..Default::default()
         }];
@@ -1452,19 +1452,19 @@ mod tests {
     /// What the page shows, as a test sets it, and the hints built over it.
     #[derive(Clone)]
     struct Page {
-        shows: Rc<RefCell<(Arc<argus_core::Snapshot>, CoreCaption)>>,
+        shows: Rc<RefCell<(Arc<alcor_core::Snapshot>, CoreCaption)>>,
         hints: Rc<RefCell<Vec<AnyView>>>,
     }
 
     impl Page {
-        fn new(sample: Arc<argus_core::Snapshot>, caption: CoreCaption) -> Self {
+        fn new(sample: Arc<alcor_core::Snapshot>, caption: CoreCaption) -> Self {
             Self {
                 shows: Rc::new(RefCell::new((sample, caption))),
                 hints: Rc::default(),
             }
         }
 
-        fn show(&self, sample: Arc<argus_core::Snapshot>, caption: CoreCaption) {
+        fn show(&self, sample: Arc<alcor_core::Snapshot>, caption: CoreCaption) {
             *self.shows.borrow_mut() = (sample, caption);
         }
 

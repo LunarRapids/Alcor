@@ -74,7 +74,7 @@ fn found(reading: &Reading, query: &str) -> bool {
     ]
     .into_iter()
     .flatten()
-    .any(|text| argus_view_logic::search_fold::contains(text, query))
+    .any(|text| alcor_view_logic::search_fold::contains(text, query))
 }
 
 impl Desktop {
@@ -149,7 +149,7 @@ impl Desktop {
         self.overlay
             .inputs
             .get(SEARCH)
-            .map(|input| argus_view_logic::search_fold::fold(input.read(cx).value().trim()))
+            .map(|input| alcor_view_logic::search_fold::fold(input.read(cx).value().trim()))
             .unwrap_or_default()
     }
 

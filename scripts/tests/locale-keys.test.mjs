@@ -40,7 +40,7 @@ test("a removed key takes an emptied group with it", () => {
 });
 
 test("every language gets the key, or none does", () => {
-  const root = mkdtempSync(join(tmpdir(), "argus-locales-"));
+  const root = mkdtempSync(join(tmpdir(), "alcor-locales-"));
   try {
     const original = { "zh-CN": { title: "标题", confirm: "确认" }, "en-US": { title: "Title", confirm: "Confirm" }, "ru-RU": { title: "Заголовок", confirm: "Подтвердить" } };
     for (const [locale, catalog] of Object.entries(original)) {

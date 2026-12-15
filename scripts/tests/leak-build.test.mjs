@@ -6,9 +6,9 @@ import { basename, dirname, join, resolve } from "node:path";
 import { runCompilerScript } from "../build-leak-tools.mjs";
 
 test("compiler launcher treats shell metacharacters as directory names", { skip: process.platform !== "win32" }, () => {
-  const root = resolve(mkdtempSync(join(tmpdir(), "argus-leak-build-test-")));
+  const root = resolve(mkdtempSync(join(tmpdir(), "alcor-leak-build-test-")));
   try {
-    for (const name of ["spaces and (parentheses)", "path&echo.ARGUS_INJECTED&rem", "bang!PATH!", "caret^path", "路径"]) {
+    for (const name of ["spaces and (parentheses)", "path&echo.ALCOR_INJECTED&rem", "bang!PATH!", "caret^path", "路径"]) {
       const directory = join(root, name);
       mkdirSync(directory);
       writeFileSync(join(directory, "build.cmd"), "@echo off\r\necho BUILD_OK\r\n");
@@ -18,7 +18,7 @@ test("compiler launcher treats shell metacharacters as directory names", { skip:
     }
   } finally {
     assert.equal(dirname(root), resolve(tmpdir()));
-    assert.ok(basename(root).startsWith("argus-leak-build-test-"));
+    assert.ok(basename(root).startsWith("alcor-leak-build-test-"));
     rmSync(root, { recursive: true, force: true });
   }
 });

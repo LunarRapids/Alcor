@@ -1,8 +1,8 @@
 //! The font families installed on the system, for the font choice: read
 //! with DirectWrite, the way the interface's text system finds them (the
 //! system collection's weight-width-slope families).
-use argus_core::i18n::Locale;
-use argus_view_logic::fonts::{self, Family};
+use alcor_core::i18n::Locale;
+use alcor_view_logic::fonts::{self, Family};
 use windows::Win32::Graphics::DirectWrite::*;
 use windows::core::{BOOL, HSTRING, Interface};
 
@@ -77,7 +77,7 @@ fn system_collection(fresh: bool) -> Option<IDWriteFontCollection1> {
     match read() {
         Ok(collection) => collection,
         Err(error) => {
-            argus_core::diagnostics::warn(
+            alcor_core::diagnostics::warn(
                 "font families",
                 format!("code={:#010x}", error.code().0),
             );
@@ -158,7 +158,7 @@ fn name_at(names: &IDWriteLocalizedStrings, index: u32) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::{family_usable, installed_families};
-    use argus_core::i18n::Locale;
+    use alcor_core::i18n::Locale;
 
     /// Families every supported Windows has: Segoe UI and Consolas are listed
     /// in English, Consolas as monospaced; symbol fonts are left out.

@@ -1,4 +1,4 @@
-// Collects the license texts of the third-party code shipped in argus.exe:
+// Collects the license texts of the third-party code shipped in alcor.exe:
 // the Rust crates linked into it and the vendored components.
 // Writes THIRD-PARTY-NOTICES.txt; `--check` only reports whether it is current.
 // Needs the crate sources locally (any build or `cargo fetch` downloads them).
@@ -39,7 +39,7 @@ function licenseTexts(dir) {
     .filter(Boolean);
 }
 
-/** Crates linked into argus.exe: normal dependencies across supported Windows targets, without proc macros. */
+/** Crates linked into alcor.exe: normal dependencies across supported Windows targets, without proc macros. */
 function crates() {
   const byId = new Map();
   for (const target of TARGETS) {
@@ -63,7 +63,7 @@ function crates() {
     const packages = new Map(metadata.packages.map((p) => [p.id, p]));
     const nodes = new Map(metadata.resolve.nodes.map((n) => [n.id, n]));
     const procMacro = (p) => p.targets.some((t) => t.kind.includes("proc-macro"));
-    const app = metadata.packages.find((p) => p.name === "argus" && p.source === null);
+    const app = metadata.packages.find((p) => p.name === "alcor" && p.source === null);
     const seen = new Set();
     const stack = [app.id];
     while (stack.length) {
@@ -93,7 +93,7 @@ function crates() {
 
 function vendored() {
   return ["pawnio", "cpu-layouts"].map((component) => {
-    const dir = join(root, "crates/argus-service/vendor", component);
+    const dir = join(root, "crates/alcor-service/vendor", component);
     const manifest = JSON.parse(readFileSync(join(dir, "manifest.json"), "utf8"));
     for (const [name, hash] of Object.entries(manifest.sha256)) {
       const actual = createHash("sha256").update(readFileSync(join(dir, name))).digest("hex");
@@ -103,7 +103,7 @@ function vendored() {
   });
 }
 
-/** Pictures bundled into argus.exe, with the license that covers them. */
+/** Pictures bundled into alcor.exe, with the license that covers them. */
 function bundled() {
   return [join(root, "resources/tray/runner")].map((dir) => {
     const manifest = JSON.parse(readFileSync(join(dir, "manifest.json"), "utf8"));
@@ -121,12 +121,12 @@ function render(rust, native, assets) {
   const line = (p) => `  ${p.name} ${p.version}（${p.license}）${p.url}`;
   const rule = "=".repeat(80);
   const out = [
-    "Argus 第三方组件许可声明",
+    "Alcor 第三方组件许可声明",
     "",
-    "Argus 的发布版本包含下列第三方组件。各组件按其各自的许可证授权；",
+    "Alcor 的发布版本包含下列第三方组件。各组件按其各自的许可证授权；",
     "随组件附带的许可证文本收录于后，相同的文本只收录一次。",
     "",
-    "Argus 静态链接了 Rust 标准库，其许可证为 MIT OR Apache-2.0，",
+    "Alcor 静态链接了 Rust 标准库，其许可证为 MIT OR Apache-2.0，",
     "见 https://github.com/rust-lang/rust/blob/master/COPYRIGHT。",
     "",
     "本文件由 scripts/notices.mjs 生成，请勿手动编辑。",

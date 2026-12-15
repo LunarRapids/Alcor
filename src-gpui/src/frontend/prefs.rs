@@ -1,12 +1,12 @@
-//! Native preferences and their migrations, in `argus_view_logic::prefs`
+//! Native preferences and their migrations, in `alcor_view_logic::prefs`
 //! (no GPUI).
-pub use argus_view_logic::prefs::*;
+pub use alcor_view_logic::prefs::*;
 
-use argus_app::preferences::FilePreferenceStore;
+use alcor_app::preferences::FilePreferenceStore;
 use serde_json::Value;
 use std::{collections::BTreeMap, io, path::PathBuf, sync::Arc};
 
-/// Adapter wrapping [`FilePreferenceStore`] as an [`argus_view_logic::prefs::PreferenceStore`].
+/// Adapter wrapping [`FilePreferenceStore`] as an [`alcor_view_logic::prefs::PreferenceStore`].
 struct HostFileStore(FilePreferenceStore);
 
 impl PreferenceStore for HostFileStore {

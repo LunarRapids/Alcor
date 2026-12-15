@@ -1,6 +1,6 @@
 //! Windows regional number and date-time formatting provider, registered with
-//! `argus_view_logic::regional`.
-use argus_view_logic::regional::{NumberFormat, RegionalFormatProvider};
+//! `alcor_view_logic::regional`.
+use alcor_view_logic::regional::{NumberFormat, RegionalFormatProvider};
 use windows::Win32::Foundation::SYSTEMTIME;
 use windows::Win32::Globalization::{
     DATE_SHORTDATE, GetDateFormatEx, GetLocaleInfoEx, GetTimeFormatEx, LOCALE_NOUSEROVERRIDE,
@@ -91,13 +91,13 @@ impl RegionalFormatProvider for Win32RegionalProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use argus_view_logic::regional::{group, ticks_with_offset};
+    use alcor_view_logic::regional::{group, ticks_with_offset};
 
     #[test]
     fn regional_numbers_match_windows_without_changing_user_settings() {
         use windows::Win32::Globalization::{GetNumberFormatEx, LOCALE_NOUSEROVERRIDE};
         use windows::core::w;
-        let locales = argus_core::i18n::Locale::ALL
+        let locales = alcor_core::i18n::Locale::ALL
             .into_iter()
             .map(|locale| locale.tag())
             .chain(["de-CH", "de-AT", "fr-CA", "es-MX", "en-GB", "hi-IN"]);

@@ -3,7 +3,7 @@ use gpui_kit::component::{ActiveTheme, Icon, Theme, ThemeMode};
 use gpui_kit::*;
 
 use super::units::{ByteUnit, ByteUnitExt};
-use argus_view_logic::fonts::FontRole;
+use alcor_view_logic::fonts::FontRole;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 
@@ -236,7 +236,7 @@ pub fn apply(mode: ThemeMode, window: &mut Window, cx: &mut App) {
     };
     tokens.colors.surface_foreground = color("ink");
     tokens.colors.primary = color("accent");
-    if let Some(accent) = argus_core::theme::accent_colors() {
+    if let Some(accent) = alcor_core::theme::accent_colors() {
         tokens.colors.primary = parse_color(if mode == ThemeMode::Dark {
             &accent.light2
         } else {
@@ -488,14 +488,14 @@ fn theme_list(key: &str) -> Vec<&'static str> {
 /// The families of a kind's theme list after the one in use, then the
 /// interface language's CJK families, for the characters it lacks.
 fn fallbacks(kind: Kind) -> FontFallbacks {
-    let locale = argus_core::i18n::locale();
+    let locale = alcor_core::i18n::locale();
     let key = (kind as u8, locale as u8);
     if let Some(cached) = FALLBACKS.with(|cache| cache.borrow().get(&key).cloned()) {
         return cached;
     }
     let _ = locale;
     let script = "fallback";
-    let fallbacks = FontFallbacks::from_fonts(argus_view_logic::fonts::fallbacks(
+    let fallbacks = FontFallbacks::from_fonts(alcor_view_logic::fonts::fallbacks(
         &family(kind),
         &theme_list(kind.key()),
         &theme_list(script),
@@ -509,7 +509,7 @@ fn fallbacks(kind: Kind) -> FontFallbacks {
 /// fall back to a proportional default), or the family chosen where it is
 /// installed and can show the interface.
 ///
-/// A family found missing stays so until Argus restarts: the text system
+/// A family found missing stays so until Alcor restarts: the text system
 /// keeps the fallback it resolved to. One installed since, never asked for
 /// before, is found (the text system reads the fonts again for it).
 fn resolve_families(cx: &App) {
@@ -653,8 +653,8 @@ pub fn heat_alpha(field: &str, value: f64) -> f32 {
     let heat = &design()["heat"];
     if matches!(field, "power" | "powerTrend") {
         // By the level shown, none for the lowest.
-        let top = argus_core::power::LEVELS.len() - 1;
-        let level = argus_core::power::level(value) as f64 / top as f64;
+        let top = alcor_core::power::LEVELS.len() - 1;
+        let level = alcor_core::power::level(value) as f64 / top as f64;
         return (level * heat["opacity"].as_f64().unwrap()) as f32;
     }
     let kind = match field {
@@ -788,7 +788,7 @@ pub fn glyph(name: &str) -> Icon {
     Icon::empty().path(super::assets::icon_path(name)).size_4()
 }
 pub fn label(key: &str) -> String {
-    argus_core::i18n::text(key)
+    alcor_core::i18n::text(key)
 }
 pub fn count(value: f64) -> String {
     crate::regional::count(value)
@@ -798,12 +798,12 @@ pub fn counted(key: &str, value: u64, extra: &[(&str, &dyn std::fmt::Display)]) 
     let display = crate::regional::digits(&value.to_string());
     let mut args: Vec<(&str, &dyn std::fmt::Display)> = vec![("count", &display)];
     args.extend_from_slice(extra);
-    argus_core::i18n::format_count(key, value, &args)
+    alcor_core::i18n::format_count(key, value, &args)
 }
 /// A fractional quantity keeps its raw value for language-specific plural rules.
 pub fn quantity(key: &str, value: f64) -> String {
     let display = crate::regional::numeric(value.to_string());
-    argus_core::i18n::format_count(key, value, &[("count", &display)])
+    alcor_core::i18n::format_count(key, value, &[("count", &display)])
 }
 pub fn cpu(value: f64) -> String {
     if value < 0.05 {

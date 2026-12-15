@@ -9,15 +9,15 @@ use super::*;
 use crate::settings::{
     DeskLayout, DeskStyle, DesktopMonitor, Metric, Reading, TaskbarStyle, ValueFormat, taskbar_name,
 };
-use argus_view_logic::units::ByteUnit;
-use argus_view_logic::value_format::PRESETS;
+use alcor_view_logic::units::ByteUnit;
+use alcor_view_logic::value_format::PRESETS;
 use desk::{Curve, Drawn, XboxExtras};
 use std::collections::BTreeSet;
 
 mod desk;
 
-pub(in crate::frontend) use argus_view_logic::heat::{Heat, Level};
-pub(in crate::frontend) use argus_view_logic::monitor_projection::*;
+pub(in crate::frontend) use alcor_view_logic::heat::{Heat, Level};
+pub(in crate::frontend) use alcor_view_logic::monitor_projection::*;
 
 static DESK_FPS_REQUESTED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
@@ -35,7 +35,7 @@ static DESK_FRAMETIME_RING: std::sync::Mutex<std::collections::VecDeque<f32>> =
     std::sync::Mutex::new(std::collections::VecDeque::new());
 static DESK_LOW_01_FPS_RING: std::sync::Mutex<std::collections::VecDeque<f32>> =
     std::sync::Mutex::new(std::collections::VecDeque::new());
-static DESK_LAST_FPS: std::sync::Mutex<Option<argus_service::FpsSnapshot>> =
+static DESK_LAST_FPS: std::sync::Mutex<Option<alcor_service::FpsSnapshot>> =
     std::sync::Mutex::new(None);
 static DESK_LAST_RTSS: std::sync::Mutex<Option<crate::shell::alcor_rtss::RtssSample>> =
     std::sync::Mutex::new(None);
@@ -52,8 +52,8 @@ fn stop_desk_fps_capture() {
     let was_running = !DESK_ETW_IDLE_PAUSED.swap(true, std::sync::atomic::Ordering::AcqRel);
     if was_requested || was_running {
         std::thread::spawn(|| {
-            argus_core::qos::apply_background_eco_qos();
-            let _ = argus_service::request_fps_control(false, None);
+            alcor_core::qos::apply_background_eco_qos();
+            let _ = alcor_service::request_fps_control(false, None);
         });
     }
     if let Ok(mut ring) = DESK_FPS_RING.lock() {
@@ -885,7 +885,7 @@ impl Desktop {
     /// Taskbar monitors. Unneeded subsystems (NPU, unused disks/NICs/GPUs/batteries/sensors)
     /// are skipped in background ticks to minimize power draw.
     fn sync_monitor_hardware_mask(&self) {
-        use argus_core::qos::{
+        use alcor_core::qos::{
             HW_BATTERIES, HW_CPU_COUNTERS, HW_DISKS, HW_GPUS, HW_KERNEL_SENSORS, HW_NICS,
         };
         let mut mask = 0u8;
@@ -913,7 +913,7 @@ impl Desktop {
                 add(reading.metric);
             }
         }
-        argus_core::qos::set_monitor_hardware_mask(mask);
+        alcor_core::qos::set_monitor_hardware_mask(mask);
     }
 
     /// Shows, rearranges or closes the monitors as the settings now say.
@@ -948,7 +948,7 @@ impl Desktop {
                 || alcor_pre.gamebar_show_fps
                 || alcor_pre.gamebar_show_low_fps
                 || rtss_wants);
-        argus_core::qos::set_gamebar_active(wanted);
+        alcor_core::qos::set_gamebar_active(wanted);
         if !wanted {
             if let Some(Open { window, .. }) = self.monitors.desk.take() {
                 stop_desk_fps_capture();
@@ -992,12 +992,12 @@ impl Desktop {
             }
             None => {
                 if want_fps {
-                    let fg_pid = argus_service::resolve_foreground_game_pid();
+                    let fg_pid = alcor_service::resolve_foreground_game_pid();
                     if fg_pid != 0 {
                         DESK_FPS_REQUESTED.store(true, std::sync::atomic::Ordering::Release);
                         DESK_ETW_IDLE_PAUSED.store(false, std::sync::atomic::Ordering::Release);
                         std::thread::spawn(move || {
-                            let _ = argus_service::request_fps_control(true, Some(fg_pid));
+                            let _ = alcor_service::request_fps_control(true, Some(fg_pid));
                         });
                     }
                 }
@@ -1015,8 +1015,8 @@ impl Desktop {
                     || rtss_cfg.show_low_01_fps
                     || rtss_cfg.show_avg_fps
                     || rtss_cfg.show_api));
-        let dc_sleep_fps = argus_core::qos::dc_sleep_fps_monitor_active();
-        if poll_live_fps && want_fps && argus_core::qos::is_display_on() {
+        let dc_sleep_fps = alcor_core::qos::dc_sleep_fps_monitor_active();
+        if poll_live_fps && want_fps && alcor_core::qos::is_display_on() {
             // Priority 1: Pure RTSS shared-memory sampling when enabled & power allows.
             let rtss_sample = crate::shell::alcor_rtss::poll_sample(rtss_cfg);
             let rtss_alive = crate::shell::alcor_rtss::is_connected_fast();
@@ -1024,8 +1024,8 @@ impl Desktop {
                 // RTSS is delivering live frames: stop Alcor's native ETW session to avoid duplicate tracing.
                 if DESK_FPS_REQUESTED.swap(false, std::sync::atomic::Ordering::AcqRel) {
                     std::thread::spawn(|| {
-                        argus_core::qos::apply_background_eco_qos();
-                        let _ = argus_service::request_fps_control(false, None);
+                        alcor_core::qos::apply_background_eco_qos();
+                        let _ = alcor_service::request_fps_control(false, None);
                     });
                 }
                 if let Ok(mut ring) = DESK_FRAMETIME_RING.lock() {
@@ -1043,7 +1043,7 @@ impl Desktop {
                 if let Ok(mut last_r) = DESK_LAST_RTSS.lock() {
                     *last_r = Some(rs.clone());
                 }
-                argus_service::FpsSnapshot {
+                alcor_service::FpsSnapshot {
                     active: true,
                     target_pid: rs.pid,
                     process_name: String::new(),
@@ -1051,37 +1051,37 @@ impl Desktop {
                     fps_1_percent_low: rs.low_1_fps,
                     frametime_ms: rs.frametime_ms,
                 }
-            } else if rtss_alive && !argus_core::qos::is_fullscreen_active() {
+            } else if rtss_alive && !alcor_core::qos::is_fullscreen_active() {
                 // RTSS is live and user is on normal desktop (no 3D game): keep ETW off, zero false positives.
                 if DESK_FPS_REQUESTED.swap(false, std::sync::atomic::Ordering::AcqRel) {
                     std::thread::spawn(|| {
-                        argus_core::qos::apply_background_eco_qos();
-                        let _ = argus_service::request_fps_control(false, None);
+                        alcor_core::qos::apply_background_eco_qos();
+                        let _ = alcor_service::request_fps_control(false, None);
                     });
                 }
                 if let Ok(mut last_r) = DESK_LAST_RTSS.lock() {
                     *last_r = None;
                 }
-                argus_service::FpsSnapshot::default()
-            } else if dc_sleep_fps && !argus_core::qos::is_fullscreen_active() {
+                alcor_service::FpsSnapshot::default()
+            } else if dc_sleep_fps && !alcor_core::qos::is_fullscreen_active() {
                 // DC battery policy: sleep ETW FPS monitoring on non-fullscreen desktop/office workloads.
                 if DESK_FPS_REQUESTED.swap(false, std::sync::atomic::Ordering::AcqRel) {
                     DESK_ETW_IDLE_PAUSED.store(true, std::sync::atomic::Ordering::Release);
                     std::thread::spawn(|| {
-                        argus_core::qos::apply_background_eco_qos();
-                        let _ = argus_service::request_fps_control(false, None);
+                        alcor_core::qos::apply_background_eco_qos();
+                        let _ = alcor_service::request_fps_control(false, None);
                     });
                 }
                 if let Ok(mut last_r) = DESK_LAST_RTSS.lock() {
                     *last_r = None;
                 }
-                argus_service::FpsSnapshot::default()
+                alcor_service::FpsSnapshot::default()
             } else {
                 // Native ETW path (also serves as seamless fallback if RTSS started after a game launched).
                 if let Ok(mut last_r) = DESK_LAST_RTSS.lock() {
                     *last_r = None;
                 }
-                let fg_pid = argus_service::resolve_foreground_game_pid();
+                let fg_pid = alcor_service::resolve_foreground_game_pid();
                 let effective_pid = if fg_pid != 0 {
                     if let Ok(mut s) = DESK_STICKY_PID.lock() {
                         *s = Some((fg_pid, std::time::Instant::now()));
@@ -1100,14 +1100,14 @@ impl Desktop {
                 if let Some(pid) = effective_pid {
                     let was_idle_paused =
                         DESK_ETW_IDLE_PAUSED.swap(false, std::sync::atomic::Ordering::AcqRel);
-                    let s = if argus_core::privilege::is_elevated() {
-                        argus_service::poll_fps_snapshot(Some(pid))
+                    let s = if alcor_core::privilege::is_elevated() {
+                        alcor_service::poll_fps_snapshot(Some(pid))
                     } else {
                         if !DESK_FPS_POLL_IN_FLIGHT.swap(true, std::sync::atomic::Ordering::AcqRel)
                         {
                             std::thread::spawn(move || {
-                                argus_core::qos::apply_background_eco_qos();
-                                let polled = argus_service::poll_fps_snapshot(Some(pid));
+                                alcor_core::qos::apply_background_eco_qos();
+                                let polled = alcor_service::poll_fps_snapshot(Some(pid));
                                 if let Ok(mut last) = DESK_LAST_FPS.lock() {
                                     *last = Some(polled);
                                 }
@@ -1160,8 +1160,8 @@ impl Desktop {
                         {
                             DESK_FPS_REQUESTED.store(true, std::sync::atomic::Ordering::Release);
                             std::thread::spawn(move || {
-                                argus_core::qos::apply_background_eco_qos();
-                                let _ = argus_service::request_fps_control(true, Some(pid));
+                                alcor_core::qos::apply_background_eco_qos();
+                                let _ = alcor_service::request_fps_control(true, Some(pid));
                                 DESK_FPS_CTRL_IN_FLIGHT
                                     .store(false, std::sync::atomic::Ordering::Release);
                             });
@@ -1176,12 +1176,12 @@ impl Desktop {
                         {
                             DESK_FPS_REQUESTED.store(false, std::sync::atomic::Ordering::Release);
                             std::thread::spawn(|| {
-                                argus_core::qos::apply_background_eco_qos();
-                                let _ = argus_service::request_fps_control(false, None);
+                                alcor_core::qos::apply_background_eco_qos();
+                                let _ = alcor_service::request_fps_control(false, None);
                             });
                         }
                     }
-                    argus_service::FpsSnapshot::default()
+                    alcor_service::FpsSnapshot::default()
                 }
             };
             if let Ok(mut ring) = DESK_FPS_RING.lock() {
@@ -1292,7 +1292,7 @@ impl Desktop {
                                 (d.key, model)
                             })
                             .collect();
-                        let main_gpu_key = argus_view_logic::monitor_projection::main_gpu(hw)
+                        let main_gpu_key = alcor_view_logic::monitor_projection::main_gpu(hw)
                             .map(|g| g.info.id.clone())
                             .unwrap_or_default();
                         *guard = Some((
@@ -1427,9 +1427,9 @@ impl Desktop {
                 });
                 self.monitors.desk = Some(Open { window, view });
             }
-            Err(error) => argus_core::diagnostics::warn(
+            Err(error) => alcor_core::diagnostics::warn(
                 "desktop monitor creation",
-                argus_core::diagnostics::error_chain(error.as_ref()),
+                alcor_core::diagnostics::error_chain(error.as_ref()),
             ),
         }
     }
@@ -1643,7 +1643,7 @@ impl Desktop {
             return;
         }
         // Display powered off: skip all monitor GPU/GDI redraws (zero display power waste).
-        if !argus_core::qos::is_display_on() {
+        if !alcor_core::qos::is_display_on() {
             return;
         }
         if let Some(Open { view, .. }) = self.monitors.desk.clone() {
@@ -1654,7 +1654,7 @@ impl Desktop {
             view.update(cx, |view, cx| view.set_gauges(gauges, curves, extras, cx));
         }
         // While a fullscreen game/video covers the taskbar, skip hidden taskbar monitor GDI redraws.
-        if !argus_core::qos::is_fullscreen_active() {
+        if !alcor_core::qos::is_fullscreen_active() {
             self.refresh_taskbar_monitor();
         }
         self.monitors.heat.sweep(std::time::Instant::now());

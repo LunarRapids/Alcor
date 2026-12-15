@@ -63,7 +63,7 @@ echo ================================================================
 echo.
 
 echo !M_S1!
-for %%P in (alcor.exe alcor-service.exe) do (
+for %%P in (alcor.exe alcor-service.exe alcor-taskmgr-launcher.exe alcor-taskmgr-ui.exe alcor-admin.exe alcor-launcher.exe) do (
     taskkill /F /T /IM %%P >nul 2>&1
 )
 powershell -NoProfile -Command "Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.ExecutablePath -like '*\Alcor Privileged\*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }" >nul 2>&1

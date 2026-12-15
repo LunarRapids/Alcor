@@ -582,7 +582,7 @@ impl ReplayController {
                             trailing,
                         );
 
-                        let idle_wait_ms = if argus_core::qos::is_on_ac_power() {
+                        let idle_wait_ms = if alcor_core::qos::is_on_ac_power() {
                             500
                         } else {
                             1000
@@ -619,7 +619,7 @@ impl ReplayController {
                                 // Ultra-low-power static keepalive: 2s on AC, 4s on battery DC,
                                 // with periodic forced IDR keyframes so ring segments stay crisp
                                 // while cutting idle GPU video-engine wakeups 2x-4x.
-                                let keepalive_us = if argus_core::qos::is_on_ac_power() {
+                                let keepalive_us = if alcor_core::qos::is_on_ac_power() {
                                     2_000_000u64
                                 } else {
                                     4_000_000u64
@@ -902,7 +902,7 @@ impl ReplayController {
 
         let base_dir = crate::resolve_replay_export_dir(export_dir);
         let out_dir =
-            argus_app::settings::resolve_app_archive_dir(&base_dir, organize_by_app, None);
+            alcor_app::settings::resolve_app_archive_dir(&base_dir, organize_by_app, None);
         let stem = unsafe {
             let st = GetLocalTime();
             format!(
@@ -933,7 +933,7 @@ impl ReplayController {
                     }
                 }
                 let _guard = ExportGuard(exporting_flag);
-                argus_core::qos::apply_background_eco_qos();
+                alcor_core::qos::apply_background_eco_qos();
                 let segments: Vec<_> = sources
                     .into_iter()
                     .filter_map(crate::ring_buffer::ExportSource::materialize)

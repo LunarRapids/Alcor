@@ -127,7 +127,7 @@ function cachedCrate(name, version) {
 // Cargo downloads (and checks against the index) what a throwaway project
 // depending on exactly these versions needs.
 function fetchCrates(version) {
-  const project = mkdtempSync(join(tmpdir(), "argus-vendor-fetch-"));
+  const project = mkdtempSync(join(tmpdir(), "alcor-vendor-fetch-"));
   try {
     const dependencies = VENDORED.map((spec) => `${spec.name} = "=${version}"`).join("\n");
     writeFileSync(join(project, "Cargo.toml"), `[package]\nname = "vendor-fetch"\nversion = "0.0.0"\nedition = "2024"\npublish = false\n\n[dependencies]\n${dependencies}\n\n[workspace]\n`);
@@ -144,7 +144,7 @@ function fetchCrates(version) {
 /** Commits the upstream packages of `version` (one for every vendored package) on top of `parent`. */
 function commitUpstream(version, parent) {
   if (VENDORED.some((spec) => !cachedCrate(spec.name, version))) fetchCrates(version);
-  const index = join(mkdtempSync(join(tmpdir(), "argus-vendor-index-")), "index");
+  const index = join(mkdtempSync(join(tmpdir(), "alcor-vendor-index-")), "index");
   const env = { GIT_INDEX_FILE: index };
   const lines = [];
   const sums = [];
@@ -281,7 +281,7 @@ function upgrade(argv) {
   const theirs = importVersion(version);
   const [baseBlobs, theirBlobs] = [blobs(base), blobs(theirs)];
   const plan = mergePlan(baseBlobs, blobs("HEAD"), theirBlobs);
-  const scratch = mkdtempSync(join(tmpdir(), "argus-vendor-merge-"));
+  const scratch = mkdtempSync(join(tmpdir(), "alcor-vendor-merge-"));
   const taken = [];
   const merged = [];
   const conflicted = [];
@@ -327,8 +327,8 @@ function upgrade(argv) {
   for (const step of decisions) console.log(`  ${step.path}  ${step.reason}`);
   console.log(
     t(
-      "解决冲突标记后，按 vendor/AGENTS.md 更新 ARGUS-PATCHES.md 并验证；stat 与 diff 此后相对新版本比较。",
-      "Resolve the conflict markers, then update ARGUS-PATCHES.md and verify as vendor/AGENTS.md says; stat and diff now compare against the new version.",
+      "解决冲突标记后，按 vendor/AGENTS.md 更新 ALCOR-PATCHES.md 并验证；stat 与 diff 此后相对新版本比较。",
+      "Resolve the conflict markers, then update ALCOR-PATCHES.md and verify as vendor/AGENTS.md says; stat and diff now compare against the new version.",
     ),
   );
   if (conflicted.length || decisions.length) process.exitCode = 1;

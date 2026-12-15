@@ -5,7 +5,7 @@ use charts::{ChartHeight, Line, Look, MetricFormat, Scale};
 
 /// Whole-percent utilization of an NPU, or `None` when no reading is available.
 pub(in crate::frontend::pages::performance) fn npu_percent(
-    npu: &argus_core::hardware::NpuStats,
+    npu: &alcor_core::hardware::NpuStats,
 ) -> Option<u64> {
     npu.util
         .map(f64::from)

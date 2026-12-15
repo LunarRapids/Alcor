@@ -188,9 +188,9 @@ pub(super) fn paint_dot(window: &mut Window, center: Point<Pixels>, fill: Hsla, 
     );
     let bounds = Bounds::new(center - point(side / 2., side / 2.), size(side, side));
     if let Err(error) = window.paint_image_subpixel_static(bounds, image, 0) {
-        argus_core::diagnostics::warn(
+        alcor_core::diagnostics::warn(
             "chart dot paint",
-            argus_core::diagnostics::error_chain(error.as_ref()),
+            alcor_core::diagnostics::error_chain(error.as_ref()),
         );
     }
 }

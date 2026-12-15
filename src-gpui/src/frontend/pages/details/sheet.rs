@@ -2,14 +2,14 @@
 //! "Copy details" (Ctrl+Shift+C) puts on the clipboard as text. Both read
 //! the same list, so the copy never leaves out a fact the pane shows.
 use super::*;
-use argus_core::details::{Architecture, ProcessDetails};
+use alcor_core::details::{Architecture, ProcessDetails};
 
 /// How the pane shows a fact's text.
 pub(super) enum Look {
     Plain,
     /// Text that can be selected, by its element's id.
     Selectable(&'static str),
-    /// Quiet text, such as a reading Argus cannot take.
+    /// Quiet text, such as a reading Alcor cannot take.
     Faint,
     /// Text with a hint, by its element's id.
     Hinted(String, String),
@@ -207,7 +207,7 @@ impl Desktop {
 
     fn details_process_fact_list(
         &self,
-        process: &argus_core::ProcessRow,
+        process: &alcor_core::ProcessRow,
         info: Option<&ProcessDetails>,
     ) -> Vec<Fact> {
         let missing = || label("format.missing");
@@ -344,7 +344,7 @@ impl Desktop {
     /// Resource readings of one process, or of an app group's members added up.
     fn details_resource_facts(
         &self,
-        members: &[&argus_core::ProcessRow],
+        members: &[&alcor_core::ProcessRow],
         group: bool,
     ) -> Vec<Fact> {
         use columns::ProcessColumn as Col;
@@ -539,7 +539,7 @@ impl Desktop {
 
     /// Counts since the start: processor time, context switches, page
     /// faults, disk and I/O transferred, added up over an app group's members.
-    fn details_total_facts(&self, members: &[&argus_core::ProcessRow]) -> Vec<Fact> {
+    fn details_total_facts(&self, members: &[&alcor_core::ProcessRow]) -> Vec<Fact> {
         use columns::ProcessColumn as Col;
         let measured = |col: Col| {
             members
@@ -624,7 +624,7 @@ impl Desktop {
 
     /// Disk reads and writes, per second or since the start, each with its
     /// requests; a missing reading tells why in its hint.
-    fn details_disk_facts(&self, members: &[&argus_core::ProcessRow], totals: bool) -> Vec<Fact> {
+    fn details_disk_facts(&self, members: &[&alcor_core::ProcessRow], totals: bool) -> Vec<Fact> {
         use columns::ProcessColumn as Col;
         let measured = |col: Col| {
             members
@@ -809,8 +809,8 @@ impl Desktop {
     /// The services hosted by these processes.
     pub(super) fn hosted_service_list(
         &self,
-        members: &[&argus_core::ProcessRow],
-    ) -> Vec<&argus_core::services::ServiceInfo> {
+        members: &[&alcor_core::ProcessRow],
+    ) -> Vec<&alcor_core::services::ServiceInfo> {
         let pids: HashSet<u32> = members.iter().map(|m| m.pid).collect();
         self.net_lists
             .services

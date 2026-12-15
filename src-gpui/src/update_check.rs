@@ -1,4 +1,4 @@
-//! `argus.exe --argus-verify-update <manifest> <folder>`: checks a release's
+//! `alcor.exe --alcor-verify-update <manifest> <folder>`: checks a release's
 //! update manifest and the files it names (by the last part of their address,
 //! in `folder`) with the keys built into this program, the way an installed
 //! copy checks them before installing. The release workflow runs it with the
@@ -12,11 +12,11 @@
 
 use crate::update_signature::{Signatures, TrustedKeys, verify_update};
 use crate::update_transport::PlatformEntry;
-use argus_update_signature::{Arch, Artifact};
+use alcor_update_signature::{Arch, Artifact};
 use serde_json::{Value, json};
 use std::path::Path;
 
-const FLAG: &str = "--argus-verify-update";
+const FLAG: &str = "--alcor-verify-update";
 /// As much as the updater reads of a manifest.
 const MAX_MANIFEST_BYTES: u64 = 2 * 1024 * 1024;
 
@@ -105,7 +105,7 @@ fn check_manifest(
             .map_err(|_| format!("{key}: {name} fails its signatures"))?;
         checked.push(key.clone());
     }
-    match (raw.get("argus"), crate::updater::signed_notes(raw)) {
+    match (raw.get("alcor"), crate::updater::signed_notes(raw)) {
         (_, Some(notes)) => {
             crate::updater::open_notes(&notes, keys, version)
                 .map_err(|e| format!("release notes: {e}"))?;
@@ -121,7 +121,7 @@ fn check_manifest(
 mod tests {
     use super::check_manifest;
     use crate::update_signature::tests::{DATA, DATA_SIG, keys, pq_key};
-    use argus_update_signature::{Arch, Artifact};
+    use alcor_update_signature::{Arch, Artifact};
     use serde_json::{Value, json};
 
     /// A manifest for 1.2.3 whose installers are `DATA` under both names.
@@ -129,7 +129,7 @@ mod tests {
         let entry = |arch: &str| {
             let mut fields = json!({
                 "signature": DATA_SIG,
-                "url": format!("https://example.invalid/v1.2.3/Argus_1.2.3_{arch}-setup.exe"),
+                "url": format!("https://example.invalid/v1.2.3/Alcor_1.2.3_{arch}-setup.exe"),
             });
             if let Some(pq) = pq {
                 fields["pqSignature"] = json!(pq);
@@ -149,7 +149,7 @@ mod tests {
     }
 
     fn read(name: &str) -> Result<Vec<u8>, String> {
-        assert!(name.starts_with("Argus_1.2.3_"), "{name}");
+        assert!(name.starts_with("Alcor_1.2.3_"), "{name}");
         Ok(DATA.to_vec())
     }
 
@@ -171,7 +171,7 @@ mod tests {
     fn entries_must_name_their_own_installer() {
         let mut raw = manifest(None);
         let [platform, _] = crate::platform::update_targets();
-        raw["platforms"][&platform]["url"] = json!("https://example.invalid/Argus_1.2.3_x64.exe");
+        raw["platforms"][&platform]["url"] = json!("https://example.invalid/Alcor_1.2.3_x64.exe");
         assert!(check_manifest(&raw, read, &keys(None, false)).is_err());
         let mut other = manifest(None);
         other["platforms"]
@@ -181,7 +181,7 @@ mod tests {
         assert!(check_manifest(&other, read, &keys(None, false)).is_err());
         // Notes that do not pass fail the release, too.
         let mut notes = manifest(None);
-        notes["argus"] = json!({ "releaseNotes": "{}", "signature": DATA_SIG });
+        notes["alcor"] = json!({ "releaseNotes": "{}", "signature": DATA_SIG });
         assert!(check_manifest(&notes, read, &keys(None, false)).is_err());
     }
 }

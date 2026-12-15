@@ -3,7 +3,7 @@ use super::*;
 
 /// A process's base priority as its priority class, or as the number Windows
 /// reports when it matches no class.
-pub(in crate::frontend) fn base_priority(process: &argus_core::ProcessRow) -> Option<String> {
+pub(in crate::frontend) fn base_priority(process: &alcor_core::ProcessRow) -> Option<String> {
     let value = i64::from(process.base_priority);
     Some(match model::priority_class(process) {
         Some(class) => label(&format!("processes.priority.{class}")),
@@ -12,7 +12,7 @@ pub(in crate::frontend) fn base_priority(process: &argus_core::ProcessRow) -> Op
 }
 
 /// Why a base priority shows as a number: it lies between two classes.
-pub(in crate::frontend) fn base_priority_hint(process: &argus_core::ProcessRow) -> Option<String> {
+pub(in crate::frontend) fn base_priority_hint(process: &alcor_core::ProcessRow) -> Option<String> {
     if model::priority_class(process).is_some() {
         return None;
     }
@@ -35,9 +35,9 @@ pub(in crate::frontend) fn base_priority_hint(process: &argus_core::ProcessRow) 
 
 /// A service, startup or connection entry measured or drawn as a cell.
 pub(super) enum ListEntry<'a> {
-    Service(&'a argus_core::services::ServiceInfo),
-    Startup(&'a argus_core::startup::StartupItem),
-    Connection(&'a argus_core::connections::Connection),
+    Service(&'a alcor_core::services::ServiceInfo),
+    Startup(&'a alcor_core::startup::StartupItem),
+    Connection(&'a alcor_core::connections::Connection),
 }
 
 impl<'a> ListEntry<'a> {
@@ -231,7 +231,7 @@ pub(super) fn display_cell(row: &Row, field: &Field, bits: bool) -> String {
 }
 /// A start type written to the registry that takes effect after a restart.
 pub(super) fn pending_start_type(start_type: &str) -> String {
-    argus_core::i18n::format(
+    alcor_core::i18n::format(
         "services.startType.pending",
         &[(
             "type",

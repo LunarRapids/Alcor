@@ -5,7 +5,7 @@
 use std::cell::RefCell;
 use std::sync::OnceLock;
 
-use argus_core::app_windows::{PickedWindow, pick_at};
+use alcor_core::app_windows::{PickedWindow, pick_at};
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     AC_SRC_ALPHA, AC_SRC_OVER, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION,
@@ -89,7 +89,7 @@ pub(crate) fn install(host: &Host, hwnd: HWND) {
         unsafe {
             drop(Box::from_raw(data));
         }
-        argus_core::diagnostics::windows_failure(
+        alcor_core::diagnostics::windows_failure(
             "window picker subclass",
             &windows::core::Error::from_thread(),
         );
@@ -419,7 +419,7 @@ impl Overlay {
                 cbSize: size_of::<WNDCLASSEXW>() as u32,
                 lpfnWndProc: Some(overlay_proc),
                 hInstance: hinstance.into(),
-                lpszClassName: w!("ArgusWindowPickerOverlay"),
+                lpszClassName: w!("AlcorWindowPickerOverlay"),
                 ..Default::default()
             };
             unsafe { RegisterClassExW(&wc) != 0 }
@@ -434,7 +434,7 @@ impl Overlay {
                     | WS_EX_TOOLWINDOW
                     | WS_EX_TOPMOST
                     | WS_EX_NOACTIVATE,
-                w!("ArgusWindowPickerOverlay"),
+                w!("AlcorWindowPickerOverlay"),
                 w!(""),
                 WS_POPUP | WS_DISABLED,
                 0,
@@ -758,7 +758,7 @@ mod tests {
     fn overlay_window_lifecycle_stays_click_through_and_never_takes_foreground() {
         let handle = std::thread::spawn(|| unsafe {
             let name: Vec<u16> = format!(
-                "ArgusPickerOverlay-{}-{}",
+                "AlcorPickerOverlay-{}-{}",
                 std::process::id(),
                 GetCurrentThreadId()
             )
@@ -785,7 +785,7 @@ mod tests {
             assert_eq!(overlay.last_bounds, Some([80, 90, 320, 240]));
 
             // While shown on screen, `pick_at` skips the click-through overlay itself.
-            assert_eq!(argus_core::app_windows::pick_at(150, 150, None), None);
+            assert_eq!(alcor_core::app_windows::pick_at(150, 150, None), None);
 
             let mut fg_pid = 0;
             GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut fg_pid));

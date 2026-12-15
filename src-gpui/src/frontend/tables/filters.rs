@@ -139,7 +139,7 @@ mod tests {
     #[test]
     fn filters_use_persistent_preference_keys() {
         let file =
-            std::env::temp_dir().join(format!("argus-native-filters-{}.json", std::process::id()));
+            std::env::temp_dir().join(format!("alcor-native-filters-{}.json", std::process::id()));
         std::fs::write(
             &file,
             // "udp" was a status choice before the protocol column had its own filter.

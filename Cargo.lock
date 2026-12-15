@@ -214,11 +214,78 @@ dependencies = [
 ]
 
 [[package]]
+name = "alcor"
+version = "1.0.2"
+dependencies = [
+ "alcor-app",
+ "alcor-core",
+ "alcor-media",
+ "alcor-replay",
+ "alcor-service",
+ "alcor-update-signature",
+ "alcor-view-logic",
+ "anyhow",
+ "base64 0.23.1",
+ "embed-resource",
+ "futures-util",
+ "gpui-kit",
+ "gpui-pre",
+ "gpui-pre-windows",
+ "image",
+ "log",
+ "minisign-verify",
+ "raw-window-handle",
+ "reqwest",
+ "rfd",
+ "semver",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "smol",
+ "tempfile",
+ "time",
+ "tiny-skia",
+ "tokio",
+ "url",
+ "windows 0.101.0",
+ "windows-core 0.101.0",
+]
+
+[[package]]
+name = "alcor-app"
+version = "1.0.2"
+dependencies = [
+ "alcor-core",
+ "alcor-service",
+ "anyhow",
+ "log",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "time",
+ "windows 0.101.0",
+ "zeroize",
+]
+
+[[package]]
+name = "alcor-core"
+version = "1.0.2"
+dependencies = [
+ "arc-swap",
+ "log",
+ "miniz_oxide 0.9.1",
+ "png",
+ "serde",
+ "serde_json",
+ "windows 0.101.0",
+]
+
+[[package]]
 name = "alcor-media"
 version = "1.0.2"
 dependencies = [
+ "alcor-core",
  "anyhow",
- "argus-core",
  "log",
  "parking_lot",
  "windows 0.101.0",
@@ -229,14 +296,74 @@ dependencies = [
 name = "alcor-replay"
 version = "1.0.2"
 dependencies = [
+ "alcor-app",
+ "alcor-core",
  "anyhow",
- "argus-app",
- "argus-core",
  "libloading",
  "log",
  "parking_lot",
  "windows 0.101.0",
  "windows-core 0.101.0",
+]
+
+[[package]]
+name = "alcor-service"
+version = "1.0.2"
+dependencies = [
+ "alcor-core",
+ "embed-resource",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "windows 0.101.0",
+]
+
+[[package]]
+name = "alcor-update-signature"
+version = "1.0.2"
+dependencies = [
+ "alcor-update-signature",
+ "base64 0.23.1",
+ "ml-dsa",
+ "serde_json",
+ "sha2 0.11.3",
+ "zeroize",
+]
+
+[[package]]
+name = "alcor-update-signer"
+version = "1.0.2"
+dependencies = [
+ "alcor-update-signature",
+ "anyhow",
+ "base64 0.23.1",
+ "getrandom 0.4.3",
+ "minisign",
+ "minisign-verify",
+ "semver",
+]
+
+[[package]]
+name = "alcor-view-logic"
+version = "1.0.2"
+dependencies = [
+ "alcor-core",
+ "log",
+ "serde",
+ "serde_json",
+ "time",
+]
+
+[[package]]
+name = "alcor-window-probe"
+version = "1.0.2"
+dependencies = [
+ "anyhow",
+ "half",
+ "png",
+ "serde_json",
+ "windows 0.101.0",
 ]
 
 [[package]]
@@ -334,133 +461,6 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
-]
-
-[[package]]
-name = "argus"
-version = "1.0.2"
-dependencies = [
- "alcor-media",
- "alcor-replay",
- "anyhow",
- "argus-app",
- "argus-core",
- "argus-service",
- "argus-update-signature",
- "argus-view-logic",
- "base64 0.23.1",
- "embed-resource",
- "futures-util",
- "gpui-kit",
- "gpui-pre",
- "gpui-pre-windows",
- "image",
- "log",
- "minisign-verify",
- "raw-window-handle",
- "reqwest",
- "rfd",
- "semver",
- "serde",
- "serde_json",
- "sha2 0.11.3",
- "smol",
- "tempfile",
- "time",
- "tiny-skia",
- "tokio",
- "url",
- "windows 0.101.0",
- "windows-core 0.101.0",
-]
-
-[[package]]
-name = "argus-app"
-version = "1.0.2"
-dependencies = [
- "anyhow",
- "argus-core",
- "argus-service",
- "log",
- "serde",
- "serde_json",
- "sha2 0.11.3",
- "time",
- "windows 0.101.0",
- "zeroize",
-]
-
-[[package]]
-name = "argus-core"
-version = "1.0.2"
-dependencies = [
- "arc-swap",
- "log",
- "miniz_oxide 0.9.1",
- "png",
- "serde",
- "serde_json",
- "windows 0.101.0",
-]
-
-[[package]]
-name = "argus-service"
-version = "1.0.2"
-dependencies = [
- "argus-core",
- "embed-resource",
- "reqwest",
- "serde",
- "serde_json",
- "sha2 0.11.3",
- "windows 0.101.0",
-]
-
-[[package]]
-name = "argus-update-signature"
-version = "1.0.2"
-dependencies = [
- "argus-update-signature",
- "base64 0.23.1",
- "ml-dsa",
- "serde_json",
- "sha2 0.11.3",
- "zeroize",
-]
-
-[[package]]
-name = "argus-update-signer"
-version = "1.0.2"
-dependencies = [
- "anyhow",
- "argus-update-signature",
- "base64 0.23.1",
- "getrandom 0.4.3",
- "minisign",
- "minisign-verify",
- "semver",
-]
-
-[[package]]
-name = "argus-view-logic"
-version = "1.0.2"
-dependencies = [
- "argus-core",
- "log",
- "serde",
- "serde_json",
- "time",
-]
-
-[[package]]
-name = "argus-window-probe"
-version = "1.0.2"
-dependencies = [
- "anyhow",
- "half",
- "png",
- "serde_json",
- "windows 0.101.0",
 ]
 
 [[package]]

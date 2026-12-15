@@ -3,11 +3,11 @@
 //! `ShowWindow` from within an App update receives `WM_SHOWWINDOW`, whose
 //! handler in the vendored Windows platform draws it at once. An animation
 //! that asks for its next step only from its own next-frame callback (as
-//! Argus's chart tick does) must keep running after that show. The request
+//! Alcor's chart tick does) must keep running after that show. The request
 //! once took the callback pending since the window was hidden and dropped it,
 //! and the curves then moved only when something else redrew the window
-//! (Argus issue 288: opened through Ctrl+Shift+Esc or the taskbar's Task
-//! Manager item while Argus ran in the background).
+//! (Alcor issue 288: opened through Ctrl+Shift+Esc or the taskbar's Task
+//! Manager item while Alcor ran in the background).
 
 use std::{cell::Cell, rc::Rc, time::Duration};
 

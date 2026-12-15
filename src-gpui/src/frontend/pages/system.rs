@@ -4,7 +4,7 @@
 //! 2. Windows System Log & Crash Dump folders (8 native OS log directories with one-click Explorer open).
 use super::*;
 use crate::frontend::widgets::{ToastKind, Tone};
-use argus_core::hardware::{HardwareInventory, collect_hardware_inventory};
+use alcor_core::hardware::{HardwareInventory, collect_hardware_inventory};
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Mutex;

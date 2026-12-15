@@ -5,7 +5,7 @@
 // development launcher clears that kind before it starts the next build.
 //
 //   node scripts/dev-data.mjs                   apply dev-data.json to this checkout's profile
-//   node scripts/dev-data.mjs clear <kind>...   clear these kinds now (Argus must not be running)
+//   node scripts/dev-data.mjs clear <kind>...   clear these kinds now (Alcor must not be running)
 //   --identifier <id>                           another development profile
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
@@ -27,7 +27,7 @@ export function releaseIdentifier(root = workspace) {
   return JSON.parse(readFileSync(join(root, "resources", "app.json"), "utf8")).identifier;
 }
 
-// Mirrors argus_app::config::development_identifier for the checkout's src-gpui.
+// Mirrors alcor_app::config::development_identifier for the checkout's src-gpui.
 export function developmentIdentifier(root = workspace, release = releaseIdentifier(root)) {
   const manifest = join(resolve(root), "src-gpui").replaceAll("\\", "/").toLowerCase();
   return `${release}.devbuild.${createHash("sha256").update(manifest).digest("hex").slice(0, 12)}`;

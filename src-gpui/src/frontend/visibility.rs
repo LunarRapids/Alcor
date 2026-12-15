@@ -1,9 +1,9 @@
 //! Display-only process filtering. Collection and system totals remain complete.
-//! The rules are in `argus_view_logic::visibility` (no GPUI); their editor is here.
+//! The rules are in `alcor_view_logic::visibility` (no GPUI); their editor is here.
 use super::dialogs::Modal;
 use super::*;
-use argus_view_logic::visibility::normalize;
-pub(super) use argus_view_logic::visibility::{RULES, Rules, preference};
+use alcor_view_logic::visibility::normalize;
+pub(super) use alcor_view_logic::visibility::{RULES, Rules, preference};
 use gpui_kit::component::dialog::Dialog;
 use widgets::{Field, Tone};
 

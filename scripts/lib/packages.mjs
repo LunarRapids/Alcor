@@ -5,15 +5,15 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { changelogEntries } from "./release-notes.ts";
 
-export const PACKAGE_REPO = "https://github.com/Ray-lea/Argus";
-export const PACKAGE_ORIGIN = "https://argustask.com";
-export const WINGET_ID = "Ray-lea.Argus";
+export const PACKAGE_REPO = "https://github.com/Ray-lea/Alcor";
+export const PACKAGE_ORIGIN = "https://alcortask.com";
+export const WINGET_ID = "Ray-lea.Alcor";
 export const WINGET_UPSTREAM_REPO = "microsoft/winget-pkgs";
 export const WINGET_SCHEMA = "1.28.0";
 export const WINGET_DEFAULT_LOCALE = "en-US";
 export const WINGET_LOCALES = ["en-US", "zh-CN"];
 export const MINIMUM_OS_VERSION = "10.0.19045.0";
-export const SCOOP_NAME = "argus";
+export const SCOOP_NAME = "alcor";
 export const WINGET_MAX_RELEASE_NOTES = 10_000;
 
 const STABLE_SEMVER = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
@@ -24,7 +24,7 @@ const WINGET_DESCRIPTIONS = {
   "en-US": {
     shortDescription: "A fast, modern, and informative task manager for Windows.",
     description: [
-      "Argus is a native Windows task manager written in Rust with a GPUI Kit interface. It queries Windows NT native interfaces directly and renders live resource charts smoothly at the display refresh rate.",
+      "Alcor is a native Windows task manager written in Rust with a GPUI Kit interface. It queries Windows NT native interfaces directly and renders live resource charts smoothly at the display refresh rate.",
       "",
       "Key features:",
       "- Processes: app, process tree, and flat views with per-process GPU usage, network traffic, search, multi-select actions, and priority/efficiency rules.",
@@ -41,7 +41,7 @@ const WINGET_DESCRIPTIONS = {
   "zh-CN": {
     shortDescription: "快速、现代、信息丰富的 Windows 任务管理器",
     description: [
-      "Argus 采用 Rust 直接调用 Windows 原生接口，基于 GPUI Kit 原生组件构建界面，图表曲线随屏幕刷新率连续流动。",
+      "Alcor 采用 Rust 直接调用 Windows 原生接口，基于 GPUI Kit 原生组件构建界面，图表曲线随屏幕刷新率连续流动。",
       "",
       "主要特性：",
       "- 进程：支持按应用、进程树与列表视图查看，提供每进程 GPU 与网络占用、搜索、批量操作以及优先级与效率模式自动规则。",
@@ -70,9 +70,9 @@ const SCOOP_DESCRIPTION =
   "A modern task manager for Windows, built with Rust and GPUI Kit.";
 
 const SCOOP_NOTES = [
-  "Settings and history are stored in %APPDATA%\\dev.argus.taskmanager and %LOCALAPPDATA%\\dev.argus.taskmanager.",
-  "Exit Argus from the system tray before running 'scoop update argus' or 'scoop uninstall argus'.",
-  "If you need the optional privileged service or Task Manager replacement, the system installer (or 'winget install Ray-lea.Argus') is recommended. With the Scoop portable copy, update the privileged service manually in Settings -> Permissions after upgrading, and remove the service and Task Manager replacement before uninstalling.",
+  "Settings and history are stored in %APPDATA%\\dev.alcor.taskmanager and %LOCALAPPDATA%\\dev.alcor.taskmanager.",
+  "Exit Alcor from the system tray before running 'scoop update alcor' or 'scoop uninstall alcor'.",
+  "If you need the optional privileged service or Task Manager replacement, the system installer (or 'winget install Ray-lea.Alcor') is recommended. With the Scoop portable copy, update the privileged service manually in Settings -> Permissions after upgrading, and remove the service and Task Manager replacement before uninstalling.",
 ];
 
 export function normalizeVersion(input) {
@@ -92,10 +92,10 @@ export function expectedAssetNames(version) {
     throw new Error(`Expected a stable SemVer version (X.Y.Z), got "${version}"`);
   }
   return {
-    installerX64: `Argus_${version}_x64-setup.exe`,
-    installerArm64: `Argus_${version}_arm64-setup.exe`,
-    portableX64: `Argus_${version}_x64.exe`,
-    portableArm64: `Argus_${version}_arm64.exe`,
+    installerX64: `Alcor_${version}_x64-setup.exe`,
+    installerArm64: `Alcor_${version}_arm64-setup.exe`,
+    portableX64: `Alcor_${version}_x64.exe`,
+    portableArm64: `Alcor_${version}_arm64.exe`,
   };
 }
 
@@ -248,8 +248,8 @@ function validateHttpsUrl(url, label) {
 }
 
 /**
- * Render the 4 WinGet 1.28.0 multi-file manifests for a stable Argus release.
- * Returns a map of repo-relative paths (`manifests/r/Ray-lea/Argus/<ver>/...`) -> content.
+ * Render the 4 WinGet 1.28.0 multi-file manifests for a stable Alcor release.
+ * Returns a map of repo-relative paths (`manifests/r/Ray-lea/Alcor/<ver>/...`) -> content.
  */
 export function renderWingetManifests({
   version,
@@ -275,9 +275,9 @@ export function renderWingetManifests({
 
   const tag = `v${version}`;
   const dir = wingetManifestDir(version);
-  const publisher = metadata.publisher || "Argus contributors";
-  const packageName = metadata.productName || "Argus";
-  const copyright = metadata.copyright || "© 2026 Argus contributors";
+  const publisher = metadata.publisher || "Alcor contributors";
+  const packageName = metadata.productName || "Alcor";
+  const copyright = metadata.copyright || "© 2026 Alcor contributors";
   const header = (type) =>
     `# yaml-language-server: $schema=https://aka.ms/winget-manifest.${type}.${WINGET_SCHEMA}.schema.json\n\n` +
     `PackageIdentifier: ${WINGET_ID}\n` +
@@ -338,7 +338,7 @@ export function renderWingetManifests({
     `Copyright: ${yamlScalar(copyright)}`,
     `ShortDescription: ${yamlScalar(en.shortDescription)}`,
     yamlBlock("Description", en.description),
-    `Moniker: argus`,
+    `Moniker: alcor`,
     `Tags:`,
     ...WINGET_TAGS.map((tagName) => `- ${tagName}`),
     ...(enNotes ? [yamlBlock("ReleaseNotes", enNotes)] : []),
@@ -408,13 +408,13 @@ export function renderScoopManifest({
 
   const architecture = {
     "64bit": {
-      url: `${validateHttpsUrl(portable.x64.url, "scoop 64bit")}#/argus.exe`,
+      url: `${validateHttpsUrl(portable.x64.url, "scoop 64bit")}#/alcor.exe`,
       hash: validateSha256(portable.x64.sha256, "scoop 64bit"),
     },
     ...(portable.arm64
       ? {
           arm64: {
-            url: `${validateHttpsUrl(portable.arm64.url, "scoop arm64")}#/argus.exe`,
+            url: `${validateHttpsUrl(portable.arm64.url, "scoop arm64")}#/alcor.exe`,
             hash: validateSha256(portable.arm64.sha256, "scoop arm64"),
           },
         }
@@ -423,12 +423,12 @@ export function renderScoopManifest({
 
   const autoupdateArchitecture = {
     "64bit": {
-      url: `${repo}/releases/download/v$version/Argus_$version_x64.exe#/argus.exe`,
+      url: `${repo}/releases/download/v$version/Alcor_$version_x64.exe#/alcor.exe`,
     },
     ...(portable.arm64
       ? {
           arm64: {
-            url: `${repo}/releases/download/v$version/Argus_$version_arm64.exe#/argus.exe`,
+            url: `${repo}/releases/download/v$version/Alcor_$version_arm64.exe#/alcor.exe`,
           },
         }
       : {}),
@@ -441,7 +441,7 @@ export function renderScoopManifest({
     license: "AGPL-3.0-or-later",
     notes: SCOOP_NOTES,
     architecture,
-    shortcuts: [["argus.exe", "Argus"]],
+    shortcuts: [["alcor.exe", "Alcor"]],
     checkver: {
       github: repo,
     },
@@ -458,13 +458,13 @@ export function renderScoopManifest({
 // --- GitHub API submission to microsoft/winget-pkgs ---
 
 export function wingetBranchName(version) {
-  return `ray-lea-argus-${version}`;
+  return `ray-lea-alcor-${version}`;
 }
 
 export function buildWingetPrBody(version, { repo = PACKAGE_REPO } = {}) {
   const tag = `v${version}`;
   return [
-    `Official release submission for **Argus ${tag}** from [${repo}](${repo}/releases/tag/${tag}).`,
+    `Official release submission for **Alcor ${tag}** from [${repo}](${repo}/releases/tag/${tag}).`,
     "",
     "- Includes both `x64` and `arm64` NSIS installers.",
     "- Manifests validated with `winget validate --manifest` prior to submission.",
@@ -475,7 +475,7 @@ function githubHeaders(token) {
   return {
     Accept: "application/vnd.github+json",
     "X-GitHub-Api-Version": "2022-11-28",
-    "User-Agent": "argus-winget-publisher",
+    "User-Agent": "alcor-winget-publisher",
     ...(token ? { Authorization: `Bearer ${token}` } : {}),
   };
 }

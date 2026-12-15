@@ -3,7 +3,7 @@
 // group, and writes a summary. A group whose conditions this machine does not
 // meet (standard rights, UAC, a second volume) is skipped with the reason.
 // The nightly workflow runs it on its runners; in a lab VM set
-// ARGUS_DISPOSABLE_MACHINE=1.
+// ALCOR_DISPOSABLE_MACHINE=1.
 //
 //   node scripts/live-tests.mjs [GROUP…] [--second-volume <folder>] [--output <folder>] [--list]
 import { spawnSync } from "node:child_process";
@@ -35,7 +35,7 @@ mkdirSync(output, { recursive: true });
 /** A writable folder on another volume than %TEMP%, or undefined. */
 function secondVolume() {
   const temp = parse(resolve(tmpdir())).root.toLowerCase();
-  const candidates = option("--second-volume") ? [option("--second-volume")] : "CDEFGHIJ".split("").map((letter) => `${letter}:\\argus-second-volume`);
+  const candidates = option("--second-volume") ? [option("--second-volume")] : "CDEFGHIJ".split("").map((letter) => `${letter}:\\alcor-second-volume`);
   for (const candidate of candidates) {
     const folder = resolve(candidate);
     if (parse(folder).root.toLowerCase() === temp || !existsSync(parse(folder).root)) continue;
@@ -65,12 +65,12 @@ const facts = {
   values: { account: process.env.USERNAME, secondVolume: secondVolume() },
   missing: { secondVolume: "needs a second writable volume; this machine has only the one %TEMP% is on" },
 };
-const runnable = chosen.filter((group) => !unmet(group, { ...facts, values: { ...facts.values, argus: "later" } }));
-if (placeholders(runnable).has("argus")) {
-  // The development build, as `cargo build -p argus` makes it.
-  const built = spawnSync("cargo", ["build", "--locked", "-p", "argus", "--bin", "argus"], { stdio: "inherit", windowsHide: true });
-  assert.equal(built.status, 0, "cargo build -p argus failed");
-  facts.values.argus = resolve("target/debug/argus.exe");
+const runnable = chosen.filter((group) => !unmet(group, { ...facts, values: { ...facts.values, alcor: "later" } }));
+if (placeholders(runnable).has("alcor")) {
+  // The development build, as `cargo build -p alcor` makes it.
+  const built = spawnSync("cargo", ["build", "--locked", "-p", "alcor", "--bin", "alcor"], { stdio: "inherit", windowsHide: true });
+  assert.equal(built.status, 0, "cargo build -p alcor failed");
+  facts.values.alcor = resolve("target/debug/alcor.exe");
 }
 console.log(`elevated: ${facts.elevated}; split token: ${facts.splitToken}; second volume: ${facts.values.secondVolume ?? "none"}`);
 

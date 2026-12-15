@@ -57,7 +57,7 @@ pub(super) fn install(host: &Host, hwnd: HWND) {
         unsafe {
             drop(Box::from_raw(data));
         }
-        argus_core::diagnostics::windows_failure(
+        alcor_core::diagnostics::windows_failure(
             "file drop subclass",
             &windows::core::Error::from_thread(),
         );
@@ -72,14 +72,14 @@ pub(super) fn install(host: &Host, hwnd: HWND) {
             unsafe { ChangeWindowMessageFilterEx(hwnd, message, MSGFLT_ALLOW, None) }
         {
             allowed = false;
-            argus_core::diagnostics::windows_failure("file drop message filter", &error);
+            alcor_core::diagnostics::windows_failure("file drop message filter", &error);
         }
     }
-    if allowed && argus_core::privilege::is_elevated() {
+    if allowed && alcor_core::privilege::is_elevated() {
         // An inaccessible OLE target prevents the shell's file-message
         // fallback. Elevated windows use the registered native transport.
         if let Err(error) = unsafe { RevokeDragDrop(hwnd) } {
-            argus_core::diagnostics::windows_failure("administrator file drop transport", &error);
+            alcor_core::diagnostics::windows_failure("administrator file drop transport", &error);
         }
     }
 }
@@ -104,7 +104,7 @@ unsafe extern "system" fn window_proc(
                 host.emit(HostEvent::FilesDropped(paths));
             }
             Err(reason) => {
-                argus_core::diagnostics::warn("file drop rejected", format!("reason={reason:?}"))
+                alcor_core::diagnostics::warn("file drop rejected", format!("reason={reason:?}"))
             }
             _ => {}
         }

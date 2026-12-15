@@ -2,7 +2,7 @@
 //!
 //! A background thread checks a minute after start and then daily. An update
 //! is downloaded right away but installed only when the user asks, because
-//! installing exits Argus. Each channel has a manifest attached to the latest
+//! installing exits Alcor. Each channel has a manifest attached to the latest
 //! stable release (`latest.json`, `beta.json`, written by the release
 //! workflow), fetched from GitHub, the official mirror, or a GitHub proxy. The
 //! installer must carry a signature from the key in resources/app.json that also
@@ -14,7 +14,7 @@
 //!
 //! A downloaded installer is kept in the app's local data folder together
 //! with what the dialog shows about it, so it survives a restart. It is
-//! checked again when Argus starts and right before it runs, and removed once
+//! checked again when Alcor starts and right before it runs, and removed once
 //! its version is installed.
 
 use std::borrow::Cow;
@@ -28,8 +28,8 @@ use crate::update_signature::{SIGNATURE, Signatures, TrustedKeys, verify_update}
 use crate::update_state::{Inner, Ready};
 pub use crate::update_state::{InstallError, ReleaseEntry, UpdatePhase, UpdateStatus, Updates};
 use crate::update_transport::{Error, Update};
-use argus_core::tr;
-use argus_update_signature::{Arch, Artifact};
+use alcor_core::tr;
+use alcor_update_signature::{Arch, Artifact};
 use serde::{Deserialize, Serialize};
 
 use crate::settings::{UpdateChannel, UpdateRoute};
@@ -38,11 +38,11 @@ use crate::settings::{UpdateChannel, UpdateRoute};
 pub(crate) const REPO: &str = "https://github.com/LunarRapids/Alcor";
 const GITHUB_RELEASES_API: &str =
     "https://api.github.com/repos/LunarRapids/Alcor/releases?per_page=10";
-const OFFICIAL_FEEDS: &str = "https://update.argustask.com";
-const OFFICIAL_DOWNLOADS: &str = "https://dl.argustask.com";
+const OFFICIAL_FEEDS: &str = "https://update.alcortask.com";
+const OFFICIAL_DOWNLOADS: &str = "https://dl.alcortask.com";
 /// Public GitHub proxies that served release downloads byte for byte when
 /// they were picked (2026-10). They come and go; users can enter their own.
-pub use argus_app::config::PROXY_PRESETS;
+pub use alcor_app::config::PROXY_PRESETS;
 /// Passed to the app the installer relaunches.
 pub const UPDATED_ARG: &str = "--updated";
 /// Internal mode passed to the extracted portable binary so it can wait for the
@@ -67,7 +67,7 @@ const PROGRESS_EVERY: Duration = Duration::from_millis(250);
 const MAX_NOTES_BYTES: usize = 512 * 1024;
 const MAX_RELEASES: usize = 50;
 
-/// Release notes as a manifest carries them (`argus` in latest.json): the
+/// Release notes as a manifest carries them (`alcor` in latest.json): the
 /// exact text that was signed, and its signatures.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -115,7 +115,7 @@ fn now_ms() -> i64 {
 const INSTALLER: Artifact = Artifact::Installer(Arch::current());
 
 /// Whether this image is a portable download rather than the installation:
-/// the installed argus.exe, or a copy made from it (an administrator start's,
+/// the installed alcor.exe, or a copy made from it (an administrator start's,
 /// or the Task Manager replacement's), neither of which has the uninstaller
 /// beside it. A portable download stays portable wherever it runs, even beside
 /// another installation's uninstaller.
@@ -123,15 +123,15 @@ fn is_portable(id: &str) -> bool {
     let Ok(exe) = std::env::current_exe() else {
         return true;
     };
-    let installed = crate::autostart::installed(argus_app::config::product_name());
-    let admin_source = argus_service::admin::is_copy(&exe, id)
-        .then(|| argus_service::admin::source(id))
+    let installed = crate::autostart::installed(alcor_app::config::product_name());
+    let admin_source = alcor_service::admin::is_copy(&exe, id)
+        .then(|| alcor_service::admin::source(id))
         .flatten();
     !installed_image(
         &exe,
         installed.as_deref(),
         admin_source.as_deref(),
-        argus_service::taskmgr::is_interface_copy(&exe),
+        alcor_service::taskmgr::is_interface_copy(&exe),
     )
 }
 
@@ -157,15 +157,15 @@ fn installed_image(
 }
 
 /// Early non-UI modes run before single-instance routing or window creation:
-/// - `--argus-updater-check`: exit 0 for an installed image, 1 for portable.
+/// - `--alcor-updater-check`: exit 0 for an installed image, 1 for portable.
 /// - `--alcor-apply-update`: wait for the previous portable PID, replace the
 ///   target binary natively via Win32, clean update artifacts, and relaunch.
 pub fn run_mode() -> Option<i32> {
     let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
     let first = args.first()?;
-    if first == "--argus-updater-check" {
+    if first == "--alcor-updater-check" {
         return Some(if args.len() == 1 {
-            i32::from(is_portable(argus_app::config::identifier()))
+            i32::from(is_portable(alcor_app::config::identifier()))
         } else {
             87
         });
@@ -181,7 +181,7 @@ pub fn run_mode() -> Option<i32> {
 /// (`SettingsStore::unread`).
 pub fn init_updates(identifier: &str, settings_unread: bool) -> (Updates, bool) {
     let portable = is_portable(identifier);
-    let key_empty = argus_app::config::manifest()["updater"]["pubkey"]
+    let key_empty = alcor_app::config::manifest()["updater"]["pubkey"]
         .as_str()
         .unwrap_or_default()
         .is_empty();
@@ -224,7 +224,7 @@ fn disabled_reason(dev_build: bool, key_empty: bool, settings_unread: bool) -> O
 pub fn start(app: &Host) {
     let host = app.clone();
     spawn_worker(
-        std::thread::Builder::new().name("argus-updates".into()),
+        std::thread::Builder::new().name("alcor-updates".into()),
         app.updates(),
         move || {
             let app = host;
@@ -316,7 +316,7 @@ impl ReleaseSource {
     fn label(&self) -> String {
         match self {
             Self::GitHub => "GitHub".into(),
-            Self::Official => "argustask.com".into(),
+            Self::Official => "alcortask.com".into(),
             Self::Proxy(prefix) => Url::parse(prefix)
                 .ok()
                 .and_then(|url| url.host_str().map(str::to_owned))
@@ -405,7 +405,7 @@ fn sources(route: UpdateRoute, proxy: &str) -> Vec<ReleaseSource> {
 }
 
 /// `url`, through the proxy prefix `source` if there is one. A prefix that
-/// makes no address was written into the settings by hand: Argus saves only
+/// makes no address was written into the settings by hand: Alcor saves only
 /// those `normalize_proxy` accepts.
 fn via(url: &str, source: Option<&str>) -> Result<Url, String> {
     Url::parse(&format!("{}{url}", source.unwrap_or_default())).map_err(|_| match source {
@@ -505,10 +505,10 @@ fn cause(e: &Error) -> Cow<'static, str> {
             e.is_timeout(),
             e.is_connect(),
             e.is_body(),
-            argus_core::diagnostics::error_chain(e)
+            alcor_core::diagnostics::error_chain(e)
         )
         .into(),
-        other => argus_core::diagnostics::failure(&other.to_string()),
+        other => alcor_core::diagnostics::failure(&other.to_string()),
     }
 }
 
@@ -554,13 +554,13 @@ fn signature_error(e: &Error) -> bool {
 /// (`PlatformEntry::read`): the keys decide whether the notes may show
 /// without one.
 pub(crate) fn signed_notes(raw: &serde_json::Value) -> Option<SignedNotes> {
-    let mut notes = raw.get("argus")?.clone();
+    let mut notes = raw.get("alcor")?.clone();
     if let Some(fields) = notes.as_object_mut()
         && let Some(kind) = fields.get("pqSignature").and_then(not_text)
     {
         fields.remove("pqSignature");
         // Each check of the same manifest finds it again.
-        argus_core::diagnostics::warn(
+        alcor_core::diagnostics::warn(
             "update release notes",
             format_args!("pqSignature is {kind}; taken as none"),
         );
@@ -935,7 +935,7 @@ async fn check_once(app: &Host, generation: u64) {
                     Err(e) => {
                         // An io error keeps its code in any language.
                         causes.push(
-                            format!("not kept: {}", argus_core::diagnostics::failure(&e)).into(),
+                            format!("not kept: {}", alcor_core::diagnostics::failure(&e)).into(),
                         );
                         failures.push(tr!("updater.saveFailed", error = e));
                         break;
@@ -1055,7 +1055,7 @@ fn file_name_for(version: &str, arch: &str) -> Option<String> {
         && version
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+')))
-    .then(|| format!("Argus_{version}_{arch}-setup.exe"))
+    .then(|| format!("Alcor_{version}_{arch}-setup.exe"))
 }
 
 fn portable_zip_file_name(version: &str) -> Option<String> {
@@ -1077,8 +1077,8 @@ fn keep(app: &Host, mut pending: Pending, bytes: &[u8]) -> Result<Ready, String>
     }
     .ok_or_else(|| tr!("updater.invalidVersion"))?;
     fs::create_dir_all(&dir).map_err(|e| {
-        argus_core::diagnostics::file_failure("update cache directory creation", &dir, &e);
-        argus_core::os_message::io_error(&e)
+        alcor_core::diagnostics::file_failure("update cache directory creation", &dir, &e);
+        alcor_core::os_message::io_error(&e)
     })?;
     let path = dir.join(&name);
     write_new(&path, bytes)?;
@@ -1118,17 +1118,17 @@ fn write_new(path: &Path, bytes: &[u8]) -> Result<(), String> {
             fs::rename(&partial, path)
         })
         .map_err(|e| {
-            argus_core::diagnostics::warn(
+            alcor_core::diagnostics::warn(
                 stage,
                 format!(
                     "{}; temporary_path={}; destination_path={}",
-                    argus_core::diagnostics::io(&e),
-                    argus_core::diagnostics::path(&partial),
-                    argus_core::diagnostics::path(path)
+                    alcor_core::diagnostics::io(&e),
+                    alcor_core::diagnostics::path(&partial),
+                    alcor_core::diagnostics::path(path)
                 ),
             );
             let _ = fs::remove_file(&partial);
-            argus_core::os_message::io_error(&e)
+            alcor_core::os_message::io_error(&e)
         })
 }
 
@@ -1152,7 +1152,7 @@ fn discard(app: &Host) {
         }
     }
     if let Some(error) = last_err {
-        argus_core::diagnostics::file_failure("update cache cleanup", &dir, &error);
+        alcor_core::diagnostics::file_failure("update cache cleanup", &dir, &error);
     }
 }
 
@@ -1241,8 +1241,8 @@ fn restore(app: &Host) {
         };
         match fs::read(&path)
             .map_err(|e| {
-                argus_core::diagnostics::file_failure("kept update read", &path, &e);
-                Cow::Owned(argus_core::diagnostics::io(&e))
+                alcor_core::diagnostics::file_failure("kept update read", &path, &e);
+                Cow::Owned(alcor_core::diagnostics::io(&e))
             })
             .and_then(|bytes| {
                 verify_update(&bytes, signatures, &keys, INSTALLER, &pending.version)
@@ -1289,7 +1289,7 @@ fn restore(app: &Host) {
     });
 }
 
-/// Starts the downloaded installer, which exits Argus and relaunches it.
+/// Starts the downloaded installer, which exits Alcor and relaunches it.
 /// Returns only when it did not start. Must not run on the main thread.
 pub fn install(app: &Host) -> Result<(), InstallError> {
     let updates = app.updates();
@@ -1371,8 +1371,8 @@ impl Failure {
     /// it; what it logs keeps only the code.
     fn io(e: &std::io::Error) -> Self {
         Self::Other {
-            logged: argus_core::diagnostics::failure(&e.to_string()),
-            shown: argus_core::os_message::io_error(e),
+            logged: alcor_core::diagnostics::failure(&e.to_string()),
+            shown: alcor_core::os_message::io_error(e),
         }
     }
 
@@ -1380,14 +1380,14 @@ impl Failure {
     fn system(e: &windows::core::Error) -> Self {
         let code = e.code().0 as u32;
         Self::Other {
-            shown: argus_core::os_message::hresult_text(code),
-            logged: argus_core::diagnostics::failure(&format!("{:#010x}", e.code().0 as u32)),
+            shown: alcor_core::os_message::hresult_text(code),
+            logged: alcor_core::diagnostics::failure(&format!("{:#010x}", e.code().0 as u32)),
         }
     }
 }
 
 /// Checks the kept installer once more and runs it as earlier releases did:
-/// passive, in update mode, relaunching Argus as the user with our own
+/// passive, in update mode, relaunching Alcor as the user with our own
 /// arguments (the current ones may carry a one-time task manager handshake).
 /// Exits the process when the installer started.
 fn launch(app: &Host, ready: &Ready) -> Failure {
@@ -1414,13 +1414,13 @@ fn launch(app: &Host, ready: &Ready) -> Failure {
         Ok(file) => file,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Failure::Changed,
         Err(e) => {
-            argus_core::diagnostics::file_failure("update installer open", &ready.path, &e);
+            alcor_core::diagnostics::file_failure("update installer open", &ready.path, &e);
             return Failure::io(&e);
         }
     };
     let mut bytes = Vec::new();
     if let Err(e) = file.read_to_end(&mut bytes) {
-        argus_core::diagnostics::file_failure("update installer read", &ready.path, &e);
+        alcor_core::diagnostics::file_failure("update installer read", &ready.path, &e);
         return Failure::io(&e);
     }
     let signatures = Signatures {
@@ -1435,7 +1435,7 @@ fn launch(app: &Host, ready: &Ready) -> Failure {
     let held = match Held::new(file, &ready.path) {
         Ok(held) => held,
         Err(e) => {
-            argus_core::diagnostics::file_failure("update installer path", &ready.path, &e);
+            alcor_core::diagnostics::file_failure("update installer path", &ready.path, &e);
             return Failure::io(&e);
         }
     };
@@ -1455,14 +1455,14 @@ fn launch(app: &Host, ready: &Ready) -> Failure {
         return if e.code() == ERROR_CANCELLED.to_hresult() {
             Failure::Cancelled
         } else {
-            argus_core::diagnostics::warn(
+            alcor_core::diagnostics::warn(
                 "update installer ShellExecuteExW",
                 format!(
                     "{}; path={}",
-                    argus_core::diagnostics::code(e.code().0 as u32),
+                    alcor_core::diagnostics::code(e.code().0 as u32),
                     // The cache path, which the filter redacts; the real
                     // one may hold an account name it does not know.
-                    argus_core::diagnostics::path(&ready.path)
+                    alcor_core::diagnostics::path(&ready.path)
                 ),
             );
             Failure::system(&e)
@@ -1686,8 +1686,8 @@ fn launch_portable_zip(app: &Host, ready: &Ready) -> Failure {
     let id = &app.config().identifier;
     // If running as an Administrator copy inside Program Files\Alcor Privileged,
     // replace the user's real portable alcor.exe so the update persists cleanly.
-    let target_exe = if argus_service::admin::is_copy(&current_exe, id) {
-        argus_service::admin::source(id).unwrap_or(current_exe)
+    let target_exe = if alcor_service::admin::is_copy(&current_exe, id) {
+        alcor_service::admin::source(id).unwrap_or(current_exe)
     } else {
         current_exe
     };
@@ -1895,12 +1895,12 @@ mod tests {
 
     #[test]
     fn copies_of_the_installation_update_through_the_installer() {
-        let installed = Path::new(r"C:Program FilesArgusargus.exe");
-        let portable = Path::new(r"C:Downloadsargus.exe");
-        let copy = Path::new(r"C:UsersaAppDataLocaladminargus-admin-1.exe");
+        let installed = Path::new(r"C:Program FilesAlcoralcor.exe");
+        let portable = Path::new(r"C:Downloadsalcor.exe");
+        let copy = Path::new(r"C:UsersaAppDataLocaladminalcor-admin-1.exe");
         assert!(installed_image(installed, Some(installed), None, false));
         assert!(installed_image(
-            Path::new(r"c:program filesargusARGUS.EXE"),
+            Path::new(r"c:program filesalcorALCOR.EXE"),
             Some(installed),
             None,
             false
@@ -2057,13 +2057,13 @@ mod tests {
         let version = "1.2.3-beta.1";
         for arch in ["x64", "arm64"] {
             let upstream = Url::parse(&format!(
-                "{REPO}/releases/download/v{version}/Argus_{version}_{arch}-setup.exe"
+                "{REPO}/releases/download/v{version}/Alcor_{version}_{arch}-setup.exe"
             ))
             .unwrap();
             let mirror = ReleaseSource::Official
                 .artifact_for(&upstream, version, arch)
                 .unwrap();
-            assert_eq!(mirror.host_str(), Some("dl.argustask.com"));
+            assert_eq!(mirror.host_str(), Some("dl.alcortask.com"));
             assert_eq!(
                 ReleaseSource::GitHub
                     .artifact_for(&mirror, version, arch)
@@ -2104,7 +2104,7 @@ mod tests {
     #[test]
     fn a_direct_download_goes_to_github_only() {
         let (version, arch) = ("1.2.3", "x64");
-        let file = format!("Argus_{version}_{arch}-setup.exe");
+        let file = format!("Alcor_{version}_{arch}-setup.exe");
         let upstream = Url::parse(&format!("{REPO}/releases/download/v{version}/{file}")).unwrap();
         let mirror = Url::parse(&format!("{OFFICIAL_DOWNLOADS}/v{version}/{file}")).unwrap();
         for original in [&upstream, &mirror] {
@@ -2159,11 +2159,11 @@ mod tests {
     fn kept_installers_have_plain_names() {
         assert_eq!(
             file_name_for("0.2.0-beta.1", "x64").as_deref(),
-            Some("Argus_0.2.0-beta.1_x64-setup.exe")
+            Some("Alcor_0.2.0-beta.1_x64-setup.exe")
         );
         assert_eq!(
             file_name_for("0.2.0-beta.1", "arm64").as_deref(),
-            Some("Argus_0.2.0-beta.1_arm64-setup.exe")
+            Some("Alcor_0.2.0-beta.1_arm64-setup.exe")
         );
         assert_eq!(file_name("../x"), None);
         assert_eq!(file_name("1.0\\x"), None);
@@ -2183,7 +2183,7 @@ mod tests {
     fn signatures_cover_the_data_and_the_version() {
         assert!(verify_signed(DATA, DATA_SIG, TEST_KEY, "1.2.3").is_ok());
         assert!(verify_signed(DATA, DATA_SIG, TEST_KEY, "v1.2.3").is_ok());
-        assert!(verify_signed(b"argus signed datA", DATA_SIG, TEST_KEY, "1.2.3").is_err());
+        assert!(verify_signed(b"alcor signed datA", DATA_SIG, TEST_KEY, "1.2.3").is_err());
         // Another version's signature cannot vouch for this one.
         assert!(verify_signed(DATA, DATA_SIG, TEST_KEY, "1.2.4").is_err());
         assert!(verify_signed(DATA, DATA_SIG_UNVERSIONED, TEST_KEY, "1.2.3").is_err());
@@ -2216,7 +2216,7 @@ mod tests {
 
         let manifest = serde_json::json!({
             "version": "1.2.3",
-            "argus": { "releaseNotes": NOTES, "signature": NOTES_SIG },
+            "alcor": { "releaseNotes": NOTES, "signature": NOTES_SIG },
         });
         let found = signed_notes(&manifest).unwrap();
         assert_eq!(found.release_notes, NOTES);
@@ -2233,7 +2233,7 @@ mod tests {
             .unwrap();
         let manifest = serde_json::json!({
             "version": "1.2.3",
-            "argus": { "releaseNotes": NOTES, "signature": NOTES_SIG, "pqSignature": signature },
+            "alcor": { "releaseNotes": NOTES, "signature": NOTES_SIG, "pqSignature": signature },
         });
         let found = signed_notes(&manifest).unwrap();
         assert!(open_notes(&found, &required, "1.2.3").is_ok());
@@ -2256,7 +2256,7 @@ mod tests {
         for wrong in [json!(true), json!(1), json!(["x"]), json!({}), json!(null)] {
             let manifest = json!({
                 "version": "1.2.3",
-                "argus": { "releaseNotes": NOTES, "signature": NOTES_SIG, "pqSignature": wrong },
+                "alcor": { "releaseNotes": NOTES, "signature": NOTES_SIG, "pqSignature": wrong },
             });
             let found = signed_notes(&manifest);
             assert!(
@@ -2268,14 +2268,14 @@ mod tests {
             assert!(notes_for(found.as_ref(), &keys(Some(&pq), false), "1.2.3").is_some());
             assert!(notes_for(found.as_ref(), &keys(Some(&pq), true), "1.2.3").is_none());
         }
-        for argus in [
+        for alcor in [
             json!({ "releaseNotes": 1, "signature": NOTES_SIG }),
             json!({ "releaseNotes": NOTES, "signature": true }),
             json!({ "releaseNotes": NOTES }),
             json!("notes"),
         ] {
-            let manifest = json!({ "version": "1.2.3", "argus": argus });
-            assert!(signed_notes(&manifest).is_none(), "{argus}");
+            let manifest = json!({ "version": "1.2.3", "alcor": alcor });
+            assert!(signed_notes(&manifest).is_none(), "{alcor}");
         }
     }
 
@@ -2283,7 +2283,7 @@ mod tests {
     fn kept_installer_records_keep_their_signatures() {
         // Written by a release before post-quantum signatures: still read.
         let old: Pending = serde_json::from_str(
-            r#"{"version":"1.2.3","channel":"stable","file":"Argus_1.2.3_x64-setup.exe","signature":"s","date":null,"signedNotes":null,"source":null}"#,
+            r#"{"version":"1.2.3","channel":"stable","file":"Alcor_1.2.3_x64-setup.exe","signature":"s","date":null,"signedNotes":null,"source":null}"#,
         )
         .unwrap();
         assert_eq!(old.pq_signature, None);
@@ -2580,7 +2580,7 @@ mod tests {
 
     impl Scratch {
         fn new(test: &str) -> Self {
-            let root = std::env::temp_dir().join(format!("argus-{test}-{}", std::process::id()));
+            let root = std::env::temp_dir().join(format!("alcor-{test}-{}", std::process::id()));
             let _ = fs::remove_dir_all(&root);
             fs::create_dir_all(&root).unwrap();
             Self(root)
@@ -2668,7 +2668,7 @@ mod tests {
     #[test]
     fn the_installer_that_starts_is_the_one_checked() {
         let scratch = Scratch::new("update-launch");
-        let name = "Argus_1.2.3_x64-setup.exe";
+        let name = "Alcor_1.2.3_x64-setup.exe";
         scratch.installer("real", name, b"checked");
         scratch.installer("other", name, b"swapped");
         let link = scratch.0.join("link");
@@ -2695,7 +2695,7 @@ mod tests {
     #[test]
     fn folders_that_are_links_are_refused() {
         let scratch = Scratch::new("update-folders");
-        let name = "Argus_1.2.3_x64-setup.exe";
+        let name = "Alcor_1.2.3_x64-setup.exe";
         let real = fs::canonicalize(scratch.installer("real", name, b"checked")).unwrap();
         no_links_on(&real).unwrap();
         junction(&scratch.0.join("link"), &scratch.0.join("real"));
@@ -2714,37 +2714,37 @@ mod tests {
     /// leads to the same place and still names the installer.
     #[test]
     fn the_shell_gets_the_real_path_in_its_usual_form() {
-        let name = std::ffi::OsStr::new("Argus_1.2.3_x64-setup.exe");
+        let name = std::ffi::OsStr::new("Alcor_1.2.3_x64-setup.exe");
         let usual = |real: &str| launch_path(Path::new(real), name);
         for (real, expected) in [
             (
-                r"\\?\C:\Users\a\AppData\Local\dev.argus.taskmanager\updates\Argus_1.2.3_x64-setup.exe",
-                r"C:\Users\a\AppData\Local\dev.argus.taskmanager\updates\Argus_1.2.3_x64-setup.exe",
+                r"\\?\C:\Users\a\AppData\Local\dev.alcor.taskmanager\updates\Alcor_1.2.3_x64-setup.exe",
+                r"C:\Users\a\AppData\Local\dev.alcor.taskmanager\updates\Alcor_1.2.3_x64-setup.exe",
             ),
             // AppData moved to another drive, or kept on a network share.
             (
-                r"\\?\D:\Local\updates\Argus_1.2.3_x64-setup.exe",
-                r"D:\Local\updates\Argus_1.2.3_x64-setup.exe",
+                r"\\?\D:\Local\updates\Alcor_1.2.3_x64-setup.exe",
+                r"D:\Local\updates\Alcor_1.2.3_x64-setup.exe",
             ),
             (
-                r"\\?\UNC\server\share\Local\updates\Argus_1.2.3_x64-setup.exe",
-                r"\\server\share\Local\updates\Argus_1.2.3_x64-setup.exe",
+                r"\\?\UNC\server\share\Local\updates\Alcor_1.2.3_x64-setup.exe",
+                r"\\server\share\Local\updates\Alcor_1.2.3_x64-setup.exe",
             ),
             (
-                r"\\?\C:\updates\argus_1.2.3_X64-SETUP.EXE",
-                r"C:\updates\argus_1.2.3_X64-SETUP.EXE",
+                r"\\?\C:\updates\alcor_1.2.3_X64-SETUP.EXE",
+                r"C:\updates\alcor_1.2.3_X64-SETUP.EXE",
             ),
         ] {
             assert_eq!(usual(real).as_deref(), Some(Path::new(expected)), "{real}");
         }
         for real in [
             // Another name: the shell would take it for another type of file.
-            r"\\?\C:\updates\Argus_1.2.3_x64-setup.scr",
+            r"\\?\C:\updates\Alcor_1.2.3_x64-setup.scr",
             // In the usual form the folder "a." is "a", another folder.
-            r"\\?\C:\a.\updates\Argus_1.2.3_x64-setup.exe",
+            r"\\?\C:\a.\updates\Alcor_1.2.3_x64-setup.exe",
             // No usual form.
-            r"\\?\Volume{6ec3ebe2-0000-0000-0000-100000000000}\updates\Argus_1.2.3_x64-setup.exe",
-            r"C:\updates\Argus_1.2.3_x64-setup.exe",
+            r"\\?\Volume{6ec3ebe2-0000-0000-0000-100000000000}\updates\Alcor_1.2.3_x64-setup.exe",
+            r"C:\updates\Alcor_1.2.3_x64-setup.exe",
         ] {
             assert_eq!(usual(real), None, "{real}");
         }
@@ -2755,7 +2755,7 @@ mod tests {
     #[test]
     fn an_installer_turned_into_a_link_is_not_started() {
         let scratch = Scratch::new("update-tagged");
-        let path = scratch.installer("real", "Argus_1.2.3_x64-setup.exe", b"checked");
+        let path = scratch.installer("real", "Alcor_1.2.3_x64-setup.exe", b"checked");
         let file = open_installer(&path);
         // A third-party tag no filter handles, set through a handle that
         // only writes attributes: share modes do not keep that out.

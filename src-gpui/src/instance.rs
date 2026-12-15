@@ -76,7 +76,7 @@ impl Failure {
         self.error.code()
     }
     pub fn report(&self) {
-        argus_service::taskmgr::ready::handover_failed(
+        alcor_service::taskmgr::ready::handover_failed(
             self.operation,
             self.error.code().0,
             self.sender_integrity,
@@ -186,8 +186,8 @@ fn acquire_with_timeout(
                     let _ = AllowSetForegroundWindow(pid);
                 }
             }
-            let switching = argus_core::privilege::is_elevated()
-                && std::env::current_exe().is_ok_and(|p| argus_service::admin::is_copy(&p, id))
+            let switching = alcor_core::privilege::is_elevated()
+                && std::env::current_exe().is_ok_and(|p| alcor_service::admin::is_copy(&p, id))
                 && unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }
                     .map(Handle)
                     .is_ok_and(|p| integrity(p.0).is_some_and(|level| level < 0x3000));
@@ -196,7 +196,7 @@ fn acquire_with_timeout(
                 switch_payload = format!(
                     "{}|{}\0",
                     cwd.to_string_lossy(),
-                    argus_service::admin::handoff_args().join("|")
+                    alcor_service::admin::handoff_args().join("|")
                 );
                 &switch_payload
             } else {
@@ -429,7 +429,7 @@ mod tests {
     use windows::Win32::System::Threading::CreateMutexW;
     fn name() -> String {
         format!(
-            "argus-instance-test-{}-{:?}",
+            "alcor-instance-test-{}-{:?}",
             std::process::id(),
             std::time::SystemTime::now()
         )
@@ -475,8 +475,8 @@ mod tests {
     #[test]
     fn activation_payload_is_bounded_and_compatible_with_older_windows_clients() {
         assert_eq!(
-            decode(b"C:\\work|argus.exe|--hidden\0").unwrap(),
-            vec!["argus.exe", "--hidden"]
+            decode(b"C:\\work|alcor.exe|--hidden\0").unwrap(),
+            vec!["alcor.exe", "--hidden"]
         );
         for payload in [
             b"missing terminator".as_slice(),
@@ -526,7 +526,7 @@ mod tests {
         let launches: Vec<_> = (0..4)
             .map(|i| {
                 let id = id.clone();
-                std::thread::spawn(move || acquire(&id, &[format!("argus-{i}")]).unwrap().is_none())
+                std::thread::spawn(move || acquire(&id, &[format!("alcor-{i}")]).unwrap().is_none())
             })
             .collect();
         for launch in launches {
@@ -535,7 +535,7 @@ mod tests {
         primary.join().unwrap();
         let mut received: Vec<_> = messages.try_iter().map(|a| a[0].clone()).collect();
         received.sort();
-        assert_eq!(received, ["argus-0", "argus-1", "argus-2", "argus-3"]);
+        assert_eq!(received, ["alcor-0", "alcor-1", "alcor-2", "alcor-3"]);
         assert!(acquire(&id, &[]).unwrap().is_some());
     }
 }

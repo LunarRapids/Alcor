@@ -59,7 +59,7 @@ const runs=[
  {pid,createTime:created,firstTs:first,lastTs:live.at(-1).ts,points:live.length,state:'recording'}
 ];
 const view={version:1,pid,createTime:created,name:'same.exe',state:'recording',liveRuns:1,
- program:{nativePath:'\\Device\\HarddiskVolume3\\Argus test\\one\\same.exe',displayPath:'C:\\Argus test\\one\\same.exe'},
+ program:{nativePath:'\\Device\\HarddiskVolume3\\Alcor test\\one\\same.exe',displayPath:'C:\\Alcor test\\one\\same.exe'},
  runs,totalRuns:2,totalPoints:live.length,runOffset:0,damaged:false,unconfirmed:0,
  firstSequence:101,hasEarlier:false,hasLater:false,points:live};
 fixture.snapshot.processes=[{...fixture.snapshot.processes[0],pid,ppid:0,createTime:created,instanceKey:undefined,name:'same.exe',description:'same.exe',appWindow:true}];

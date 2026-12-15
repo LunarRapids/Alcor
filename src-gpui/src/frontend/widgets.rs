@@ -256,8 +256,8 @@ fn remember(
 
 /// The privileged service's state in a few words (also used by the
 /// onboarding); `None` while it is not known.
-pub(in crate::frontend) fn service_state(status: Option<&argus_service::ServiceStatus>) -> String {
-    use argus_service::ServiceState;
+pub(in crate::frontend) fn service_state(status: Option<&alcor_service::ServiceStatus>) -> String {
+    use alcor_service::ServiceState;
     let Some(status) = status else {
         return label("settings.privilege.state.unknown");
     };
@@ -282,8 +282,8 @@ pub(in crate::frontend) fn service_state(status: Option<&argus_service::ServiceS
 }
 
 /// The service runs, answers and is ours.
-pub(in crate::frontend) fn service_connected(status: &argus_service::ServiceStatus) -> bool {
-    status.state == argus_service::ServiceState::Running
+pub(in crate::frontend) fn service_connected(status: &alcor_service::ServiceStatus) -> bool {
+    status.state == alcor_service::ServiceState::Running
         && status.authorized
         && status.error.is_none()
 }
