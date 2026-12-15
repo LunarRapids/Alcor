@@ -367,6 +367,70 @@ pub fn alcor_pick_replay_dir(app: &Host, is_temp: bool) -> Result<SettingsView, 
     Ok(settings_view(app))
 }
 
+pub fn alcor_pick_screenshot_dir(app: &Host) -> Result<SettingsView, String> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static PICK_SHOT_DIR_ACTIVE: AtomicBool = AtomicBool::new(false);
+    if PICK_SHOT_DIR_ACTIVE.swap(true, Ordering::AcqRel) {
+        return Ok(settings_view(app));
+    }
+    struct ResetGuard;
+    impl Drop for ResetGuard {
+        fn drop(&mut self) {
+            PICK_SHOT_DIR_ACTIVE.store(false, Ordering::Release);
+        }
+    }
+    let _reset = ResetGuard;
+
+    let title = argus_core::tr!("host.pickScreenshotDir");
+    if let Some(path_str) = super::pick_folder_win32(&title) {
+        let unsaved = app.settings().change(move |s| {
+            s.alcor.screenshot.save_dir = path_str.clone();
+        });
+        app.settings()
+            .save(&unsaved)
+            .map_err(|e| argus_core::os_message::io_error(&e))?;
+        let alcor = app.settings().get().alcor;
+        crate::shell::alcor_runtime::apply_settings(app, &alcor);
+        app.emit(crate::native_runtime::HostEvent::AlcorSettingsChanged);
+    }
+    Ok(settings_view(app))
+}
+
+pub fn alcor_pick_rtss_exe(app: &Host) -> Result<SettingsView, String> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static PICK_RTSS_ACTIVE: AtomicBool = AtomicBool::new(false);
+    if PICK_RTSS_ACTIVE.swap(true, Ordering::AcqRel) {
+        return Ok(settings_view(app));
+    }
+    struct ResetGuard;
+    impl Drop for ResetGuard {
+        fn drop(&mut self) {
+            PICK_RTSS_ACTIVE.store(false, Ordering::Release);
+        }
+    }
+    let _reset = ResetGuard;
+
+    let title = argus_core::tr!("host.pickRtssExe");
+    let picked = rfd::FileDialog::new()
+        .set_title(&title)
+        .add_filter("RTSS.exe", &["exe"])
+        .pick_file()
+        .map(|p| p.to_string_lossy().into_owned());
+    if let Some(path_str) = picked {
+        crate::shell::alcor_rtss::reset_uac_cancelled();
+        let unsaved = app.settings().change(move |s| {
+            s.alcor.rtss.exe_path = path_str.clone();
+        });
+        app.settings()
+            .save(&unsaved)
+            .map_err(|e| argus_core::os_message::io_error(&e))?;
+        let alcor = app.settings().get().alcor;
+        crate::shell::alcor_runtime::apply_settings(app, &alcor);
+        app.emit(crate::native_runtime::HostEvent::AlcorSettingsChanged);
+    }
+    Ok(settings_view(app))
+}
+
 pub fn alcor_resize_desktop(
     app: &Host,
     left_ratio_pct: Option<u8>,

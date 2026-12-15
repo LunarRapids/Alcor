@@ -3,6 +3,7 @@
     "general": "常规与外观",
     "privilegeSystem": "权限与系统",
     "performance": "性能与采样",
+    "power": "电源与续航",
     "processRules": "进程与规则",
     "language": "语言与外观",
     "startup": "启动与后台",
@@ -743,5 +744,29 @@
   "search": {
     "placeholder": "搜索设置",
     "noMatch": "没有匹配的设置"
+  },
+  "power": {
+    "statusNoBattery": "无电池（外接电源）",
+    "statusAc": "交流电源（插电）",
+    "statusDc": "电池供电（离电）",
+    "modeTitle": "电源策略模式",
+    "modeAuto": "自动区分（推荐）",
+    "modeAlwaysAc": "始终使用插电策略",
+    "modeAlwaysDc": "始终使用离电策略",
+    "modeAutoDescAc": "当前已生效：插电满血策略。拔掉电源 1.5 秒后自动切换为离电节能策略。",
+    "modeAutoDescDc": "当前已生效：离电节能策略。接通电源 1.5 秒后自动恢复插电满血策略。",
+    "modeAlwaysAcDesc": "已固定为插电满血策略，不随电源状态降频；下方离电节能选项已置灰停用。",
+    "modeAlwaysDcDesc": "已固定为离电节能策略，即使插电也按下方离电选项运行以获得最低功耗。",
+    "replayTitle": "离电时即时回放行为",
+    "replayDesc": "设置切换至电池供电时对后台硬件回放录制的处理方式。",
+    "replayKeepRemind": "保持运行并弹窗提醒（默认）",
+    "replayPauseRelease": "自动暂停并释放显卡（插电恢复）",
+    "replayKeepSilent": "保持运行且静默不提示",
+    "hwSaveTitle": "离电硬件与后台深度省电",
+    "hwSaveDesc": "离电时降低后台与全屏期间的采样频率、放缓慢速传感器轮询，并避免唤醒混合显卡笔记本上已休眠的独显。",
+    "fpsSleepTitle": "离电自动休眠帧率监控与 RTSS",
+    "fpsSleepDesc": "离电且非全屏游戏时暂停系统级 ETW 帧率会话，并安全退出由 Alcor 按需启动的 RTSS 进程。",
+    "animBalancedTitle": "离电界面动画降频至 60 帧",
+    "animBalancedDesc": "离电时将主窗口曲线由 120 帧降至 60 帧、浮窗与滚动文字同步降频，保留亚克力与圆角视觉效果。"
   }
 }

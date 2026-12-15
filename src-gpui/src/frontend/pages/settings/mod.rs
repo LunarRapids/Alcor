@@ -17,6 +17,7 @@ mod data;
 mod fonts;
 mod hotkey;
 mod language;
+mod power;
 mod privilege;
 mod results;
 mod rules;
@@ -27,12 +28,13 @@ mod update;
 pub(in crate::frontend) use animation::AdapterListing;
 pub(in crate::frontend) use cards::BODY_INDENT;
 
-pub(super) const SECTIONS: [&str; 4] = ["general", "privilege", "data", "rules"];
+pub(super) const SECTIONS: [&str; 5] = ["general", "privilege", "data", "power", "rules"];
 fn section_icon(section: &str) -> &'static str {
     match section {
         "general" => "ThemeIcon",
         "privilege" => "ShieldIcon",
         "data" => "TimerIcon",
+        "power" => "BatteryIcon",
         "rules" => "BoltIcon",
         _ => "InfoIcon",
     }
@@ -42,6 +44,7 @@ fn section_title(section: &str) -> String {
         "general" => label("settings.sections.general"),
         "privilege" => label("settings.sections.privilegeSystem"),
         "data" => label("settings.sections.performance"),
+        "power" => label("settings.sections.power"),
         "rules" => label("settings.sections.processRules"),
         _ => label(&format!("settings.sections.{section}")),
     }
@@ -341,6 +344,9 @@ impl Desktop {
                     )
                     .disabled(!self.held.settings.hardware_acceleration),
                 );
+            }
+            "power" => {
+                cards.extend(self.power_section_cards(window, cx));
             }
             "rules" => {
                 cards.push(self.setting_text(

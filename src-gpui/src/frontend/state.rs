@@ -256,6 +256,7 @@ pub(in crate::frontend) enum AlcorHotkeySlot {
     DesktopToggle,
     ReplayToggle,
     ReplaySave,
+    Screenshot,
 }
 
 /// Overlay, menu, dialog, toast, form, busy/error card, and workflow draft state.

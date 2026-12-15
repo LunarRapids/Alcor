@@ -162,6 +162,13 @@ struct StatusPayload {
     tone: StatusTone,
     duration_ms: u32,
     actions: Vec<PopupAction>,
+    on_body_click: Option<Arc<dyn Fn() + Send + Sync>>,
+}
+
+impl StatusPayload {
+    fn is_interactive(&self) -> bool {
+        !self.actions.is_empty() || self.on_body_click.is_some()
+    }
 }
 
 struct SharedPopups {
@@ -231,7 +238,40 @@ impl AlcorPopupsHandle {
 
     /// Always-topmost status toast (NEVER suppressed in fullscreen games; adaptive width).
     pub fn show_status(&self, text: impl Into<String>, tone: StatusTone, duration_ms: u32) {
-        self.show_status_with_actions(text, tone, duration_ms, Vec::new());
+        self.show_status_clickable(text, tone, duration_ms, None);
+    }
+
+    /// Always-topmost status toast with an optional body click callback (e.g. reveal saved file).
+    /// When `on_body_click` is `None`, the toast stays strictly click-through (`WS_EX_TRANSPARENT`).
+    pub fn show_status_clickable(
+        &self,
+        text: impl Into<String>,
+        tone: StatusTone,
+        duration_ms: u32,
+        on_body_click: Option<Arc<dyn Fn() + Send + Sync>>,
+    ) {
+        *self
+            .shared
+            .status_payload
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(StatusPayload {
+            text: text.into(),
+            tone,
+            duration_ms: duration_ms.clamp(1200, 15_000),
+            actions: Vec::new(),
+            on_body_click,
+        });
+        let raw = self.hwnd.load(Ordering::Acquire);
+        if raw != 0 {
+            unsafe {
+                let _ = PostMessageW(
+                    Some(HWND(raw as *mut _)),
+                    MSG_SHOW_STATUS,
+                    WPARAM(0),
+                    LPARAM(0),
+                );
+            }
+        }
     }
 
     /// Always-topmost interactive Win11 Acrylic notification with clickable buttons.
@@ -251,6 +291,7 @@ impl AlcorPopupsHandle {
             tone,
             duration_ms: duration_ms.clamp(1200, 15_000),
             actions,
+            on_body_click: None,
         });
         let raw = self.hwnd.load(Ordering::Acquire);
         if raw != 0 {
@@ -725,7 +766,7 @@ impl PopupsCtx {
             AnimPhase::Entering | AnimPhase::Exiting
         );
         if need && !self.anim_armed {
-            let tick_ms = if argus_core::qos::is_on_ac_power() {
+            let tick_ms = if !argus_core::qos::dc_balanced_animations_active() {
                 ANIM_TICK_AC_MS
             } else {
                 ANIM_TICK_DC_MS
@@ -840,11 +881,11 @@ impl PopupsCtx {
         if self.status_hwnd.0.is_null() {
             return;
         }
-        let has_actions = !payload.actions.is_empty();
+        let interactive = payload.is_interactive();
         unsafe {
             let ex = GetWindowLongPtrW(self.status_hwnd, GWL_EXSTYLE);
             let through = WS_EX_TRANSPARENT.0 as isize;
-            let wanted = if has_actions {
+            let wanted = if interactive {
                 ex & !through
             } else {
                 ex | through
@@ -868,7 +909,7 @@ impl PopupsCtx {
         };
         let dark = self.shared.dark_mode.load(Ordering::Acquire);
         let (primary_hmon, wa, s) = primary_monitor_info();
-        let fs_quiet = payload.actions.is_empty() && argus_core::qos::is_fullscreen_active();
+        let fs_quiet = !payload.is_interactive() && argus_core::qos::is_fullscreen_active();
         self.status_fullscreen_quiet = fs_quiet;
 
         let font_sz = (13.0 * s).round() as i32;
@@ -1164,7 +1205,7 @@ unsafe extern "system" fn popups_wndproc(
                     && ctx
                         .status_active
                         .as_ref()
-                        .is_some_and(|p| !p.actions.is_empty());
+                        .is_some_and(StatusPayload::is_interactive);
                 Some(LRESULT(if interactive {
                     HTCLIENT as isize
                 } else {
@@ -1209,6 +1250,13 @@ unsafe extern "system" fn popups_wndproc(
                         ctx.begin_hide_status();
                         std::thread::spawn(move || cb());
                     }
+                } else if let Some(cb) = ctx
+                    .status_active
+                    .as_ref()
+                    .and_then(|p| p.on_body_click.clone())
+                {
+                    ctx.begin_hide_status();
+                    std::thread::spawn(move || cb());
                 }
                 Some(LRESULT(0))
             }

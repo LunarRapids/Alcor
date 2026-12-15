@@ -11,7 +11,7 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 #[cfg(windows)]
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 #[cfg(windows)]
@@ -242,6 +242,8 @@ struct Adapter {
     clock_max_mhz: Option<f32>,
     /// The driver reported work that the engine counters do not show.
     driver_busy: bool,
+    /// Last time slow-changing GPU sensors (temp/power/fan) were queried on DC battery.
+    last_dc_sensor_read: Option<Instant>,
 }
 
 /// The engine's highest clock is what the adapter can reach ("the max
@@ -419,9 +421,30 @@ impl GpuTracker {
                 }
 
                 let busy = a.driver_busy || busy_luids.contains(luid_key(a.luid));
-                let access = a
+                let dc_save = crate::qos::dc_hardware_power_save_active();
+                let mut access = a
                     .gate
                     .sample(a.device.as_ref(), stats.util > 0.0, busy, now);
+                if dc_save {
+                    // On hybrid laptops under DC hardware power save, never wake an idle
+                    // discrete GPU solely to poll temperature/power/fan sensors.
+                    if !a.info.intel_integrated
+                        && a.device.is_some()
+                        && stats.util <= 0.01
+                        && !busy
+                        && a.info.dedicated_total > 0
+                    {
+                        access = Access::Asleep;
+                    } else if access == Access::Read
+                        && a.last_dc_sensor_read
+                            .is_some_and(|t| now.saturating_duration_since(t) < Duration::from_secs(4))
+                    {
+                        access = Access::Keep;
+                    }
+                }
+                if access == Access::Read {
+                    a.last_dc_sensor_read = Some(now);
+                }
                 (stats, access)
             })
             .collect();
@@ -834,6 +857,7 @@ fn describe(a: &D3DKMT_ADAPTERINFO, metadata: &mut metadata::Metadata) -> Option
             kept: DriverReadings::default(),
             clock_max_mhz: None,
             driver_busy: false,
+            last_dc_sensor_read: None,
         },
         has_location,
     ))

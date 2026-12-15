@@ -523,13 +523,12 @@ impl Sampler {
                     let background = state != WindowState::Shown || !main_visible;
                     let mut period = cadence(state, paused, interval, minimized, tray);
                     if background {
-                        // On battery DC, automatically throttle background/monitor polling to >= 2.5s
-                        // to maximize laptop endurance while keeping taskbar/desktop monitors live.
-                        let on_ac = argus_core::qos::is_on_ac_power();
-                        let min_bg = if on_ac {
-                            Duration::from_millis(1000)
-                        } else {
+                        // On battery DC with hardware power save enabled, automatically throttle
+                        // background/monitor polling to >= 2.5s to maximize laptop endurance.
+                        let min_bg = if argus_core::qos::dc_hardware_power_save_active() {
                             Duration::from_millis(2500)
+                        } else {
+                            Duration::from_millis(1000)
                         };
                         if period < min_bg {
                             period = min_bg;
@@ -574,10 +573,10 @@ impl Sampler {
                             && !argus_core::qos::is_gamebar_active()
                         {
                             sensors.disable();
-                            let fs_sleep = if argus_core::qos::is_on_ac_power() {
-                                Duration::from_secs(3)
-                            } else {
+                            let fs_sleep = if argus_core::qos::dc_hardware_power_save_active() {
                                 Duration::from_secs(5)
+                            } else {
+                                Duration::from_secs(3)
                             };
                             schedule.tick(now, fs_sleep);
                             continue;
@@ -602,8 +601,14 @@ impl Sampler {
                     let mut builder = collector.sample_unsealed();
                     let snapshot = builder.snapshot_mut();
                     // Skip privileged-service IPC + PawnIO MSR/SMBus reads when hidden and no monitor needs sensors.
+                    // Under DC hardware power save, pace slow-changing kernel sensor IPC to >= 4s.
                     if kernel_sensors && (hw_mask & argus_core::qos::HW_KERNEL_SENSORS) != 0 {
-                        sensors.enrich(snapshot, true, period, stale_after);
+                        let sensor_period = if argus_core::qos::dc_hardware_power_save_active() {
+                            period.max(Duration::from_secs(4))
+                        } else {
+                            period
+                        };
+                        sensors.enrich(snapshot, true, sensor_period, stale_after);
                     } else {
                         sensors.disable();
                     }

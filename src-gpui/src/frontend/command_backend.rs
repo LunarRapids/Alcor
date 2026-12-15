@@ -50,7 +50,10 @@ impl CommandBackend for LiveCommandBackend {
         let host = self.host.clone();
         if matches!(
             command,
-            AppCommand::PickPath { .. } | AppCommand::AlcorPickReplayDir { .. }
+            AppCommand::PickPath { .. }
+                | AppCommand::AlcorPickReplayDir { .. }
+                | AppCommand::AlcorPickScreenshotDir
+                | AppCommand::AlcorPickRtssExe
         ) {
             // `rfd::FileDialog` requires a COM STA apartment; spawn a dedicated
             // STA thread instead of running on GPUI's background pool.

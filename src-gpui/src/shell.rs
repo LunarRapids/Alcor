@@ -3,7 +3,9 @@
 pub(crate) mod alcor_media_widget;
 pub(crate) mod alcor_popups;
 pub(crate) mod alcor_render;
+pub(crate) mod alcor_rtss;
 pub(crate) mod alcor_runtime;
+pub(crate) mod alcor_screenshot;
 pub(crate) mod desk;
 pub(crate) mod displays;
 pub(crate) mod flyout;

@@ -60,6 +60,8 @@
       "hotkeyBusy": "Hotkey in use: {key}",
       "desktopOn": "Desktop Monitor On",
       "desktopOff": "Desktop Monitor Off",
+      "screenshotSaved": "Screenshot saved: {name}",
+      "screenshotFailed": "Screenshot capture failed",
       "batteryReplay": "On battery · Instant Replay active",
       "stopReplayBtn": "Turn off",
       "dismissToday": "Dismiss today"
@@ -93,6 +95,8 @@
     "pickFailed": "Couldn't open the dialog for choosing a file or folder.",
     "pickReplayTemp": "Select instant replay cache folder",
     "pickReplayExport": "Select instant replay export folder",
+    "pickScreenshotDir": "Select quick screenshot folder",
+    "pickRtssExe": "Select RTSS.exe executable",
     "dirMissing": "Folder not created yet: {path}",
     "invalidInterval": "This refresh interval isn't supported",
     "autostartNotInstalled": "This window was opened by the Task Manager replacement and no installed Alcor was found, so starting at sign-in can't be turned on here. Quit Alcor, run it directly, then turn this on."

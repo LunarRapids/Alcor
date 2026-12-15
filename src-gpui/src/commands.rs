@@ -41,8 +41,8 @@ pub use services::{
     set_service_start_type_registry, set_startup_enabled,
 };
 pub use settings::{
-    administrator_status, ai_access_status, alcor_pick_replay_dir, alcor_resize_desktop,
-    alcor_save_replay, alcor_toggle_replay, apply_administrator_mode, complete_onboarding, finish_hotkey,
+    administrator_status, ai_access_status, alcor_pick_replay_dir, alcor_pick_rtss_exe,
+    alcor_pick_screenshot_dir, alcor_resize_desktop, alcor_save_replay, alcor_toggle_replay, apply_administrator_mode, complete_onboarding, finish_hotkey,
     get_settings, manage_privileged_service, note_version_seen, privileged_service_status,
     resume_hotkey, rule_stats, save_change, set_administrator_mode, set_ai_access,
     set_alcor_settings, set_autostart, set_background_intervals, set_close_to_tray,

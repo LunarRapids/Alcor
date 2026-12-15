@@ -38,9 +38,20 @@ pub(in crate::frontend) struct XboxExtras {
     pub fps: FpsSnapshot,
     pub fps_curve: Vec<f32>,
     pub low_fps_curve: Vec<f32>,
+    pub rtss_connected: bool,
+    pub rtss_frametime_ms: Option<f32>,
+    pub rtss_low_01_fps: Option<f32>,
+    pub rtss_avg_fps: Option<f32>,
+    pub rtss_api: Option<String>,
+    pub frametime_curve: Vec<f32>,
+    pub low_01_fps_curve: Vec<f32>,
     pub selected_key: String,
     pub show_fps: bool,
     pub show_low_fps: bool,
+    pub show_frametime: bool,
+    pub show_low_01_fps: bool,
+    pub show_avg_fps: bool,
+    pub show_api: bool,
     pub show_chart: bool,
     /// When true, background & borders are 100% transparent without frost blur.
     pub pure_transparent: bool,
@@ -61,7 +72,17 @@ pub(in crate::frontend) fn panel_width_for(gauges_len: usize, extras: Option<&Xb
         return w.clamp(130., 1280.);
     }
     let scale = extras.map_or(1.0, |e| (e.font_scale_pct.clamp(80, 150) as f32) / 100.0);
-    let extra_rows = extras.map_or(0, |e| usize::from(e.show_fps) + usize::from(e.show_low_fps));
+    let extra_rows = extras.map_or(0, |e| {
+        let rtss_rows = if e.rtss_connected {
+            usize::from(e.show_frametime)
+                + usize::from(e.show_low_01_fps)
+                + usize::from(e.show_avg_fps)
+                + usize::from(e.show_api)
+        } else {
+            0
+        };
+        usize::from(e.show_fps) + usize::from(e.show_low_fps) + rtss_rows
+    });
     let show_chart = extras.map_or(true, |e| e.show_chart);
     let many_rows = gauges_len + extra_rows > 4;
     if !show_chart {
@@ -571,6 +592,181 @@ fn build_rows(drawn: &Drawn<'_>) -> Vec<GameBarRow> {
                     level: Level::Normal,
                 });
             }
+        }
+    }
+
+    // Emit RTSS-exclusive high-precision metrics (Frametime + curve, 0.1% Low, Avg FPS, Graphics API)
+    // only while RTSS sampling is actively connected.
+    if let Some(ex) = extras
+        && ex.rtss_connected
+    {
+        if ex.show_frametime {
+            let (val_s, big_s, sub_s, samples, y_max) = if let Some(ft) = ex.rtss_frametime_ms
+                && ft > 0.05
+            {
+                let peak = ex
+                    .frametime_curve
+                    .iter()
+                    .copied()
+                    .fold(16.7f32, f32::max)
+                    .max(ft);
+                let ceiling = if peak <= 16.7 {
+                    20.0
+                } else if peak <= 33.4 {
+                    40.0
+                } else {
+                    (peak / 10.0).ceil() * 10.0
+                };
+                let s = if ex.frametime_curve.len() >= 2 {
+                    ex.frametime_curve.clone()
+                } else {
+                    vec![ft; 2]
+                };
+                (
+                    format!("{ft:.1} ms"),
+                    format!("{ft:.1} ms"),
+                    crate::frontend::theme::label("components.alcor.desk.frametimeSub"),
+                    s,
+                    ceiling,
+                )
+            } else {
+                (
+                    "--".into(),
+                    "--".into(),
+                    crate::frontend::theme::label("components.alcor.desk.waiting3d"),
+                    vec![0.0; 2],
+                    20.0,
+                )
+            };
+            rows.push(GameBarRow {
+                key: "fps_frametime".into(),
+                cat: MetricCat::FrameRate,
+                label: crate::frontend::theme::label("components.alcor.desk.frametime"),
+                value_short: val_s,
+                big_value: big_s,
+                subtitle: sub_s,
+                y_max_label: format!("{y_max:.0} ms"),
+                y_max,
+                samples,
+                level: Level::Normal,
+            });
+        }
+        if ex.show_low_01_fps {
+            let (val_s, sub_s, samples, y_max) = if let Some(v) = ex.rtss_low_01_fps && v > 0.5 {
+                let peak = ex
+                    .low_01_fps_curve
+                    .iter()
+                    .copied()
+                    .fold(60.0f32, f32::max)
+                    .max(v);
+                let ceiling = if peak <= 60.0 {
+                    60.0
+                } else if peak <= 120.0 {
+                    120.0
+                } else if peak <= 240.0 {
+                    240.0
+                } else {
+                    (peak / 60.0).ceil() * 60.0
+                };
+                let s = if ex.low_01_fps_curve.len() >= 2 {
+                    ex.low_01_fps_curve.clone()
+                } else {
+                    vec![v; 2]
+                };
+                (
+                    format!("{v:.0}"),
+                    crate::frontend::theme::label("components.alcor.desk.fps01Low"),
+                    s,
+                    ceiling,
+                )
+            } else {
+                (
+                    "--".into(),
+                    crate::frontend::theme::label("components.alcor.desk.waiting3d"),
+                    vec![0.0; 2],
+                    60.0,
+                )
+            };
+            rows.push(GameBarRow {
+                key: "fps_low_01".into(),
+                cat: MetricCat::FrameRate,
+                label: "0.1% Low".into(),
+                value_short: val_s.clone(),
+                big_value: val_s,
+                subtitle: sub_s,
+                y_max_label: format!("{y_max:.0}"),
+                y_max,
+                samples,
+                level: Level::Normal,
+            });
+        }
+        if ex.show_avg_fps {
+            let (val_s, sub_s, samples, y_max) = if let Some(v) = ex.rtss_avg_fps && v > 0.5 {
+                let ceiling = if v <= 60.0 {
+                    60.0
+                } else if v <= 120.0 {
+                    120.0
+                } else if v <= 240.0 {
+                    240.0
+                } else {
+                    (v / 60.0).ceil() * 60.0
+                };
+                let s = if ex.fps_curve.len() >= 2 {
+                    ex.fps_curve.clone()
+                } else {
+                    vec![v; 2]
+                };
+                (
+                    format!("{v:.0}"),
+                    crate::frontend::theme::label("components.alcor.desk.fpsAvgSub"),
+                    s,
+                    ceiling,
+                )
+            } else {
+                (
+                    "--".into(),
+                    crate::frontend::theme::label("components.alcor.desk.waiting3d"),
+                    vec![0.0; 2],
+                    60.0,
+                )
+            };
+            rows.push(GameBarRow {
+                key: "fps_avg".into(),
+                cat: MetricCat::FrameRate,
+                label: crate::frontend::theme::label("components.alcor.desk.fpsAvg"),
+                value_short: val_s.clone(),
+                big_value: val_s,
+                subtitle: sub_s,
+                y_max_label: format!("{y_max:.0}"),
+                y_max,
+                samples,
+                level: Level::Normal,
+            });
+        }
+        if ex.show_api {
+            let api_s = ex.rtss_api.clone().unwrap_or_else(|| "--".into());
+            let sub_s = if ex.rtss_api.is_some() {
+                crate::frontend::theme::label("components.alcor.desk.graphicsApiSub")
+            } else {
+                crate::frontend::theme::label("components.alcor.desk.waiting3d")
+            };
+            let s = if ex.fps_curve.len() >= 2 {
+                ex.fps_curve.clone()
+            } else {
+                vec![0.0; 2]
+            };
+            rows.push(GameBarRow {
+                key: "fps_api".into(),
+                cat: MetricCat::FrameRate,
+                label: crate::frontend::theme::label("components.alcor.desk.graphicsApi"),
+                value_short: api_s.clone(),
+                big_value: api_s,
+                subtitle: sub_s,
+                y_max_label: "FPS".into(),
+                y_max: 120.0,
+                samples: s,
+                level: Level::Normal,
+            });
         }
     }
 

@@ -68,6 +68,7 @@ pub struct ReplayConfig {
     pub memory_budget_mb: u32,
     pub disk_segment_secs: u8,
     pub target_monitor: ReplayMonitorTarget,
+    pub organize_by_app: bool,
     pub dc_toast_suppressed_date: Option<String>,
 }
 
@@ -113,6 +114,7 @@ impl From<&AlcorReplaySettings> for ReplayConfig {
             memory_budget_mb: s.memory_budget_mb.clamp(256, 8192),
             disk_segment_secs: s.disk_segment_secs.clamp(2, 10),
             target_monitor,
+            organize_by_app: s.organize_by_app,
             dc_toast_suppressed_date: s.dc_toast_suppressed_date.clone(),
         }
     }
@@ -224,7 +226,7 @@ pub fn resolve_replay_tmp_dir(custom: &str) -> PathBuf {
 pub fn resolve_replay_export_dir(custom: &str) -> PathBuf {
     let resolved = argus_app::settings::ensure_portable_replay_dir(
         custom,
-        argus_app::settings::default_videos_dir(),
+        argus_app::settings::default_replay_export_dir(),
     );
     PathBuf::from(resolved)
 }

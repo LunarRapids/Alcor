@@ -57,6 +57,8 @@
       "hotkeyBusy": "快捷键被占用: {key}",
       "desktopOn": "桌面监控已开启",
       "desktopOff": "桌面监控已关闭",
+      "screenshotSaved": "已保存截图: {name}",
+      "screenshotFailed": "截图失败，请稍后重试",
       "batteryReplay": "已切换电池供电 · 即时回放运行中",
       "stopReplayBtn": "关闭回放",
       "dismissToday": "今日不再提示"
@@ -90,6 +92,8 @@
     "pickFailed": "无法打开选择文件或文件夹的对话框。",
     "pickReplayTemp": "选择即时回放临时切片目录",
     "pickReplayExport": "选择即时回放视频导出目录",
+    "pickScreenshotDir": "选择快捷截图保存目录",
+    "pickRtssExe": "选择 RTSS.exe 可执行文件",
     "dirMissing": "目录暂未生成：{path}",
     "invalidInterval": "不支持此刷新间隔",
     "autostartNotInstalled": "此窗口由任务管理器替换打开，未找到已安装的 Alcor，无法在此开启开机启动。请退出 Alcor，直接运行 Alcor 后再开启。"

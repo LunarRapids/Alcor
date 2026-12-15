@@ -84,13 +84,14 @@ struct OptionRow {
 
 /// The page's sections, in order: one per available component, the limits
 /// their readings share, then the planned ones.
-pub(in crate::frontend) const SECTIONS: [&str; 7] = [
+pub(in crate::frontend) const SECTIONS: [&str; 8] = [
     "tray",
     "desktop",
     "taskbar",
     "media",
     "lockkeys",
     "replay",
+    "screenshot",
     "thresholds",
 ];
 /// The icon of the thresholds' section, which is no component.
@@ -185,6 +186,7 @@ impl Desktop {
         let media = self.alcor_media_cards(window, cx);
         let lockkeys = self.alcor_lock_keys_cards(window, cx);
         let replay = self.alcor_replay_cards(window, cx);
+        let screenshot = self.alcor_screenshot_cards(window, cx);
         let thresholds = self.threshold_cards(window, cx);
         let section =
             |key: &'static str, cards: Vec<SectionCard>, overlays: Vec<AnyElement>| RailSection {
@@ -195,7 +197,8 @@ impl Desktop {
                         "thresholds" => THRESHOLDS_GLYPH,
                         "media" => "PlayIcon",
                         "lockkeys" => "LockIcon",
-                        "replay" => "ChartIcon",
+                        "replay" => "ChartLineIcon",
+                        "screenshot" => "SquareDashedIcon",
                         key => COMPONENTS
                             .iter()
                             .find(|component| component.key == key)
@@ -213,6 +216,7 @@ impl Desktop {
             section("media", media, Vec::new()),
             section("lockkeys", lockkeys, Vec::new()),
             section("replay", replay, Vec::new()),
+            section("screenshot", screenshot, Vec::new()),
             section("thresholds", thresholds, Vec::new()),
         ];
         self.section_page(
@@ -717,14 +721,22 @@ impl Desktop {
         } else {
             kinds.iter().map(|kind| kind.key.to_owned()).collect()
         };
+        const ALL_FPS_KEYS: [&str; 6] = [
+            "fps",
+            "fps_low",
+            "fps_frametime",
+            "fps_low_01",
+            "fps_avg",
+            "fps_api",
+        ];
         let mut fps_keys: Vec<String> = {
-            let mut keys: Vec<String> = Vec::with_capacity(2);
+            let mut keys: Vec<String> = Vec::with_capacity(ALL_FPS_KEYS.len());
             for k in &self.held.settings.alcor.desktop_fps_order {
-                if (k == "fps" || k == "fps_low") && !keys.contains(k) {
+                if ALL_FPS_KEYS.contains(&k.as_str()) && !keys.contains(k) {
                     keys.push(k.clone());
                 }
             }
-            for fallback in ["fps", "fps_low"] {
+            for fallback in ALL_FPS_KEYS {
                 if !keys.iter().any(|k| k == fallback) {
                     keys.push(fallback.to_owned());
                 }
@@ -980,18 +992,30 @@ impl Desktop {
                 .justify_center()
                 .child(icon("GripIcon", color).size(px(14.)))
         };
+        let rtss_live = self.held.settings.alcor.rtss.enabled
+            && crate::shell::alcor_rtss::status(&self.held.settings.alcor.rtss).is_connected();
+        let fps_is_rtss_only = |key: &str| -> bool {
+            matches!(key, "fps_frametime" | "fps_low_01" | "fps_avg" | "fps_api")
+        };
         let fps_label = |key: &str| -> String {
-            if key == "fps_low" {
-                "1% Low".into()
-            } else {
-                label("components.metrics.fpsLive")
+            match key {
+                "fps_low" => "1% Low".into(),
+                "fps_frametime" => label("components.metrics.fpsFrametime"),
+                "fps_low_01" => "0.1% Low".into(),
+                "fps_avg" => label("components.metrics.fpsAvg"),
+                "fps_api" => label("components.metrics.fpsApi"),
+                _ => label("components.metrics.fpsLive"),
             }
         };
         let fps_enabled = |key: &str| -> bool {
-            if key == "fps_low" {
-                self.held.settings.alcor.gamebar_show_low_fps
-            } else {
-                self.held.settings.alcor.gamebar_show_fps
+            let a = &self.held.settings.alcor;
+            match key {
+                "fps_low" => a.gamebar_show_low_fps,
+                "fps_frametime" => a.rtss.show_frametime,
+                "fps_low_01" => a.rtss.show_low_01_fps,
+                "fps_avg" => a.rtss.show_avg_fps,
+                "fps_api" => a.rtss.show_api,
+                _ => a.gamebar_show_fps,
             }
         };
         let fps_face = |keys: &[String]| {
@@ -1016,7 +1040,7 @@ impl Desktop {
             let list = format!("{id}/fps");
             let on = fps_enabled(key);
             let name = fps_label(key);
-            let is_low = key == "fps_low";
+            let item_disabled = fps_is_rtss_only(key) && !rtss_live;
             let lifted = lift
                 .as_ref()
                 .is_some_and(|lift| lift.list == list && lift.key == key);
@@ -1033,6 +1057,7 @@ impl Desktop {
             let desktop = desktop.clone();
             let keys = fps_keys.clone();
             let key_owned = key.to_owned();
+            let key_click = key.to_owned();
             let element = Button::new(SharedString::from(format!("{id}-fps-{key}")))
                 .relative()
                 .h(px(OPTION))
@@ -1045,54 +1070,59 @@ impl Desktop {
                 .rounded(px(4.))
                 .text_size(theme::font(13.))
                 .line_height(theme::line_height())
-                .text_color(p.ink)
+                .text_color(if item_disabled { p.muted } else { p.ink })
+                .when(item_disabled, |opt| opt.opacity(0.55))
                 .role(Role::CheckBox)
                 .aria_toggled(if on { Toggled::True } else { Toggled::False })
-                .when(!lifted, |opt| {
+                .when(!lifted && !item_disabled, |opt| {
                     opt.hover(move |s| s.bg(p.hover))
                         .active(move |s| s.bg(p.press))
                 })
-                .child(self.check_box(on, false))
+                .child(self.check_box(on, item_disabled))
                 .child(div().min_w_0().truncate().child(name))
                 .child(record(&list, "fps", key))
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|this, event: &MouseDownEvent, _, cx| {
-                        this.perf.readings_order.press(event.position);
-                        cx.stop_propagation();
-                    }),
-                )
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.send_alcor_update(
-                        |a| {
-                            if is_low {
-                                a.gamebar_show_low_fps = !on;
-                            } else {
-                                a.gamebar_show_fps = !on;
-                            }
-                        },
-                        window,
-                        cx,
-                    );
-                }))
-                .on_drag(Lifted, move |_, _, window, cx| {
-                    let pointer = window.mouse_position();
-                    let flow = Flow::Lines {
-                        gap: OPTION_GAP,
-                        line_gap: OPTION_LINE_GAP,
-                    };
-                    let _ = desktop.update(cx, |this, cx| {
-                        this.perf.readings_order.take(
-                            &list,
-                            "fps",
-                            &key_owned,
-                            flow,
-                            keys.clone(),
-                            pointer,
+                .when(!item_disabled, |opt| {
+                    opt.on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                            this.perf.readings_order.press(event.position);
+                            cx.stop_propagation();
+                        }),
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        let k = key_click.clone();
+                        this.send_alcor_update(
+                            |a| match k.as_str() {
+                                "fps_low" => a.gamebar_show_low_fps = !on,
+                                "fps_frametime" => a.rtss.show_frametime = !on,
+                                "fps_low_01" => a.rtss.show_low_01_fps = !on,
+                                "fps_avg" => a.rtss.show_avg_fps = !on,
+                                "fps_api" => a.rtss.show_api = !on,
+                                _ => a.gamebar_show_fps = !on,
+                            },
+                            window,
+                            cx,
                         );
-                        cx.notify();
-                    });
-                    cx.new(|_| Unseen)
+                    }))
+                    .on_drag(Lifted, move |_, _, window, cx| {
+                        let pointer = window.mouse_position();
+                        let flow = Flow::Lines {
+                            gap: OPTION_GAP,
+                            line_gap: OPTION_LINE_GAP,
+                        };
+                        let _ = desktop.update(cx, |this, cx| {
+                            this.perf.readings_order.take(
+                                &list,
+                                "fps",
+                                &key_owned,
+                                flow,
+                                keys.clone(),
+                                pointer,
+                            );
+                            cx.notify();
+                        });
+                        cx.new(|_| Unseen)
+                    })
                 });
             shift::shifted(element, offset, 1.).into_any_element()
         };

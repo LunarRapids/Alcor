@@ -3,6 +3,7 @@
     "general": "General & appearance",
     "privilegeSystem": "Permissions & system",
     "performance": "Performance & sampling",
+    "power": "Power & battery",
     "processRules": "Processes & rules",
     "language": "Language and appearance",
     "startup": "Startup and tray",
@@ -764,5 +765,29 @@
   "search": {
     "placeholder": "Search settings",
     "noMatch": "No matching settings"
+  },
+  "power": {
+    "statusNoBattery": "No battery (AC)",
+    "statusAc": "AC power (plugged in)",
+    "statusDc": "On battery",
+    "modeTitle": "Power policy mode",
+    "modeAuto": "Automatic (recommended)",
+    "modeAlwaysAc": "Always use AC policy",
+    "modeAlwaysDc": "Always use battery policy",
+    "modeAutoDescAc": "Active: full AC policy. Switches to battery-saving policy 1.5 s after unplugging.",
+    "modeAutoDescDc": "Active: battery-saving policy. Restores full AC policy 1.5 s after plugging in.",
+    "modeAlwaysAcDesc": "Locked to full AC policy regardless of power state; battery options below are disabled.",
+    "modeAlwaysDcDesc": "Locked to battery-saving policy even while plugged in for minimal power draw.",
+    "replayTitle": "Instant Replay on battery",
+    "replayDesc": "Choose how background hardware replay behaves when running on battery power.",
+    "replayKeepRemind": "Keep running and remind (default)",
+    "replayPauseRelease": "Auto-pause and release GPU (resume on AC)",
+    "replayKeepSilent": "Keep running silently",
+    "hwSaveTitle": "Battery hardware & background power save",
+    "hwSaveDesc": "Slows background and fullscreen polling, paces slow sensor reads, and avoids waking sleeping discrete GPUs on hybrid laptops.",
+    "fpsSleepTitle": "Sleep FPS tracing & managed RTSS on battery",
+    "fpsSleepDesc": "Pauses native ETW FPS tracing outside fullscreen games and gracefully stops Alcor-launched RTSS while on battery.",
+    "animBalancedTitle": "Step animations down to 60 FPS on battery",
+    "animBalancedDesc": "Steps chart curves from 120 to 60 FPS and throttles popups and marquee ticks on battery while keeping acrylic and visual effects intact."
   }
 }

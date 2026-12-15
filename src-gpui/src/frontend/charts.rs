@@ -1996,7 +1996,14 @@ impl Desktop {
         if self.charts.tick_queued {
             return;
         }
-        let mode = self.charts.clock.borrow().mode;
+        let raw_mode = self.charts.clock.borrow().mode;
+        let mode = if raw_mode == motion::Mode::Fluid
+            && argus_core::qos::dc_balanced_animations_active()
+        {
+            motion::Mode::Balanced
+        } else {
+            raw_mode
+        };
         let refresh = motion::display_refresh(window.refresh_interval(cx));
         if mode == motion::Mode::Pixel
             && let Some(layer) = self.charts.layer.clone()
@@ -2067,7 +2074,14 @@ impl Desktop {
             let _ = owner.update(cx, |this, cx| {
                 this.charts.tick_queued = false;
                 this.charts.frame = this.charts.frame.wrapping_add(1);
-                let mode = this.charts.clock.borrow().mode;
+                let raw_mode = this.charts.clock.borrow().mode;
+                let mode = if raw_mode == motion::Mode::Fluid
+                    && argus_core::qos::dc_balanced_animations_active()
+                {
+                    motion::Mode::Balanced
+                } else {
+                    raw_mode
+                };
                 let refresh = motion::display_refresh(window.refresh_interval(cx));
                 let target_period = motion::frame_period(mode, Some(refresh));
                 let every = (target_period.as_secs_f64() / refresh.as_secs_f64())

@@ -9,8 +9,8 @@ use super::*;
 use crate::app_command::{AppCommand, RequestMeta};
 use crate::frontend::state::AlcorHotkeySlot;
 use crate::frontend::widgets::Field;
-use crate::settings::AlcorSettings;
-use crate::shell::alcor_runtime;
+use crate::settings::{AlcorSettings, ToastClickMode};
+use crate::shell::{alcor_rtss, alcor_runtime, alcor_screenshot};
 use alcor_replay::capability::AdmissionResult;
 use alcor_replay::ring_buffer::{estimate_buffer_mb, resolve_effective_buffer_mode};
 use alcor_replay::{
@@ -94,6 +94,7 @@ impl Desktop {
                 AlcorHotkeySlot::DesktopToggle => a.gamebar_hotkey = chord,
                 AlcorHotkeySlot::ReplayToggle => a.replay.hotkey_toggle = chord,
                 AlcorHotkeySlot::ReplaySave => a.replay.hotkey_save = chord,
+                AlcorHotkeySlot::Screenshot => a.screenshot.hotkey = chord,
             },
             window,
             cx,
@@ -523,6 +524,25 @@ impl Desktop {
         if alcor.gamebar_show_low_fps {
             featured_opts.push(("fps_low".into(), format!("{l_fps} 1% Low")));
         }
+        let rtss_status = alcor_rtss::status(&alcor.rtss);
+        let rtss_live = alcor.rtss.enabled && rtss_status.is_connected();
+        if rtss_live {
+            if alcor.rtss.show_frametime {
+                featured_opts.push((
+                    "fps_frametime".into(),
+                    format!("{l_fps} {}", label("components.metrics.fpsFrametime")),
+                ));
+            }
+            if alcor.rtss.show_low_01_fps {
+                featured_opts.push(("fps_low_01".into(), format!("{l_fps} 0.1% Low")));
+            }
+            if alcor.rtss.show_avg_fps {
+                featured_opts.push((
+                    "fps_avg".into(),
+                    format!("{l_fps} {}", label("components.metrics.fpsAvg")),
+                ));
+            }
+        }
         if featured_opts.is_empty() {
             featured_opts.push(("cpu".into(), format!("CPU {l_usage}")));
         }
@@ -731,7 +751,10 @@ impl Desktop {
         )
         .disabled(desk_off);
 
-        // 4. Hotkey (always stays enabled so user can toggle Desktop Monitor back on with hotkey)
+        // 4. RTSS High-Precision Frame Rate Sampling (pure data reader; native Alcor UI)
+        let rtss_card = self.alcor_rtss_card(&alcor.rtss, rtss_status, window, cx);
+
+        // 5. Hotkey (always stays enabled so user can toggle Desktop Monitor back on with hotkey)
         let toggle_hk_lbl = label("components.alcor.desk.toggleHotkey");
         let hk_card = SectionCard::new(
             self.setting(
@@ -754,11 +777,189 @@ impl Desktop {
 
         vec![
             chart_card,
+            rtss_card,
             appearance_card,
             size_card,
             behavior_card,
             hk_card,
         ]
+    }
+
+    fn alcor_rtss_card(
+        &self,
+        rtss: &crate::settings::AlcorRtssSettings,
+        status: alcor_rtss::RtssStatus,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> SectionCard {
+        let p = self.nav.palette;
+        let (pill_text, pill_tone) = if !rtss.enabled {
+            (label("components.alcor.rtss.statusDisabled"), "neutral")
+        } else {
+            match status {
+                alcor_rtss::RtssStatus::Connected { .. } => {
+                    (label("components.alcor.rtss.statusConnected"), "ok")
+                }
+                alcor_rtss::RtssStatus::PausedByPower => {
+                    (label("components.alcor.rtss.statusPausedDc"), "warn")
+                }
+                alcor_rtss::RtssStatus::UacCancelled => {
+                    (label("components.alcor.rtss.statusUacCancelled"), "warn")
+                }
+                alcor_rtss::RtssStatus::NotRunning { .. } => {
+                    (label("components.alcor.rtss.statusNotRunning"), "neutral")
+                }
+                alcor_rtss::RtssStatus::NotInstalled => {
+                    (label("components.alcor.rtss.statusNotInstalled"), "neutral")
+                }
+            }
+        };
+
+        let title = label("components.alcor.rtss.title");
+        let desc = label("components.alcor.rtss.desc");
+        let enabled_toggle = self.toggle(
+            "alcor-rtss-enabled",
+            title.clone(),
+            rtss.enabled,
+            false,
+            |this, v, window, cx| {
+                if v {
+                    alcor_rtss::reset_uac_cancelled();
+                }
+                this.send_alcor_update(|a| a.rtss.enabled = v, window, cx);
+            },
+            window,
+            cx,
+        );
+
+        let sub_disabled = !rtss.enabled;
+        let auto_cb = self.alcor_check_item(
+            "alcor-rtss-auto-manage",
+            label("components.alcor.rtss.autoManage"),
+            rtss.auto_manage,
+            sub_disabled,
+            |a, v| {
+                if v {
+                    alcor_rtss::reset_uac_cancelled();
+                }
+                a.rtss.auto_manage = v;
+            },
+            cx,
+        );
+        let hide_tray_cb = self.alcor_check_item(
+            "alcor-rtss-hide-tray",
+            label("components.alcor.rtss.hideTray"),
+            rtss.hide_tray_icon,
+            sub_disabled || !rtss.auto_manage,
+            |a, v| a.rtss.hide_tray_icon = v,
+            cx,
+        );
+
+        let detected_path = alcor_rtss::detect_rtss_exe(&rtss.exe_path)
+            .map(|pb| pb.to_string_lossy().into_owned())
+            .unwrap_or_else(|| label("components.alcor.rtss.pathNotFound"));
+        let path_lbl = label("components.alcor.rtss.pathLabel");
+        let pick_btn = self
+            .btn_small(
+                "alcor-rtss-pick-exe",
+                label("components.alcor.replay.change"),
+                None,
+                Tone::Plain,
+            )
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.request(
+                    AppCommand::AlcorPickRtssExe,
+                    None,
+                    RequestMeta::default(),
+                    window,
+                    cx,
+                );
+            }))
+            .into_any_element();
+        let mut path_btns = vec![pick_btn];
+        if !rtss.exe_path.trim().is_empty() {
+            path_btns.push(
+                self.btn_small(
+                    "alcor-rtss-reset-exe",
+                    label("components.alcor.desk.resetDefault"),
+                    None,
+                    Tone::Plain,
+                )
+                .on_click(cx.listener(|this, _, window, cx| {
+                    alcor_rtss::reset_uac_cancelled();
+                    this.send_alcor_update(|a| a.rtss.exe_path.clear(), window, cx);
+                }))
+                .into_any_element(),
+            );
+        }
+
+        let path_row = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(12.))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .child(
+                        div()
+                            .min_w(px(88.))
+                            .flex_shrink_0()
+                            .text_color(p.ink)
+                            .child(path_lbl.clone()),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(theme::font(12.))
+                            .text_color(p.muted)
+                            .child(detected_path),
+                    ),
+            )
+            .child(div().flex().items_center().gap(px(6.)).children(path_btns));
+
+        let tip_txt = label("components.alcor.rtss.tip");
+        let body = div()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_x(px(12.))
+                    .gap_y(px(4.))
+                    .when(sub_disabled, |d| d.opacity(0.55))
+                    .child(auto_cb)
+                    .child(hide_tray_cb),
+            )
+            .child(path_row)
+            .child(
+                div()
+                    .text_size(theme::font(11.5))
+                    .text_color(p.muted)
+                    .child(tip_txt.clone()),
+            )
+            .into_any_element();
+
+        SectionCard::new(
+            self.setting_card(
+                "alcor-desk-rtss-card",
+                self.glyph("GaugeIcon"),
+                title.clone(),
+                Some(desc.clone().into_any_element()),
+                None,
+                vec![self.state_pill(pill_text, pill_tone), enabled_toggle],
+                Some(body),
+            ),
+            [title, desc, path_lbl, tip_txt, "RTSS".into()],
+        )
     }
 
     /// Taskbar Monitor mouse interaction controls (merged into one compact card).
@@ -1620,6 +1821,15 @@ impl Desktop {
         let folders_title = label("components.alcor.replay.folders");
         let export_dir_lbl = label("components.alcor.replay.exportDir");
         let cache_dir_lbl = label("components.alcor.replay.cacheDir");
+        let org_app_lbl = label("components.alcor.archive.organizeByApp");
+        let org_app_cb = self.alcor_check_item(
+            "alcor-replay-organize-app",
+            org_app_lbl.clone(),
+            rep.organize_by_app,
+            replay_off,
+            |a, v| a.replay.organize_by_app = v,
+            cx,
+        );
         let dirs_card = SectionCard::new(
             self.setting_card(
                 "alcor-replay-dirs",
@@ -1645,10 +1855,54 @@ impl Desktop {
                             temp_disabled,
                             temp_btn,
                         ))
+                        .child(org_app_cb)
                         .into_any_element(),
                 ),
             ),
-            [folders_title, export_dir_lbl, cache_dir_lbl],
+            [folders_title, export_dir_lbl, cache_dir_lbl, org_app_lbl],
+        )
+        .disabled(replay_off);
+
+        let toast_opts = [
+            ToastClickMode::DesktopOnly,
+            ToastClickMode::Always,
+            ToastClickMode::Off,
+        ];
+        let toast_labels = vec![
+            label("components.alcor.toastClick.desktopOnly"),
+            label("components.alcor.toastClick.always"),
+            label("components.alcor.toastClick.off"),
+        ];
+        let toast_sel = toast_opts
+            .iter()
+            .position(|m| *m == rep.toast_click_mode)
+            .or(Some(0));
+        let toast_title = label("components.alcor.toastClick.title");
+        let toast_desc = label("components.alcor.toastClick.desc");
+        let toast_ctrl = self.select(
+            "alcor-replay-toast-click",
+            toast_title.clone(),
+            toast_labels.clone(),
+            toast_sel,
+            replay_off,
+            move |this, idx, window, cx| {
+                let mode = toast_opts[idx];
+                this.send_alcor_update(|a| a.replay.toast_click_mode = mode, window, cx);
+            },
+            cx,
+        );
+        let mut toast_terms = vec![toast_title.clone(), toast_desc.clone()];
+        toast_terms.extend(toast_labels);
+        let toast_card = SectionCard::new(
+            self.setting(
+                "alcor-replay-toast-card",
+                self.glyph("BellIcon"),
+                toast_title,
+                Some(toast_desc.into_any_element()),
+                None,
+                vec![toast_ctrl],
+            ),
+            toast_terms,
         )
         .disabled(replay_off);
 
@@ -1709,7 +1963,300 @@ impl Desktop {
             buf_card,
             color_audio_card,
             dirs_card,
+            toast_card,
             hotkeys_card,
         ]
+    }
+
+    /// Quick Screenshot settings cards (zero idle overhead; works on AC & DC).
+    pub(super) fn alcor_screenshot_cards(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<SectionCard> {
+        let shot = self.held.settings.alcor.screenshot.clone();
+        let shot_off = !shot.enabled;
+        let p = self.nav.palette;
+
+        // 1. Master toggle
+        let enable_card = self.alcor_toggle_card(
+            "alcor-shot-enabled",
+            "SquareDashedIcon",
+            label("components.alcor.screenshot.title"),
+            Some(label("components.alcor.screenshot.desc")),
+            shot.enabled,
+            false,
+            |a, v| a.screenshot.enabled = v,
+            window,
+            cx,
+        );
+
+        // 2. Hotkey (default Ctrl+F9)
+        let hk_title = label("components.alcor.screenshot.hotkeyTitle");
+        let hk_desc = label("components.alcor.screenshot.hotkeyDesc");
+        let hk_card = SectionCard::new(
+            self.setting(
+                "alcor-shot-hotkey",
+                self.glyph("KeyboardIcon"),
+                hk_title.clone(),
+                Some(hk_desc.clone().into_any_element()),
+                None,
+                self.alcor_hotkey_controls(
+                    "alcor-hk-shot",
+                    AlcorHotkeySlot::Screenshot,
+                    &shot.hotkey,
+                    shot_off,
+                    window,
+                    cx,
+                ),
+            ),
+            [hk_title, hk_desc],
+        )
+        .disabled(shot_off);
+
+        // 3. Target monitor + cursor visibility
+        let displays = alcor_screenshot::list_connected_displays();
+        let mut mon_keys: Vec<String> = vec!["cursor".into(), "primary".into()];
+        let mut mon_labels: Vec<String> = vec![
+            label("components.alcor.screenshot.monCursor"),
+            label("components.alcor.screenshot.monPrimary"),
+        ];
+        for (idx, disp) in displays.iter().enumerate() {
+            let key = format!("device:{}", disp.device_name);
+            let name = if disp.primary {
+                tr!(
+                    "components.alcor.screenshot.monDisplayPrimary",
+                    index = idx + 1,
+                    width = disp.width(),
+                    height = disp.height()
+                )
+            } else {
+                tr!(
+                    "components.alcor.screenshot.monDisplay",
+                    index = idx + 1,
+                    width = disp.width(),
+                    height = disp.height()
+                )
+            };
+            mon_keys.push(key);
+            mon_labels.push(name);
+        }
+        let saved_mon = shot.target_monitor.trim();
+        let mut mon_sel = mon_keys
+            .iter()
+            .position(|k| k.eq_ignore_ascii_case(saved_mon));
+        if mon_sel.is_none() && saved_mon.starts_with("device:") {
+            mon_keys.push(saved_mon.to_string());
+            mon_labels.push(label("components.alcor.screenshot.monDisconnected"));
+            mon_sel = Some(mon_keys.len() - 1);
+        }
+        let mon_sel = mon_sel.or(Some(0));
+        let mon_keys_cb = mon_keys.clone();
+        let mon_ctrl = self.select(
+            "alcor-shot-monitor",
+            label("components.alcor.screenshot.monitorLabel"),
+            mon_labels.clone(),
+            mon_sel,
+            shot_off,
+            move |this, idx, window, cx| {
+                if let Some(key) = mon_keys_cb.get(idx).cloned() {
+                    this.send_alcor_update(|a| a.screenshot.target_monitor = key, window, cx);
+                }
+            },
+            cx,
+        );
+
+        let cur_keys: &[&str] = &["hidden", "followScreen"];
+        let cur_labels = vec![
+            label("components.alcor.screenshot.cursorHidden"),
+            label("components.alcor.screenshot.cursorFollow"),
+        ];
+        let cur_sel = cur_keys
+            .iter()
+            .position(|k| *k == shot.cursor_mode.as_str())
+            .or(Some(0));
+        let cur_ctrl = self.select(
+            "alcor-shot-cursor",
+            label("components.alcor.screenshot.cursorLabel"),
+            cur_labels.clone(),
+            cur_sel,
+            shot_off,
+            move |this, idx, window, cx| {
+                let mode = cur_keys[idx].to_string();
+                this.send_alcor_update(|a| a.screenshot.cursor_mode = mode, window, cx);
+            },
+            cx,
+        );
+
+        let capture_title = label("components.alcor.screenshot.captureTitle");
+        let capture_desc = label("components.alcor.screenshot.captureDesc");
+        let mut capture_terms = vec![capture_title.clone(), capture_desc.clone()];
+        capture_terms.extend(mon_labels);
+        capture_terms.extend(cur_labels);
+        let capture_card = SectionCard::new(
+            self.setting(
+                "alcor-shot-capture",
+                self.glyph("DisplayIcon"),
+                capture_title,
+                Some(capture_desc.into_any_element()),
+                None,
+                vec![mon_ctrl, cur_ctrl],
+            ),
+            capture_terms,
+        )
+        .disabled(shot_off);
+
+        // 4. Save folder, per-app subfolder archiving, clipboard copy
+        let save_path = if shot.save_dir.trim().is_empty() {
+            crate::settings::default_screenshot_save_dir()
+                .to_string_lossy()
+                .into_owned()
+        } else {
+            shot.save_dir.clone()
+        };
+        let save_dir_lbl = label("components.alcor.screenshot.saveDirLabel");
+        let pick_dir_btn = self
+            .btn_small(
+                "alcor-shot-pick-dir",
+                label("components.alcor.replay.change"),
+                None,
+                Tone::Plain,
+            )
+            .disabled(shot_off)
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.request(
+                    AppCommand::AlcorPickScreenshotDir,
+                    None,
+                    RequestMeta::default(),
+                    window,
+                    cx,
+                );
+            }))
+            .into_any_element();
+        let save_row = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(12.))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .child(
+                        div()
+                            .min_w(px(88.))
+                            .flex_shrink_0()
+                            .text_color(if shot_off { p.muted } else { p.ink })
+                            .child(save_dir_lbl.clone()),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(theme::font(12.))
+                            .text_color(p.muted)
+                            .child(save_path),
+                    ),
+            )
+            .child(pick_dir_btn);
+
+        let org_lbl = label("components.alcor.archive.organizeByApp");
+        let org_cb = self.alcor_check_item(
+            "alcor-shot-organize-app",
+            org_lbl.clone(),
+            shot.organize_by_app,
+            shot_off,
+            |a, v| a.screenshot.organize_by_app = v,
+            cx,
+        );
+        let clip_lbl = label("components.alcor.screenshot.copyClipboard");
+        let clip_cb = self.alcor_check_item(
+            "alcor-shot-clipboard",
+            clip_lbl.clone(),
+            shot.copy_to_clipboard,
+            shot_off,
+            |a, v| a.screenshot.copy_to_clipboard = v,
+            cx,
+        );
+        let output_title = label("components.alcor.screenshot.outputTitle");
+        let output_card = SectionCard::new(
+            self.setting_card(
+                "alcor-shot-output",
+                self.glyph("FolderIcon"),
+                output_title.clone(),
+                None,
+                None,
+                Vec::new(),
+                Some(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(8.))
+                        .child(save_row)
+                        .child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .gap_x(px(12.))
+                                .gap_y(px(4.))
+                                .child(org_cb)
+                                .child(clip_cb),
+                        )
+                        .into_any_element(),
+                ),
+            ),
+            [output_title, save_dir_lbl, org_lbl, clip_lbl],
+        )
+        .disabled(shot_off);
+
+        // 5. Toast Click-to-Reveal (Off / DesktopOnly / Always)
+        let toast_opts = [
+            ToastClickMode::DesktopOnly,
+            ToastClickMode::Always,
+            ToastClickMode::Off,
+        ];
+        let toast_labels = vec![
+            label("components.alcor.toastClick.desktopOnly"),
+            label("components.alcor.toastClick.always"),
+            label("components.alcor.toastClick.off"),
+        ];
+        let toast_sel = toast_opts
+            .iter()
+            .position(|m| *m == shot.toast_click_mode)
+            .or(Some(0));
+        let toast_title = label("components.alcor.toastClick.title");
+        let toast_desc = label("components.alcor.toastClick.desc");
+        let toast_ctrl = self.select(
+            "alcor-shot-toast-click",
+            toast_title.clone(),
+            toast_labels.clone(),
+            toast_sel,
+            shot_off,
+            move |this, idx, window, cx| {
+                let mode = toast_opts[idx];
+                this.send_alcor_update(|a| a.screenshot.toast_click_mode = mode, window, cx);
+            },
+            cx,
+        );
+        let mut toast_terms = vec![toast_title.clone(), toast_desc.clone()];
+        toast_terms.extend(toast_labels);
+        let toast_card = SectionCard::new(
+            self.setting(
+                "alcor-shot-toast-card",
+                self.glyph("BellIcon"),
+                toast_title,
+                Some(toast_desc.into_any_element()),
+                None,
+                vec![toast_ctrl],
+            ),
+            toast_terms,
+        )
+        .disabled(shot_off);
+
+        vec![enable_card, hk_card, capture_card, output_card, toast_card]
     }
 }

@@ -863,6 +863,10 @@ impl ReplayController {
     }
 
     pub fn save_replay(&self, export_dir: &str) {
+        self.save_replay_with_archive(export_dir, false);
+    }
+
+    pub fn save_replay_with_archive(&self, export_dir: &str, organize_by_app: bool) {
         if !self.is_active() {
             (self.on_notice)(ReplayNotice::SaveError("即时回放未开启".to_string()));
             return;
@@ -896,7 +900,9 @@ impl ReplayController {
             return;
         }
 
-        let out_dir = crate::resolve_replay_export_dir(export_dir);
+        let base_dir = crate::resolve_replay_export_dir(export_dir);
+        let out_dir =
+            argus_app::settings::resolve_app_archive_dir(&base_dir, organize_by_app, None);
         let stem = unsafe {
             let st = GetLocalTime();
             format!(

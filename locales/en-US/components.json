@@ -6,6 +6,7 @@
     "media": "Taskbar player",
     "lockkeys": "Lock key indicator",
     "replay": "Instant replay",
+    "screenshot": "Quick screenshot",
     "thresholds": "Thresholds",
     "planned": "More components"
   },
@@ -59,7 +60,10 @@
     "diskNumber": "Disk {index}",
     "absent": "Not connected",
     "fpsGroup": "FPS",
-    "fpsLive": "Live FPS"
+    "fpsLive": "Live FPS",
+    "fpsFrametime": "Frametime",
+    "fpsAvg": "Avg FPS",
+    "fpsApi": "Graphics API"
   },
   "metric": {
     "cpu": {
@@ -452,6 +456,13 @@
       "memUsedDetail": "Used {used} / {total} GB",
       "waiting3d": "Waiting for 3D frames",
       "fps1Low": "1% Low FPS",
+      "fps01Low": "0.1% Low FPS",
+      "frametime": "Frametime",
+      "frametimeSub": "RTSS frame time",
+      "fpsAvg": "Avg FPS",
+      "fpsAvgSub": "RTSS rolling average",
+      "graphicsApi": "Graphics API",
+      "graphicsApiSub": "Active 3D rendering API",
       "window60s": "60s",
       "chartMetric": "Chart metric",
       "rightChart": "Right-side chart",
@@ -563,6 +574,51 @@
       "hotkeys": "Hotkeys",
       "hkToggle": "Toggle replay",
       "hkSave": "Save replay"
+    },
+    "rtss": {
+      "title": "RTSS high-precision FPS sampling",
+      "desc": "Reads frame rate and frametime directly from RTSS shared memory, unlocking Frametime, 0.1% Low, Avg FPS, and Graphics API",
+      "statusDisabled": "Disabled",
+      "statusConnected": "Connected",
+      "statusPausedDc": "Paused on battery",
+      "statusUacCancelled": "UAC cancelled",
+      "statusNotRunning": "Not running",
+      "statusNotInstalled": "RTSS not found",
+      "autoManage": "Auto-manage RTSS (ready on AC, exit on battery)",
+      "hideTray": "Silently hide managed RTSS tray icon",
+      "pathLabel": "RTSS path",
+      "pathNotFound": "Not detected automatically; select RTSS.exe manually",
+      "tip": "Samples RTSS shared memory only; HUD stays 100% native Alcor UI. Turning off RTSS autostart and built-in OSD is recommended."
+    },
+    "archive": {
+      "organizeByApp": "Organize into foreground app subfolders (e.g. \\Alcor\\AppName\\)"
+    },
+    "toastClick": {
+      "title": "Click saved toast to reveal file",
+      "desc": "Click the top saved notification to locate the saved file in File Explorer.",
+      "desktopOnly": "Desktop mode only (default)",
+      "always": "Always clickable (including fullscreen)",
+      "off": "Off (notification only)"
+    },
+    "screenshot": {
+      "title": "Enable quick screenshot",
+      "desc": "Zero background threads or idle VRAM; captures lossless PNG only when the hotkey is pressed.",
+      "hotkeyTitle": "Screenshot hotkey",
+      "hotkeyDesc": "Supports any key combination or function key; defaults to Ctrl+F9.",
+      "captureTitle": "Target display & cursor",
+      "captureDesc": "Includes automatic HDR tone-mapping and portrait rotation correction; unplugged fixed displays fall back to Primary.",
+      "monitorLabel": "Target display",
+      "monCursor": "Display with cursor (default)",
+      "monPrimary": "Primary display only",
+      "monDisplayPrimary": "Display {index} ({width}×{height} · Primary)",
+      "monDisplay": "Display {index} ({width}×{height})",
+      "monDisconnected": "Disconnected display (falls back to Primary)",
+      "cursorLabel": "Mouse cursor",
+      "cursorHidden": "Always hide cursor (default)",
+      "cursorFollow": "Follow on-screen cursor visibility",
+      "outputTitle": "Save location & actions",
+      "saveDirLabel": "Save folder",
+      "copyClipboard": "Also copy to clipboard"
     }
   }
 }

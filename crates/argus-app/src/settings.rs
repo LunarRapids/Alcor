@@ -13,7 +13,7 @@ mod graphics;
 mod monitors;
 mod store;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use argus_core::history::{HistoryDetail, HistoryLimit, HistoryOptions, RecordGroups, Recording};
@@ -360,6 +360,176 @@ impl Default for AlcorLockKeysSettings {
     }
 }
 
+/// How Alcor switches between AC (plugged-in) and DC (battery) policies.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PowerPolicyMode {
+    /// Follow physical OS AC/DC status automatically (desktops stay on AC).
+    #[default]
+    Auto,
+    /// Always run full-power AC policies regardless of battery state.
+    AlwaysAc,
+    /// Always run battery-saving DC policies even while plugged in.
+    AlwaysDc,
+}
+
+impl PowerPolicyMode {
+    pub fn as_qos_u8(self) -> u8 {
+        match self {
+            Self::Auto => argus_core::qos::POWER_POLICY_AUTO,
+            Self::AlwaysAc => argus_core::qos::POWER_POLICY_ALWAYS_AC,
+            Self::AlwaysDc => argus_core::qos::POWER_POLICY_ALWAYS_DC,
+        }
+    }
+}
+
+/// Action taken for an active Instant Replay session when running on battery policy.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ReplayBatteryPolicy {
+    /// Keep running and show the once-daily interactive reminder toast (v1.0.1 default).
+    #[default]
+    KeepAndRemind,
+    /// Pause and fully release GPU/audio capture on DC; auto-resume when back on AC.
+    PauseAndRelease,
+    /// Keep running silently with relaxed idle keepalive and audio polling.
+    KeepSilent,
+}
+
+/// Click behavior on the top-center "Saved Screenshot / Saved Replay" status toast.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ToastClickMode {
+    /// Pure click-through toast; never intercepts mouse clicks.
+    Off,
+    /// Clickable on normal desktop to reveal the saved file in Explorer; click-through in fullscreen games.
+    #[default]
+    DesktopOnly,
+    /// Globally clickable everywhere (including fullscreen games) to reveal the saved file in Explorer.
+    Always,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AlcorPowerSettings {
+    pub mode: PowerPolicyMode,
+    pub replay_battery_policy: ReplayBatteryPolicy,
+    /// Slow background polling (>=2.5s), throttle slow sensors (3-5s), and avoid waking sleeping dGPUs on DC.
+    pub dc_hardware_power_save: bool,
+    /// Pause idle ETW FPS sessions and stop Alcor-managed RTSS on DC.
+    pub dc_sleep_fps_monitor: bool,
+    /// Step curves 120->60 FPS, popups 125->60 Hz, marquee 60->30 FPS on DC while keeping visual materials intact.
+    pub dc_balanced_animations: bool,
+}
+
+impl Default for AlcorPowerSettings {
+    fn default() -> Self {
+        Self {
+            mode: PowerPolicyMode::Auto,
+            replay_battery_policy: ReplayBatteryPolicy::KeepAndRemind,
+            dc_hardware_power_save: true,
+            dc_sleep_fps_monitor: true,
+            dc_balanced_animations: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AlcorRtssSettings {
+    /// Read FPS/Frametime/API from `RTSSSharedMemoryV2` when RTSS is running (UI remains native Alcor).
+    pub enabled: bool,
+    /// Let Alcor start RTSS silently on AC and gracefully stop Alcor-launched RTSS on DC/display-off/lid/exit.
+    pub auto_manage: bool,
+    /// Attempt to hide the tray icon of an Alcor-launched RTSS instance via `NIM_DELETE`.
+    pub hide_tray_icon: bool,
+    /// Optional custom path to `RTSS.exe` (empty = auto-detect from registry / standard install path).
+    pub exe_path: String,
+    /// RTSS-exclusive Desktop Monitor metrics (editable only while RTSS is enabled and running).
+    pub show_frametime: bool,
+    pub show_low_01_fps: bool,
+    pub show_avg_fps: bool,
+    pub show_api: bool,
+}
+
+impl Default for AlcorRtssSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            auto_manage: true,
+            hide_tray_icon: true,
+            exe_path: String::new(),
+            show_frametime: true,
+            show_low_01_fps: false,
+            show_avg_fps: false,
+            show_api: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AlcorScreenshotSettings {
+    pub enabled: bool,
+    pub hotkey: String,
+    pub save_dir: String,
+    /// "cursor" | "primary" | "device:\\.\DISPLAY1"
+    pub target_monitor: String,
+    /// "hidden" | "followScreen"
+    pub cursor_mode: String,
+    /// Save into `<save_dir>\<AppName>\` (or `Desktop\`) when true, else directly in `<save_dir>\`.
+    pub organize_by_app: bool,
+    pub copy_to_clipboard: bool,
+    pub toast_click_mode: ToastClickMode,
+}
+
+/// Resolves the current user's Windows Pictures known folder (`FOLDERID_Pictures`),
+/// falling back to `%USERPROFILE%\Pictures`.
+pub fn default_pictures_dir() -> PathBuf {
+    #[cfg(windows)]
+    {
+        use windows::Win32::System::Com::CoTaskMemFree;
+        use windows::Win32::UI::Shell::{FOLDERID_Pictures, KF_FLAG_CREATE, SHGetKnownFolderPath};
+        if let Ok(pwstr) = unsafe { SHGetKnownFolderPath(&FOLDERID_Pictures, KF_FLAG_CREATE, None) }
+        {
+            let s = unsafe { pwstr.to_string().ok() };
+            unsafe { CoTaskMemFree(Some(pwstr.0 as *const _)) };
+            if let Some(dir) = s.filter(|v| !v.trim().is_empty()) {
+                return PathBuf::from(dir);
+            }
+        }
+    }
+    if let Ok(profile) = std::env::var("USERPROFILE") {
+        return PathBuf::from(profile).join("Pictures");
+    }
+    std::env::temp_dir().join("AlcorPictures")
+}
+
+/// Default Instant Replay top-level export directory (`Videos\Alcor`).
+pub fn default_replay_export_dir() -> PathBuf {
+    default_videos_dir().join("Alcor")
+}
+
+/// Default Quick Screenshot top-level save directory (`Pictures\Alcor`).
+pub fn default_screenshot_save_dir() -> PathBuf {
+    default_pictures_dir().join("Alcor")
+}
+
+impl Default for AlcorScreenshotSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            hotkey: "Ctrl+F9".into(),
+            save_dir: default_screenshot_save_dir().to_string_lossy().into_owned(),
+            target_monitor: "cursor".into(),
+            cursor_mode: "hidden".into(),
+            organize_by_app: false,
+            copy_to_clipboard: false,
+            toast_click_mode: ToastClickMode::DesktopOnly,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct AlcorReplaySettings {
@@ -384,6 +554,9 @@ pub struct AlcorReplaySettings {
     pub disk_segment_secs: u8,
     /// "foregroundWindow" | "primary"
     pub target_monitor: String,
+    /// Save into `<export_dir>\<AppName>\` (or `Desktop\`) when true, else directly in `<export_dir>\`.
+    pub organize_by_app: bool,
+    pub toast_click_mode: ToastClickMode,
     pub dc_toast_suppressed_date: Option<String>,
 }
 
@@ -429,6 +602,149 @@ pub fn default_replay_cache_dir() -> PathBuf {
     std::env::temp_dir().join("AlcorCache")
 }
 
+/// Sanitizes an application/game name into a safe Windows single-segment folder name.
+/// Falls back to `"Desktop"` if empty or a Windows reserved device name.
+pub fn sanitize_folder_name(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len().min(64));
+    for ch in raw.trim().chars() {
+        if ch.is_control() || matches!(ch, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') {
+            out.push('_');
+        } else {
+            out.push(ch);
+        }
+        if out.chars().count() >= 64 {
+            break;
+        }
+    }
+    let cleaned = out.trim().trim_end_matches(['.', ' ']);
+    if cleaned.is_empty() {
+        return "Desktop".into();
+    }
+    let upper = cleaned.to_ascii_uppercase();
+    let is_reserved = matches!(
+        upper.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    );
+    if is_reserved {
+        format!("{cleaned}_")
+    } else {
+        cleaned.to_string()
+    }
+}
+
+/// Detects the current foreground application/game folder name (`"Desktop"` when on the
+/// Windows desktop shell, taskbar, or Alcor itself). Zero background cost: called only
+/// at the exact moment a user saves a replay or takes a screenshot.
+pub fn detect_foreground_app_folder_name() -> String {
+    #[cfg(windows)]
+    {
+        use windows::Win32::Foundation::CloseHandle;
+        use windows::Win32::System::Threading::{
+            OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+            QueryFullProcessImageNameW,
+        };
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GetClassNameW, GetForegroundWindow, GetWindowThreadProcessId,
+        };
+        unsafe {
+            let fg = GetForegroundWindow();
+            if fg.0.is_null() {
+                return "Desktop".into();
+            }
+            let mut cls = [0u16; 64];
+            let n = GetClassNameW(fg, &mut cls) as usize;
+            let cls_name = String::from_utf16_lossy(&cls[..n]);
+            if matches!(
+                cls_name.as_str(),
+                "WorkerW" | "Progman" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd"
+            ) {
+                return "Desktop".into();
+            }
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(fg, Some(&mut pid));
+            if pid == 0 || pid == std::process::id() {
+                return "Desktop".into();
+            }
+            if let Ok(handle) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) {
+                let mut buf = [0u16; 1024];
+                let mut len = buf.len() as u32;
+                let ok = QueryFullProcessImageNameW(
+                    handle,
+                    PROCESS_NAME_WIN32,
+                    windows::core::PWSTR(buf.as_mut_ptr()),
+                    &mut len,
+                )
+                .is_ok();
+                let _ = CloseHandle(handle);
+                if ok && len > 0 {
+                    let full = String::from_utf16_lossy(&buf[..len as usize]);
+                    let path = PathBuf::from(&full);
+                    let stem = path
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("Desktop");
+                    if stem.eq_ignore_ascii_case("explorer")
+                        || stem.eq_ignore_ascii_case("shellexperiencehost")
+                        || stem.eq_ignore_ascii_case("searchhost")
+                        || stem.eq_ignore_ascii_case("startmenuexperiencehost")
+                        || stem.eq_ignore_ascii_case("alcor")
+                    {
+                        return "Desktop".into();
+                    }
+                    return sanitize_folder_name(stem);
+                }
+            }
+        }
+    }
+    "Desktop".into()
+}
+
+/// Resolves the output directory for a replay clip or screenshot.
+/// When `organize_by_app` is `false`, returns `base_dir` directly;
+/// when `true`, creates and returns `base_dir/<AppName>` (or `Desktop`).
+pub fn resolve_app_archive_dir(
+    base_dir: &Path,
+    organize_by_app: bool,
+    override_app_name: Option<&str>,
+) -> PathBuf {
+    if !organize_by_app {
+        let _ = std::fs::create_dir_all(base_dir);
+        return base_dir.to_path_buf();
+    }
+    let folder = match override_app_name {
+        Some(name) => sanitize_folder_name(name),
+        None => detect_foreground_app_folder_name(),
+    };
+    let target = base_dir.join(folder);
+    if std::fs::create_dir_all(&target).is_ok() {
+        target
+    } else {
+        let _ = std::fs::create_dir_all(base_dir);
+        base_dir.to_path_buf()
+    }
+}
+
 /// Ensures a replay folder path is valid on the current machine and exists on disk.
 /// If `configured` is empty or points to a missing drive / another PC's user profile,
 /// automatically remaps to `fallback` and creates the directory.
@@ -472,7 +788,7 @@ pub fn ensure_portable_replay_dir(configured: &str, fallback: PathBuf) -> String
 
 impl Default for AlcorReplaySettings {
     fn default() -> Self {
-        let export_dir = default_videos_dir().to_string_lossy().into_owned();
+        let export_dir = default_replay_export_dir().to_string_lossy().into_owned();
         let temp_dir = default_replay_cache_dir().to_string_lossy().into_owned();
         Self {
             enabled: false,
@@ -490,6 +806,8 @@ impl Default for AlcorReplaySettings {
             memory_budget_mb: 1024,
             disk_segment_secs: 3,
             target_monitor: "foregroundWindow".into(),
+            organize_by_app: false,
+            toast_click_mode: ToastClickMode::DesktopOnly,
             dc_toast_suppressed_date: None,
         }
     }
@@ -501,6 +819,9 @@ pub struct AlcorSettings {
     pub media: AlcorMediaSettings,
     pub lock_keys: AlcorLockKeysSettings,
     pub replay: AlcorReplaySettings,
+    pub power: AlcorPowerSettings,
+    pub rtss: AlcorRtssSettings,
+    pub screenshot: AlcorScreenshotSettings,
     /// Featured metric shown in the Desktop Monitor right-hand 60s graph.
     pub gamebar_featured: String,
     pub gamebar_show_fps: bool,
@@ -540,6 +861,9 @@ impl Default for AlcorSettings {
             media: AlcorMediaSettings::default(),
             lock_keys: AlcorLockKeysSettings::default(),
             replay: AlcorReplaySettings::default(),
+            power: AlcorPowerSettings::default(),
+            rtss: AlcorRtssSettings::default(),
+            screenshot: AlcorScreenshotSettings::default(),
             gamebar_featured: "cpu".into(),
             gamebar_show_fps: true,
             gamebar_show_low_fps: true,
@@ -780,10 +1104,16 @@ impl Settings {
                 }
             }
         }
-        self.alcor.replay.export_dir =
-            ensure_portable_replay_dir(&self.alcor.replay.export_dir, default_videos_dir());
+        self.alcor.replay.export_dir = ensure_portable_replay_dir(
+            &self.alcor.replay.export_dir,
+            default_replay_export_dir(),
+        );
         self.alcor.replay.temp_dir =
             ensure_portable_replay_dir(&self.alcor.replay.temp_dir, default_replay_cache_dir());
+        self.alcor.screenshot.save_dir = ensure_portable_replay_dir(
+            &self.alcor.screenshot.save_dir,
+            default_screenshot_save_dir(),
+        );
     }
 
     /// The sampler's cadences while minimized and while in the tray.
@@ -1697,5 +2027,66 @@ mod tests {
         let reloaded = SettingsStore::load(path).get();
         assert!(reloaded.alcor.replay.enabled);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn sanitize_folder_name_handles_reserved_invalid_and_empty() {
+        assert_eq!(sanitize_folder_name("Cyberpunk 2077"), "Cyberpunk 2077");
+        assert_eq!(sanitize_folder_name("  Game: One/Two*  "), "Game_ One_Two_");
+        assert_eq!(sanitize_folder_name(""), "Desktop");
+        assert_eq!(sanitize_folder_name("   ...  "), "Desktop");
+        assert_eq!(sanitize_folder_name("CON"), "CON_");
+        assert_eq!(sanitize_folder_name("nul"), "nul_");
+        assert_eq!(sanitize_folder_name("COM1"), "COM1_");
+        let long = "a".repeat(100);
+        assert_eq!(sanitize_folder_name(&long).len(), 64);
+    }
+
+    #[test]
+    fn resolve_app_archive_dir_respects_toggle() {
+        let base = scratch();
+        assert_eq!(resolve_app_archive_dir(&base, false, Some("Game")), base);
+        assert_eq!(
+            resolve_app_archive_dir(&base, true, Some("Game:2")),
+            base.join("Game_2")
+        );
+        assert!(base.join("Game_2").is_dir());
+        assert_eq!(
+            resolve_app_archive_dir(&base, true, Some("")),
+            base.join("Desktop")
+        );
+        assert!(base.join("Desktop").is_dir());
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn v102_defaults_match_spec() {
+        let def = AlcorSettings::default();
+        assert_eq!(def.power.mode, PowerPolicyMode::Auto);
+        assert_eq!(
+            def.power.replay_battery_policy,
+            ReplayBatteryPolicy::KeepAndRemind
+        );
+        assert!(def.power.dc_hardware_power_save);
+        assert!(def.power.dc_sleep_fps_monitor);
+        assert!(def.power.dc_balanced_animations);
+
+        assert!(!def.rtss.enabled);
+        assert!(def.rtss.auto_manage);
+        assert!(def.rtss.hide_tray_icon);
+        assert!(def.rtss.exe_path.is_empty());
+
+        assert!(def.screenshot.enabled);
+        assert_eq!(def.screenshot.hotkey, "Ctrl+F9");
+        assert_eq!(def.screenshot.target_monitor, "cursor");
+        assert_eq!(def.screenshot.cursor_mode, "hidden");
+        assert!(!def.screenshot.organize_by_app);
+        assert!(!def.screenshot.copy_to_clipboard);
+        assert_eq!(def.screenshot.toast_click_mode, ToastClickMode::DesktopOnly);
+        assert!(Path::new(&def.screenshot.save_dir).ends_with("Alcor"));
+
+        assert!(!def.replay.organize_by_app);
+        assert_eq!(def.replay.toast_click_mode, ToastClickMode::DesktopOnly);
+        assert!(Path::new(&def.replay.export_dir).ends_with("Alcor"));
     }
 }

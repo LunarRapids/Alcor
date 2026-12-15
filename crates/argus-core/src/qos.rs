@@ -32,12 +32,25 @@ pub struct CpuTopology {
 
 static TOPOLOGY: OnceLock<CpuTopology> = OnceLock::new();
 static DISPLAY_ON: AtomicBool = AtomicBool::new(true);
-static ON_AC_POWER: AtomicBool = AtomicBool::new(true);
+/// True physical OS AC/DC line state from `GetSystemPowerStatus` / `GUID_ACDC_POWER_SOURCE`.
+static PHYSICAL_ON_AC_POWER: AtomicBool = AtomicBool::new(true);
+/// Whether the machine reports a system battery (`BatteryFlag` neither 128 nor 255).
+static HAS_SYSTEM_BATTERY: AtomicBool = AtomicBool::new(false);
+/// Effective power policy mode: 0 = Auto (follow physical AC/DC), 1 = AlwaysAc, 2 = AlwaysDc.
+static POWER_POLICY_MODE: AtomicU8 = AtomicU8::new(0);
+/// Fine-grained DC battery-saving switches (effective only when `!is_on_ac_power()`).
+static DC_HW_POWER_SAVE: AtomicBool = AtomicBool::new(true);
+static DC_SLEEP_FPS_MONITOR: AtomicBool = AtomicBool::new(true);
+static DC_BALANCED_ANIMATIONS: AtomicBool = AtomicBool::new(true);
 static GAMEBAR_ACTIVE: AtomicBool = AtomicBool::new(false);
 static MAIN_WINDOW_VISIBLE: AtomicBool = AtomicBool::new(false);
 static FLYOUT_OPEN: AtomicBool = AtomicBool::new(false);
 static MONITOR_HW_MASK: AtomicU8 = AtomicU8::new(HW_ALL);
 static TRAY_LIVE_READINGS: AtomicBool = AtomicBool::new(true);
+
+pub const POWER_POLICY_AUTO: u8 = 0;
+pub const POWER_POLICY_ALWAYS_AC: u8 = 1;
+pub const POWER_POLICY_ALWAYS_DC: u8 = 2;
 
 /// Bitflags describing which hardware telemetry subsystems are needed when the
 /// main window is hidden in the tray. Unneeded subsystems are skipped to reduce
@@ -91,12 +104,64 @@ pub fn is_display_on() -> bool {
     DISPLAY_ON.load(Ordering::Acquire)
 }
 
+/// Updates the physical OS AC/DC line status (does not override `PowerPolicyMode`).
 pub fn set_on_ac_power(ac: bool) {
-    ON_AC_POWER.store(ac, Ordering::Release);
+    PHYSICAL_ON_AC_POWER.store(ac, Ordering::Release);
 }
 
+/// True physical OS AC/DC line state regardless of user override.
+pub fn is_physical_ac_power() -> bool {
+    PHYSICAL_ON_AC_POWER.load(Ordering::Acquire)
+}
+
+/// Whether this machine has a system battery (laptop / UPS vs desktop).
+pub fn has_system_battery() -> bool {
+    HAS_SYSTEM_BATTERY.load(Ordering::Acquire)
+}
+
+pub fn set_has_system_battery(has: bool) {
+    HAS_SYSTEM_BATTERY.store(has, Ordering::Release);
+}
+
+pub fn set_power_policy_mode(mode: u8) {
+    POWER_POLICY_MODE.store(mode.min(POWER_POLICY_ALWAYS_DC), Ordering::Release);
+}
+
+pub fn power_policy_mode() -> u8 {
+    POWER_POLICY_MODE.load(Ordering::Acquire)
+}
+
+pub fn set_dc_policy_flags(hw_power_save: bool, sleep_fps_monitor: bool, balanced_animations: bool) {
+    DC_HW_POWER_SAVE.store(hw_power_save, Ordering::Release);
+    DC_SLEEP_FPS_MONITOR.store(sleep_fps_monitor, Ordering::Release);
+    DC_BALANCED_ANIMATIONS.store(balanced_animations, Ordering::Release);
+}
+
+/// Effective power state respecting `PowerPolicyMode`:
+/// - `AlwaysAc` -> always `true` (full-power AC policy)
+/// - `AlwaysDc` -> always `false` (battery-saving DC policy)
+/// - `Auto` -> physical OS AC/DC state (`true` on AC or desktop without battery)
 pub fn is_on_ac_power() -> bool {
-    ON_AC_POWER.load(Ordering::Acquire)
+    match POWER_POLICY_MODE.load(Ordering::Acquire) {
+        POWER_POLICY_ALWAYS_AC => true,
+        POWER_POLICY_ALWAYS_DC => false,
+        _ => PHYSICAL_ON_AC_POWER.load(Ordering::Acquire),
+    }
+}
+
+/// True when battery hardware-collection throttling & sleeping-dGPU protection should apply.
+pub fn dc_hardware_power_save_active() -> bool {
+    !is_on_ac_power() && DC_HW_POWER_SAVE.load(Ordering::Acquire)
+}
+
+/// True when battery FPS-monitor sleep (pausing idle ETW & managed RTSS) should apply.
+pub fn dc_sleep_fps_monitor_active() -> bool {
+    !is_on_ac_power() && DC_SLEEP_FPS_MONITOR.load(Ordering::Acquire)
+}
+
+/// True when battery animation downshift (120->60 FPS curves, 125->60 Hz popups) should apply.
+pub fn dc_balanced_animations_active() -> bool {
+    !is_on_ac_power() && DC_BALANCED_ANIMATIONS.load(Ordering::Acquire)
 }
 
 pub fn set_gamebar_active(active: bool) {
@@ -469,15 +534,63 @@ pub fn is_fullscreen_active() -> bool {
     result
 }
 
-/// Checks live AC/DC status via GetSystemPowerStatus (zero polling cost).
+/// Checks live AC/DC status and system battery presence via `GetSystemPowerStatus` (zero polling cost).
 #[cfg(windows)]
 pub fn refresh_ac_power_status() -> bool {
     use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
     let mut sps = SYSTEM_POWER_STATUS::default();
     if unsafe { GetSystemPowerStatus(&mut sps) }.is_ok() {
-        let on_ac = sps.ACLineStatus != 0;
+        // BatteryFlag 128 = No system battery, 255 = Unknown status
+        let has_battery = (sps.BatteryFlag & 128) == 0 && sps.BatteryFlag != 255;
+        set_has_system_battery(has_battery);
+        let on_ac = !has_battery || sps.ACLineStatus != 0;
         set_on_ac_power(on_ac);
-        return on_ac;
+        return is_on_ac_power();
     }
     is_on_ac_power()
+}
+
+#[cfg(test)]
+mod power_policy_tests {
+    use super::*;
+
+    #[test]
+    fn power_policy_mode_overrides_physical_ac_and_gates_dc_flags() {
+        // Save/restore global atomics around test assertions.
+        let prev_ac = is_physical_ac_power();
+        let prev_mode = power_policy_mode();
+
+        set_dc_policy_flags(true, true, true);
+        set_on_ac_power(true);
+
+        set_power_policy_mode(POWER_POLICY_AUTO);
+        assert!(is_on_ac_power());
+        assert!(!dc_hardware_power_save_active());
+        assert!(!dc_sleep_fps_monitor_active());
+        assert!(!dc_balanced_animations_active());
+
+        // Forcing AlwaysDc activates all enabled DC sub-policies even on AC.
+        set_power_policy_mode(POWER_POLICY_ALWAYS_DC);
+        assert!(!is_on_ac_power());
+        assert!(dc_hardware_power_save_active());
+        assert!(dc_sleep_fps_monitor_active());
+        assert!(dc_balanced_animations_active());
+
+        // Individual DC sub-flags still gate independently.
+        set_dc_policy_flags(false, true, false);
+        assert!(!dc_hardware_power_save_active());
+        assert!(dc_sleep_fps_monitor_active());
+        assert!(!dc_balanced_animations_active());
+
+        // Forcing AlwaysAc stays full-power even on physical DC battery.
+        set_on_ac_power(false);
+        set_power_policy_mode(POWER_POLICY_ALWAYS_AC);
+        assert!(is_on_ac_power());
+        assert!(!dc_sleep_fps_monitor_active());
+
+        // Restore defaults.
+        set_dc_policy_flags(true, true, true);
+        set_on_ac_power(prev_ac);
+        set_power_policy_mode(prev_mode);
+    }
 }

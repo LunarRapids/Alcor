@@ -596,6 +596,8 @@ pub enum AppCommand {
     AlcorPickReplayDir {
         is_temp: bool,
     },
+    AlcorPickScreenshotDir,
+    AlcorPickRtssExe,
     AlcorResizeDesktop {
         left_ratio_pct: Option<u8>,
         custom_width: Option<f32>,
@@ -1087,6 +1089,8 @@ impl AppCommand {
             Self::AlcorToggleReplay => "alcor_toggle_replay",
             Self::AlcorSaveReplay => "alcor_save_replay",
             Self::AlcorPickReplayDir { .. } => "alcor_pick_replay_dir",
+            Self::AlcorPickScreenshotDir => "alcor_pick_screenshot_dir",
+            Self::AlcorPickRtssExe => "alcor_pick_rtss_exe",
             Self::AlcorResizeDesktop { .. } => "alcor_resize_desktop",
             Self::SetThresholds(_) => "set_thresholds",
             Self::SetBackgroundIntervals { .. } => "set_background_intervals",

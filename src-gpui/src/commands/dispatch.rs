@@ -243,6 +243,12 @@ pub fn execute(host: &Host, command: AppCommand) -> Result<AppReply, HostActionE
         AppCommand::AlcorPickReplayDir { is_temp } => Ok(AppReply::Settings(
             commands::alcor_pick_replay_dir(host, is_temp)?,
         )),
+        AppCommand::AlcorPickScreenshotDir => Ok(AppReply::Settings(
+            commands::alcor_pick_screenshot_dir(host)?,
+        )),
+        AppCommand::AlcorPickRtssExe => {
+            Ok(AppReply::Settings(commands::alcor_pick_rtss_exe(host)?))
+        }
         AppCommand::AlcorResizeDesktop {
             left_ratio_pct,
             custom_width,

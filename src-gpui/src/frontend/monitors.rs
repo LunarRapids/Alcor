@@ -31,7 +31,13 @@ static DESK_FPS_RING: std::sync::Mutex<std::collections::VecDeque<f32>> =
     std::sync::Mutex::new(std::collections::VecDeque::new());
 static DESK_LOW_FPS_RING: std::sync::Mutex<std::collections::VecDeque<f32>> =
     std::sync::Mutex::new(std::collections::VecDeque::new());
+static DESK_FRAMETIME_RING: std::sync::Mutex<std::collections::VecDeque<f32>> =
+    std::sync::Mutex::new(std::collections::VecDeque::new());
+static DESK_LOW_01_FPS_RING: std::sync::Mutex<std::collections::VecDeque<f32>> =
+    std::sync::Mutex::new(std::collections::VecDeque::new());
 static DESK_LAST_FPS: std::sync::Mutex<Option<argus_service::FpsSnapshot>> =
+    std::sync::Mutex::new(None);
+static DESK_LAST_RTSS: std::sync::Mutex<Option<crate::shell::alcor_rtss::RtssSample>> =
     std::sync::Mutex::new(None);
 static DESK_STICKY_PID: std::sync::Mutex<Option<(u32, std::time::Instant)>> =
     std::sync::Mutex::new(None);
@@ -56,7 +62,16 @@ fn stop_desk_fps_capture() {
     if let Ok(mut ring) = DESK_LOW_FPS_RING.lock() {
         ring.clear();
     }
+    if let Ok(mut ring) = DESK_FRAMETIME_RING.lock() {
+        ring.clear();
+    }
+    if let Ok(mut ring) = DESK_LOW_01_FPS_RING.lock() {
+        ring.clear();
+    }
     if let Ok(mut last) = DESK_LAST_FPS.lock() {
+        *last = None;
+    }
+    if let Ok(mut last) = DESK_LAST_RTSS.lock() {
         *last = None;
     }
     if let Ok(mut s) = DESK_STICKY_PID.lock() {
@@ -923,10 +938,16 @@ impl Desktop {
         let mut desktop = self.held.settings.desktop_monitor.clone();
         desktop.layout = DeskLayout::Panel;
         let alcor_pre = &self.held.settings.alcor;
+        let rtss_wants = alcor_pre.rtss.enabled
+            && (alcor_pre.rtss.show_frametime
+                || alcor_pre.rtss.show_low_01_fps
+                || alcor_pre.rtss.show_avg_fps
+                || alcor_pre.rtss.show_api);
         let wanted = desktop.enabled
             && (!desktop.metrics.is_empty()
                 || alcor_pre.gamebar_show_fps
-                || alcor_pre.gamebar_show_low_fps);
+                || alcor_pre.gamebar_show_low_fps
+                || rtss_wants);
         argus_core::qos::set_gamebar_active(wanted);
         if !wanted {
             if let Some(Open { window, .. }) = self.monitors.desk.take() {
@@ -947,7 +968,14 @@ impl Desktop {
             return;
         }
         let alcor_cfg = &self.held.settings.alcor;
-        let want_fps = wanted && (alcor_cfg.gamebar_show_fps || alcor_cfg.gamebar_show_low_fps);
+        let want_fps = wanted
+            && (alcor_cfg.gamebar_show_fps
+                || alcor_cfg.gamebar_show_low_fps
+                || (alcor_cfg.rtss.enabled
+                    && (alcor_cfg.rtss.show_frametime
+                        || alcor_cfg.rtss.show_low_01_fps
+                        || alcor_cfg.rtss.show_avg_fps
+                        || alcor_cfg.rtss.show_api)));
         let gauges = self.monitor_gauges(&desktop.metrics);
         let curves = self.desk_curves(&desktop, &gauges);
         let extras = self.build_xbox_extras(false);
@@ -979,115 +1007,182 @@ impl Desktop {
     }
 
     fn build_xbox_extras(&self, poll_live_fps: bool) -> XboxExtras {
+        let rtss_cfg = &self.held.settings.alcor.rtss;
         let want_fps = self.held.settings.alcor.gamebar_show_fps
-            || self.held.settings.alcor.gamebar_show_low_fps;
+            || self.held.settings.alcor.gamebar_show_low_fps
+            || (rtss_cfg.enabled
+                && (rtss_cfg.show_frametime
+                    || rtss_cfg.show_low_01_fps
+                    || rtss_cfg.show_avg_fps
+                    || rtss_cfg.show_api));
+        let dc_sleep_fps = argus_core::qos::dc_sleep_fps_monitor_active();
         if poll_live_fps && want_fps && argus_core::qos::is_display_on() {
-            // Resolve foreground game PID in interactive user session (Session 1),
-            // since AlcorPrivileged runs in Session 0 where GetForegroundWindow() is always null!
-            let fg_pid = argus_service::resolve_foreground_game_pid();
-            let effective_pid = if fg_pid != 0 {
-                if let Ok(mut s) = DESK_STICKY_PID.lock() {
-                    *s = Some((fg_pid, std::time::Instant::now()));
+            // Priority 1: Pure RTSS shared-memory sampling when enabled & power allows.
+            let rtss_sample = crate::shell::alcor_rtss::poll_sample(rtss_cfg);
+            let rtss_alive = crate::shell::alcor_rtss::is_connected_fast();
+            let snap = if let Some(rs) = rtss_sample {
+                // RTSS is delivering live frames: stop Alcor's native ETW session to avoid duplicate tracing.
+                if DESK_FPS_REQUESTED.swap(false, std::sync::atomic::Ordering::AcqRel) {
+                    std::thread::spawn(|| {
+                        argus_core::qos::apply_background_eco_qos();
+                        let _ = argus_service::request_fps_control(false, None);
+                    });
                 }
-                if let Ok(mut idle) = DESK_IDLE_SINCE.lock() {
-                    *idle = None;
+                if let Ok(mut ring) = DESK_FRAMETIME_RING.lock() {
+                    if ring.len() >= 60 {
+                        ring.pop_front();
+                    }
+                    ring.push_back(rs.frametime_ms);
                 }
-                Some(fg_pid)
-            } else if let Ok(s) = DESK_STICKY_PID.lock() {
-                s.filter(|(_, at)| at.elapsed() < Duration::from_secs(3))
-                    .map(|(pid, _)| pid)
-            } else {
-                None
-            };
-
-            // Skip named-pipe IPC when idling on Desktop/Explorer (no foreground app),
-            // back off retries for non-3D 2D apps (5s -> 30s) until foreground PID changes,
-            // and auto-stop ETW session after 5s of pure desktop idle to eliminate kernel ETW wakeups!
-            let snap = if let Some(pid) = effective_pid {
-                let was_idle_paused =
-                    DESK_ETW_IDLE_PAUSED.swap(false, std::sync::atomic::Ordering::AcqRel);
-                let s = if argus_core::privilege::is_elevated() {
-                    argus_service::poll_fps_snapshot(Some(pid))
-                } else {
-                    // Non-elevated: never block the GPUI UI thread on a Named Pipe IPC round-trip;
-                    // coalesce into one low-priority EcoQoS background fetch and read the latest cache.
-                    if !DESK_FPS_POLL_IN_FLIGHT.swap(true, std::sync::atomic::Ordering::AcqRel) {
-                        std::thread::spawn(move || {
-                            argus_core::qos::apply_background_eco_qos();
-                            let polled = argus_service::poll_fps_snapshot(Some(pid));
-                            if let Ok(mut last) = DESK_LAST_FPS.lock() {
-                                *last = Some(polled);
-                            }
-                            DESK_FPS_POLL_IN_FLIGHT
-                                .store(false, std::sync::atomic::Ordering::Release);
-                        });
+                if let Ok(mut ring) = DESK_LOW_01_FPS_RING.lock() {
+                    if ring.len() >= 60 {
+                        ring.pop_front();
                     }
-                    DESK_LAST_FPS
-                        .lock()
-                        .ok()
-                        .and_then(|g| g.clone())
-                        .unwrap_or_default()
-                };
-                if s.active {
-                    DESK_FPS_REQUESTED.store(true, std::sync::atomic::Ordering::Release);
-                    if let Ok(mut r) = DESK_LAST_RETRY.lock() {
-                        *r = None;
-                    }
-                } else {
-                    let should_retry = was_idle_paused
-                        || DESK_LAST_RETRY
-                            .lock()
-                            .map(|mut r| match *r {
-                                Some((prev_pid, at, misses)) if prev_pid == pid => {
-                                    let wait = if misses >= 2 {
-                                        Duration::from_secs(30)
-                                    } else {
-                                        Duration::from_secs(5)
-                                    };
-                                    if at.elapsed() >= wait {
-                                        *r = Some((
-                                            pid,
-                                            std::time::Instant::now(),
-                                            misses.saturating_add(1),
-                                        ));
-                                        true
-                                    } else {
-                                        false
-                                    }
-                                }
-                                _ => {
-                                    *r = Some((pid, std::time::Instant::now(), 1));
-                                    true
-                                }
-                            })
-                            .unwrap_or(false);
-                    if should_retry
-                        && !DESK_FPS_CTRL_IN_FLIGHT.swap(true, std::sync::atomic::Ordering::AcqRel)
-                    {
-                        DESK_FPS_REQUESTED.store(true, std::sync::atomic::Ordering::Release);
-                        std::thread::spawn(move || {
-                            argus_core::qos::apply_background_eco_qos();
-                            let _ = argus_service::request_fps_control(true, Some(pid));
-                            DESK_FPS_CTRL_IN_FLIGHT
-                                .store(false, std::sync::atomic::Ordering::Release);
-                        });
-                    }
+                    ring.push_back(rs.low_01_fps);
                 }
-                s
-            } else {
-                if let Ok(mut idle) = DESK_IDLE_SINCE.lock() {
-                    let since = idle.get_or_insert_with(std::time::Instant::now);
-                    if since.elapsed() >= Duration::from_secs(5)
-                        && !DESK_ETW_IDLE_PAUSED.swap(true, std::sync::atomic::Ordering::AcqRel)
-                    {
-                        DESK_FPS_REQUESTED.store(false, std::sync::atomic::Ordering::Release);
-                        std::thread::spawn(|| {
-                            argus_core::qos::apply_background_eco_qos();
-                            let _ = argus_service::request_fps_control(false, None);
-                        });
-                    }
+                if let Ok(mut last_r) = DESK_LAST_RTSS.lock() {
+                    *last_r = Some(rs.clone());
+                }
+                argus_service::FpsSnapshot {
+                    active: true,
+                    target_pid: rs.pid,
+                    process_name: String::new(),
+                    fps: rs.fps,
+                    fps_1_percent_low: rs.low_1_fps,
+                    frametime_ms: rs.frametime_ms,
+                }
+            } else if rtss_alive && !argus_core::qos::is_fullscreen_active() {
+                // RTSS is live and user is on normal desktop (no 3D game): keep ETW off, zero false positives.
+                if DESK_FPS_REQUESTED.swap(false, std::sync::atomic::Ordering::AcqRel) {
+                    std::thread::spawn(|| {
+                        argus_core::qos::apply_background_eco_qos();
+                        let _ = argus_service::request_fps_control(false, None);
+                    });
+                }
+                if let Ok(mut last_r) = DESK_LAST_RTSS.lock() {
+                    *last_r = None;
                 }
                 argus_service::FpsSnapshot::default()
+            } else if dc_sleep_fps && !argus_core::qos::is_fullscreen_active() {
+                // DC battery policy: sleep ETW FPS monitoring on non-fullscreen desktop/office workloads.
+                if DESK_FPS_REQUESTED.swap(false, std::sync::atomic::Ordering::AcqRel) {
+                    DESK_ETW_IDLE_PAUSED.store(true, std::sync::atomic::Ordering::Release);
+                    std::thread::spawn(|| {
+                        argus_core::qos::apply_background_eco_qos();
+                        let _ = argus_service::request_fps_control(false, None);
+                    });
+                }
+                if let Ok(mut last_r) = DESK_LAST_RTSS.lock() {
+                    *last_r = None;
+                }
+                argus_service::FpsSnapshot::default()
+            } else {
+                // Native ETW path (also serves as seamless fallback if RTSS started after a game launched).
+                if let Ok(mut last_r) = DESK_LAST_RTSS.lock() {
+                    *last_r = None;
+                }
+                let fg_pid = argus_service::resolve_foreground_game_pid();
+                let effective_pid = if fg_pid != 0 {
+                    if let Ok(mut s) = DESK_STICKY_PID.lock() {
+                        *s = Some((fg_pid, std::time::Instant::now()));
+                    }
+                    if let Ok(mut idle) = DESK_IDLE_SINCE.lock() {
+                        *idle = None;
+                    }
+                    Some(fg_pid)
+                } else if let Ok(s) = DESK_STICKY_PID.lock() {
+                    s.filter(|(_, at)| at.elapsed() < Duration::from_secs(3))
+                        .map(|(pid, _)| pid)
+                } else {
+                    None
+                };
+
+                if let Some(pid) = effective_pid {
+                    let was_idle_paused =
+                        DESK_ETW_IDLE_PAUSED.swap(false, std::sync::atomic::Ordering::AcqRel);
+                    let s = if argus_core::privilege::is_elevated() {
+                        argus_service::poll_fps_snapshot(Some(pid))
+                    } else {
+                        if !DESK_FPS_POLL_IN_FLIGHT.swap(true, std::sync::atomic::Ordering::AcqRel)
+                        {
+                            std::thread::spawn(move || {
+                                argus_core::qos::apply_background_eco_qos();
+                                let polled = argus_service::poll_fps_snapshot(Some(pid));
+                                if let Ok(mut last) = DESK_LAST_FPS.lock() {
+                                    *last = Some(polled);
+                                }
+                                DESK_FPS_POLL_IN_FLIGHT
+                                    .store(false, std::sync::atomic::Ordering::Release);
+                            });
+                        }
+                        DESK_LAST_FPS
+                            .lock()
+                            .ok()
+                            .and_then(|g| g.clone())
+                            .unwrap_or_default()
+                    };
+                    if s.active {
+                        DESK_FPS_REQUESTED.store(true, std::sync::atomic::Ordering::Release);
+                        if let Ok(mut r) = DESK_LAST_RETRY.lock() {
+                            *r = None;
+                        }
+                    } else {
+                        let should_retry = was_idle_paused
+                            || DESK_LAST_RETRY
+                                .lock()
+                                .map(|mut r| match *r {
+                                    Some((prev_pid, at, misses)) if prev_pid == pid => {
+                                        let wait = if misses >= 2 {
+                                            Duration::from_secs(30)
+                                        } else {
+                                            Duration::from_secs(5)
+                                        };
+                                        if at.elapsed() >= wait {
+                                            *r = Some((
+                                                pid,
+                                                std::time::Instant::now(),
+                                                misses.saturating_add(1),
+                                            ));
+                                            true
+                                        } else {
+                                            false
+                                        }
+                                    }
+                                    _ => {
+                                        *r = Some((pid, std::time::Instant::now(), 1));
+                                        true
+                                    }
+                                })
+                                .unwrap_or(false);
+                        if should_retry
+                            && !DESK_FPS_CTRL_IN_FLIGHT
+                                .swap(true, std::sync::atomic::Ordering::AcqRel)
+                        {
+                            DESK_FPS_REQUESTED.store(true, std::sync::atomic::Ordering::Release);
+                            std::thread::spawn(move || {
+                                argus_core::qos::apply_background_eco_qos();
+                                let _ = argus_service::request_fps_control(true, Some(pid));
+                                DESK_FPS_CTRL_IN_FLIGHT
+                                    .store(false, std::sync::atomic::Ordering::Release);
+                            });
+                        }
+                    }
+                    s
+                } else {
+                    if let Ok(mut idle) = DESK_IDLE_SINCE.lock() {
+                        let since = idle.get_or_insert_with(std::time::Instant::now);
+                        if since.elapsed() >= Duration::from_secs(5)
+                            && !DESK_ETW_IDLE_PAUSED.swap(true, std::sync::atomic::Ordering::AcqRel)
+                        {
+                            DESK_FPS_REQUESTED.store(false, std::sync::atomic::Ordering::Release);
+                            std::thread::spawn(|| {
+                                argus_core::qos::apply_background_eco_qos();
+                                let _ = argus_service::request_fps_control(false, None);
+                            });
+                        }
+                    }
+                    argus_service::FpsSnapshot::default()
+                }
             };
             if let Ok(mut ring) = DESK_FPS_RING.lock() {
                 if ring.len() >= 60 {
@@ -1125,6 +1220,19 @@ impl Desktop {
             .ok()
             .map(|r| r.iter().copied().collect::<Vec<_>>())
             .unwrap_or_default();
+        let frametime_curve = DESK_FRAMETIME_RING
+            .lock()
+            .ok()
+            .map(|r| r.iter().copied().collect::<Vec<_>>())
+            .unwrap_or_default();
+        let low_01_fps_curve = DESK_LOW_01_FPS_RING
+            .lock()
+            .ok()
+            .map(|r| r.iter().copied().collect::<Vec<_>>())
+            .unwrap_or_default();
+        let rtss_last = DESK_LAST_RTSS.lock().ok().and_then(|g| g.clone());
+        let rtss_connected =
+            rtss_cfg.enabled && !dc_sleep_fps && crate::shell::alcor_rtss::is_connected_fast();
 
         type HwNameCache = (
             (usize, usize, usize),
@@ -1240,9 +1348,20 @@ impl Desktop {
             fps,
             fps_curve,
             low_fps_curve,
+            rtss_connected,
+            rtss_frametime_ms: rtss_last.as_ref().map(|r| r.frametime_ms),
+            rtss_low_01_fps: rtss_last.as_ref().map(|r| r.low_01_fps),
+            rtss_avg_fps: rtss_last.as_ref().map(|r| r.avg_fps),
+            rtss_api: rtss_last.as_ref().map(|r| r.api.to_string()),
+            frametime_curve,
+            low_01_fps_curve,
             selected_key: alcor.gamebar_featured.clone(),
             show_fps: alcor.gamebar_show_fps,
             show_low_fps: alcor.gamebar_show_low_fps,
+            show_frametime: alcor.rtss.show_frametime,
+            show_low_01_fps: alcor.rtss.show_low_01_fps,
+            show_avg_fps: alcor.rtss.show_avg_fps,
+            show_api: alcor.rtss.show_api,
             show_chart: alcor.desktop_show_chart,
             pure_transparent: alcor.desktop_transparent,
             bg_theme: alcor.desktop_bg_theme.clone(),

@@ -1558,7 +1558,7 @@ impl MediaUiCtx {
         }
         self.marquee_start = Some(Instant::now());
         self.marquee_offset = 0.0;
-        let tick_ms = if argus_core::qos::is_on_ac_power() {
+        let tick_ms = if !argus_core::qos::dc_balanced_animations_active() {
             MARQUEE_TICK_AC_MS
         } else {
             MARQUEE_TICK_DC_MS
@@ -1834,7 +1834,7 @@ impl FlyoutCtx {
         }
         let need = matches!(self.flyout_anim_phase, 1 | 3);
         if need && !self.anim_armed {
-            let tick_ms = if argus_core::qos::is_on_ac_power() {
+            let tick_ms = if !argus_core::qos::dc_balanced_animations_active() {
                 FLYOUT_ANIM_TICK_AC_MS
             } else {
                 FLYOUT_ANIM_TICK_DC_MS

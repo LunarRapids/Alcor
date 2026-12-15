@@ -6,6 +6,7 @@
     "media": "任务栏播放器",
     "lockkeys": "锁定键提示",
     "replay": "即时回放",
+    "screenshot": "快捷截图",
     "thresholds": "阈值",
     "planned": "更多组件"
   },
@@ -59,7 +60,10 @@
     "diskNumber": "磁盘 {index}",
     "absent": "未连接",
     "fpsGroup": "帧率",
-    "fpsLive": "实时帧率"
+    "fpsLive": "实时帧率",
+    "fpsFrametime": "帧时间",
+    "fpsAvg": "平均帧率",
+    "fpsApi": "图形 API"
   },
   "metric": {
     "cpu": {
@@ -443,6 +447,13 @@
       "memUsedDetail": "已用 {used} / {total} GB",
       "waiting3d": "等待 3D 渲染帧",
       "fps1Low": "1% Low 最低帧",
+      "fps01Low": "0.1% Low 最低帧",
+      "frametime": "帧时间",
+      "frametimeSub": "RTSS 帧生成耗时",
+      "fpsAvg": "平均帧",
+      "fpsAvgSub": "RTSS 滚动平均帧率",
+      "graphicsApi": "图形 API",
+      "graphicsApiSub": "当前 3D 渲染接口",
       "window60s": "60 秒",
       "chartMetric": "曲线指标",
       "rightChart": "右侧曲线图",
@@ -554,6 +565,51 @@
       "hotkeys": "快捷键",
       "hkToggle": "开关回放",
       "hkSave": "保存回放"
+    },
+    "rtss": {
+      "title": "RTSS 高精度帧率采样",
+      "desc": "直接读取 RTSS 共享内存中的帧率与帧时间，解锁帧时间、0.1% Low、平均帧率与图形 API",
+      "statusDisabled": "未启用",
+      "statusConnected": "已连接",
+      "statusPausedDc": "离电已休眠",
+      "statusUacCancelled": "权限已取消",
+      "statusNotRunning": "未运行",
+      "statusNotInstalled": "未检测到 RTSS",
+      "autoManage": "按需自动托管（插电就绪，离电自动退出）",
+      "hideTray": "静默隐藏托管的 RTSS 托盘图标",
+      "pathLabel": "RTSS 路径",
+      "pathNotFound": "未自动检测到，可单击右侧手动指定 RTSS.exe",
+      "tip": "仅采集 RTSS 共享内存数据，监控画面仍由 Alcor 原生绘制；建议关闭 RTSS 自带的开机自启与内置 OSD 以避免重复显示。"
+    },
+    "archive": {
+      "organizeByApp": "按前景应用自动建子文件夹（如 \\Alcor\\应用名\\）"
+    },
+    "toastClick": {
+      "title": "保存提示条单击直达",
+      "desc": "单击顶部保存提示条时在资源管理器中直接定位到已保存的文件。",
+      "desktopOnly": "仅普通桌面状态可单击（默认）",
+      "always": "全局均可单击直达（含全屏应用）",
+      "off": "关闭单击直达（仅展示提示）"
+    },
+    "screenshot": {
+      "title": "启用快捷截图",
+      "desc": "后台零常驻线程与显存占用，仅在按下快捷键时瞬间截取无损 PNG 原图。",
+      "hotkeyTitle": "截图快捷键",
+      "hotkeyDesc": "支持任意组合键或功能键，默认为 Ctrl+F9。",
+      "captureTitle": "截取屏幕与鼠标指针",
+      "captureDesc": "支持 HDR 自动色调映射与竖屏方向矫正；固定显示器断开时自动兜底主显示器。",
+      "monitorLabel": "目标屏幕",
+      "monCursor": "鼠标所在显示器（默认）",
+      "monPrimary": "仅主显示器",
+      "monDisplayPrimary": "显示器 {index} ({width}×{height} · 主)",
+      "monDisplay": "显示器 {index} ({width}×{height})",
+      "monDisconnected": "已断开的固定显示器（兜底主显示器）",
+      "cursorLabel": "鼠标指针",
+      "cursorHidden": "始终隐藏指针（默认）",
+      "cursorFollow": "跟随屏幕实际可见状态",
+      "outputTitle": "保存位置与附加动作",
+      "saveDirLabel": "保存目录",
+      "copyClipboard": "同时复制到剪贴板"
     }
   }
 }
