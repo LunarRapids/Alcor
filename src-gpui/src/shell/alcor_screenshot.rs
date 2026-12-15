@@ -172,7 +172,7 @@ fn capture_once(settings: &AlcorScreenshotSettings) -> Result<PathBuf, String> {
 
     // Capture upright pixels at native physical resolution.
     // Prefer HDR-aware + rotation-aware one-shot DXGI capture; fall back to GDI BitBlt if busy/blocked.
-    let mut frame = capture_dxgi_oneshot(&target, native_hdr, settings.copy_to_clipboard)
+    let mut frame = capture_dxgi_oneshot(&target, native_hdr)
         .or_else(|_| {
             capture_gdi_oneshot(&target).map(|(rgba, width, height)| CapturedFrame {
                 sdr_rgba: Some(rgba),
@@ -197,27 +197,29 @@ fn capture_once(settings: &AlcorScreenshotSettings) -> Result<PathBuf, String> {
     let out_dir = resolve_app_archive_dir(Path::new(&base_dir_str), settings.organize_by_app, None);
     let out_path = next_screenshot_path(&out_dir);
 
-    if let Some(ref hdr16) = frame.hdr_rgba16 {
-        encode_hdr16_png(hdr16, frame.width, frame.height, &out_path)
+    if let Some(hdr16) = frame.hdr_rgba16 {
+        let hdr_png = encode_hdr16_png_bytes(hdr16, frame.width, frame.height)
+            .map_err(|e| format!("HDR PNG encode failed: {e}"))?;
+        std::fs::write(&out_path, &hdr_png)
             .map_err(|e| format!("HDR PNG save failed: {e}"))?;
+        if settings.copy_to_clipboard {
+            let _ = copy_png_to_clipboard(&hdr_png);
+        }
     } else if let Some(ref sdr) = frame.sdr_rgba {
         encode_lossless_png(sdr, frame.width, frame.height, &out_path)
             .map_err(|e| format!("PNG save failed: {e}"))?;
+        if settings.copy_to_clipboard {
+            let _ = copy_rgba_to_clipboard(sdr, frame.width, frame.height);
+        }
     } else {
         return Err("Captured frame had no pixel buffer".into());
-    }
-
-    if settings.copy_to_clipboard
-        && let Some(ref sdr) = frame.sdr_rgba
-    {
-        let _ = copy_rgba_to_clipboard(sdr, frame.width, frame.height);
     }
 
     Ok(out_path)
 }
 
 struct CapturedFrame {
-    /// Tone-mapped or native SDR RGBA8 pixels (always present for SDR or clipboard copy).
+    /// Tone-mapped or native SDR RGBA8 pixels.
     sdr_rgba: Option<Vec<u8>>,
     /// Native 16-bit BT.2020 ST.2084 PQ RGBA pixels when `nativeHdr` is selected on an HDR display.
     hdr_rgba16: Option<Vec<u16>>,
@@ -251,10 +253,15 @@ fn next_screenshot_path(out_dir: &Path) -> PathBuf {
 }
 
 fn encode_lossless_png(rgba: &[u8], width: u32, height: u32, path: &Path) -> Result<(), String> {
-    let img = image::RgbaImage::from_raw(width, height, rgba.to_vec())
-        .ok_or_else(|| "invalid RGBA dimensions".to_string())?;
-    img.save_with_format(path, image::ImageFormat::Png)
-        .map_err(|e| e.to_string())
+    image::save_buffer_with_format(
+        path,
+        rgba,
+        width,
+        height,
+        image::ExtendedColorType::Rgba8,
+        image::ImageFormat::Png,
+    )
+    .map_err(|e| e.to_string())
 }
 
 /// Converts scRGB linear Rec.709 (1.0 = 80 nits SDR white) into BT.2020 ST.2084 PQ `u16` channels.
@@ -317,16 +324,19 @@ fn inject_png_cicp_hdr(png_bytes: &[u8]) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
-fn encode_hdr16_png(rgba16: &[u16], width: u32, height: u32, path: &Path) -> Result<(), String> {
+fn encode_hdr16_png_bytes(
+    rgba16: Vec<u16>,
+    width: u32,
+    height: u32,
+) -> Result<Vec<u8>, String> {
     use std::io::Cursor;
     let img: image::ImageBuffer<image::Rgba<u16>, Vec<u16>> =
-        image::ImageBuffer::from_raw(width, height, rgba16.to_vec())
+        image::ImageBuffer::from_raw(width, height, rgba16)
             .ok_or_else(|| "invalid RGBA16 dimensions".to_string())?;
     let mut raw_png = Cursor::new(Vec::with_capacity((width as usize) * (height as usize) * 4));
     img.write_to(&mut raw_png, image::ImageFormat::Png)
         .map_err(|e| e.to_string())?;
-    let with_cicp = inject_png_cicp_hdr(raw_png.get_ref())?;
-    std::fs::write(path, with_cicp).map_err(|e| e.to_string())
+    inject_png_cicp_hdr(raw_png.get_ref())
 }
 
 fn rotate_rgba16_upright(src: &[u16], src_w: u32, src_h: u32, rot_mode: i32) -> (Vec<u16>, u32, u32) {
@@ -377,19 +387,91 @@ fn rotate_rgba16_upright(src: &[u16], src_w: u32, src_h: u32, rot_mode: i32) -> 
     }
 }
 
-/// Composites the SDR cursor onto a 16-bit BT.2020 PQ buffer at standard SDR white luminance (~200 nits).
+/// Composites the SDR cursor onto a 16-bit BT.2020 PQ buffer at standard SDR white luminance (~200 nits),
+/// using dual-matte (black + white 64×64 DIB) alpha recovery so untouched pixels preserve HDR verbatim
+/// with only 32 KB temporary memory instead of a full-screen buffer.
+#[cfg(windows)]
 fn composite_visible_cursor_u16(hdr16: &mut [u16], img_w: u32, img_h: u32, mon_rect: [i32; 4]) {
-    let mut sdr_overlay = vec![0u8; (img_w as usize) * (img_h as usize) * 4];
-    composite_visible_cursor(&mut sdr_overlay, img_w, img_h, mon_rect);
-    // Only touch pixels where the cursor actually drew non-zero alpha.
-    for px_idx in 0..((img_w as usize) * (img_h as usize)) {
-        let i = px_idx * 4;
-        let a = sdr_overlay[i + 3];
-        if a == 0 {
-            continue;
+    use windows::Win32::Graphics::Gdi::{
+        BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS,
+        DeleteDC, DeleteObject, SelectObject,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CURSOR_SHOWING, CURSORINFO, DI_NORMAL, DrawIconEx, GetCursorInfo, GetIconInfo, ICONINFO,
+    };
+
+    const PATCH: i32 = 64;
+    unsafe {
+        let mut ci = CURSORINFO {
+            cbSize: std::mem::size_of::<CURSORINFO>() as u32,
+            ..Default::default()
+        };
+        if GetCursorInfo(&mut ci).is_err()
+            || (ci.flags.0 & CURSOR_SHOWING.0) == 0
+            || ci.hCursor.0.is_null()
+        {
+            return;
         }
-        let srgb_to_lin = |v: u8| -> f32 {
-            let c = f32::from(v) / 255.0;
+        let mut icon_info = ICONINFO::default();
+        let (hx, hy) = if GetIconInfo(ci.hCursor.into(), &mut icon_info).is_ok() {
+            if !icon_info.hbmColor.is_invalid() {
+                let _ = DeleteObject(icon_info.hbmColor.into());
+            }
+            if !icon_info.hbmMask.is_invalid() {
+                let _ = DeleteObject(icon_info.hbmMask.into());
+            }
+            (icon_info.xHotspot as i32, icon_info.yHotspot as i32)
+        } else {
+            (0, 0)
+        };
+        let cx = ci.ptScreenPos.x - mon_rect[0] - hx;
+        let cy = ci.ptScreenPos.y - mon_rect[1] - hy;
+        if cx + PATCH <= 0 || cy + PATCH <= 0 || cx >= img_w as i32 || cy >= img_h as i32 {
+            return;
+        }
+
+        let render_on_bg = |bg_byte: u8| -> Option<Vec<u8>> {
+            let mem_dc = CreateCompatibleDC(None);
+            let bmi = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: PATCH,
+                    biHeight: -PATCH,
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    biCompression: BI_RGB.0,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let mut bits: *mut std::ffi::c_void = std::ptr::null_mut();
+            let Ok(hbmp) = CreateDIBSection(Some(mem_dc), &bmi, DIB_RGB_COLORS, &mut bits, None, 0)
+            else {
+                let _ = DeleteDC(mem_dc);
+                return None;
+            };
+            let old = SelectObject(mem_dc, hbmp.into());
+            let mut out = None;
+            if !bits.is_null() {
+                let len = (PATCH * PATCH * 4) as usize;
+                let slice = std::slice::from_raw_parts_mut(bits as *mut u8, len);
+                slice.fill(bg_byte);
+                if DrawIconEx(mem_dc, 0, 0, ci.hCursor.into(), 0, 0, 0, None, DI_NORMAL).is_ok() {
+                    out = Some(slice.to_vec());
+                }
+            }
+            SelectObject(mem_dc, old);
+            let _ = DeleteObject(hbmp.into());
+            let _ = DeleteDC(mem_dc);
+            out
+        };
+
+        let (Some(on_black), Some(on_white)) = (render_on_bg(0), render_on_bg(255)) else {
+            return;
+        };
+
+        let srgb_to_lin = |c: f32| -> f32 {
+            let c = c.clamp(0.0, 1.0);
             let lin = if c <= 0.04045 {
                 c / 12.92
             } else {
@@ -397,23 +479,52 @@ fn composite_visible_cursor_u16(hdr16: &mut [u16], img_w: u32, img_h: u32, mon_r
             };
             lin * 2.5 // ~200 nits SDR white in scRGB (2.5 * 80 nits)
         };
-        let [pr, pg, pb] = scrgb_linear_to_bt2020_pq16(
-            srgb_to_lin(sdr_overlay[i]),
-            srgb_to_lin(sdr_overlay[i + 1]),
-            srgb_to_lin(sdr_overlay[i + 2]),
-        );
-        if a == 255 {
-            hdr16[i] = pr;
-            hdr16[i + 1] = pg;
-            hdr16[i + 2] = pb;
-            hdr16[i + 3] = 65535;
-        } else {
-            let af = f32::from(a) / 255.0;
-            let inv = 1.0 - af;
-            hdr16[i] = (f32::from(pr) * af + f32::from(hdr16[i]) * inv).round() as u16;
-            hdr16[i + 1] = (f32::from(pg) * af + f32::from(hdr16[i + 1]) * inv).round() as u16;
-            hdr16[i + 2] = (f32::from(pb) * af + f32::from(hdr16[i + 2]) * inv).round() as u16;
-            hdr16[i + 3] = 65535;
+
+        for py in 0..PATCH {
+            let sy = cy + py;
+            if sy < 0 || sy >= img_h as i32 {
+                continue;
+            }
+            for px in 0..PATCH {
+                let sx = cx + px;
+                if sx < 0 || sx >= img_w as i32 {
+                    continue;
+                }
+                let si = (py as usize * PATCH as usize + px as usize) * 4;
+                // DIB is BGRA
+                let (bb, bg, br) = (on_black[si], on_black[si + 1], on_black[si + 2]);
+                let (wb, wg, wr) = (on_white[si], on_white[si + 1], on_white[si + 2]);
+                if br == 0 && bg == 0 && bb == 0 && wr == 255 && wg == 255 && wb == 255 {
+                    continue;
+                }
+                let diff = (f32::from(wr) - f32::from(br))
+                    + (f32::from(wg) - f32::from(bg))
+                    + (f32::from(wb) - f32::from(bb));
+                let alpha = (1.0 - diff / (3.0 * 255.0)).clamp(0.0, 1.0);
+                if alpha <= 0.01 {
+                    continue;
+                }
+                let fr = (f32::from(br) / 255.0 / alpha).clamp(0.0, 1.0);
+                let fg = (f32::from(bg) / 255.0 / alpha).clamp(0.0, 1.0);
+                let fb = (f32::from(bb) / 255.0 / alpha).clamp(0.0, 1.0);
+                let [pr, pg, pb] =
+                    scrgb_linear_to_bt2020_pq16(srgb_to_lin(fr), srgb_to_lin(fg), srgb_to_lin(fb));
+                let di = (sy as usize * img_w as usize + sx as usize) * 4;
+                if alpha >= 0.99 {
+                    hdr16[di] = pr;
+                    hdr16[di + 1] = pg;
+                    hdr16[di + 2] = pb;
+                    hdr16[di + 3] = 65535;
+                } else {
+                    let inv = 1.0 - alpha;
+                    hdr16[di] = (f32::from(pr) * alpha + f32::from(hdr16[di]) * inv).round() as u16;
+                    hdr16[di + 1] =
+                        (f32::from(pg) * alpha + f32::from(hdr16[di + 1]) * inv).round() as u16;
+                    hdr16[di + 2] =
+                        (f32::from(pb) * alpha + f32::from(hdr16[di + 2]) * inv).round() as u16;
+                    hdr16[di + 3] = 65535;
+                }
+            }
         }
     }
 }
@@ -542,7 +653,6 @@ pub fn rotate_rgba_upright(
 fn capture_dxgi_oneshot(
     target: &ConnectedDisplay,
     native_hdr: bool,
-    need_sdr_for_clipboard: bool,
 ) -> Result<CapturedFrame, String> {
     use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_UNKNOWN;
     use windows::Win32::Graphics::Direct3D11::{
@@ -688,7 +798,6 @@ fn capture_dxgi_oneshot(
             let base = mapped.pData as *const u8;
             if native_hdr {
                 let mut hdr = vec![0u16; w * h * 4];
-                let mut sdr = need_sdr_for_clipboard.then(|| vec![0u8; w * h * 4]);
                 for y in 0..h {
                     let row = base.add(y * pitch) as *const u16;
                     for x in 0..w {
@@ -702,15 +811,9 @@ fn capture_dxgi_oneshot(
                         hdr[di + 1] = pg;
                         hdr[di + 2] = pb;
                         hdr[di + 3] = 65535;
-                        if let Some(ref mut sdr_buf) = sdr {
-                            sdr_buf[di] = hdr_linear_to_srgb_u8(rf);
-                            sdr_buf[di + 1] = hdr_linear_to_srgb_u8(gf);
-                            sdr_buf[di + 2] = hdr_linear_to_srgb_u8(bf);
-                            sdr_buf[di + 3] = 255;
-                        }
                     }
                 }
-                (sdr, Some(hdr))
+                (None, Some(hdr))
             } else {
                 let mut rgba = vec![0u8; w * h * 4];
                 for y in 0..h {
@@ -956,6 +1059,47 @@ fn composite_visible_cursor(rgba: &mut [u8], w: u32, h: u32, mon_rect: [i32; 4])
     }
 }
 
+/// Places encoded PNG bytes (including 16-bit BT.2020 PQ HDR PNGs with `cICP`)
+/// directly onto the Windows clipboard via the registered `"PNG"` format so HDR
+/// metadata and full 16-bit highlight precision are preserved when pasting.
+#[cfg(windows)]
+fn copy_png_to_clipboard(png_bytes: &[u8]) -> Result<(), String> {
+    use windows::Win32::Foundation::{GlobalFree, HANDLE};
+    use windows::Win32::System::DataExchange::{
+        CloseClipboard, EmptyClipboard, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
+    };
+    use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
+    use windows::core::w;
+
+    unsafe {
+        let cf_png = RegisterClipboardFormatW(w!("PNG"));
+        if cf_png == 0 {
+            return Err("RegisterClipboardFormatW(PNG) failed".into());
+        }
+        let hmem = GlobalAlloc(GMEM_MOVEABLE, png_bytes.len()).map_err(|e| e.to_string())?;
+        let ptr = GlobalLock(hmem) as *mut u8;
+        if ptr.is_null() {
+            let _ = GlobalFree(Some(hmem));
+            return Err("GlobalLock failed".into());
+        }
+        std::ptr::copy_nonoverlapping(png_bytes.as_ptr(), ptr, png_bytes.len());
+        let _ = GlobalUnlock(hmem);
+
+        if OpenClipboard(None).is_err() {
+            let _ = GlobalFree(Some(hmem));
+            return Err("OpenClipboard failed".into());
+        }
+        let _ = EmptyClipboard();
+        let res = SetClipboardData(cf_png, Some(HANDLE(hmem.0)));
+        let _ = CloseClipboard();
+        if res.is_err() {
+            let _ = GlobalFree(Some(hmem));
+            return Err("SetClipboardData(PNG) failed".into());
+        }
+        Ok(())
+    }
+}
+
 /// Copies an RGBA8 image into the Windows clipboard as standard `CF_DIB` (32-bit bottom-up BGRA)
 /// so users can immediately `Ctrl+V` into chat apps, documents, or browsers.
 #[cfg(windows)]
@@ -1100,15 +1244,19 @@ mod tests {
         // 12.5 scRGB = 1000 nits HDR peak (~75% PQ signal)
         let hdr_peak = scrgb_linear_to_bt2020_pq16(12.5, 12.5, 12.5);
         assert!(hdr_peak[0] > 46000 && hdr_peak[0] < 53000);
-        // Verify cICP chunk injection right after IHDR
-        let img = image::ImageBuffer::<image::Rgba<u16>, Vec<u16>>::from_pixel(
+        // Verify direct encode_hdr16_png_bytes emits valid PNG with cICP right after IHDR
+        let hdr_png = encode_hdr16_png_bytes(
+            vec![
+                hdr_peak[0], hdr_peak[1], hdr_peak[2], 65535,
+                hdr_peak[0], hdr_peak[1], hdr_peak[2], 65535,
+                hdr_peak[0], hdr_peak[1], hdr_peak[2], 65535,
+                hdr_peak[0], hdr_peak[1], hdr_peak[2], 65535,
+            ],
             2,
             2,
-            image::Rgba([hdr_peak[0], hdr_peak[1], hdr_peak[2], 65535]),
-        );
-        let mut buf = std::io::Cursor::new(Vec::new());
-        img.write_to(&mut buf, image::ImageFormat::Png).unwrap();
-        let hdr_png = inject_png_cicp_hdr(buf.get_ref()).unwrap();
+        )
+        .unwrap();
+        assert_eq!(&hdr_png[0..8], b"\x89PNG\r\n\x1a\n");
         assert_eq!(&hdr_png[37..41], b"cICP");
         assert_eq!(&hdr_png[41..45], &[9, 16, 0, 1]);
     }

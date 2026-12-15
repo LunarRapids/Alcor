@@ -45,7 +45,7 @@ static LEFT_RATIO_PCT: AtomicU8 = AtomicU8::new(42);
 static LIVE_WIDTH_LOGICAL_X10: AtomicU32 = AtomicU32::new(0);
 static LIVE_HEIGHT_LOGICAL_X10: AtomicU32 = AtomicU32::new(0);
 static CHART_DOCK: AtomicU8 = AtomicU8::new(1); // ChartDock::Right
-static SECTION_GAP: AtomicU8 = AtomicU8::new(8);
+static SECTION_GAP: AtomicU8 = AtomicU8::new(4);
 /// Active drop-zone preview while dragging the curve module handle in Edit Mode (0 = none, 1..4 = ChartDock).
 static DRAG_DOCK_TARGET: AtomicU8 = AtomicU8::new(0);
 /// Suppresses recursive click replay inside `WM_LBUTTONUP`.

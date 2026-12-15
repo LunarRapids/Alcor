@@ -3,8 +3,8 @@
 
 use super::*;
 use crate::settings::{
-    DESK_GRID_COLS, DeskModule, DeskModuleKind, compact_desk_top_rows, desk_group_min_size,
-    desk_template_modules, enforce_desk_group_min_sizes, find_free_desk_slot,
+    DESK_GRID_COLS, DESK_GRID_MAX_H, DeskModule, DeskModuleKind, compact_desk_top_rows,
+    desk_group_min_size, desk_template_modules, enforce_desk_group_min_sizes, find_free_desk_slot,
     resolve_desk_collisions, sanitize_desk_modules,
 };
 use gpui_kit::gpui::{MouseMoveEvent, MouseUpEvent, PathBuilder, deferred};
@@ -18,10 +18,10 @@ pub(crate) fn desk_designer_is_dirty() -> bool {
     DESIGNER_DIRTY.load(Ordering::Acquire)
 }
 
-const D_CELL_W: f32 = 62.;
-const D_CELL_H: f32 = 52.;
-const D_GAP: f32 = 8.;
-const D_PAD: f32 = 12.;
+const D_CELL_W: f32 = 44.;
+const D_CELL_H: f32 = 28.;
+const D_GAP: f32 = 5.;
+const D_PAD: f32 = 10.;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::frontend) enum DesignerPaletteTab {
@@ -66,7 +66,6 @@ struct DesignerDrag {
 pub(in crate::frontend) struct DeskDesignerState {
     pub modules: Vec<DeskModule>,
     initial_modules: Vec<DeskModule>,
-    pub active_template: Option<String>,
     pub palette_tab: DesignerPaletteTab,
     drag: Option<DesignerDrag>,
     next_id: usize,
@@ -92,7 +91,6 @@ impl DeskDesignerState {
         Self {
             modules,
             initial_modules,
-            active_template: None,
             palette_tab: DesignerPaletteTab::Curve,
             drag: None,
             next_id,
@@ -680,8 +678,8 @@ impl Desktop {
             .iter()
             .map(|m| m.y.saturating_add(m.h))
             .max()
-            .unwrap_or(4)
-            .max(5)
+            .unwrap_or(11)
+            .max(11)
             + 1;
         let canvas_w = DESK_GRID_COLS as f32 * D_CELL_W + (DESK_GRID_COLS - 1) as f32 * D_GAP;
         let canvas_h = max_row as f32 * D_CELL_H + (max_row - 1) as f32 * D_GAP;
@@ -724,7 +722,7 @@ impl Desktop {
                         .top(px(r as f32 * step_y))
                         .w(px(D_CELL_W))
                         .h(px(D_CELL_H))
-                        .rounded(px(10.))
+                        .rounded(px(7.))
                         .bg(cell_bg)
                         .border_1()
                         .border_color(cell_border)
@@ -766,8 +764,8 @@ impl Desktop {
                     DeskModuleKind::Group { cat, cols } => {
                         desk_group_min_size(self.designer_group_row_count(cat, rtss_live), *cols)
                     }
-                    DeskModuleKind::Curve { .. } => (2, 1),
-                    DeskModuleKind::Kpi { .. } => (2, 1),
+                    DeskModuleKind::Curve { .. } => (4, 4),
+                    DeskModuleKind::Kpi { .. } => (3, 2),
                 };
                 let (left, top, width, height) = if let Some(d) = dragging_this {
                     match d.mode {
@@ -782,12 +780,13 @@ impl Desktop {
                                 + (d.min_w.saturating_sub(1)) as f32 * D_GAP;
                             let min_px_h = d.min_h as f32 * D_CELL_H
                                 + (d.min_h.saturating_sub(1)) as f32 * D_GAP;
+                            let max_px_h = DESK_GRID_MAX_H as f32 * D_CELL_H
+                                + (DESK_GRID_MAX_H.saturating_sub(1)) as f32 * D_GAP;
                             (
                                 base_x,
                                 base_y,
                                 (base_w + d.delta_x).clamp(min_px_w, canvas_w - base_x),
-                                (base_h + d.delta_y)
-                                    .clamp(min_px_h, D_CELL_H * 6.0 + D_GAP * 5.0),
+                                (base_h + d.delta_y).clamp(min_px_h, max_px_h),
                             )
                         }
                     }
@@ -932,10 +931,10 @@ impl Desktop {
                             .pr(px(14.))
                             .flex()
                             .items_center()
-                            .text_size(theme::font(if mh >= 2 { 17. } else { 14. }))
+                            .text_size(theme::font(if mh >= 3 { 17. } else { 14. }))
                             .font_weight(FontWeight::BOLD)
                             .line_height(px(20.))
-                            .text_color(accent)
+                            .text_color(p.ink)
                             .truncate()
                             .child(sample)
                             .into_any_element()
@@ -995,8 +994,10 @@ impl Desktop {
                                             {
                                                 *cols = next_cols;
                                             }
-                                            item.w = item.w.max(req_w).min(DESK_GRID_COLS);
-                                            item.h = item.h.max(req_h).min(6);
+                                            // Bidirectionally fit width & height to the chosen column count
+                                            // so switching columns never leaves stale excess height or width.
+                                            item.w = req_w.min(DESK_GRID_COLS);
+                                            item.h = req_h.min(DESK_GRID_MAX_H);
                                             item.x =
                                                 item.x.min(DESK_GRID_COLS.saturating_sub(item.w));
                                         }
@@ -1004,7 +1005,6 @@ impl Desktop {
                                             &mut ds.modules,
                                             Some(&id_cols),
                                         );
-                                        ds.active_template = None;
                                         ds.sync_dirty();
                                         cx.notify();
                                     }
@@ -1030,11 +1030,11 @@ impl Desktop {
                     } else {
                         accent.opacity(0.55)
                     })
-                    .px(px(9.))
-                    .py(px(7.))
+                    .px(px(7.))
+                    .py(px(6.))
                     .flex()
                     .flex_col()
-                    .gap(px(5.))
+                    .gap(px(4.))
                     .cursor_grab()
                     .on_mouse_down(
                         MouseButton::Left,
@@ -1069,24 +1069,24 @@ impl Desktop {
                             .items_center()
                             .justify_between()
                             .gap(px(4.))
-                            .pr(px(20.))
+                            .pr(px(18.))
                             .child(
                                 div()
                                     .flex()
                                     .items_center()
-                                    .gap(px(5.))
+                                    .gap(px(4.))
                                     .min_w_0()
                                     .child(
                                         div()
-                                            .size(px(7.))
+                                            .size(px(6.5))
                                             .rounded_full()
                                             .bg(accent)
                                             .flex_shrink_0(),
                                     )
                                     .child(
                                         div()
-                                            .text_size(theme::font(12.))
-                                            .line_height(px(16.))
+                                            .text_size(theme::font(11.5))
+                                            .line_height(px(15.))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(p.ink)
                                             .truncate()
@@ -1098,15 +1098,17 @@ impl Desktop {
                                     .flex_shrink_0()
                                     .flex()
                                     .items_center()
-                                    .gap(px(4.))
+                                    .gap(px(3.))
                                     .children(cols_pill)
-                                    .child(
-                                        div()
-                                            .text_size(theme::font(10.5))
-                                            .line_height(px(14.))
-                                            .text_color(p.muted)
-                                            .child(format!("{mw}×{mh}")),
-                                    ),
+                                    .when(mw >= 4 || group_cols.is_none(), |d| {
+                                        d.child(
+                                            div()
+                                                .text_size(theme::font(10.))
+                                                .line_height(px(13.))
+                                                .text_color(p.muted)
+                                                .child(format!("{mw}×{mh}")),
+                                        )
+                                    }),
                             ),
                     )
                     .child(preview_body)
@@ -1135,7 +1137,6 @@ impl Desktop {
                                     if let Some(ds) = this.monitors.desk_designer.as_mut() {
                                         ds.modules.retain(|item| item.id != id_del);
                                         compact_desk_top_rows(&mut ds.modules);
-                                        ds.active_template = None;
                                         ds.sync_dirty();
                                         cx.notify();
                                     }
@@ -1187,42 +1188,6 @@ impl Desktop {
                             ),
                     )
                     .into_any_element()
-            })
-            .collect();
-
-        // Template pills bar
-        let templates = [
-            ("classic", "components.alcor.designer.tplClassic"),
-            ("bento_pro", "components.alcor.designer.tplBentoPro"),
-            ("compact_bar", "components.alcor.designer.tplCompactBar"),
-            ("top_bottom", "components.alcor.designer.tplTopBottom"),
-        ];
-        let tpl_btns: Vec<AnyElement> = templates
-            .into_iter()
-            .map(|(tpl_id, lbl_key)| {
-                let active = state.active_template.as_deref() == Some(tpl_id);
-                let tone = if active { Tone::Accent } else { Tone::Plain };
-                self.btn_small(
-                    SharedString::from(format!("designer-tpl-{tpl_id}")),
-                    label(lbl_key),
-                    None,
-                    tone,
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    let rtss_now = this.designer_rtss_live();
-                    let mut next = desk_template_modules(tpl_id);
-                    enforce_desk_group_min_sizes(&mut next, |cat| {
-                        this.designer_group_row_count(cat, rtss_now)
-                    });
-                    if let Some(ds) = this.monitors.desk_designer.as_mut() {
-                        ds.modules = next;
-                        ds.active_template = Some(tpl_id.to_string());
-                        ds.drag = None;
-                        ds.sync_dirty();
-                        cx.notify();
-                    }
-                }))
-                .into_any_element()
             })
             .collect();
 
@@ -1292,8 +1257,8 @@ impl Desktop {
                             let rtss_now = this.designer_rtss_live();
                             let row_cnt = this.designer_group_row_count(cat, rtss_now);
                             let (min_w, min_h) = desk_group_min_size(row_cnt, 1);
-                            let add_w = min_w.max(3).min(DESK_GRID_COLS);
-                            let add_h = min_h.max(2).min(6);
+                            let add_w = min_w.min(DESK_GRID_COLS);
+                            let add_h = min_h.min(DESK_GRID_MAX_H);
                             if let Some(ds) = this.monitors.desk_designer.as_mut() {
                                 if ds.modules.len() >= 16 {
                                     return;
@@ -1311,7 +1276,6 @@ impl Desktop {
                                     w: add_w,
                                     h: add_h,
                                 });
-                                ds.active_template = None;
                                 ds.sync_dirty();
                                 cx.notify();
                             }
@@ -1387,7 +1351,7 @@ impl Desktop {
                                 if ds.modules.len() >= 16 {
                                     return;
                                 }
-                                let (w, h) = if is_curve { (3, 2) } else { (2, 2) };
+                                let (w, h) = if is_curve { (5, 5) } else { (3, 3) };
                                 let (fx, fy) = find_free_desk_slot(&ds.modules, w, h);
                                 ds.next_id += 1;
                                 let kind = if is_curve {
@@ -1407,7 +1371,6 @@ impl Desktop {
                                     w,
                                     h,
                                 });
-                                ds.active_template = None;
                                 ds.sync_dirty();
                                 cx.notify();
                             }
@@ -1489,7 +1452,7 @@ impl Desktop {
         let dialog = div()
             .id("desk-designer-dialog")
             .occlude()
-            .w(px(944.))
+            .w(px(960.))
             .max_w(relative(0.96))
             .h(px(660.))
             .max_h(relative(0.92))
@@ -1518,14 +1481,15 @@ impl Desktop {
                         let raw_y = drag.orig_y as f32 + dy / step_y;
                         drag.target_x =
                             raw_x.round().clamp(0.0, (DESK_GRID_COLS - drag.orig_w) as f32) as u8;
-                        drag.target_y = raw_y.round().clamp(0.0, 20.0) as u8;
+                        drag.target_y = raw_y.round().clamp(0.0, 30.0) as u8;
                     }
                     DesignerDragMode::Resize => {
                         let raw_w = drag.orig_w as f32 + dx / step_x;
                         let raw_h = drag.orig_h as f32 + dy / step_y;
                         let max_w = (DESK_GRID_COLS - drag.orig_x).max(drag.min_w) as f32;
                         drag.target_w = raw_w.round().clamp(drag.min_w as f32, max_w) as u8;
-                        drag.target_h = raw_h.round().clamp(drag.min_h as f32, 6.0) as u8;
+                        drag.target_h =
+                            raw_h.round().clamp(drag.min_h as f32, DESK_GRID_MAX_H as f32) as u8;
                     }
                 }
                 cx.notify();
@@ -1544,7 +1508,6 @@ impl Desktop {
                             m.h = drag.target_h;
                         }
                         resolve_desk_collisions(&mut ds.modules, Some(&drag.mod_id));
-                        ds.active_template = None;
                         ds.sync_dirty();
                         cx.notify();
                     }
@@ -1615,7 +1578,7 @@ impl Desktop {
                             ),
                     ),
             )
-            // Template bar
+            // Action bar (hint + single Reset to Default action; preset buttons removed)
             .child(
                 div()
                     .px(px(16.))
@@ -1625,21 +1588,14 @@ impl Desktop {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .gap(px(8.))
+                    .gap(px(10.))
                     .child(
                         div()
-                            .flex()
-                            .items_center()
-                            .flex_wrap()
-                            .gap(px(6.))
-                            .child(
-                                div()
-                                    .text_size(theme::font(12.))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(p.muted)
-                                    .child(label("components.alcor.designer.templatesLabel")),
-                            )
-                            .children(tpl_btns),
+                            .min_w_0()
+                            .text_size(theme::font(12.))
+                            .text_color(p.muted)
+                            .truncate()
+                            .child(label("components.alcor.designer.canvasHint")),
                     )
                     .child(
                         self.btn_small(
@@ -1656,7 +1612,6 @@ impl Desktop {
                             });
                             if let Some(ds) = this.monitors.desk_designer.as_mut() {
                                 ds.modules = next;
-                                ds.active_template = Some("classic".into());
                                 ds.drag = None;
                                 ds.sync_dirty();
                                 cx.notify();
@@ -1711,13 +1666,6 @@ impl Desktop {
                                             .children(snap_ghost)
                                             .children(mod_cards),
                                     ),
-                            )
-                            .child(
-                                div()
-                                    .mt(px(10.))
-                                    .text_size(theme::font(11.5))
-                                    .text_color(p.muted)
-                                    .child(label("components.alcor.designer.canvasHint")),
                             ),
                     )
                     // Right add-module palette

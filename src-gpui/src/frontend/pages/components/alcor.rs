@@ -296,6 +296,25 @@ impl Desktop {
         self.send_alcor_update(|a| a.replay.bitrate_mbps = clamped, window, cx);
     }
 
+    fn commit_alcor_desk_gap(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(input) = self.overlay.inputs.get("alcor-desk-gap-custom").cloned() else {
+            return;
+        };
+        let raw = input.read(cx).value().trim().to_string();
+        let Ok(parsed) = raw.parse::<u8>() else {
+            let cur = self.held.settings.alcor.desktop_section_gap.min(24);
+            input.update(cx, |s, cx| s.set_value(cur.to_string(), window, cx));
+            cx.notify();
+            return;
+        };
+        let clamped = parsed.min(24);
+        if clamped != parsed {
+            input.update(cx, |s, cx| s.set_value(clamped.to_string(), window, cx));
+        }
+        self.overlay.alcor_custom_desk_gap = true;
+        self.send_alcor_update(|a| a.desktop_section_gap = clamped, window, cx);
+    }
+
     pub(in crate::frontend) fn send_alcor_update(
         &mut self,
         mutate: impl FnOnce(&mut AlcorSettings),
@@ -529,27 +548,86 @@ impl Desktop {
             cx,
         );
 
-        let gap_vals: &[u8] = &[4, 6, 8, 10, 12, 16];
-        let gap_labels: Vec<String> = gap_vals
+        const GAP_PRESETS: &[u8] = &[0, 2, 4, 6, 8, 10, 12, 16, 20];
+        let gap_cur = alcor.desktop_section_gap.min(24);
+        let gap_is_custom = !GAP_PRESETS.contains(&gap_cur);
+        let show_custom_gap = self.overlay.alcor_custom_desk_gap || gap_is_custom;
+        let mut gap_labels: Vec<String> = GAP_PRESETS
             .iter()
             .map(|&g| tr!("components.alcor.desk.gapPx", px = g))
             .collect();
-        let gap_sel = gap_vals
-            .iter()
-            .position(|&g| g == alcor.desktop_section_gap)
-            .or(Some(2));
-        let gap_ctrl = self.select(
+        gap_labels.push(label("components.alcor.replay.custom"));
+        let gap_sel = if show_custom_gap {
+            Some(GAP_PRESETS.len())
+        } else {
+            GAP_PRESETS.iter().position(|&g| g == gap_cur).or(Some(2))
+        };
+        let gap_select = self.select(
             "alcor-desk-gap",
             label("components.alcor.desk.gapLabel"),
             gap_labels,
             gap_sel,
             false,
             move |this, idx, window, cx| {
-                let g = gap_vals[idx];
-                this.send_alcor_update(|a| a.desktop_section_gap = g, window, cx);
+                if idx < GAP_PRESETS.len() {
+                    this.overlay.alcor_custom_desk_gap = false;
+                    let g = GAP_PRESETS[idx];
+                    this.send_alcor_update(|a| a.desktop_section_gap = g, window, cx);
+                } else {
+                    this.overlay.alcor_custom_desk_gap = true;
+                    let seed = this.held.settings.alcor.desktop_section_gap.min(24);
+                    if let Some(inp) = this.overlay.inputs.get("alcor-desk-gap-custom").cloned() {
+                        inp.update(cx, |s, cx| s.set_value(seed.to_string(), window, cx));
+                    }
+                    cx.notify();
+                }
             },
             cx,
         );
+        let gap_ctrl: AnyElement = if show_custom_gap {
+            let gap_input = self.inline_input(
+                "alcor-desk-gap-custom",
+                &gap_cur.to_string(),
+                Self::commit_alcor_desk_gap,
+                window,
+                cx,
+            );
+            let gap_apply = self
+                .btn_small(
+                    "alcor-desk-gap-apply",
+                    label("components.alcor.replay.apply"),
+                    None,
+                    Tone::Plain,
+                )
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.commit_alcor_desk_gap(window, cx);
+                }))
+                .into_any_element();
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .child(gap_select)
+                .child(div().w(px(56.)).child(self.text_field(
+                    &gap_input,
+                    widgets::input(&gap_input),
+                    Field::Boxed,
+                    gap_cur.to_string().into(),
+                    true,
+                    window,
+                    cx,
+                )))
+                .child(
+                    div()
+                        .text_size(theme::font(12.))
+                        .text_color(p.muted)
+                        .child("px"),
+                )
+                .child(gap_apply)
+                .into_any_element()
+        } else {
+            gap_select
+        };
 
         let designer_status: Option<AnyElement> = desk_on.then(|| {
             div()
@@ -1867,15 +1945,52 @@ impl Desktop {
                     .into_any_element(),
             );
         }
+        let p_rep = self.nav.palette;
         let mic_lbl = label("components.alcor.replay.mixMic");
-        let mic_cb = self.alcor_check_item(
+        let mic_desc = label("components.alcor.replay.mixMicDesc");
+        let mic_toggle = self.toggle(
             "alcor-replay-mic",
             mic_lbl.clone(),
             rep.capture_mic,
             replay_off,
-            |a, v| a.replay.capture_mic = v,
+            |this, v, window, cx| {
+                this.send_alcor_update(|a| a.replay.capture_mic = v, window, cx);
+            },
+            window,
             cx,
         );
+        let mic_row = div()
+            .pt(px(10.))
+            .border_t_1()
+            .border_color(p_rep.stroke)
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(16.))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .child(
+                        div()
+                            .text_size(theme::font(13.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(if replay_off { p_rep.muted } else { p_rep.ink })
+                            .child(mic_lbl.clone()),
+                    )
+                    .child(
+                        div()
+                            .text_size(theme::font(12.))
+                            .line_height(px(17.))
+                            .text_color(p_rep.muted)
+                            .child(mic_desc.clone()),
+                    ),
+            )
+            .child(div().flex_shrink_0().child(mic_toggle))
+            .into_any_element();
         let quality_title = label("components.alcor.replay.quality");
         let quality_card = SectionCard::new(
             self.setting_card(
@@ -1885,15 +2000,9 @@ impl Desktop {
                 None,
                 None,
                 quality_ctrls,
-                Some(
-                    div()
-                        .flex()
-                        .items_center()
-                        .child(mic_cb)
-                        .into_any_element(),
-                ),
+                Some(mic_row),
             ),
-            [quality_title, res_lbl, br_lbl, custom_lbl, mic_lbl],
+            [quality_title, res_lbl, br_lbl, custom_lbl, mic_lbl, mic_desc],
         )
         .disabled(replay_off);
 

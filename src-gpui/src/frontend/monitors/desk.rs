@@ -1,9 +1,9 @@
 //! Alcor Modular Bento Desktop Monitor HUD.
-//! - Renders the user's custom 8-column Bento grid (`DeskModule`: Group, Curve, KPI).
+//! - Renders the user's custom 12-column Bento grid (`DeskModule`: Group, Curve, KPI).
 //! - Supports every system & RTSS metric independently as live 60-second curves with accurate
 //!   dynamic Y-axis units, per-category colors, and dual-series Disk (R/W) & Network (Down/Up).
 //! - Pure transparent mode (`pure_transparent = true`) disables DWM blur & card fills for
-//!   zero-distraction game overlays; frosted glass mode adapts smoothly to Dark / Light themes.
+//!   zero-distraction game overlays while still honoring Dark / Light theme selection.
 
 use super::*;
 use crate::settings::{
@@ -20,8 +20,8 @@ pub(in crate::frontend) use alcor_view_logic::monitor_projection::{Curve, groups
 
 pub(in crate::frontend) const PANEL_WIDTH_SINGLE: f32 = 352.;
 
-const BASE_CELL_W: f32 = 68.;
-const BASE_CELL_H: f32 = 52.;
+const BASE_CELL_W: f32 = 48.;
+const BASE_CELL_H: f32 = 26.;
 const BASE_PAD: f32 = 8.;
 
 pub(in crate::frontend) fn panel_width(_style: DeskStyle) -> f32 {
@@ -99,7 +99,7 @@ fn active_modules(extras: Option<&XboxExtras>) -> &[DeskModule] {
 
 fn grid_metrics(extras: Option<&XboxExtras>, modules: &[DeskModule]) -> (f32, f32, f32, f32, u8, u8) {
     let scale = extras.map_or(1.0, |e| (e.font_scale_pct.clamp(85, 130) as f32) / 100.0);
-    let gap = (extras.map_or(8, |e| e.section_gap.clamp(4, 16)) as f32 * scale).round();
+    let gap = (extras.map_or(4, |e| e.section_gap.min(24)) as f32 * scale).round();
     let pad = (BASE_PAD * scale).round();
     let cell_w = (BASE_CELL_W * scale).round();
     let cell_h = (BASE_CELL_H * scale).round();
@@ -114,7 +114,7 @@ fn grid_metrics(extras: Option<&XboxExtras>, modules: &[DeskModule]) -> (f32, f3
         .map(|m| m.y.saturating_add(m.h))
         .max()
         .unwrap_or(2)
-        .clamp(1, 24);
+        .clamp(1, 36);
     (cell_w, cell_h, gap, pad, used_cols, used_rows)
 }
 
@@ -726,15 +726,15 @@ pub(in crate::frontend) fn panel(
     let panel_h =
         used_rows as f32 * cell_h + (used_rows.saturating_sub(1)) as f32 * gap + pad * 2.;
 
-    let ink_hi = if dark || pure {
+    let ink_hi = if dark {
         hsla(0., 0., 0.98, 0.98)
     } else {
         hsla(222. / 360., 0.30, 0.12, 0.96)
     };
-    let ink_sub = if dark || pure {
-        hsla(215. / 360., 0.20, 0.80, 0.78)
+    let ink_sub = if dark {
+        hsla(215. / 360., 0.20, 0.80, 0.80)
     } else {
-        hsla(215. / 360., 0.22, 0.34, 0.80)
+        hsla(215. / 360., 0.24, 0.28, 0.86)
     };
     let card_bg = if pure {
         hsla(0., 0., 0., 0.)
@@ -750,10 +750,10 @@ pub(in crate::frontend) fn panel(
     } else {
         hsla(222. / 360., 0.25, 0.15, 0.10)
     };
-    let grid_line = if dark || pure {
-        hsla(0., 0., 1., 0.10)
+    let grid_line = if dark {
+        hsla(0., 0., 1., 0.11)
     } else {
-        hsla(222. / 360., 0.25, 0.15, 0.10)
+        hsla(222. / 360., 0.25, 0.15, 0.12)
     };
     let warn_color = hsla(38. / 360., 0.95, 0.56, 1.0);
     let crit_color = hsla(354. / 360., 0.88, 0.62, 1.0);
@@ -786,14 +786,15 @@ pub(in crate::frontend) fn panel(
                 d.bg(card_bg).border_1().border_color(card_border)
             })
             .overflow_hidden()
-            .p(px((8.0 * scale).round()))
+            .px(px((7.0 * scale).round()))
+            .py(px((5.5 * scale).round()))
             .flex()
             .flex_col();
 
         let card = match &module.kind {
             DeskModuleKind::Group { cat, cols } => {
                 let cols = (*cols).clamp(1, 4);
-                let (accent, _) = cat_accent(cat, dark || pure);
+                let (accent, _) = cat_accent(cat, dark);
                 let title = cat_title(cat);
                 let hw = cat_hw_subtitle(cat, extras);
                 let mut rows: Vec<(String, String, Level)> = Vec::new();
@@ -873,7 +874,7 @@ pub(in crate::frontend) fn panel(
                 let lbl_fs = (11.5 * scale).round();
                 let val_fs = (13.0 * scale).round();
                 let hdr_fs = (12.0 * scale).round();
-                let max_rows = ((mod_h - 30.0 * scale) / (18.5 * scale)).floor().max(1.0) as usize;
+                let max_rows = ((mod_h - 26.0 * scale) / (17.5 * scale)).floor().max(1.0) as usize;
                 let max_visible = max_rows.saturating_mul(cols as usize);
                 let row_els: Vec<AnyElement> = if rows.is_empty() {
                     vec![
@@ -926,8 +927,8 @@ pub(in crate::frontend) fn panel(
                                 .w_full()
                                 .grid()
                                 .grid_cols(cols as u16)
-                                .gap_x(px((10.0 * scale).round()))
-                                .gap_y(px((3.0 * scale).round()))
+                                .gap_x(px((8.0 * scale).round()))
+                                .gap_y(px((2.0 * scale).round()))
                                 .children(row_els),
                         )
                         .into_any_element()
@@ -938,13 +939,13 @@ pub(in crate::frontend) fn panel(
                         .flex()
                         .flex_col()
                         .justify_center()
-                        .gap(px((2.5 * scale).round()))
+                        .gap(px((2.0 * scale).round()))
                         .children(row_els)
                         .into_any_element()
                 };
 
                 card_shell
-                    .gap(px((4.0 * scale).round()))
+                    .gap(px((3.0 * scale).round()))
                     .child(
                         div()
                             .flex_shrink_0()
@@ -975,7 +976,7 @@ pub(in crate::frontend) fn panel(
                                             .child(title),
                                     ),
                             )
-                            .when(module.w >= 3 && !hw.is_empty(), |d| {
+                            .when(module.w >= 5 && !hw.is_empty(), |d| {
                                 d.child(
                                     div()
                                         .min_w_0()
@@ -990,8 +991,8 @@ pub(in crate::frontend) fn panel(
             }
             DeskModuleKind::Kpi { metric } => {
                 let res = resolve_metric(metric, drawn);
-                let (accent, _) = cat_accent(res.cat, dark || pure);
-                let big_fs = (if module.h >= 2 { 24.0 } else { 18.0 } * scale).round();
+                let (accent, _) = cat_accent(res.cat, dark);
+                let big_fs = (if module.h >= 3 { 24.0 } else { 18.5 } * scale).round();
                 let hdr_fs = (11.5 * scale).round();
                 card_shell
                     .justify_between()
@@ -1016,11 +1017,11 @@ pub(in crate::frontend) fn panel(
                             .text_size(px(big_fs))
                             .line_height(px(big_fs + 3.0))
                             .font_weight(FontWeight::BOLD)
-                            .text_color(value_color(res.level, accent))
+                            .text_color(value_color(res.level, ink_hi))
                             .truncate()
                             .child(res.value_primary),
                     )
-                    .when(module.h >= 2 && !res.subtitle.is_empty(), |d| {
+                    .when(module.h >= 3 && !res.subtitle.is_empty(), |d| {
                         d.child(
                             div()
                                 .text_size(px((10.5 * scale).round()))
@@ -1032,11 +1033,11 @@ pub(in crate::frontend) fn panel(
             }
             DeskModuleKind::Curve { metric } => {
                 let res = resolve_metric(metric, drawn);
-                let (primary_stroke, secondary_stroke) = cat_accent(res.cat, dark || pure);
-                let primary_fill = primary_stroke.opacity(if dark || pure { 0.22 } else { 0.16 });
-                let is_large = module.w >= 4 && module.h >= 3;
+                let (primary_stroke, secondary_stroke) = cat_accent(res.cat, dark);
+                let primary_fill = primary_stroke.opacity(if dark { 0.22 } else { 0.16 });
+                let is_large = module.w >= 6 && module.h >= 5;
                 let hdr_fs = (11.5 * scale).round();
-                let val_fs = (if is_large { 22.0 } else { 14.5 } * scale).round();
+                let val_fs = (if is_large { 21.0 } else { 14.5 } * scale).round();
                 let s1 = res.samples1;
                 let s2 = res.samples2;
                 let stroke2 = secondary_stroke.unwrap_or(primary_stroke);
@@ -1122,16 +1123,18 @@ pub(in crate::frontend) fn panel(
                 .min_h(px(24.));
 
                 let val_row: AnyElement = if let Some((v1, v2)) = res.value_secondary {
+                    let val_col = value_color(res.level, ink_hi);
                     div()
                         .flex_shrink_0()
                         .flex()
                         .items_baseline()
-                        .gap(px(6.))
+                        .gap(px(5.))
                         .text_size(px(val_fs))
+                        .line_height(px(val_fs + 3.0))
                         .font_weight(FontWeight::BOLD)
-                        .child(div().text_color(primary_stroke).truncate().child(v1))
+                        .child(div().text_color(val_col).truncate().child(v1))
                         .child(div().text_color(ink_sub).child("/"))
-                        .child(div().text_color(stroke2).truncate().child(v2))
+                        .child(div().text_color(val_col).truncate().child(v2))
                         .into_any_element()
                 } else {
                     div()
