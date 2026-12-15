@@ -242,7 +242,7 @@ impl Desktop {
                     None,
                     Tone::Plain,
                 )
-                .disabled(disabled)
+                .inert_dimmed(disabled)
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.overlay.alcor_hotkey_recording = None;
                     this.overlay.alcor_hotkey_hint.clear();
@@ -1852,7 +1852,7 @@ impl Desktop {
                     None,
                     Tone::Plain,
                 )
-                .disabled(replay_off)
+                .inert_dimmed(replay_off)
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.commit_alcor_bitrate(window, cx);
                 }))
@@ -1910,7 +1910,7 @@ impl Desktop {
         );
         let dur_apply_btn = self
             .btn_small("alcor-replay-dur-apply", apply_lbl, None, Tone::Plain)
-            .disabled(replay_off)
+            .inert_dimmed(replay_off)
             .on_click(cx.listener(|this, _, window, cx| {
                 this.commit_alcor_duration(window, cx);
             }))
@@ -2117,7 +2117,7 @@ impl Desktop {
                 None,
                 Tone::Plain,
             )
-            .disabled(replay_off)
+            .inert_dimmed(replay_off)
             .on_click(cx.listener(|this, _, window, cx| {
                 this.request(
                     AppCommand::AlcorPickReplayDir { is_temp: false },
@@ -2414,7 +2414,7 @@ impl Desktop {
                 None,
                 Tone::Plain,
             )
-            .disabled(shot_off)
+            .inert_dimmed(shot_off)
             .on_click(cx.listener(|this, _, window, cx| {
                 this.request(
                     AppCommand::AlcorPickScreenshotDir,

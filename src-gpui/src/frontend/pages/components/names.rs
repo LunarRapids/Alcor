@@ -79,9 +79,10 @@ impl Desktop {
         group: SharedString,
         swap: Option<AnyElement>,
         cx: &Context<Self>,
-    ) -> AnyElement {
+    ) -> (Option<AnyElement>, AnyElement) {
         let p = self.nav.palette;
         let own = self.held.settings.taskbar_monitor.names.get(&key).cloned();
+        let swapped = self.held.settings.taskbar_monitor.swapped.contains(&key);
         let open = self
             .monitors
             .naming
@@ -94,12 +95,6 @@ impl Desktop {
             .accessibility_label(tip.clone())
             .tooltip(move |window, cx| widgets::tooltip(tip.clone(), window, cx))
             .when(open, |more| more.bg(p.press))
-            // Clear rather than hidden: a hidden box takes no presses and
-            // leaves assistive technology nothing to find.
-            .when(!open, |more| {
-                more.opacity(0.)
-                    .group_hover(group, |style| style.opacity(1.))
-            })
             // Where the box opens.
             .child(anchor_probe(anchor.clone(), self.nav.anchors.clone()))
             // Not a press on the option: it neither checks nor drags it.
@@ -109,27 +104,41 @@ impl Desktop {
             }));
         let shown = own.map(|name| {
             div()
+                .max_w(px(56.))
                 .min_w_0()
                 .truncate()
-                .text_size(theme::font(12.))
+                .text_size(theme::font(11.5))
                 .text_color(p.muted)
                 .child(tr!("components.taskbar.name.shown", name = name))
+                .into_any_element()
         });
-        let least = if swap.is_some() {
-            MORE + 8. + super::swap::SWAP
-        } else {
-            MORE
-        };
-        div()
-            .flex_1()
-            .min_w(px(least))
+        let always_visible = open || swapped;
+        // Overlay on the right edge so unseen hover actions never steal horizontal
+        // text width from the metric name (matching desktop monitor chip layout).
+        let actions = div()
+            .absolute()
+            .right(px(3.))
+            .top_0()
+            .bottom_0()
+            .my_auto()
+            .h(px(26.))
+            .px(px(2.))
+            .rounded(px(6.))
+            .bg(widgets::solid(p.flyout))
+            .border_1()
+            .border_color(p.stroke)
             .flex()
             .items_center()
-            .gap(px(8.))
-            .children(shown)
+            .gap(px(2.))
+            .when(!always_visible, |box_el| {
+                box_el
+                    .opacity(0.)
+                    .group_hover(group, |style| style.opacity(1.))
+            })
             .children(swap)
             .child(more)
-            .into_any_element()
+            .into_any_element();
+        (shown, actions)
     }
 
     /// Opens the box for the reading `key` (as saved) beside `anchor`, its

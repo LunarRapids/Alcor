@@ -529,6 +529,8 @@
       "badgeGroup": "分组数字",
       "badgeCurve": "实时曲线",
       "badgeKpi": "大数字",
+      "emptyGroup": "尚未勾选指标",
+      "configuredSummary": "已选：{items}",
       "grpCpuDesc": "聚合显示“CPU”类别下已勾选的所有读数",
       "grpGpuDesc": "聚合显示“GPU”类别下已勾选的所有读数",
       "grpMemDesc": "聚合显示“内存”类别下已勾选的所有读数",
@@ -729,34 +731,34 @@
       "tip": "仅采集 RTSS 共享内存数据，监控画面仍由 Alcor 原生绘制；建议关闭 RTSS 自带的开机自启与内置 OSD 以避免重复显示。"
     },
     "archive": {
-      "organizeByApp": "按前景应用自动建子文件夹（如 \\Alcor\\应用名\\）"
+      "organizeByApp": "按当前运行的应用自动分文件夹保存（如 \\Alcor\\应用名\\）"
     },
     "toastClick": {
-      "title": "保存提示条单击直达",
-      "desc": "单击保存提示条时在资源管理器中直接定位到已保存的文件。",
-      "desktopOnly": "仅普通桌面状态可单击",
-      "always": "全局均可单击直达（含全屏应用）",
-      "off": "关闭单击直达（默认）"
+      "title": "单击提示条打开文件位置",
+      "desc": "单击保存成功提示时，在文件资源管理器中直接定位到已保存的文件。",
+      "desktopOnly": "仅在桌面状态下可单击",
+      "always": "任意场景下均可单击（含全屏应用）",
+      "off": "关闭（默认）"
     },
     "screenshot": {
       "title": "启用快捷截图",
-      "desc": "后台零常驻线程与显存占用，仅在按下快捷键时瞬间截取无损 PNG 原图。",
+      "desc": "平时不占后台资源，仅在按下快捷键时截取当前屏幕高清原图。",
       "hotkeyTitle": "截图快捷键",
-      "hotkeyDesc": "支持任意组合键或功能键，默认为 Ctrl+F9。",
-      "captureTitle": "截取屏幕与鼠标指针",
-      "captureDesc": "支持 HDR 自动色调映射与竖屏方向矫正；固定显示器断开时自动兜底主显示器。",
-      "monitorLabel": "目标屏幕",
-      "monCursor": "鼠标所在显示器（默认）",
-      "monPrimary": "仅主显示器",
-      "monDisplayPrimary": "显示器 {index} ({width}×{height} · 主)",
-      "monDisplay": "显示器 {index} ({width}×{height})",
-      "monDisconnected": "已断开的固定显示器（兜底主显示器）",
+      "hotkeyDesc": "可自定义任意组合键或功能键，默认为 Ctrl+F9。",
+      "captureTitle": "截取范围与鼠标指针",
+      "captureDesc": "开启 HDR 或使用竖屏时自动校正画面色彩与方向；所选屏幕断开时自动改截主屏幕。",
+      "monitorLabel": "截取屏幕",
+      "monCursor": "鼠标所在的屏幕（默认）",
+      "monPrimary": "仅主屏幕",
+      "monDisplayPrimary": "显示器 {index}（{width}×{height} · 主屏幕）",
+      "monDisplay": "显示器 {index}（{width}×{height}）",
+      "monDisconnected": "已断开的屏幕（自动改截主屏幕）",
       "cursorLabel": "鼠标指针",
-      "cursorHidden": "不包含鼠标指针（默认）",
-      "cursorFollow": "截图中保留鼠标指针",
-      "outputTitle": "保存位置与附加动作",
+      "cursorHidden": "不显示鼠标指针（默认）",
+      "cursorFollow": "截图中包含鼠标指针",
+      "outputTitle": "保存位置与附加操作",
       "saveDirLabel": "保存目录",
-      "copyClipboard": "同时复制到剪贴板"
+      "copyClipboard": "截图后同时复制到剪贴板"
     }
   }
 }

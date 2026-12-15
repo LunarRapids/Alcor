@@ -971,7 +971,9 @@ impl Desktop {
                     )
                 })
                 .child(div().flex_1().min_w_0().truncate().child(name))
-                .children(controls)
+                .when_some(controls, |option, (shown, actions)| {
+                    option.children(shown).child(actions)
+                })
                 .child(record(&list, &row.id, key))
                 .when(test, |option| option.child(anchor(anchor_name)))
                 .on_mouse_down(

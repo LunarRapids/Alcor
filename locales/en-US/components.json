@@ -538,6 +538,8 @@
       "badgeGroup": "Group",
       "badgeCurve": "Curve",
       "badgeKpi": "KPI",
+      "emptyGroup": "No metrics checked",
+      "configuredSummary": "Selected: {items}",
       "grpCpuDesc": "Shows all checked CPU readings in your chosen order",
       "grpGpuDesc": "Shows all checked GPU readings in your chosen order",
       "grpMemDesc": "Shows all checked Memory readings in your chosen order",
@@ -738,34 +740,34 @@
       "tip": "Samples RTSS shared memory only; HUD stays 100% native Alcor UI. Turning off RTSS autostart and built-in OSD is recommended."
     },
     "archive": {
-      "organizeByApp": "Organize into foreground app subfolders (e.g. \\Alcor\\AppName\\)"
+      "organizeByApp": "Organize into folders by active app (e.g. \\Alcor\\AppName\\)"
     },
     "toastClick": {
-      "title": "Click saved toast to reveal file",
-      "desc": "Click the saved notification to locate the saved file in File Explorer.",
+      "title": "Click notification to open file location",
+      "desc": "Click the saved notification to locate the file in File Explorer.",
       "desktopOnly": "Desktop mode only",
       "always": "Always clickable (including fullscreen)",
       "off": "Off (default)"
     },
     "screenshot": {
       "title": "Enable quick screenshot",
-      "desc": "Zero background threads or idle VRAM; captures lossless PNG only when the hotkey is pressed.",
+      "desc": "Uses no background resources while idle; captures a crisp full-screen image only when the hotkey is pressed.",
       "hotkeyTitle": "Screenshot hotkey",
       "hotkeyDesc": "Supports any key combination or function key; defaults to Ctrl+F9.",
-      "captureTitle": "Target display & cursor",
-      "captureDesc": "Includes automatic HDR tone-mapping and portrait rotation correction; unplugged fixed displays fall back to Primary.",
-      "monitorLabel": "Target display",
-      "monCursor": "Display with cursor (default)",
-      "monPrimary": "Primary display only",
+      "captureTitle": "Capture area & mouse cursor",
+      "captureDesc": "Automatically corrects HDR colors and portrait orientation; falls back to the primary screen if the selected display is disconnected.",
+      "monitorLabel": "Target screen",
+      "monCursor": "Screen with mouse cursor (default)",
+      "monPrimary": "Primary screen only",
       "monDisplayPrimary": "Display {index} ({width}×{height} · Primary)",
       "monDisplay": "Display {index} ({width}×{height})",
       "monDisconnected": "Disconnected display (falls back to Primary)",
       "cursorLabel": "Mouse cursor",
-      "cursorHidden": "Exclude mouse cursor (default)",
-      "cursorFollow": "Include mouse cursor in capture",
-      "outputTitle": "Save location & actions",
+      "cursorHidden": "Hide mouse cursor (default)",
+      "cursorFollow": "Include mouse cursor",
+      "outputTitle": "Save location & options",
       "saveDirLabel": "Save folder",
-      "copyClipboard": "Also copy to clipboard"
+      "copyClipboard": "Also copy screenshot to clipboard"
     }
   }
 }

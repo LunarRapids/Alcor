@@ -108,11 +108,23 @@ fn window_app_id(id: &str) -> String {
 fn command(id: &str, launcher: &Path) -> String {
     format!("\"{}\" --alcor-launch {id}", launcher.display())
 }
+fn icon_resource(icon: &Path) -> String {
+    if icon
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("ico"))
+    {
+        format!("{},0", icon.display())
+    } else {
+        // Windows Shell PKEY_AppUserModel_RelaunchIconResource expects negative
+        // resource IDs (`,-1`) for embedded PE icon resources (`1 ICON`).
+        format!("{},-1", icon.display())
+    }
+}
 fn properties(store: &IPropertyStore, id: &str, launcher: &Path, icon: &Path) -> Result<()> {
     for (key, value) in [
         (&APP_ID, window_app_id(id)),
         (&RELAUNCH, command(id, launcher)),
-        (&RELAUNCH_ICON, format!("{},0", icon.display())),
+        (&RELAUNCH_ICON, icon_resource(icon)),
         (&RELAUNCH_NAME, "Alcor".into()),
     ] {
         unsafe { store.SetValue(key, &PROPVARIANT::from(value.as_str())) }.map_err(win)?;
@@ -125,19 +137,17 @@ pub fn window_relaunch(id: &str, hwnd: HWND) {
     else {
         return;
     };
-    // `alcor-launcher.exe` now embeds Alcor's standard 32-bit DIB+PNG icon (`1 ICON`)
-    // and `ProductName = "Alcor"` VERSIONINFO inside the Program Files protected folder
-    // with `ALL APPLICATION PACKAGES` read permissions, so Windows 11 Taskbar & Jump List
-    // always resolve the Alcor icon & name directly from it.
-    let icon_path = if path.is_file() {
+    // Prefer the dedicated `alcor.ico` inside the Program Files protected folder
+    // (with `ALL APPLICATION PACKAGES` read permissions) so Windows 11 XAML Taskbar
+    // resolves the icon directly without hitting PE replacement cache issues; fall
+    // back to `alcor-launcher.exe,-1` if `.ico` is absent.
+    let candidate = path.with_file_name(ICON);
+    let icon_path = if candidate.is_file() {
+        candidate
+    } else if path.is_file() {
         path.clone()
     } else {
-        let candidate = path.with_file_name(ICON);
-        if candidate.is_file() {
-            candidate
-        } else {
-            source(id).unwrap_or(candidate)
-        }
+        source(id).unwrap_or(candidate)
     };
     let result = (|| {
         let store: IPropertyStore = unsafe { SHGetPropertyStoreForWindow(hwnd) }.map_err(win)?;

@@ -8,8 +8,8 @@ use crate::settings::{
 };
 use gpui_kit::gpui::{MouseMoveEvent, MouseUpEvent, PathBuilder};
 
-const D_CELL_W: f32 = 60.;
-const D_CELL_H: f32 = 46.;
+const D_CELL_W: f32 = 62.;
+const D_CELL_H: f32 = 52.;
 const D_GAP: f32 = 8.;
 const D_PAD: f32 = 12.;
 
@@ -332,7 +332,106 @@ fn designer_metric_info(key: &str) -> (String, &'static str, &'static str) {
     (key.to_string(), cat, "")
 }
 
+fn designer_kpi_sample(key: &str, unit: &str) -> String {
+    match key {
+        "cpu" => "28%".into(),
+        "cpuTemperature" => "56 °C".into(),
+        "cpuClock" => "4.8 GHz".into(),
+        "cpuPower" => "48 W".into(),
+        "gpu" => "64%".into(),
+        "gpuTemperature" => "62 °C".into(),
+        "gpuMemory" => "52%".into(),
+        "gpuClock" => "2480 MHz".into(),
+        "gpuPower" => "185 W".into(),
+        "gpuFan" => "45%".into(),
+        "memory" => "46%".into(),
+        "memoryUsed" => "14.5 GB".into(),
+        "disk" => "128 MB/s".into(),
+        "diskActive" => "12%".into(),
+        "diskTemperature" => "42 °C".into(),
+        "network" => "24.6 MB/s".into(),
+        "fps" => "144 FPS".into(),
+        "fps_low" => "118 FPS".into(),
+        "fps_frametime" => "6.9 ms".into(),
+        "fps_low_01" => "96 FPS".into(),
+        "fps_avg" => "138 FPS".into(),
+        "battery" => "86%".into(),
+        _ if !unit.is_empty() => format!("-- {unit}"),
+        _ => "--".into(),
+    }
+}
+
 impl Desktop {
+    /// Collects the user's currently checked desktop-monitor readings per group
+    /// category in configured order so the designer canvas & palette show real items.
+    fn designer_group_items(&self, rtss_live: bool) -> std::collections::HashMap<&'static str, Vec<String>> {
+        let mut map: std::collections::HashMap<&'static str, Vec<String>> =
+            std::collections::HashMap::with_capacity(8);
+        let chosen = &self.held.settings.desktop_monitor.metrics;
+        let kinds = arranged(&self.held.settings.desktop_monitor.order);
+        for kind in kinds {
+            let mut items: Vec<String> = Vec::new();
+            for metric in &kind.metrics {
+                if chosen.iter().any(|r| r.metric == *metric) {
+                    let opt = label(&format!("components.metric.{}.option", metric_key(*metric)));
+                    if !items.contains(&opt) {
+                        items.push(opt);
+                    }
+                }
+            }
+            map.insert(kind.key, items);
+        }
+
+        // FPS & RTSS metrics in configured order
+        let a = &self.held.settings.alcor;
+        const ALL_FPS: [&str; 6] = [
+            "fps",
+            "fps_low",
+            "fps_frametime",
+            "fps_low_01",
+            "fps_avg",
+            "fps_api",
+        ];
+        let mut fps_order: Vec<&str> = Vec::with_capacity(ALL_FPS.len());
+        for k in &a.desktop_fps_order {
+            if let Some(&known) = ALL_FPS.iter().find(|&&x| x == k.as_str())
+                && !fps_order.contains(&known)
+            {
+                fps_order.push(known);
+            }
+        }
+        for k in ALL_FPS {
+            if !fps_order.contains(&k) {
+                fps_order.push(k);
+            }
+        }
+        let mut fps_items: Vec<String> = Vec::new();
+        for k in fps_order {
+            let enabled = match k {
+                "fps" => a.gamebar_show_fps,
+                "fps_low" => a.gamebar_show_low_fps,
+                "fps_frametime" => rtss_live && a.rtss.show_frametime,
+                "fps_low_01" => rtss_live && a.rtss.show_low_01_fps,
+                "fps_avg" => rtss_live && a.rtss.show_avg_fps,
+                "fps_api" => rtss_live && a.rtss.show_api,
+                _ => false,
+            };
+            if enabled {
+                let text = match k {
+                    "fps_low" => "1% Low".into(),
+                    "fps_frametime" => label("components.metrics.fpsFrametime"),
+                    "fps_low_01" => "0.1% Low".into(),
+                    "fps_avg" => label("components.metrics.fpsAvg"),
+                    "fps_api" => label("components.metrics.fpsApi"),
+                    _ => label("components.metrics.fpsLive"),
+                };
+                fps_items.push(text);
+            }
+        }
+        map.insert("fps", fps_items);
+        map
+    }
+
     /// Opens the dedicated Bento Layout Designer panel (only allowed while Desktop Monitor is off).
     pub(in crate::frontend) fn open_desk_designer(&mut self, cx: &mut Context<Self>) {
         if self.held.settings.desktop_monitor.enabled {
@@ -373,20 +472,37 @@ impl Desktop {
         let canvas_w = DESK_GRID_COLS as f32 * D_CELL_W + (DESK_GRID_COLS - 1) as f32 * D_GAP;
         let canvas_h = max_row as f32 * D_CELL_H + (max_row - 1) as f32 * D_GAP;
 
-        // Subtle grid guide cells
-        let mut grid_cells: Vec<AnyElement> = Vec::with_capacity((DESK_GRID_COLS as usize) * (max_row as usize));
+        let rtss_live = self.held.settings.alcor.rtss.enabled
+            && crate::shell::alcor_rtss::status(&self.held.settings.alcor.rtss).is_connected();
+        let group_items_map = self.designer_group_items(rtss_live);
+        let empty_group_hint = label("components.alcor.designer.emptyGroup");
+
+        // Subtle grid guide cells — skip cells covered by a stationary card so
+        // no square/smaller-radius grid corners poke out behind rounded module cards.
+        let mut grid_cells: Vec<AnyElement> =
+            Vec::with_capacity((DESK_GRID_COLS as usize) * (max_row as usize));
         let cell_bg = if dark_app {
             hsla(0., 0., 1., 0.03)
         } else {
-            hsla(220. / 360., 0.20, 0.50, 0.05)
+            hsla(220. / 360., 0.20, 0.50, 0.045)
         };
         let cell_border = if dark_app {
             hsla(0., 0., 1., 0.07)
         } else {
-            hsla(220. / 360., 0.20, 0.35, 0.10)
+            hsla(220. / 360., 0.20, 0.35, 0.09)
         };
+        let dragging_id = state.drag.as_ref().map(|d| d.mod_id.as_str());
         for r in 0..max_row {
             for c in 0..DESK_GRID_COLS {
+                let covered = state.modules.iter().any(|m| {
+                    if dragging_id == Some(m.id.as_str()) {
+                        return false;
+                    }
+                    c >= m.x && c < m.x.saturating_add(m.w) && r >= m.y && r < m.y.saturating_add(m.h)
+                });
+                if covered {
+                    continue;
+                }
                 grid_cells.push(
                     div()
                         .absolute()
@@ -394,7 +510,7 @@ impl Desktop {
                         .top(px(r as f32 * step_y))
                         .w(px(D_CELL_W))
                         .h(px(D_CELL_H))
-                        .rounded(px(7.))
+                        .rounded(px(10.))
                         .bg(cell_bg)
                         .border_1()
                         .border_color(cell_border)
@@ -451,7 +567,7 @@ impl Desktop {
                     (base_x, base_y, base_w, base_h)
                 };
 
-                let (title, cat, kind_badge, is_curve) = match &m.kind {
+                let (title, cat, _kind_badge) = match &m.kind {
                     DeskModuleKind::Group { cat } => {
                         let t = match cat.as_str() {
                             "fps" => label("components.metrics.fpsGroup"),
@@ -461,82 +577,132 @@ impl Desktop {
                             t,
                             cat.as_str(),
                             label("components.alcor.designer.badgeGroup"),
-                            false,
                         )
                     }
                     DeskModuleKind::Curve { metric } => {
                         let (t, c, _) = designer_metric_info(metric);
-                        (t, c, label("components.alcor.designer.badgeCurve"), true)
+                        (t, c, label("components.alcor.designer.badgeCurve"))
                     }
                     DeskModuleKind::Kpi { metric } => {
                         let (t, c, _) = designer_metric_info(metric);
-                        (t, c, label("components.alcor.designer.badgeKpi"), false)
+                        (t, c, label("components.alcor.designer.badgeKpi"))
                     }
                 };
                 let accent = designer_cat_color(cat);
                 let card_bg = if dark_app {
-                    hsla(222. / 360., 0.24, 0.16, 0.94)
+                    hsla(222. / 360., 0.24, 0.16, 0.96)
                 } else {
-                    hsla(0., 0., 1., 0.96)
+                    hsla(0., 0., 1., 0.98)
                 };
                 let id_move = m.id.clone();
                 let id_resize = m.id.clone();
                 let id_del = m.id.clone();
                 let (mx, my, mw, mh) = (m.x, m.y, m.w, m.h);
 
-                // Miniature stylized curve wave preview inside curve tiles
-                let preview_body: AnyElement = if is_curve {
-                    let stroke = accent;
-                    let fill_c = accent.opacity(0.20);
-                    canvas(
-                        |_, _, _| {},
-                        move |bounds, _, window, _| {
-                            let w = f32::from(bounds.size.width);
-                            let h = f32::from(bounds.size.height);
-                            if w <= 8. || h <= 8. {
-                                return;
-                            }
-                            let x0 = f32::from(bounds.origin.x);
-                            let y0 = f32::from(bounds.origin.y);
-                            let pts = [0.28f32, 0.42, 0.36, 0.58, 0.52, 0.74, 0.64, 0.80, 0.68];
-                            let mut fp = PathBuilder::fill();
-                            fp.move_to(point(px(x0), px(y0 + h)));
-                            let mut sp = PathBuilder::stroke(px(1.8));
-                            for (i, &v) in pts.iter().enumerate() {
-                                let fx = i as f32 / (pts.len() - 1) as f32;
-                                let pt = point(px(x0 + fx * w), px(y0 + h - v * (h - 4.0) - 2.0));
-                                fp.line_to(pt);
-                                if i == 0 {
-                                    sp.move_to(pt);
-                                } else {
-                                    sp.line_to(pt);
+                // Live preview body inside each canvas card
+                let preview_body: AnyElement = match &m.kind {
+                    DeskModuleKind::Curve { .. } => {
+                        let stroke = accent;
+                        let fill_c = accent.opacity(0.20);
+                        canvas(
+                            |_, _, _| {},
+                            move |bounds, _, window, _| {
+                                let w = f32::from(bounds.size.width);
+                                let h = f32::from(bounds.size.height);
+                                if w <= 8. || h <= 8. {
+                                    return;
                                 }
-                            }
-                            fp.line_to(point(px(x0 + w), px(y0 + h)));
-                            fp.close();
-                            if let Ok(b) = fp.build() {
-                                window.paint_path(b, fill_c);
-                            }
-                            if let Ok(b) = sp.build() {
-                                window.paint_path(b, stroke);
-                            }
-                        },
-                    )
-                    .w_full()
-                    .flex_1()
-                    .min_h(px(16.))
-                    .into_any_element()
-                } else {
-                    div()
+                                let x0 = f32::from(bounds.origin.x);
+                                let y0 = f32::from(bounds.origin.y);
+                                let pts = [0.28f32, 0.42, 0.36, 0.58, 0.52, 0.74, 0.64, 0.80, 0.68];
+                                let mut fp = PathBuilder::fill();
+                                fp.move_to(point(px(x0), px(y0 + h)));
+                                let mut sp = PathBuilder::stroke(px(1.8));
+                                for (i, &v) in pts.iter().enumerate() {
+                                    let fx = i as f32 / (pts.len() - 1) as f32;
+                                    let pt = point(px(x0 + fx * w), px(y0 + h - v * (h - 4.0) - 2.0));
+                                    fp.line_to(pt);
+                                    if i == 0 {
+                                        sp.move_to(pt);
+                                    } else {
+                                        sp.line_to(pt);
+                                    }
+                                }
+                                fp.line_to(point(px(x0 + w), px(y0 + h)));
+                                fp.close();
+                                if let Ok(b) = fp.build() {
+                                    window.paint_path(b, fill_c);
+                                }
+                                if let Ok(b) = sp.build() {
+                                    window.paint_path(b, stroke);
+                                }
+                            },
+                        )
+                        .w_full()
                         .flex_1()
-                        .flex()
-                        .items_end()
-                        .justify_between()
-                        .text_size(theme::font(11.))
-                        .text_color(p.muted)
-                        .child(kind_badge)
-                        .child(format!("{mw}×{mh}"))
+                        .min_h(px(16.))
                         .into_any_element()
+                    }
+                    DeskModuleKind::Group { cat } => {
+                        let items = group_items_map
+                            .get(cat.as_str())
+                            .map(Vec::as_slice)
+                            .unwrap_or(&[]);
+                        if items.is_empty() {
+                            div()
+                                .flex_1()
+                                .pr(px(14.))
+                                .flex()
+                                .items_center()
+                                .text_size(theme::font(11.))
+                                .line_height(px(15.))
+                                .text_color(p.muted)
+                                .child(empty_group_hint.clone())
+                                .into_any_element()
+                        } else {
+                            let pill_bg = accent.opacity(if dark_app { 0.16 } else { 0.10 });
+                            let pill_border = accent.opacity(if dark_app { 0.32 } else { 0.24 });
+                            div()
+                                .flex_1()
+                                .min_h_0()
+                                .overflow_hidden()
+                                .pr(px(14.))
+                                .flex()
+                                .flex_wrap()
+                                .content_start()
+                                .gap(px(4.))
+                                .children(items.iter().map(|item| {
+                                    div()
+                                        .px(px(6.))
+                                        .py(px(2.))
+                                        .rounded(px(5.))
+                                        .bg(pill_bg)
+                                        .border_1()
+                                        .border_color(pill_border)
+                                        .text_size(theme::font(10.5))
+                                        .line_height(px(14.))
+                                        .text_color(p.ink)
+                                        .child(item.clone())
+                                }))
+                                .into_any_element()
+                        }
+                    }
+                    DeskModuleKind::Kpi { metric } => {
+                        let (_, _, unit) = designer_metric_info(metric);
+                        let sample = designer_kpi_sample(metric, unit);
+                        div()
+                            .flex_1()
+                            .pr(px(14.))
+                            .flex()
+                            .items_center()
+                            .text_size(theme::font(if mh >= 2 { 17. } else { 14. }))
+                            .font_weight(FontWeight::BOLD)
+                            .line_height(px(20.))
+                            .text_color(accent)
+                            .truncate()
+                            .child(sample)
+                            .into_any_element()
+                    }
                 };
 
                 div()
@@ -547,6 +713,7 @@ impl Desktop {
                     .w(px(width))
                     .h(px(height))
                     .rounded(px(10.))
+                    .overflow_hidden()
                     .bg(card_bg)
                     .border_1()
                     .border_color(if dragging_this.is_some() {
@@ -554,10 +721,11 @@ impl Desktop {
                     } else {
                         accent.opacity(0.55)
                     })
-                    .p(px(8.))
+                    .px(px(9.))
+                    .py(px(7.))
                     .flex()
                     .flex_col()
-                    .gap(px(4.))
+                    .gap(px(5.))
                     .cursor_grab()
                     .on_mouse_down(
                         MouseButton::Left,
@@ -590,7 +758,7 @@ impl Desktop {
                             .items_center()
                             .justify_between()
                             .gap(px(4.))
-                            .pr(px(18.))
+                            .pr(px(20.))
                             .child(
                                 div()
                                     .flex()
@@ -607,11 +775,20 @@ impl Desktop {
                                     .child(
                                         div()
                                             .text_size(theme::font(12.))
+                                            .line_height(px(16.))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(p.ink)
                                             .truncate()
                                             .child(title),
                                     ),
+                            )
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .text_size(theme::font(10.5))
+                                    .line_height(px(14.))
+                                    .text_color(p.muted)
+                                    .child(format!("{mw}×{mh}")),
                             ),
                     )
                     .child(preview_body)
@@ -752,17 +929,28 @@ impl Desktop {
                 }))
         };
 
-        let rtss_live = self.held.settings.alcor.rtss.enabled
-            && crate::shell::alcor_rtss::status(&self.held.settings.alcor.rtss).is_connected();
-
         let palette_items: Vec<AnyElement> = match state.palette_tab {
             DesignerPaletteTab::Group => PALETTE_GROUPS
                 .iter()
                 .map(|&(cat, name_key, desc_key)| {
                     let accent = designer_cat_color(cat);
+                    let configured_list = group_items_map
+                        .get(cat)
+                        .map(|items| {
+                            if items.is_empty() {
+                                empty_group_hint.clone()
+                            } else {
+                                tr!(
+                                    "components.alcor.designer.configuredSummary",
+                                    items = items.join(" · ")
+                                )
+                            }
+                        })
+                        .unwrap_or_else(|| label(desc_key));
                     Button::new(SharedString::from(format!("designer-add-grp-{cat}")))
                         .w_full()
-                        .p(px(9.))
+                        .px(px(11.))
+                        .py(px(10.))
                         .rounded(px(8.))
                         .border_1()
                         .border_color(p.stroke)
@@ -771,13 +959,13 @@ impl Desktop {
                         .flex()
                         .flex_col()
                         .items_start()
-                        .gap(px(3.))
+                        .gap(px(5.))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if let Some(ds) = this.monitors.desk_designer.as_mut() {
                                 if ds.modules.len() >= 16 {
                                     return;
                                 }
-                                let (fx, fy) = find_free_desk_slot(&ds.modules, 2, 2);
+                                let (fx, fy) = find_free_desk_slot(&ds.modules, 3, 2);
                                 ds.next_id += 1;
                                 ds.modules.push(DeskModule {
                                     id: format!("m{}", ds.next_id),
@@ -786,7 +974,7 @@ impl Desktop {
                                     },
                                     x: fx,
                                     y: fy,
-                                    w: 2,
+                                    w: 3,
                                     h: 2,
                                 });
                                 ds.active_template = None;
@@ -809,6 +997,7 @@ impl Desktop {
                                         .child(
                                             div()
                                                 .text_size(theme::font(12.5))
+                                                .line_height(px(18.))
                                                 .font_weight(FontWeight::SEMIBOLD)
                                                 .text_color(p.ink)
                                                 .child(label(name_key)),
@@ -817,15 +1006,18 @@ impl Desktop {
                                 .child(
                                     div()
                                         .text_size(theme::font(11.5))
+                                        .line_height(px(16.))
                                         .text_color(p.accent)
                                         .child(label("components.alcor.designer.addAction")),
                                 ),
                         )
                         .child(
                             div()
+                                .w_full()
                                 .text_size(theme::font(11.5))
+                                .line_height(px(17.5))
                                 .text_color(p.muted)
-                                .child(label(desc_key)),
+                                .child(configured_list),
                         )
                         .into_any_element()
                 })
@@ -844,7 +1036,8 @@ impl Desktop {
                             key_str
                         )))
                         .w_full()
-                        .p(px(9.))
+                        .px(px(11.))
+                        .py(px(10.))
                         .rounded(px(8.))
                         .border_1()
                         .border_color(p.stroke)
@@ -853,7 +1046,7 @@ impl Desktop {
                         .flex()
                         .flex_col()
                         .items_start()
-                        .gap(px(3.))
+                        .gap(px(5.))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if let Some(ds) = this.monitors.desk_designer.as_mut() {
                                 if ds.modules.len() >= 16 {
@@ -906,6 +1099,7 @@ impl Desktop {
                                         .child(
                                             div()
                                                 .text_size(theme::font(12.5))
+                                                .line_height(px(18.))
                                                 .font_weight(FontWeight::SEMIBOLD)
                                                 .text_color(p.ink)
                                                 .truncate()
@@ -922,9 +1116,11 @@ impl Desktop {
                                             d.child(
                                                 div()
                                                     .px(px(4.))
+                                                    .py(px(1.))
                                                     .rounded(px(3.))
                                                     .bg(p.stroke)
                                                     .text_size(theme::font(10.5))
+                                                    .line_height(px(14.))
                                                     .text_color(p.muted)
                                                     .child("RTSS"),
                                             )
@@ -932,6 +1128,7 @@ impl Desktop {
                                         .child(
                                             div()
                                                 .text_size(theme::font(11.5))
+                                                .line_height(px(16.))
                                                 .text_color(p.accent)
                                                 .child(format!("{} · +", entry.unit)),
                                         ),
@@ -939,7 +1136,9 @@ impl Desktop {
                         )
                         .child(
                             div()
+                                .w_full()
                                 .text_size(theme::font(11.5))
+                                .line_height(px(17.5))
                                 .text_color(p.muted)
                                 .child(label(entry.tip_key)),
                         )
@@ -953,10 +1152,11 @@ impl Desktop {
 
         let dialog = div()
             .id("desk-designer-dialog")
-            .w(px(900.))
-            .max_w(relative(0.95))
-            .h(px(640.))
-            .max_h(relative(0.90))
+            .occlude()
+            .w(px(944.))
+            .max_w(relative(0.96))
+            .h(px(660.))
+            .max_h(relative(0.92))
             .rounded(px(14.))
             .border_1()
             .border_color(p.stroke_strong)
@@ -1028,9 +1228,13 @@ impl Desktop {
                     .child(
                         div()
                             .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.))
                             .child(
                                 div()
                                     .text_size(theme::font(15.))
+                                    .line_height(px(21.))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(p.ink)
                                     .child(label("components.alcor.designer.title")),
@@ -1038,6 +1242,7 @@ impl Desktop {
                             .child(
                                 div()
                                     .text_size(theme::font(12.))
+                                    .line_height(px(18.))
                                     .text_color(p.muted)
                                     .child(label("components.alcor.designer.subtitle")),
                             ),
@@ -1181,18 +1386,19 @@ impl Desktop {
                     // Right add-module palette
                     .child(
                         div()
-                            .w(px(276.))
+                            .w(px(304.))
                             .flex_shrink_0()
                             .border_l_1()
                             .border_color(p.stroke)
                             .bg(p.background)
-                            .p(px(12.))
+                            .p(px(14.))
                             .flex()
                             .flex_col()
                             .gap(px(10.))
                             .child(
                                 div()
                                     .text_size(theme::font(13.))
+                                    .line_height(px(18.))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(p.ink)
                                     .child(label("components.alcor.designer.paletteTitle")),
@@ -1200,7 +1406,7 @@ impl Desktop {
                             .child(
                                 div()
                                     .flex()
-                                    .gap(px(4.))
+                                    .gap(px(5.))
                                     .child(tab_btn(
                                         DesignerPaletteTab::Curve,
                                         "designer-tab-curve",
@@ -1226,7 +1432,7 @@ impl Desktop {
                                     .pr(px(4.))
                                     .flex()
                                     .flex_col()
-                                    .gap(px(6.))
+                                    .gap(px(8.))
                                     .children(palette_items),
                             ),
                     ),
@@ -1234,6 +1440,7 @@ impl Desktop {
 
         let scrim = div()
             .id("desk-designer-scrim")
+            .occlude()
             .absolute()
             .inset_0()
             .bg(hsla(0., 0., 0., 0.52))

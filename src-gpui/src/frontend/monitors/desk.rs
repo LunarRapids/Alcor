@@ -317,18 +317,20 @@ fn metric_full_title(m: Metric) -> String {
 }
 
 fn single_gauge_value_text(g: &Gauge) -> String {
-    let s: String = g
-        .parts
-        .iter()
-        .map(|part| {
-            if part.mark.is_empty() {
-                part.text.clone()
-            } else {
-                format!("{} {}", part.mark, part.text)
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(" ");
+    if g.parts.is_empty() {
+        return "--".into();
+    }
+    let mut s = String::with_capacity(16);
+    for (i, part) in g.parts.iter().enumerate() {
+        if i > 0 {
+            s.push(' ');
+        }
+        if !part.mark.is_empty() {
+            s.push_str(&part.mark);
+            s.push(' ');
+        }
+        s.push_str(&part.text);
+    }
     if s.is_empty() { "--".into() } else { s }
 }
 

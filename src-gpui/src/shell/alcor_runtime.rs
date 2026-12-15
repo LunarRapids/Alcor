@@ -571,6 +571,12 @@ pub fn sync_theme(app: &Host) {
 
 /// Forwarded from main_wndproc when Explorer finishes initializing or restarts (`TaskbarCreated`).
 pub fn on_taskbar_created(app: &Host) {
+    if let Some(hwnd) = app
+        .get_window("main")
+        .and_then(|window| window.hwnd().ok())
+    {
+        crate::platform::apply_window_icon(hwnd);
+    }
     if let Some(st) = STATE.get() {
         let settings = app.settings().get();
         st.media_widget

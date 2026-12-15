@@ -167,6 +167,18 @@ impl Steps for Runtime<'_> {
             file.sync_all().map_err(io)?;
             drop(file);
             replace(&icon, &self.dir.join(ICON))?;
+            // Ask Explorer to flush any stale cached blank icon for updated runtime files.
+            for updated in [self.dir.join(LAUNCHER), self.dir.join(ICON)] {
+                let wpath = wide(&updated.to_string_lossy());
+                unsafe {
+                    SHChangeNotify(
+                        SHCNE_UPDATEITEM,
+                        SHCNF_PATHW | SHCNF_FLUSHNOWAIT,
+                        Some(wpath.as_ptr().cast()),
+                        None,
+                    );
+                }
+            }
         }
         // Prepare the complete replacement before changing the authoritative task.
         let mut output = crate::layout::new_protected_file(&self.pending)?;
