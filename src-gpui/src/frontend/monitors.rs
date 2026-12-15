@@ -649,7 +649,6 @@ impl DeskMonitor {
     }
 
     /// How wide a panel may grow if bounded by work area, logical pixels.
-    #[allow(dead_code)]
     fn room(&self, scale: f32) -> f32 {
         let at = match self.placed {
             Some(_) => Some(crate::shell::desk::position(self.hwnd)),
@@ -670,7 +669,8 @@ impl Render for DeskMonitor {
         let chart_dock = self.extras.chart_dock;
         let section_gap = self.extras.section_gap;
         let spots = desk::Spots::default();
-        let width = desk::panel_width_for(self.gauges.len(), Some(&self.extras));
+        let width = desk::panel_width_for(self.gauges.len(), Some(&self.extras))
+            .min(self.room(window.scale_factor()));
         let owner_sel = owner.clone();
         let on_select: Rc<dyn Fn(String, &mut Window, &mut App)> = Rc::new(move |key, _, cx| {
             let _ = owner_sel.update(cx, |this, cx| {

@@ -927,10 +927,18 @@ impl Default for AlcorReplaySettings {
     }
 }
 
-/// Grid column count for the modular Desktop Monitor Bento canvas (dense 12-col grid).
+/// Default initial column width for the modular Desktop Monitor Bento canvas.
 pub const DESK_GRID_COLS: u8 = 12;
+/// Maximum columns when expanding the Bento canvas horizontally.
+pub const DESK_GRID_MAX_COLS: u8 = 32;
+/// Maximum width in grid columns for a single module card.
+pub const DESK_GRID_MAX_W: u8 = 16;
 /// Maximum height in grid rows for a single module on the dense Bento canvas.
 pub const DESK_GRID_MAX_H: u8 = 12;
+/// Maximum vertical rows supported on the Bento canvas.
+pub const DESK_GRID_MAX_ROWS: u8 = 36;
+/// Maximum number of modules allowed on the Bento canvas simultaneously.
+pub const DESK_MAX_MODULES: usize = 24;
 
 /// Kind of independently placeable module on the modular Desktop Monitor canvas.
 fn default_group_cols() -> u8 {
@@ -992,8 +1000,8 @@ pub fn enforce_desk_group_min_sizes(
             *cols = (*cols).clamp(1, 4);
             let (min_w, min_h) = desk_group_min_size(count_for_cat(cat), *cols);
             if m.w < min_w {
-                m.w = min_w.min(DESK_GRID_COLS);
-                m.x = m.x.min(DESK_GRID_COLS.saturating_sub(m.w));
+                m.w = min_w.min(DESK_GRID_MAX_W);
+                m.x = m.x.min(DESK_GRID_MAX_COLS.saturating_sub(m.w));
                 changed = true;
             }
             if m.h < min_h {
@@ -1068,13 +1076,21 @@ pub fn desk_template_modules(_template: &str) -> Vec<DeskModule> {
     ]
 }
 
-/// Removes empty leading rows so the top of the Bento grid always starts at row 0.
+/// Removes empty leading top rows and leading left columns so the Bento grid
+/// always anchors cleanly at `(0, 0)` without invisible dead margins.
 pub fn compact_desk_top_rows(modules: &mut [DeskModule]) {
     if let Some(min_y) = modules.iter().map(|m| m.y).min()
         && min_y > 0
     {
         for m in modules.iter_mut() {
             m.y = m.y.saturating_sub(min_y);
+        }
+    }
+    if let Some(min_x) = modules.iter().map(|m| m.x).min()
+        && min_x > 0
+    {
+        for m in modules.iter_mut() {
+            m.x = m.x.saturating_sub(min_x);
         }
     }
 }
@@ -1089,7 +1105,7 @@ pub fn resolve_desk_collisions(modules: &mut [DeskModule], moved_id: Option<&str
             let moved = modules[mi].clone();
             for (i, other) in modules.iter_mut().enumerate() {
                 if i != mi && moved.overlaps(other) {
-                    other.y = moved.y.saturating_add(moved.h).min(36);
+                    other.y = moved.y.saturating_add(moved.h).min(DESK_GRID_MAX_ROWS);
                     changed = true;
                 }
             }
@@ -1102,13 +1118,13 @@ pub fn resolve_desk_collisions(modules: &mut [DeskModule], moved_id: Option<&str
                 }
                 if modules[i].overlaps(&modules[j]) {
                     if modules[i].y <= modules[j].y {
-                        let next_y = modules[i].y.saturating_add(modules[i].h).min(36);
+                        let next_y = modules[i].y.saturating_add(modules[i].h).min(DESK_GRID_MAX_ROWS);
                         if modules[j].y != next_y {
                             modules[j].y = next_y;
                             changed = true;
                         }
                     } else {
-                        let next_y = modules[j].y.saturating_add(modules[j].h).min(36);
+                        let next_y = modules[j].y.saturating_add(modules[j].h).min(DESK_GRID_MAX_ROWS);
                         if modules[i].y != next_y {
                             modules[i].y = next_y;
                             changed = true;
@@ -1124,12 +1140,21 @@ pub fn resolve_desk_collisions(modules: &mut [DeskModule], moved_id: Option<&str
     compact_desk_top_rows(modules);
 }
 
-/// Finds the top-leftmost non-overlapping slot `(x, y)` on the 12-column Bento grid.
+/// Finds the top-leftmost non-overlapping slot `(x, y)` within the active Bento
+/// canvas span (at least `DESK_GRID_COLS`, up to `DESK_GRID_MAX_COLS`).
 pub fn find_free_desk_slot(modules: &[DeskModule], w: u8, h: u8) -> (u8, u8) {
-    let w = w.clamp(2, DESK_GRID_COLS);
+    let w = w.clamp(2, DESK_GRID_MAX_W);
     let h = h.clamp(2, DESK_GRID_MAX_H);
-    for y in 0..36u8 {
-        for x in 0..=(DESK_GRID_COLS - w) {
+    let active_cols = modules
+        .iter()
+        .map(|m| m.x.saturating_add(m.w))
+        .max()
+        .unwrap_or(DESK_GRID_COLS)
+        .max(DESK_GRID_COLS)
+        .max(w)
+        .min(DESK_GRID_MAX_COLS);
+    for y in 0..DESK_GRID_MAX_ROWS {
+        for x in 0..=(active_cols - w) {
             let cand = DeskModule {
                 id: String::new(),
                 kind: DeskModuleKind::Group {
@@ -1151,7 +1176,7 @@ pub fn find_free_desk_slot(modules: &[DeskModule], w: u8, h: u8) -> (u8, u8) {
         .map(|m| m.y.saturating_add(m.h))
         .max()
         .unwrap_or(0);
-    (0, max_y.min(36))
+    (0, max_y.min(DESK_GRID_MAX_ROWS))
 }
 
 /// Clamps coordinates/sizes, upgrades the legacy 8-column default layout to the
@@ -1170,7 +1195,7 @@ pub fn sanitize_desk_modules(modules: &mut Vec<DeskModule>) {
         return;
     }
 
-    modules.truncate(16);
+    modules.truncate(DESK_MAX_MODULES);
     for (idx, m) in modules.iter_mut().enumerate() {
         if m.id.trim().is_empty() {
             m.id = format!("m{}", idx + 1);
@@ -1183,10 +1208,10 @@ pub fn sanitize_desk_modules(modules: &mut Vec<DeskModule>) {
             DeskModuleKind::Curve { .. } => (4, 4),
             DeskModuleKind::Kpi { .. } => (3, 2),
         };
-        m.w = m.w.clamp(min_w, DESK_GRID_COLS);
+        m.w = m.w.clamp(min_w, DESK_GRID_MAX_W);
         m.h = m.h.clamp(min_h, DESK_GRID_MAX_H);
-        m.x = m.x.min(DESK_GRID_COLS - m.w);
-        m.y = m.y.min(36);
+        m.x = m.x.min(DESK_GRID_MAX_COLS - m.w);
+        m.y = m.y.min(DESK_GRID_MAX_ROWS);
     }
     resolve_desk_collisions(modules, None);
 }
@@ -2582,5 +2607,21 @@ mod tests {
             if cat == "cpu" { 4 } else { 1 }
         }));
         assert_eq!((cramped[0].w, cramped[0].h), (3, 4));
+
+        // Horizontal expansion beyond 12 columns up to DESK_GRID_MAX_COLS
+        let mut wide = desk_template_modules("classic");
+        wide.push(DeskModule {
+            id: "m_wide".into(),
+            kind: DeskModuleKind::Curve {
+                metric: "gpu".into(),
+            },
+            x: 16,
+            y: 0,
+            w: 6,
+            h: 5,
+        });
+        sanitize_desk_modules(&mut wide);
+        assert_eq!(wide.last().unwrap().x, 16);
+        assert_eq!(wide.last().unwrap().w, 6);
     }
 }

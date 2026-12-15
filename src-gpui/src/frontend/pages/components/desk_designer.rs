@@ -3,8 +3,9 @@
 
 use super::*;
 use crate::settings::{
-    DESK_GRID_COLS, DESK_GRID_MAX_H, DeskModule, DeskModuleKind, compact_desk_top_rows,
-    desk_group_min_size, desk_template_modules, enforce_desk_group_min_sizes, find_free_desk_slot,
+    DESK_GRID_COLS, DESK_GRID_MAX_COLS, DESK_GRID_MAX_H, DESK_GRID_MAX_ROWS, DESK_GRID_MAX_W,
+    DESK_MAX_MODULES, DeskModule, DeskModuleKind, compact_desk_top_rows, desk_group_min_size,
+    desk_template_modules, enforce_desk_group_min_sizes, find_free_desk_slot,
     resolve_desk_collisions, sanitize_desk_modules,
 };
 use gpui_kit::gpui::{MouseMoveEvent, MouseUpEvent, PathBuilder, deferred};
@@ -43,11 +44,35 @@ enum DesignerPending {
     WindowClose,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DesignerItemBlock {
+    AlreadyAdded,
+    UncheckedGroup,
+    NeedsRtss,
+    NeedsKernelSensors,
+    NoBattery,
+    CanvasFull,
+}
+
+impl DesignerItemBlock {
+    fn badge_text(self) -> String {
+        match self {
+            Self::AlreadyAdded => label("components.alcor.designer.badgeAdded"),
+            Self::UncheckedGroup => label("components.alcor.designer.badgeUnchecked"),
+            Self::NeedsRtss => label("components.alcor.designer.badgeNeedsRtss"),
+            Self::NeedsKernelSensors => label("components.alcor.designer.badgeNeedsKernel"),
+            Self::NoBattery => label("components.alcor.designer.badgeNoBattery"),
+            Self::CanvasFull => label("components.alcor.designer.badgeFull"),
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 struct DesignerDrag {
     mod_id: String,
     mode: DesignerDragMode,
     start_pointer: Point<Pixels>,
+    start_scroll: Point<Pixels>,
     orig_x: u8,
     orig_y: u8,
     orig_w: u8,
@@ -62,7 +87,7 @@ struct DesignerDrag {
     delta_y: f32,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub(in crate::frontend) struct DeskDesignerState {
     pub modules: Vec<DeskModule>,
     initial_modules: Vec<DeskModule>,
@@ -71,6 +96,8 @@ pub(in crate::frontend) struct DeskDesignerState {
     next_id: usize,
     confirm_discard: bool,
     pending: Option<DesignerPending>,
+    canvas_scroll: ScrollHandle,
+    palette_scroll: ScrollHandle,
 }
 
 impl DeskDesignerState {
@@ -96,6 +123,8 @@ impl DeskDesignerState {
             next_id,
             confirm_discard: false,
             pending: None,
+            canvas_scroll: ScrollHandle::new(),
+            palette_scroll: ScrollHandle::new(),
         }
     }
 
@@ -114,7 +143,6 @@ struct PaletteEntry {
     title_key: &'static str,
     unit: &'static str,
     tip_key: &'static str,
-    rtss_only: bool,
 }
 
 const PALETTE_METRICS: &[PaletteEntry] = &[
@@ -124,7 +152,6 @@ const PALETTE_METRICS: &[PaletteEntry] = &[
         title_key: "components.alcor.designer.mCpu",
         unit: "%",
         tip_key: "components.alcor.metricTip.cpu",
-        rtss_only: false,
     },
     PaletteEntry {
         key: "cpuTemperature",
@@ -132,7 +159,6 @@ const PALETTE_METRICS: &[PaletteEntry] = &[
         title_key: "components.alcor.designer.mCpuTemp",
         unit: "°C",
         tip_key: "components.alcor.metricTip.cpuTemperature",
-        rtss_only: false,
     },
     PaletteEntry {
         key: "cpuClock",
@@ -140,7 +166,6 @@ const PALETTE_METRICS: &[PaletteEntry] = &[
         title_key: "components.alcor.designer.mCpuClock",
         unit: "GHz",
         tip_key: "components.alcor.metricTip.cpuClock",
-        rtss_only: false,
     },
     PaletteEntry {
         key: "cpuPower",
@@ -148,7 +173,6 @@ const PALETTE_METRICS: &[PaletteEntry] = &[
         title_key: "components.alcor.designer.mCpuPower",
         unit: "W",
         tip_key: "components.alcor.metricTip.cpuPower",
-        rtss_only: false,
     },
     PaletteEntry {
         key: "gpu",
@@ -156,7 +180,6 @@ const PALETTE_METRICS: &[PaletteEntry] = &[
         title_key: "components.alcor.designer.mGpu",
         unit: "%",
         tip_key: "components.alcor.metricTip.gpu",
-        rtss_only: false,
     },
     PaletteEntry {
         key: "gpuTemperature",
@@ -164,7 +187,6 @@ const PALETTE_METRICS: &[PaletteEntry] = &[
         title_key: "components.alcor.designer.mGpuTemp",
         unit: "°C",
         tip_key: "components.alcor.metricTip.gpuTemperature",
-        rtss_only: false,
     },
     PaletteEntry {
         key: "gpuMemory",
@@ -172,7 +194,6 @@ const PALETTE_METRICS: &[PaletteEntry] = &[
         title_key: "components.alcor.designer.mGpuMem",
         unit: "%",
         tip_key: "components.alcor.metricTip.gpuMemory",
-        rtss_only: false,
     },
     PaletteEntry {
         key: "gpuClock",
@@ -180,7 +201,6 @@ const PALETTE_METRICS: &[PaletteEntry] = &[
         title_key: "components.alcor.designer.mGpuClock",
         unit: "MHz",
         tip_key: "components.alcor.metricTip.gpuClock",
-        rtss_only: false,
     },
     PaletteEntry {
         key: "gpuPower",
@@ -188,7 +208,6 @@ const PALETTE_METRICS: &[PaletteEntry] = &[
         title_key: "components.alcor.designer.mGpuPower",
         unit: "W",
         tip_key: "components.alcor.metricTip.gpuPower",
-        rtss_only: false,
     },
     PaletteEntry {
         key: "gpuFan",
@@ -196,7 +215,6 @@ const PALETTE_METRICS: &[PaletteEntry] = &[
         title_key: "components.alcor.designer.mGpuFan",
         unit: "%",
         tip_key: "components.alcor.metricTip.gpuFan",
-        rtss_only: false,
     },
     PaletteEntry {
         key: "memory",
@@ -204,7 +222,6 @@ const PALETTE_METRICS: &[PaletteEntry] = &[
         title_key: "components.alcor.designer.mMem",
         unit: "%",
         tip_key: "components.alcor.metricTip.memory",
-        rtss_only: false,
     },
     PaletteEntry {
         key: "memoryUsed",
@@ -212,7 +229,6 @@ const PALETTE_METRICS: &[PaletteEntry] = &[
         title_key: "components.alcor.designer.mMemUsed",
         unit: "GB",
         tip_key: "components.alcor.metricTip.memoryUsed",
-        rtss_only: false,
     },
     PaletteEntry {
         key: "disk",
@@ -220,7 +236,6 @@ const PALETTE_METRICS: &[PaletteEntry] = &[
         title_key: "components.alcor.designer.mDisk",
         unit: "MB/s",
         tip_key: "components.alcor.metricTip.disk",
-        rtss_only: false,
     },
     PaletteEntry {
         key: "diskActive",
@@ -228,7 +243,6 @@ const PALETTE_METRICS: &[PaletteEntry] = &[
         title_key: "components.alcor.designer.mDiskActive",
         unit: "%",
         tip_key: "components.alcor.metricTip.diskActive",
-        rtss_only: false,
     },
     PaletteEntry {
         key: "diskTemperature",
@@ -236,7 +250,6 @@ const PALETTE_METRICS: &[PaletteEntry] = &[
         title_key: "components.alcor.designer.mDiskTemp",
         unit: "°C",
         tip_key: "components.alcor.metricTip.diskTemperature",
-        rtss_only: false,
     },
     PaletteEntry {
         key: "network",
@@ -244,7 +257,6 @@ const PALETTE_METRICS: &[PaletteEntry] = &[
         title_key: "components.alcor.designer.mNet",
         unit: "I/O",
         tip_key: "components.alcor.metricTip.network",
-        rtss_only: false,
     },
     PaletteEntry {
         key: "fps",
@@ -252,7 +264,6 @@ const PALETTE_METRICS: &[PaletteEntry] = &[
         title_key: "components.alcor.designer.mFps",
         unit: "FPS",
         tip_key: "components.alcor.metricTip.fps",
-        rtss_only: false,
     },
     PaletteEntry {
         key: "fps_low",
@@ -260,7 +271,6 @@ const PALETTE_METRICS: &[PaletteEntry] = &[
         title_key: "components.alcor.designer.mFpsLow",
         unit: "FPS",
         tip_key: "components.alcor.metricTip.fps_low",
-        rtss_only: false,
     },
     PaletteEntry {
         key: "fps_frametime",
@@ -268,7 +278,6 @@ const PALETTE_METRICS: &[PaletteEntry] = &[
         title_key: "components.alcor.designer.mFrametime",
         unit: "ms",
         tip_key: "components.alcor.metricTip.fps_frametime",
-        rtss_only: true,
     },
     PaletteEntry {
         key: "fps_low_01",
@@ -276,7 +285,6 @@ const PALETTE_METRICS: &[PaletteEntry] = &[
         title_key: "components.alcor.designer.mFps01",
         unit: "FPS",
         tip_key: "components.alcor.metricTip.fps_low_01",
-        rtss_only: true,
     },
     PaletteEntry {
         key: "fps_avg",
@@ -284,7 +292,6 @@ const PALETTE_METRICS: &[PaletteEntry] = &[
         title_key: "components.alcor.designer.mFpsAvg",
         unit: "FPS",
         tip_key: "components.alcor.metricTip.fps_avg",
-        rtss_only: true,
     },
     PaletteEntry {
         key: "battery",
@@ -292,7 +299,6 @@ const PALETTE_METRICS: &[PaletteEntry] = &[
         title_key: "components.alcor.designer.mBattery",
         unit: "%",
         tip_key: "components.alcor.metricTip.battery",
-        rtss_only: false,
     },
 ];
 
@@ -527,6 +533,51 @@ impl Desktop {
             && crate::shell::alcor_rtss::status(&self.held.settings.alcor.rtss).is_connected()
     }
 
+    /// Returns why a standalone Curve / KPI metric cannot currently be read (if any):
+    /// RTSS-only metrics require live RTSS; CPU temperature/power and unreported disk
+    /// temperature require kernel sensors; battery requires a physical battery.
+    fn designer_metric_unavailable(&self, key: &str, rtss_live: bool) -> Option<DesignerItemBlock> {
+        match key {
+            "fps_frametime" | "fps_low_01" | "fps_avg" => {
+                (!rtss_live).then_some(DesignerItemBlock::NeedsRtss)
+            }
+            "cpuTemperature" => {
+                let has_live = self
+                    .snapshot
+                    .as_deref()
+                    .and_then(|s| s.hardware.cpu_sensors.as_ref())
+                    .is_some_and(|c| c.package_celsius.is_some() || c.control_celsius.is_some());
+                (!self.held.settings.kernel_sensors && !has_live)
+                    .then_some(DesignerItemBlock::NeedsKernelSensors)
+            }
+            "cpuPower" => {
+                let has_live = self
+                    .snapshot
+                    .as_deref()
+                    .and_then(|s| s.hardware.cpu_sensors.as_ref())
+                    .is_some_and(|c| c.package_watts.is_some());
+                (!self.held.settings.kernel_sensors && !has_live)
+                    .then_some(DesignerItemBlock::NeedsKernelSensors)
+            }
+            "diskTemperature" => {
+                let has_live = self
+                    .snapshot
+                    .as_deref()
+                    .is_some_and(|s| s.hardware.disks.iter().any(|d| d.temperature.is_some()));
+                (!self.held.settings.kernel_sensors && !has_live)
+                    .then_some(DesignerItemBlock::NeedsKernelSensors)
+            }
+            "battery" => {
+                let has_bat = self
+                    .snapshot
+                    .as_deref()
+                    .is_some_and(|s| !s.hardware.batteries.is_empty());
+                (!has_bat).then_some(DesignerItemBlock::NoBattery)
+            }
+            _ => None,
+        }
+    }
+
     /// Opens the dedicated Bento Layout Designer panel (only allowed while Desktop Monitor is off).
     pub(in crate::frontend) fn open_desk_designer(&mut self, cx: &mut Context<Self>) {
         if self.held.settings.desktop_monitor.enabled {
@@ -673,26 +724,49 @@ impl Desktop {
         let step_x = D_CELL_W + D_GAP;
         let step_y = D_CELL_H + D_GAP;
 
-        let max_row = state
+        let mod_max_col = state
+            .modules
+            .iter()
+            .map(|m| m.x.saturating_add(m.w))
+            .max()
+            .unwrap_or(DESK_GRID_COLS);
+        let drag_max_col = state
+            .drag
+            .as_ref()
+            .map(|d| d.target_x.saturating_add(d.target_w))
+            .unwrap_or(0);
+        let visible_cols = mod_max_col
+            .max(drag_max_col)
+            .saturating_add(2)
+            .clamp(DESK_GRID_COLS, DESK_GRID_MAX_COLS);
+
+        let mod_max_row = state
             .modules
             .iter()
             .map(|m| m.y.saturating_add(m.h))
             .max()
-            .unwrap_or(11)
-            .max(11)
-            + 1;
-        let canvas_w = DESK_GRID_COLS as f32 * D_CELL_W + (DESK_GRID_COLS - 1) as f32 * D_GAP;
-        let canvas_h = max_row as f32 * D_CELL_H + (max_row - 1) as f32 * D_GAP;
+            .unwrap_or(11);
+        let drag_max_row = state
+            .drag
+            .as_ref()
+            .map(|d| d.target_y.saturating_add(d.target_h))
+            .unwrap_or(0);
+        let visible_rows = mod_max_row
+            .max(drag_max_row)
+            .saturating_add(2)
+            .clamp(12, DESK_GRID_MAX_ROWS);
 
-        let rtss_live = self.held.settings.alcor.rtss.enabled
-            && crate::shell::alcor_rtss::status(&self.held.settings.alcor.rtss).is_connected();
+        let canvas_w = visible_cols as f32 * D_CELL_W + (visible_cols - 1) as f32 * D_GAP;
+        let canvas_h = visible_rows as f32 * D_CELL_H + (visible_rows - 1) as f32 * D_GAP;
+
+        let rtss_live = self.designer_rtss_live();
         let group_items_map = self.designer_group_items(rtss_live);
         let empty_group_hint = label("components.alcor.designer.emptyGroup");
 
         // Subtle grid guide cells — skip cells covered by a stationary card so
         // no square/smaller-radius grid corners poke out behind rounded module cards.
         let mut grid_cells: Vec<AnyElement> =
-            Vec::with_capacity((DESK_GRID_COLS as usize) * (max_row as usize));
+            Vec::with_capacity((visible_cols as usize) * (visible_rows as usize));
         let cell_bg = if dark_app {
             hsla(0., 0., 1., 0.03)
         } else {
@@ -704,8 +778,8 @@ impl Desktop {
             hsla(220. / 360., 0.20, 0.35, 0.09)
         };
         let dragging_id = state.drag.as_ref().map(|d| d.mod_id.as_str());
-        for r in 0..max_row {
-            for c in 0..DESK_GRID_COLS {
+        for r in 0..visible_rows {
+            for c in 0..visible_cols {
                 let covered = state.modules.iter().any(|m| {
                     if dragging_id == Some(m.id.as_str()) {
                         return false;
@@ -769,29 +843,55 @@ impl Desktop {
                 };
                 let (left, top, width, height) = if let Some(d) = dragging_this {
                     match d.mode {
-                        DesignerDragMode::Move => (
-                            (base_x + d.delta_x).clamp(0.0, canvas_w - base_w),
-                            (base_y + d.delta_y).max(0.0),
-                            base_w,
-                            base_h,
-                        ),
+                        DesignerDragMode::Move => {
+                            let max_move_x =
+                                (DESK_GRID_MAX_COLS.saturating_sub(d.orig_w)) as f32 * step_x;
+                            let max_move_y =
+                                (DESK_GRID_MAX_ROWS.saturating_sub(d.orig_h)) as f32 * step_y;
+                            (
+                                (base_x + d.delta_x).clamp(0.0, max_move_x),
+                                (base_y + d.delta_y).clamp(0.0, max_move_y),
+                                base_w,
+                                base_h,
+                            )
+                        }
                         DesignerDragMode::Resize => {
                             let min_px_w = d.min_w as f32 * D_CELL_W
                                 + (d.min_w.saturating_sub(1)) as f32 * D_GAP;
                             let min_px_h = d.min_h as f32 * D_CELL_H
                                 + (d.min_h.saturating_sub(1)) as f32 * D_GAP;
-                            let max_px_h = DESK_GRID_MAX_H as f32 * D_CELL_H
-                                + (DESK_GRID_MAX_H.saturating_sub(1)) as f32 * D_GAP;
+                            let max_cells_w = DESK_GRID_MAX_COLS
+                                .saturating_sub(d.orig_x)
+                                .min(DESK_GRID_MAX_W)
+                                .max(d.min_w);
+                            let max_cells_h = DESK_GRID_MAX_ROWS
+                                .saturating_sub(d.orig_y)
+                                .min(DESK_GRID_MAX_H)
+                                .max(d.min_h);
+                            let max_px_w = max_cells_w as f32 * D_CELL_W
+                                + (max_cells_w.saturating_sub(1)) as f32 * D_GAP;
+                            let max_px_h = max_cells_h as f32 * D_CELL_H
+                                + (max_cells_h.saturating_sub(1)) as f32 * D_GAP;
                             (
                                 base_x,
                                 base_y,
-                                (base_w + d.delta_x).clamp(min_px_w, canvas_w - base_x),
+                                (base_w + d.delta_x).clamp(min_px_w, max_px_w),
                                 (base_h + d.delta_y).clamp(min_px_h, max_px_h),
                             )
                         }
                     }
                 } else {
                     (base_x, base_y, base_w, base_h)
+                };
+
+                let card_unavail: Option<DesignerItemBlock> = match &m.kind {
+                    DeskModuleKind::Group { cat, .. } => group_items_map
+                        .get(cat.as_str())
+                        .is_none_or(|v| v.is_empty())
+                        .then_some(DesignerItemBlock::UncheckedGroup),
+                    DeskModuleKind::Curve { metric } | DeskModuleKind::Kpi { metric } => {
+                        self.designer_metric_unavailable(metric, rtss_live)
+                    }
                 };
 
                 let (title, cat, group_cols) = match &m.kind {
@@ -996,10 +1096,11 @@ impl Desktop {
                                             }
                                             // Bidirectionally fit width & height to the chosen column count
                                             // so switching columns never leaves stale excess height or width.
-                                            item.w = req_w.min(DESK_GRID_COLS);
+                                            item.w = req_w.min(DESK_GRID_MAX_W);
                                             item.h = req_h.min(DESK_GRID_MAX_H);
-                                            item.x =
-                                                item.x.min(DESK_GRID_COLS.saturating_sub(item.w));
+                                            item.x = item
+                                                .x
+                                                .min(DESK_GRID_MAX_COLS.saturating_sub(item.w));
                                         }
                                         resolve_desk_collisions(
                                             &mut ds.modules,
@@ -1011,6 +1112,20 @@ impl Desktop {
                                 }
                             }),
                         )
+                        .into_any_element()
+                });
+
+                let status_pill: Option<AnyElement> = card_unavail.map(|reason| {
+                    div()
+                        .flex_shrink_0()
+                        .px(px(5.))
+                        .py(px(1.))
+                        .rounded(px(4.))
+                        .bg(p.stroke)
+                        .text_size(theme::font(9.5))
+                        .line_height(px(13.))
+                        .text_color(p.muted)
+                        .child(reason.badge_text())
                         .into_any_element()
                 });
 
@@ -1027,6 +1142,8 @@ impl Desktop {
                     .border_1()
                     .border_color(if dragging_this.is_some() {
                         p.accent
+                    } else if card_unavail.is_some() {
+                        p.stroke_strong
                     } else {
                         accent.opacity(0.55)
                     })
@@ -1041,10 +1158,12 @@ impl Desktop {
                         cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
                             cx.stop_propagation();
                             if let Some(ds) = this.monitors.desk_designer.as_mut() {
+                                let start_scroll = ds.canvas_scroll.offset();
                                 ds.drag = Some(DesignerDrag {
                                     mod_id: id_move.clone(),
                                     mode: DesignerDragMode::Move,
                                     start_pointer: ev.position,
+                                    start_scroll,
                                     orig_x: mx,
                                     orig_y: my,
                                     orig_w: mw,
@@ -1080,7 +1199,11 @@ impl Desktop {
                                         div()
                                             .size(px(6.5))
                                             .rounded_full()
-                                            .bg(accent)
+                                            .bg(if card_unavail.is_some() {
+                                                p.muted
+                                            } else {
+                                                accent
+                                            })
                                             .flex_shrink_0(),
                                     )
                                     .child(
@@ -1088,7 +1211,11 @@ impl Desktop {
                                             .text_size(theme::font(11.5))
                                             .line_height(px(15.))
                                             .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(p.ink)
+                                            .text_color(if card_unavail.is_some() {
+                                                p.muted
+                                            } else {
+                                                p.ink
+                                            })
                                             .truncate()
                                             .child(title),
                                     ),
@@ -1099,19 +1226,31 @@ impl Desktop {
                                     .flex()
                                     .items_center()
                                     .gap(px(3.))
+                                    .children(status_pill)
                                     .children(cols_pill)
-                                    .when(mw >= 4 || group_cols.is_none(), |d| {
-                                        d.child(
-                                            div()
-                                                .text_size(theme::font(10.))
-                                                .line_height(px(13.))
-                                                .text_color(p.muted)
-                                                .child(format!("{mw}×{mh}")),
-                                        )
-                                    }),
+                                    .when(
+                                        card_unavail.is_none() && (mw >= 4 || group_cols.is_none()),
+                                        |d| {
+                                            d.child(
+                                                div()
+                                                    .text_size(theme::font(10.))
+                                                    .line_height(px(13.))
+                                                    .text_color(p.muted)
+                                                    .child(format!("{mw}×{mh}")),
+                                            )
+                                        },
+                                    ),
                             ),
                     )
-                    .child(preview_body)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .flex()
+                            .flex_col()
+                            .when(card_unavail.is_some(), |d| d.opacity(0.48))
+                            .child(preview_body),
+                    )
                     // Remove button (top-right)
                     .child(
                         div()
@@ -1165,10 +1304,12 @@ impl Desktop {
                                 cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
                                     cx.stop_propagation();
                                     if let Some(ds) = this.monitors.desk_designer.as_mut() {
+                                        let start_scroll = ds.canvas_scroll.offset();
                                         ds.drag = Some(DesignerDrag {
                                             mod_id: id_resize.clone(),
                                             mode: DesignerDragMode::Resize,
                                             start_pointer: ev.position,
+                                            start_scroll,
                                             orig_x: mx,
                                             orig_y: my,
                                             orig_w: mw,
@@ -1217,16 +1358,34 @@ impl Desktop {
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if let Some(ds) = this.monitors.desk_designer.as_mut() {
                         ds.palette_tab = tab;
+                        ds.palette_scroll.set_offset(point(px(0.), px(0.)));
                         cx.notify();
                     }
                 }))
         };
 
+        let canvas_full = state.modules.len() >= DESK_MAX_MODULES;
         let palette_items: Vec<AnyElement> = match state.palette_tab {
             DesignerPaletteTab::Group => PALETTE_GROUPS
                 .iter()
                 .map(|&(cat, name_key, desc_key)| {
                     let accent = designer_cat_color(cat);
+                    let group_empty = group_items_map
+                        .get(cat)
+                        .is_none_or(|items| items.is_empty());
+                    let already_added = state.modules.iter().any(|m| {
+                        matches!(&m.kind, DeskModuleKind::Group { cat: c, .. } if c.eq_ignore_ascii_case(cat))
+                    });
+                    let block = if group_empty {
+                        Some(DesignerItemBlock::UncheckedGroup)
+                    } else if already_added {
+                        Some(DesignerItemBlock::AlreadyAdded)
+                    } else if canvas_full {
+                        Some(DesignerItemBlock::CanvasFull)
+                    } else {
+                        None
+                    };
+                    let disabled = block.is_some();
                     let configured_list = group_items_map
                         .get(cat)
                         .map(|items| {
@@ -1240,6 +1399,25 @@ impl Desktop {
                             }
                         })
                         .unwrap_or_else(|| label(desc_key));
+                    let action_badge: AnyElement = if let Some(reason) = block {
+                        div()
+                            .px(px(6.))
+                            .py(px(1.))
+                            .rounded(px(4.))
+                            .bg(p.stroke)
+                            .text_size(theme::font(10.5))
+                            .line_height(px(15.))
+                            .text_color(p.muted)
+                            .child(reason.badge_text())
+                            .into_any_element()
+                    } else {
+                        div()
+                            .text_size(theme::font(11.5))
+                            .line_height(px(16.))
+                            .text_color(p.accent)
+                            .child(label("components.alcor.designer.addAction"))
+                            .into_any_element()
+                    };
                     Button::new(SharedString::from(format!("designer-add-grp-{cat}")))
                         .w_full()
                         .px(px(11.))
@@ -1248,38 +1426,43 @@ impl Desktop {
                         .border_1()
                         .border_color(p.stroke)
                         .bg(p.layer)
-                        .hover(move |s| s.border_color(p.accent).bg(p.hover))
                         .flex()
                         .flex_col()
                         .items_start()
                         .gap(px(5.))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            let rtss_now = this.designer_rtss_live();
-                            let row_cnt = this.designer_group_row_count(cat, rtss_now);
-                            let (min_w, min_h) = desk_group_min_size(row_cnt, 1);
-                            let add_w = min_w.min(DESK_GRID_COLS);
-                            let add_h = min_h.min(DESK_GRID_MAX_H);
-                            if let Some(ds) = this.monitors.desk_designer.as_mut() {
-                                if ds.modules.len() >= 16 {
-                                    return;
-                                }
-                                let (fx, fy) = find_free_desk_slot(&ds.modules, add_w, add_h);
-                                ds.next_id += 1;
-                                ds.modules.push(DeskModule {
-                                    id: format!("m{}", ds.next_id),
-                                    kind: DeskModuleKind::Group {
-                                        cat: cat.to_string(),
-                                        cols: 1,
-                                    },
-                                    x: fx,
-                                    y: fy,
-                                    w: add_w,
-                                    h: add_h,
-                                });
-                                ds.sync_dirty();
-                                cx.notify();
-                            }
-                        }))
+                        .when(disabled, |b| b.disabled(true).opacity(0.48).cursor_default())
+                        .when(!disabled, |b| {
+                            b.cursor_pointer()
+                                .hover(move |s| s.border_color(p.accent).bg(p.hover))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    let rtss_now = this.designer_rtss_live();
+                                    let row_cnt = this.designer_group_row_count(cat, rtss_now);
+                                    let (min_w, min_h) = desk_group_min_size(row_cnt, 1);
+                                    let add_w = min_w.min(DESK_GRID_MAX_W);
+                                    let add_h = min_h.min(DESK_GRID_MAX_H);
+                                    if let Some(ds) = this.monitors.desk_designer.as_mut() {
+                                        if ds.modules.len() >= DESK_MAX_MODULES {
+                                            return;
+                                        }
+                                        let (fx, fy) =
+                                            find_free_desk_slot(&ds.modules, add_w, add_h);
+                                        ds.next_id += 1;
+                                        ds.modules.push(DeskModule {
+                                            id: format!("m{}", ds.next_id),
+                                            kind: DeskModuleKind::Group {
+                                                cat: cat.to_string(),
+                                                cols: 1,
+                                            },
+                                            x: fx,
+                                            y: fy,
+                                            w: add_w,
+                                            h: add_h,
+                                        });
+                                        ds.sync_dirty();
+                                        cx.notify();
+                                    }
+                                }))
+                        })
                         .child(
                             div()
                                 .w_full()
@@ -1292,23 +1475,22 @@ impl Desktop {
                                         .flex()
                                         .items_center()
                                         .gap(px(6.))
-                                        .child(div().size(px(8.)).rounded_full().bg(accent))
+                                        .child(
+                                            div()
+                                                .size(px(8.))
+                                                .rounded_full()
+                                                .bg(if disabled { p.muted } else { accent }),
+                                        )
                                         .child(
                                             div()
                                                 .text_size(theme::font(12.5))
                                                 .line_height(px(18.))
                                                 .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(p.ink)
+                                                .text_color(if disabled { p.muted } else { p.ink })
                                                 .child(label(name_key)),
                                         ),
                                 )
-                                .child(
-                                    div()
-                                        .text_size(theme::font(11.5))
-                                        .line_height(px(16.))
-                                        .text_color(p.accent)
-                                        .child(label("components.alcor.designer.addAction")),
-                                ),
+                                .child(action_badge),
                         )
                         .child(
                             div()
@@ -1328,7 +1510,41 @@ impl Desktop {
                     .map(|entry| {
                         let accent = designer_cat_color(entry.cat);
                         let key_str = entry.key;
-                        let needs_rtss = entry.rtss_only && !rtss_live;
+                        let unavail = self.designer_metric_unavailable(key_str, rtss_live);
+                        let already_added = state.modules.iter().any(|m| match &m.kind {
+                            DeskModuleKind::Curve { metric } if is_curve => {
+                                metric.eq_ignore_ascii_case(key_str)
+                            }
+                            DeskModuleKind::Kpi { metric } if !is_curve => {
+                                metric.eq_ignore_ascii_case(key_str)
+                            }
+                            _ => false,
+                        });
+                        let block = unavail
+                            .or_else(|| already_added.then_some(DesignerItemBlock::AlreadyAdded))
+                            .or_else(|| canvas_full.then_some(DesignerItemBlock::CanvasFull));
+                        let disabled = block.is_some();
+                        let right_badge: AnyElement = if let Some(reason) = block {
+                            div()
+                                .px(px(6.))
+                                .py(px(1.))
+                                .rounded(px(4.))
+                                .bg(p.stroke)
+                                .text_size(theme::font(10.5))
+                                .line_height(px(15.))
+                                .text_color(p.muted)
+                                .flex_shrink_0()
+                                .child(reason.badge_text())
+                                .into_any_element()
+                        } else {
+                            div()
+                                .text_size(theme::font(11.5))
+                                .line_height(px(16.))
+                                .text_color(p.accent)
+                                .flex_shrink_0()
+                                .child(format!("{} · +", entry.unit))
+                                .into_any_element()
+                        };
                         Button::new(SharedString::from(format!(
                             "designer-add-{}-{}",
                             if is_curve { "curve" } else { "kpi" },
@@ -1341,40 +1557,44 @@ impl Desktop {
                         .border_1()
                         .border_color(p.stroke)
                         .bg(p.layer)
-                        .hover(move |s| s.border_color(p.accent).bg(p.hover))
                         .flex()
                         .flex_col()
                         .items_start()
                         .gap(px(5.))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if let Some(ds) = this.monitors.desk_designer.as_mut() {
-                                if ds.modules.len() >= 16 {
-                                    return;
-                                }
-                                let (w, h) = if is_curve { (5, 5) } else { (3, 3) };
-                                let (fx, fy) = find_free_desk_slot(&ds.modules, w, h);
-                                ds.next_id += 1;
-                                let kind = if is_curve {
-                                    DeskModuleKind::Curve {
-                                        metric: key_str.to_string(),
+                        .when(disabled, |b| b.disabled(true).opacity(0.48).cursor_default())
+                        .when(!disabled, |b| {
+                            b.cursor_pointer()
+                                .hover(move |s| s.border_color(p.accent).bg(p.hover))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if let Some(ds) = this.monitors.desk_designer.as_mut() {
+                                        if ds.modules.len() >= DESK_MAX_MODULES {
+                                            return;
+                                        }
+                                        let (w, h) = if is_curve { (5, 5) } else { (3, 3) };
+                                        let (fx, fy) = find_free_desk_slot(&ds.modules, w, h);
+                                        ds.next_id += 1;
+                                        let kind = if is_curve {
+                                            DeskModuleKind::Curve {
+                                                metric: key_str.to_string(),
+                                            }
+                                        } else {
+                                            DeskModuleKind::Kpi {
+                                                metric: key_str.to_string(),
+                                            }
+                                        };
+                                        ds.modules.push(DeskModule {
+                                            id: format!("m{}", ds.next_id),
+                                            kind,
+                                            x: fx,
+                                            y: fy,
+                                            w,
+                                            h,
+                                        });
+                                        ds.sync_dirty();
+                                        cx.notify();
                                     }
-                                } else {
-                                    DeskModuleKind::Kpi {
-                                        metric: key_str.to_string(),
-                                    }
-                                };
-                                ds.modules.push(DeskModule {
-                                    id: format!("m{}", ds.next_id),
-                                    kind,
-                                    x: fx,
-                                    y: fy,
-                                    w,
-                                    h,
-                                });
-                                ds.sync_dirty();
-                                cx.notify();
-                            }
-                        }))
+                                }))
+                        })
                         .child(
                             div()
                                 .w_full()
@@ -1392,7 +1612,7 @@ impl Desktop {
                                             div()
                                                 .size(px(8.))
                                                 .rounded_full()
-                                                .bg(accent)
+                                                .bg(if disabled { p.muted } else { accent })
                                                 .flex_shrink_0(),
                                         )
                                         .child(
@@ -1400,38 +1620,12 @@ impl Desktop {
                                                 .text_size(theme::font(12.5))
                                                 .line_height(px(18.))
                                                 .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(p.ink)
+                                                .text_color(if disabled { p.muted } else { p.ink })
                                                 .truncate()
                                                 .child(label(entry.title_key)),
                                         ),
                                 )
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(4.))
-                                        .flex_shrink_0()
-                                        .when(needs_rtss, |d| {
-                                            d.child(
-                                                div()
-                                                    .px(px(4.))
-                                                    .py(px(1.))
-                                                    .rounded(px(3.))
-                                                    .bg(p.stroke)
-                                                    .text_size(theme::font(10.5))
-                                                    .line_height(px(14.))
-                                                    .text_color(p.muted)
-                                                    .child("RTSS"),
-                                            )
-                                        })
-                                        .child(
-                                            div()
-                                                .text_size(theme::font(11.5))
-                                                .line_height(px(16.))
-                                                .text_color(p.accent)
-                                                .child(format!("{} · +", entry.unit)),
-                                        ),
-                                ),
+                                .child(right_badge),
                         )
                         .child(
                             div()
@@ -1468,28 +1662,66 @@ impl Desktop {
                 let Some(ds) = this.monitors.desk_designer.as_mut() else {
                     return;
                 };
+                if ds.drag.is_none() {
+                    return;
+                }
+                // Auto-scroll canvas when dragging near any of the 4 viewport edges.
+                let vp = ds.canvas_scroll.bounds();
+                if vp.size.width > px(0.) && vp.size.height > px(0.) {
+                    let edge = px(38.);
+                    let nudge = px(18.);
+                    let cur = ds.canvas_scroll.offset();
+                    let max_off = ds.canvas_scroll.max_offset();
+                    let mut next = cur;
+                    if ev.position.x > vp.right() - edge {
+                        next.x = (next.x - nudge).max(-max_off.x);
+                    } else if ev.position.x < vp.left() + edge {
+                        next.x = (next.x + nudge).min(px(0.));
+                    }
+                    if ev.position.y > vp.bottom() - edge {
+                        next.y = (next.y - nudge).max(-max_off.y);
+                    } else if ev.position.y < vp.top() + edge {
+                        next.y = (next.y + nudge).min(px(0.));
+                    }
+                    if next != cur {
+                        ds.canvas_scroll.set_offset(next);
+                    }
+                }
+                let cur_scroll = ds.canvas_scroll.offset();
                 let Some(drag) = ds.drag.as_mut() else {
                     return;
                 };
-                let dx = f32::from(ev.position.x - drag.start_pointer.x);
-                let dy = f32::from(ev.position.y - drag.start_pointer.y);
+                // Compensate for any viewport scroll delta since drag start so card stays under pointer.
+                let dx = f32::from(
+                    (ev.position.x - drag.start_pointer.x) - (cur_scroll.x - drag.start_scroll.x),
+                );
+                let dy = f32::from(
+                    (ev.position.y - drag.start_pointer.y) - (cur_scroll.y - drag.start_scroll.y),
+                );
                 drag.delta_x = dx;
                 drag.delta_y = dy;
                 match drag.mode {
                     DesignerDragMode::Move => {
                         let raw_x = drag.orig_x as f32 + dx / step_x;
                         let raw_y = drag.orig_y as f32 + dy / step_y;
-                        drag.target_x =
-                            raw_x.round().clamp(0.0, (DESK_GRID_COLS - drag.orig_w) as f32) as u8;
-                        drag.target_y = raw_y.round().clamp(0.0, 30.0) as u8;
+                        let max_x = DESK_GRID_MAX_COLS.saturating_sub(drag.orig_w) as f32;
+                        let max_y = DESK_GRID_MAX_ROWS.saturating_sub(drag.orig_h) as f32;
+                        drag.target_x = raw_x.round().clamp(0.0, max_x) as u8;
+                        drag.target_y = raw_y.round().clamp(0.0, max_y) as u8;
                     }
                     DesignerDragMode::Resize => {
                         let raw_w = drag.orig_w as f32 + dx / step_x;
                         let raw_h = drag.orig_h as f32 + dy / step_y;
-                        let max_w = (DESK_GRID_COLS - drag.orig_x).max(drag.min_w) as f32;
+                        let max_w = DESK_GRID_MAX_COLS
+                            .saturating_sub(drag.orig_x)
+                            .min(DESK_GRID_MAX_W)
+                            .max(drag.min_w) as f32;
+                        let max_h = DESK_GRID_MAX_ROWS
+                            .saturating_sub(drag.orig_y)
+                            .min(DESK_GRID_MAX_H)
+                            .max(drag.min_h) as f32;
                         drag.target_w = raw_w.round().clamp(drag.min_w as f32, max_w) as u8;
-                        drag.target_h =
-                            raw_h.round().clamp(drag.min_h as f32, DESK_GRID_MAX_H as f32) as u8;
+                        drag.target_h = raw_h.round().clamp(drag.min_h as f32, max_h) as u8;
                     }
                 }
                 cx.notify();
@@ -1598,28 +1830,46 @@ impl Desktop {
                             .child(label("components.alcor.designer.canvasHint")),
                     )
                     .child(
-                        self.btn_small(
-                            "designer-reset",
-                            label("components.alcor.desk.resetDefault"),
-                            None,
-                            Tone::Plain,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            let rtss_now = this.designer_rtss_live();
-                            let mut next = desk_template_modules("classic");
-                            enforce_desk_group_min_sizes(&mut next, |cat| {
-                                this.designer_group_row_count(cat, rtss_now)
-                            });
-                            if let Some(ds) = this.monitors.desk_designer.as_mut() {
-                                ds.modules = next;
-                                ds.drag = None;
-                                ds.sync_dirty();
-                                cx.notify();
-                            }
-                        })),
+                        div()
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .gap(px(10.))
+                            .child(
+                                div()
+                                    .text_size(theme::font(11.5))
+                                    .text_color(p.muted)
+                                    .child(tr!(
+                                        "components.alcor.designer.moduleCount",
+                                        count = state.modules.len(),
+                                        max = DESK_MAX_MODULES
+                                    )),
+                            )
+                            .child(
+                                self.btn_small(
+                                    "designer-reset",
+                                    label("components.alcor.desk.resetDefault"),
+                                    None,
+                                    Tone::Plain,
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    let rtss_now = this.designer_rtss_live();
+                                    let mut next = desk_template_modules("classic");
+                                    enforce_desk_group_min_sizes(&mut next, |cat| {
+                                        this.designer_group_row_count(cat, rtss_now)
+                                    });
+                                    if let Some(ds) = this.monitors.desk_designer.as_mut() {
+                                        ds.modules = next;
+                                        ds.drag = None;
+                                        ds.canvas_scroll.set_offset(point(px(0.), px(0.)));
+                                        ds.sync_dirty();
+                                        cx.notify();
+                                    }
+                                })),
+                            ),
                     ),
             )
-            // Split body: Left Bento Canvas + Right Add-Module Palette
+            // Split body: Left Bento Canvas (with vertical + horizontal scrollbars) + Right Add-Module Palette
             .child(
                 div()
                     .flex_1()
@@ -1627,45 +1877,73 @@ impl Desktop {
                     .flex()
                     .child(
                         div()
-                            .id("designer-canvas-scroll")
+                            .relative()
                             .rounded_bl(px(13.))
                             .flex_1()
                             .min_w_0()
                             .min_h_0()
-                            .overflow_scroll()
-                            .p(px(16.))
+                            .overflow_hidden()
                             .bg(if dark_app {
                                 hsla(224. / 360., 0.28, 0.08, 1.0)
                             } else {
                                 hsla(214. / 360., 0.25, 0.94, 1.0)
                             })
-                            .flex()
-                            .flex_col()
-                            .items_center()
                             .child(
                                 div()
-                                    .p(px(D_PAD))
-                                    .rounded(px(14.))
-                                    .border_1()
-                                    .border_color(if is_dragging {
-                                        p.accent
-                                    } else {
-                                        p.stroke_strong
-                                    })
-                                    .bg(if dark_app {
-                                        hsla(222. / 360., 0.28, 0.11, 0.92)
-                                    } else {
-                                        hsla(0., 0., 1., 0.85)
-                                    })
+                                    .id("designer-canvas-scroll")
+                                    .size_full()
+                                    .overflow_scroll()
+                                    .track_scroll(&state.canvas_scroll)
+                                    .pt(px(16.))
+                                    .pl(px(16.))
+                                    .pr(px(16. + scrollbar::SIZE))
+                                    .pb(px(16. + scrollbar::SIZE))
+                                    .flex()
+                                    .flex_col()
+                                    .items_start()
                                     .child(
                                         div()
-                                            .relative()
-                                            .w(px(canvas_w))
-                                            .h(px(canvas_h))
-                                            .children(grid_cells)
-                                            .children(snap_ghost)
-                                            .children(mod_cards),
+                                            .flex_shrink_0()
+                                            .p(px(D_PAD))
+                                            .rounded(px(14.))
+                                            .border_1()
+                                            .border_color(if is_dragging {
+                                                p.accent
+                                            } else {
+                                                p.stroke_strong
+                                            })
+                                            .bg(if dark_app {
+                                                hsla(222. / 360., 0.28, 0.11, 0.92)
+                                            } else {
+                                                hsla(0., 0., 1., 0.85)
+                                            })
+                                            .child(
+                                                div()
+                                                    .relative()
+                                                    .w(px(canvas_w))
+                                                    .h(px(canvas_h))
+                                                    .children(grid_cells)
+                                                    .children(snap_ghost)
+                                                    .children(mod_cards),
+                                            ),
                                     ),
+                            )
+                            .child(
+                                scrollbar::scrollbar(
+                                    "designer-canvas-vscroll",
+                                    &state.canvas_scroll,
+                                    p.dark,
+                                )
+                                .track_margin(4.),
+                            )
+                            .child(
+                                scrollbar::scrollbar(
+                                    "designer-canvas-hscroll",
+                                    &state.canvas_scroll,
+                                    p.dark,
+                                )
+                                .horizontal()
+                                .track_margin(4.),
                             ),
                     )
                     // Right add-module palette
@@ -1711,15 +1989,29 @@ impl Desktop {
                             )
                             .child(
                                 div()
-                                    .id("designer-palette-list")
+                                    .relative()
                                     .flex_1()
                                     .min_h_0()
-                                    .overflow_y_scroll()
-                                    .pr(px(4.))
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(8.))
-                                    .children(palette_items),
+                                    .child(
+                                        div()
+                                            .id("designer-palette-list")
+                                            .size_full()
+                                            .overflow_y_scroll()
+                                            .track_scroll(&state.palette_scroll)
+                                            .pr(px(4. + scrollbar::SIZE))
+                                            .flex()
+                                            .flex_col()
+                                            .gap(px(8.))
+                                            .children(palette_items),
+                                    )
+                                    .child(
+                                        scrollbar::scrollbar(
+                                            "designer-palette-vscroll",
+                                            &state.palette_scroll,
+                                            p.dark,
+                                        )
+                                        .track_margin(2.),
+                                    ),
                             ),
                     ),
             );

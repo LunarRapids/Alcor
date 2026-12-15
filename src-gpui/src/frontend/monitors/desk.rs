@@ -7,8 +7,8 @@
 
 use super::*;
 use crate::settings::{
-    DESK_GRID_COLS, DeskGrouping, DeskLayout, DeskModule, DeskModuleKind, DeskStyle, Metric,
-    desk_template_modules,
+    DESK_GRID_COLS, DESK_GRID_MAX_COLS, DESK_GRID_MAX_ROWS, DeskGrouping, DeskLayout, DeskModule,
+    DeskModuleKind, DeskStyle, Metric, desk_template_modules,
 };
 use alcor_service::FpsSnapshot;
 use gpui_kit::gpui::{PathBuilder, fill};
@@ -108,13 +108,13 @@ fn grid_metrics(extras: Option<&XboxExtras>, modules: &[DeskModule]) -> (f32, f3
         .map(|m| m.x.saturating_add(m.w))
         .max()
         .unwrap_or(DESK_GRID_COLS)
-        .clamp(2, DESK_GRID_COLS);
+        .clamp(2, DESK_GRID_MAX_COLS);
     let used_rows = modules
         .iter()
         .map(|m| m.y.saturating_add(m.h))
         .max()
         .unwrap_or(2)
-        .clamp(1, 36);
+        .clamp(1, DESK_GRID_MAX_ROWS);
     (cell_w, cell_h, gap, pad, used_cols, used_rows)
 }
 
@@ -122,7 +122,7 @@ pub(in crate::frontend) fn panel_width_for(_gauges_len: usize, extras: Option<&X
     let modules = active_modules(extras);
     let (cell_w, _, gap, pad, used_cols, _) = grid_metrics(extras, modules);
     let w = used_cols as f32 * cell_w + (used_cols.saturating_sub(1)) as f32 * gap + pad * 2.;
-    w.clamp(180., 1160.)
+    w.clamp(180., 3200.)
 }
 
 /// What the monitor draws.
