@@ -982,6 +982,9 @@ impl Desktop {
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let mut elements = vec![];
+        if let Some(designer) = self.desk_designer_overlay(window, cx) {
+            elements.push(designer);
+        }
         elements.extend(self.menu_overlay(window, cx));
         elements.extend(self.select_overlay(window, cx));
         elements.extend(self.toast_layer(window, cx));

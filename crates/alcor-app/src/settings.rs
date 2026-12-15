@@ -924,6 +924,208 @@ impl Default for AlcorReplaySettings {
     }
 }
 
+/// Grid column count for the modular Desktop Monitor Bento canvas.
+pub const DESK_GRID_COLS: u8 = 8;
+
+/// Kind of independently placeable module on the modular Desktop Monitor canvas.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum DeskModuleKind {
+    /// Grouped numeric card aggregating all checked metrics in one category
+    /// (`"cpu"`, `"gpu"`, `"memory"`, `"disk"`, `"network"`, `"fps"`, `"other"`).
+    Group { cat: String },
+    /// Standalone live 60-second curve for any metric (independent of numeric checkboxes).
+    Curve { metric: String },
+    /// Standalone bold single-metric KPI tile.
+    Kpi { metric: String },
+}
+
+/// One modular card on the Desktop Monitor Bento grid.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeskModule {
+    pub id: String,
+    #[serde(flatten)]
+    pub kind: DeskModuleKind,
+    /// Grid column origin (`0..DESK_GRID_COLS`).
+    pub x: u8,
+    /// Grid row origin (`0..`).
+    pub y: u8,
+    /// Width in grid cells (`2..=DESK_GRID_COLS`).
+    pub w: u8,
+    /// Height in grid cells (`1..=6`).
+    pub h: u8,
+}
+
+impl DeskModule {
+    pub fn overlaps(&self, other: &Self) -> bool {
+        self.x < other.x.saturating_add(other.w)
+            && self.x.saturating_add(self.w) > other.x
+            && self.y < other.y.saturating_add(other.h)
+            && self.y.saturating_add(self.h) > other.y
+    }
+}
+
+/// Built-in one-click modular layout templates for the Desktop Monitor canvas.
+pub fn desk_template_modules(template: &str) -> Vec<DeskModule> {
+    let g = |id: &str, cat: &str, x, y, w, h| DeskModule {
+        id: id.into(),
+        kind: DeskModuleKind::Group { cat: cat.into() },
+        x,
+        y,
+        w,
+        h,
+    };
+    let c = |id: &str, metric: &str, x, y, w, h| DeskModule {
+        id: id.into(),
+        kind: DeskModuleKind::Curve {
+            metric: metric.into(),
+        },
+        x,
+        y,
+        w,
+        h,
+    };
+    let k = |id: &str, metric: &str, x, y, w, h| DeskModule {
+        id: id.into(),
+        kind: DeskModuleKind::Kpi {
+            metric: metric.into(),
+        },
+        x,
+        y,
+        w,
+        h,
+    };
+    match template {
+        "bento_pro" => vec![
+            k("m1", "fps", 0, 0, 2, 2),
+            c("m2", "cpu", 2, 0, 3, 2),
+            c("m3", "gpuTemperature", 5, 0, 3, 2),
+            g("m4", "cpu", 0, 2, 2, 2),
+            g("m5", "gpu", 2, 2, 3, 2),
+            c("m6", "network", 5, 2, 3, 2),
+        ],
+        "compact_bar" => vec![
+            g("m1", "cpu", 0, 0, 2, 2),
+            g("m2", "gpu", 2, 0, 2, 2),
+            g("m3", "memory", 4, 0, 2, 2),
+            g("m4", "fps", 6, 0, 2, 2),
+        ],
+        "top_bottom" => vec![
+            g("m1", "cpu", 0, 0, 2, 2),
+            g("m2", "gpu", 2, 0, 3, 2),
+            g("m3", "fps", 5, 0, 3, 2),
+            c("m4", "cpu", 0, 2, 4, 2),
+            c("m5", "disk", 4, 2, 4, 2),
+        ],
+        _ => vec![
+            g("m1", "cpu", 0, 0, 3, 2),
+            g("m2", "gpu", 0, 2, 3, 2),
+            g("m3", "memory", 0, 4, 3, 1),
+            c("m4", "fps", 3, 0, 5, 3),
+            c("m5", "cpu", 3, 3, 5, 2),
+        ],
+    }
+}
+
+/// Removes empty leading rows so the top of the Bento grid always starts at row 0.
+pub fn compact_desk_top_rows(modules: &mut [DeskModule]) {
+    if let Some(min_y) = modules.iter().map(|m| m.y).min()
+        && min_y > 0
+    {
+        for m in modules.iter_mut() {
+            m.y = m.y.saturating_sub(min_y);
+        }
+    }
+}
+
+/// Deterministically pushes overlapping modules downward so no two modules collide.
+pub fn resolve_desk_collisions(modules: &mut [DeskModule], moved_id: Option<&str>) {
+    for _ in 0..32 {
+        let mut changed = false;
+        if let Some(mid) = moved_id
+            && let Some(mi) = modules.iter().position(|m| m.id == mid)
+        {
+            let moved = modules[mi].clone();
+            for (i, other) in modules.iter_mut().enumerate() {
+                if i != mi && moved.overlaps(other) {
+                    other.y = moved.y.saturating_add(moved.h).min(24);
+                    changed = true;
+                }
+            }
+        }
+        let len = modules.len();
+        for i in 0..len {
+            for j in (i + 1)..len {
+                if moved_id.is_some_and(|mid| modules[i].id == mid || modules[j].id == mid) {
+                    continue;
+                }
+                if modules[i].overlaps(&modules[j]) {
+                    if modules[i].y <= modules[j].y {
+                        let next_y = modules[i].y.saturating_add(modules[i].h).min(24);
+                        if modules[j].y != next_y {
+                            modules[j].y = next_y;
+                            changed = true;
+                        }
+                    } else {
+                        let next_y = modules[j].y.saturating_add(modules[j].h).min(24);
+                        if modules[i].y != next_y {
+                            modules[i].y = next_y;
+                            changed = true;
+                        }
+                    }
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    compact_desk_top_rows(modules);
+}
+
+/// Finds the top-leftmost non-overlapping slot `(x, y)` on the 8-column Bento grid.
+pub fn find_free_desk_slot(modules: &[DeskModule], w: u8, h: u8) -> (u8, u8) {
+    let w = w.clamp(2, DESK_GRID_COLS);
+    let h = h.clamp(1, 6);
+    for y in 0..24u8 {
+        for x in 0..=(DESK_GRID_COLS - w) {
+            let cand = DeskModule {
+                id: String::new(),
+                kind: DeskModuleKind::Group { cat: String::new() },
+                x,
+                y,
+                w,
+                h,
+            };
+            if !modules.iter().any(|m| m.overlaps(&cand)) {
+                return (x, y);
+            }
+        }
+    }
+    let max_y = modules
+        .iter()
+        .map(|m| m.y.saturating_add(m.h))
+        .max()
+        .unwrap_or(0);
+    (0, max_y.min(24))
+}
+
+/// Clamps coordinates/sizes, assigns missing IDs, resolves collisions, and caps module count.
+pub fn sanitize_desk_modules(modules: &mut Vec<DeskModule>) {
+    modules.truncate(16);
+    for (idx, m) in modules.iter_mut().enumerate() {
+        if m.id.trim().is_empty() {
+            m.id = format!("m{}", idx + 1);
+        }
+        m.w = m.w.clamp(2, DESK_GRID_COLS);
+        m.h = m.h.clamp(1, 6);
+        m.x = m.x.min(DESK_GRID_COLS - m.w);
+        m.y = m.y.min(24);
+    }
+    resolve_desk_collisions(modules, None);
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct AlcorSettings {
@@ -933,6 +1135,8 @@ pub struct AlcorSettings {
     pub power: AlcorPowerSettings,
     pub rtss: AlcorRtssSettings,
     pub screenshot: AlcorScreenshotSettings,
+    /// Modular Bento grid modules rendered by the Desktop Monitor window.
+    pub desktop_modules: Vec<DeskModule>,
     /// Featured metric shown in the Desktop Monitor 1st 60s graph (legacy mirror of `desktop_featured_charts[0]`).
     pub gamebar_featured: String,
     /// Up to 4 simultaneous curve metrics shown in the Desktop Monitor curve zone.
@@ -986,6 +1190,7 @@ impl Default for AlcorSettings {
             power: AlcorPowerSettings::default(),
             rtss: AlcorRtssSettings::default(),
             screenshot: AlcorScreenshotSettings::default(),
+            desktop_modules: desk_template_modules("classic"),
             gamebar_featured: "cpu".into(),
             desktop_featured_charts: vec!["cpu".into()],
             gamebar_show_fps: true,
@@ -1264,7 +1469,11 @@ impl Settings {
         }
         self.alcor.desktop_left_ratio_pct = self.alcor.desktop_left_ratio_pct.clamp(30, 70);
         self.alcor.desktop_metrics_cols = self.alcor.desktop_metrics_cols.min(4);
-        self.alcor.desktop_section_gap = self.alcor.desktop_section_gap.min(24);
+        self.alcor.desktop_section_gap = self.alcor.desktop_section_gap.clamp(4, 16);
+        if self.alcor.desktop_modules.is_empty() {
+            self.alcor.desktop_modules = desk_template_modules("classic");
+        }
+        sanitize_desk_modules(&mut self.alcor.desktop_modules);
     }
 
     /// The sampler's cadences while minimized and while in the tray.
@@ -2251,5 +2460,38 @@ mod tests {
         assert_eq!(def.desktop_featured_charts, vec!["cpu".to_string()]);
         assert_eq!(def.desktop_toast_position, PopupPosition::TopCenter);
         assert_eq!(def.desktop_toast_duration_ms, 1500);
+        assert!(!def.desktop_modules.is_empty());
+    }
+
+    #[test]
+    fn desk_modular_grid_collision_and_slot_finder() {
+        let mut mods = desk_template_modules("bento_pro");
+        sanitize_desk_modules(&mut mods);
+        for i in 0..mods.len() {
+            for j in (i + 1)..mods.len() {
+                assert!(!mods[i].overlaps(&mods[j]), "template modules overlap");
+            }
+        }
+        // Move module m1 right onto m2 and verify collision resolver pushes m2 cleanly
+        mods[0].x = 2;
+        mods[0].y = 0;
+        resolve_desk_collisions(&mut mods, Some("m1"));
+        for i in 0..mods.len() {
+            for j in (i + 1)..mods.len() {
+                assert!(!mods[i].overlaps(&mods[j]), "resolved modules overlap");
+            }
+        }
+        let (fx, fy) = find_free_desk_slot(&mods, 3, 2);
+        let probe = DeskModule {
+            id: "probe".into(),
+            kind: DeskModuleKind::Curve {
+                metric: "gpu".into(),
+            },
+            x: fx,
+            y: fy,
+            w: 3,
+            h: 2,
+        };
+        assert!(mods.iter().all(|m| !m.overlaps(&probe)));
     }
 }

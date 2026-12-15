@@ -35,6 +35,8 @@ static DESK_FRAMETIME_RING: std::sync::Mutex<std::collections::VecDeque<f32>> =
     std::sync::Mutex::new(std::collections::VecDeque::new());
 static DESK_LOW_01_FPS_RING: std::sync::Mutex<std::collections::VecDeque<f32>> =
     std::sync::Mutex::new(std::collections::VecDeque::new());
+static DESK_AVG_FPS_RING: std::sync::Mutex<std::collections::VecDeque<f32>> =
+    std::sync::Mutex::new(std::collections::VecDeque::new());
 static DESK_LAST_FPS: std::sync::Mutex<Option<alcor_service::FpsSnapshot>> =
     std::sync::Mutex::new(None);
 static DESK_LAST_RTSS: std::sync::Mutex<Option<crate::shell::alcor_rtss::RtssSample>> =
@@ -66,6 +68,9 @@ fn stop_desk_fps_capture() {
         ring.clear();
     }
     if let Ok(mut ring) = DESK_LOW_01_FPS_RING.lock() {
+        ring.clear();
+    }
+    if let Ok(mut ring) = DESK_AVG_FPS_RING.lock() {
         ring.clear();
     }
     if let Ok(mut last) = DESK_LAST_FPS.lock() {
@@ -285,6 +290,8 @@ pub(in crate::frontend) struct Monitors {
     /// The taskbar monitor with its text in the family the font dialog
     /// shows (`font_preview`), and what it was drawn for.
     font_preview: Option<(u64, Option<Arc<RenderImage>>)>,
+    /// Dedicated modular Bento layout designer panel (only openable while Desktop Monitor is off).
+    pub(in crate::frontend) desk_designer: Option<super::pages::components::DeskDesignerState>,
 }
 
 /// A reading the taskbar monitor shows, as the card of those it has no
@@ -975,18 +982,34 @@ impl Desktop {
             }
             return;
         }
+        // Enforce mutual exclusion: turning ON Desktop Monitor closes the Layout Designer panel.
+        if wanted && self.monitors.desk_designer.is_some() {
+            self.monitors.desk_designer = None;
+        }
         let alcor_cfg = &self.held.settings.alcor;
+        let modules_need_fps = alcor_cfg.desktop_modules.iter().any(|m| match &m.kind {
+            crate::settings::DeskModuleKind::Group { cat } => cat.eq_ignore_ascii_case("fps"),
+            crate::settings::DeskModuleKind::Curve { metric }
+            | crate::settings::DeskModuleKind::Kpi { metric } => {
+                metric.to_ascii_lowercase().starts_with("fps")
+            }
+        });
         let want_fps = wanted
-            && (alcor_cfg.gamebar_show_fps
+            && (modules_need_fps
+                || alcor_cfg.gamebar_show_fps
                 || alcor_cfg.gamebar_show_low_fps
                 || (alcor_cfg.rtss.enabled
                     && (alcor_cfg.rtss.show_frametime
                         || alcor_cfg.rtss.show_low_01_fps
                         || alcor_cfg.rtss.show_avg_fps
                         || alcor_cfg.rtss.show_api)));
-        let gauges = self.monitor_gauges(&desktop.metrics);
+        let effective_readings = self.desk_effective_readings(&desktop.metrics);
+        let gauges = self.monitor_gauges(&effective_readings);
         let curves = self.desk_curves(&desktop, &gauges);
-        let extras = self.build_xbox_extras(false);
+        let y_max_labels = self.desk_y_max_labels(&gauges);
+        let mut extras = self.build_xbox_extras(false);
+        extras.y_max_labels = y_max_labels;
+        extras.checked_reading_keys = desktop.metrics.iter().map(Reading::text).collect();
         match self.monitors.desk.clone() {
             Some(Open { window, view }) => {
                 if !want_fps {
@@ -1014,9 +1037,149 @@ impl Desktop {
         }
     }
 
+    fn desk_effective_readings(&self, checked: &[Reading]) -> Vec<Reading> {
+        let mut out: Vec<Reading> = checked.to_vec();
+        let mut seen: BTreeSet<String> = out.iter().map(Reading::text).collect();
+        for module in &self.held.settings.alcor.desktop_modules {
+            let raw = match &module.kind {
+                crate::settings::DeskModuleKind::Curve { metric }
+                | crate::settings::DeskModuleKind::Kpi { metric } => metric.as_str(),
+                crate::settings::DeskModuleKind::Group { .. } => continue,
+            };
+            if raw.to_ascii_lowercase().starts_with("fps") {
+                continue;
+            }
+            // Strip legacy `:read` / `:write` / `:rx` / `:tx` suffixes to parse the underlying Reading.
+            let stripped = raw
+                .strip_suffix(":read")
+                .or_else(|| raw.strip_suffix(":write"))
+                .or_else(|| raw.strip_suffix(":rx"))
+                .or_else(|| raw.strip_suffix(":tx"))
+                .unwrap_or(raw);
+            if let Some(reading) = Reading::parse(stripped) {
+                let key = reading.text();
+                if seen.insert(key) {
+                    out.push(reading);
+                }
+            }
+        }
+        out
+    }
+
+    fn desk_y_max_labels(&self, gauges: &[Gauge]) -> Vec<String> {
+        let bits = self.bits();
+        let unit = ByteUnit::current();
+        let fmt_rate = |bps: f64| -> String {
+            let v = bps.max(0.0);
+            if bits {
+                let bits_s = v * 8.0;
+                if bits_s >= 1_000_000_000.0 {
+                    format!("{:.1} Gbps", bits_s / 1_000_000_000.0)
+                } else if bits_s >= 1_000_000.0 {
+                    format!("{:.0} Mbps", bits_s / 1_000_000.0)
+                } else if bits_s >= 1_000.0 {
+                    format!("{:.0} Kbps", bits_s / 1_000.0)
+                } else {
+                    format!("{:.0} bps", bits_s)
+                }
+            } else {
+                let step = if matches!(unit, ByteUnit::Si) {
+                    1000.0
+                } else {
+                    1024.0
+                };
+                if v >= step * step * step {
+                    format!("{:.1} GB/s", v / (step * step * step))
+                } else if v >= step * step {
+                    format!("{:.0} MB/s", v / (step * step))
+                } else if v >= step {
+                    format!("{:.0} KB/s", v / step)
+                } else {
+                    format!("{:.0} B/s", v)
+                }
+            }
+        };
+        gauges
+            .iter()
+            .map(|g| {
+                let raw_hi = if let Some(pair) = &g.pair {
+                    let a = combined(&self.charts.timeline, &pair[0], CURVE_SAMPLES);
+                    let b = combined(&self.charts.timeline, &pair[1], CURVE_SAMPLES);
+                    let both: Vec<Option<f64>> = a.into_iter().chain(b).collect();
+                    span(&both, pair[0].scale).map(|(_, hi)| hi)
+                } else if let Some(trend) = &g.trend {
+                    let vals = combined(&self.charts.timeline, trend, CURVE_SAMPLES);
+                    span(&vals, trend.scale).map(|(_, hi)| hi)
+                } else {
+                    None
+                };
+                match g.reading.metric {
+                    Metric::Cpu
+                    | Metric::Gpu
+                    | Metric::Memory
+                    | Metric::GpuMemory
+                    | Metric::GpuFan
+                    | Metric::DiskActive
+                    | Metric::Battery => "100%".into(),
+                    Metric::CpuTemperature | Metric::GpuTemperature | Metric::DiskTemperature => {
+                        let hi = raw_hi.unwrap_or(100.0).max(60.0);
+                        let ceil = if hi <= 80.0 {
+                            80.0
+                        } else if hi <= 100.0 {
+                            100.0
+                        } else {
+                            (hi / 10.0).ceil() * 10.0
+                        };
+                        format!("{ceil:.0} °C")
+                    }
+                    Metric::CpuClock => {
+                        let mhz = raw_hi.unwrap_or(5000.0).max(1000.0);
+                        format!("{:.1} GHz", mhz / 1000.0)
+                    }
+                    Metric::GpuClock => {
+                        let mhz = raw_hi.unwrap_or(2500.0).max(500.0);
+                        format!("{:.0} MHz", (mhz / 100.0).ceil() * 100.0)
+                    }
+                    Metric::CpuPower | Metric::GpuPower => {
+                        let w = raw_hi.unwrap_or(100.0).max(20.0);
+                        let ceil = (w / 25.0).ceil() * 25.0;
+                        format!("{ceil:.0} W")
+                    }
+                    Metric::MemoryUsed => {
+                        if let Some(snap) = self.snapshot.as_deref() {
+                            let gb = snap.system.mem_total as f64 / (1024.0 * 1024.0 * 1024.0);
+                            format!("{gb:.0} GB")
+                        } else {
+                            "100%".into()
+                        }
+                    }
+                    Metric::Disk | Metric::Network => {
+                        let peak = raw_hi.unwrap_or(1_048_576.0);
+                        fmt_rate(peak)
+                    }
+                    Metric::Uptime => String::new(),
+                }
+            })
+            .collect()
+    }
+
     fn build_xbox_extras(&self, poll_live_fps: bool) -> XboxExtras {
         let rtss_cfg = &self.held.settings.alcor.rtss;
-        let want_fps = self.held.settings.alcor.gamebar_show_fps
+        let modules_need_fps = self
+            .held
+            .settings
+            .alcor
+            .desktop_modules
+            .iter()
+            .any(|m| match &m.kind {
+                crate::settings::DeskModuleKind::Group { cat } => cat.eq_ignore_ascii_case("fps"),
+                crate::settings::DeskModuleKind::Curve { metric }
+                | crate::settings::DeskModuleKind::Kpi { metric } => {
+                    metric.to_ascii_lowercase().starts_with("fps")
+                }
+            });
+        let want_fps = modules_need_fps
+            || self.held.settings.alcor.gamebar_show_fps
             || self.held.settings.alcor.gamebar_show_low_fps
             || (rtss_cfg.enabled
                 && (rtss_cfg.show_frametime
@@ -1047,6 +1210,12 @@ impl Desktop {
                         ring.pop_front();
                     }
                     ring.push_back(rs.low_01_fps);
+                }
+                if let Ok(mut ring) = DESK_AVG_FPS_RING.lock() {
+                    if ring.len() >= 60 {
+                        ring.pop_front();
+                    }
+                    ring.push_back(rs.avg_fps);
                 }
                 if let Ok(mut last_r) = DESK_LAST_RTSS.lock() {
                     *last_r = Some(rs.clone());
@@ -1238,6 +1407,11 @@ impl Desktop {
             .ok()
             .map(|r| r.iter().copied().collect::<Vec<_>>())
             .unwrap_or_default();
+        let avg_fps_curve = DESK_AVG_FPS_RING
+            .lock()
+            .ok()
+            .map(|r| r.iter().copied().collect::<Vec<_>>())
+            .unwrap_or_default();
         let rtss_last = DESK_LAST_RTSS.lock().ok().and_then(|g| g.clone());
         let rtss_connected =
             rtss_cfg.enabled && !dc_sleep_fps && crate::shell::alcor_rtss::is_connected_fast();
@@ -1363,6 +1537,17 @@ impl Desktop {
             rtss_api: rtss_last.as_ref().map(|r| r.api.to_string()),
             frametime_curve,
             low_01_fps_curve,
+            avg_fps_curve,
+            modules: alcor.desktop_modules.clone(),
+            checked_reading_keys: self
+                .held
+                .settings
+                .desktop_monitor
+                .metrics
+                .iter()
+                .map(Reading::text)
+                .collect(),
+            y_max_labels: Vec::new(),
             selected_key: alcor
                 .desktop_featured_charts
                 .first()
@@ -1670,9 +1855,13 @@ impl Desktop {
         }
         if let Some(Open { view, .. }) = self.monitors.desk.clone() {
             let settings = view.read(cx).settings.clone();
-            let gauges = self.monitor_gauges(&settings.metrics);
+            let effective_readings = self.desk_effective_readings(&settings.metrics);
+            let gauges = self.monitor_gauges(&effective_readings);
             let curves = self.desk_curves(&settings, &gauges);
-            let extras = self.build_xbox_extras(true);
+            let y_max_labels = self.desk_y_max_labels(&gauges);
+            let mut extras = self.build_xbox_extras(true);
+            extras.y_max_labels = y_max_labels;
+            extras.checked_reading_keys = settings.metrics.iter().map(Reading::text).collect();
             view.update(cx, |view, cx| view.set_gauges(gauges, curves, extras, cx));
         }
         // While a fullscreen game/video covers the taskbar, skip hidden taskbar monitor GDI redraws.

@@ -5,11 +5,13 @@
 //! (`thresholds`); a planned one is listed with what it will be. A list of
 //! the sections on the left follows the scroll (`section_rail`).
 mod alcor;
+mod desk_designer;
 mod names;
 mod swap;
 mod thresholds;
 mod value_format;
 
+pub(in crate::frontend) use desk_designer::DeskDesignerState;
 pub(in crate::frontend) use names::NAME_BOX;
 
 use super::section_rail::{RailEntry, RailSection, SectionCard};
@@ -882,41 +884,94 @@ impl Desktop {
                 .clone()
                 .unwrap_or_else(|| SharedString::from(format!("{anchor_name}-drag")));
             let sortable_opt = row.metrics.len() > 1;
+            // Compute 1-based rank among currently enabled metrics in this row.
+            let in_group_rank: Option<usize> = if on {
+                let mut rank = 0usize;
+                for m in &row.metrics {
+                    let (_, m_on, _) = self.toggled(chosen, order, row, *m);
+                    if m_on {
+                        rank += 1;
+                        if *m == metric {
+                            break;
+                        }
+                    }
+                }
+                Some(rank)
+            } else {
+                None
+            };
+            let tip_text = {
+                let base = label(&format!("components.alcor.metricTip.{key}"));
+                if sortable_opt {
+                    format!("{base}\n{}", label("components.alcor.order.dragChipTip"))
+                } else {
+                    base
+                }
+            };
             let element = Button::new(SharedString::from(anchor_name.clone()))
                 .group(opt_group.clone())
                 .relative()
-                .h(px(OPTION))
+                .h(px(OPTION + 2.))
                 .min_w_0()
                 .flex()
                 .items_center()
                 .justify_start()
-                .gap(px(8.))
+                .gap(px(6.))
                 .px(px(8.))
-                .rounded(px(4.))
-                .text_size(theme::font(13.))
+                .rounded(px(7.))
+                .border_1()
+                .border_color(if on {
+                    p.accent.opacity(0.55)
+                } else {
+                    p.stroke
+                })
+                .bg(if on {
+                    p.accent.opacity(0.10)
+                } else {
+                    p.layer
+                })
+                .text_size(theme::font(12.5))
                 .line_height(theme::line_height())
-                .text_color(p.ink)
+                .text_color(if on { p.ink } else { p.muted })
                 .role(Role::CheckBox)
                 .aria_toggled(if on { Toggled::True } else { Toggled::False })
                 .accessibility_label(format!("{} {name}", row.title))
+                .tooltip(move |window, cx| widgets::tooltip(tip_text.clone(), window, cx))
                 .when(!lifted, |option| {
                     option
-                        .hover(move |style| style.bg(p.hover))
+                        .hover(move |style| style.bg(p.hover).border_color(p.accent.opacity(0.75)))
                         .active(move |style| style.bg(p.press))
                 })
                 .when(sortable_opt && !lifted, |option| option.cursor_grab())
-                .child(self.check_box(on, false))
-                .child(div().flex_1().min_w_0().truncate().child(name))
-                .children(controls)
                 .when(sortable_opt, |option| {
                     option.child(
                         div()
                             .flex_shrink_0()
-                            .opacity(0.0)
-                            .group_hover(opt_group, |s| s.opacity(0.75))
+                            .opacity(0.55)
+                            .group_hover(opt_group, |s| s.opacity(1.0))
                             .child(icon("GripIcon", p.muted).size(px(12.))),
                     )
                 })
+                .child(self.check_box(on, false))
+                .when_some(in_group_rank, |option, rank| {
+                    option.child(
+                        div()
+                            .w(px(16.))
+                            .h(px(16.))
+                            .rounded_full()
+                            .bg(p.accent)
+                            .text_color(hsla(0., 0., 1., 0.98))
+                            .text_size(theme::font(10.5))
+                            .font_weight(FontWeight::BOLD)
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(format!("{rank}")),
+                    )
+                })
+                .child(div().flex_1().min_w_0().truncate().child(name))
+                .children(controls)
                 .child(record(&list, &row.id, key))
                 .when(test, |option| option.child(anchor(anchor_name)))
                 .on_mouse_down(
@@ -1073,39 +1128,90 @@ impl Desktop {
             let key_owned = key.to_owned();
             let key_click = key.to_owned();
             let opt_group = SharedString::from(format!("{id}-fps-{key}-grp"));
+            let fps_in_rank: Option<usize> = if on && !item_disabled {
+                let mut rank = 0usize;
+                for fk in &fps_keys {
+                    let fk_dis = fps_is_rtss_only(fk) && !rtss_live;
+                    if !fk_dis && fps_enabled(fk) {
+                        rank += 1;
+                        if fk == key {
+                            break;
+                        }
+                    }
+                }
+                Some(rank)
+            } else {
+                None
+            };
+            let fps_tip = format!(
+                "{}\n{}",
+                label(&format!("components.alcor.metricTip.{key}")),
+                label("components.alcor.order.dragChipTip")
+            );
             let element = Button::new(SharedString::from(format!("{id}-fps-{key}")))
                 .group(opt_group.clone())
                 .relative()
-                .h(px(OPTION))
+                .h(px(OPTION + 2.))
                 .min_w_0()
                 .flex()
                 .items_center()
                 .justify_start()
-                .gap(px(8.))
+                .gap(px(6.))
                 .px(px(8.))
-                .rounded(px(4.))
-                .text_size(theme::font(13.))
+                .rounded(px(7.))
+                .border_1()
+                .border_color(if item_disabled {
+                    p.stroke
+                } else if on {
+                    p.accent.opacity(0.55)
+                } else {
+                    p.stroke
+                })
+                .bg(if !item_disabled && on {
+                    p.accent.opacity(0.10)
+                } else {
+                    p.layer
+                })
+                .text_size(theme::font(12.5))
                 .line_height(theme::line_height())
-                .text_color(if item_disabled { p.muted } else { p.ink })
+                .text_color(if item_disabled || !on { p.muted } else { p.ink })
                 .when(item_disabled, |opt| opt.opacity(0.55))
                 .role(Role::CheckBox)
                 .aria_toggled(if on { Toggled::True } else { Toggled::False })
+                .tooltip(move |window, cx| widgets::tooltip(fps_tip.clone(), window, cx))
                 .when(!lifted && !item_disabled, |opt| {
                     opt.cursor_grab()
-                        .hover(move |s| s.bg(p.hover))
+                        .hover(move |s| s.bg(p.hover).border_color(p.accent.opacity(0.75)))
                         .active(move |s| s.bg(p.press))
                 })
-                .child(self.check_box(on, item_disabled))
-                .child(div().flex_1().min_w_0().truncate().child(name))
                 .when(!item_disabled, |opt| {
                     opt.child(
                         div()
                             .flex_shrink_0()
-                            .opacity(0.0)
-                            .group_hover(opt_group, |s| s.opacity(0.75))
+                            .opacity(0.55)
+                            .group_hover(opt_group, |s| s.opacity(1.0))
                             .child(icon("GripIcon", p.muted).size(px(12.))),
                     )
                 })
+                .child(self.check_box(on, item_disabled))
+                .when_some(fps_in_rank, |opt, rank| {
+                    opt.child(
+                        div()
+                            .w(px(16.))
+                            .h(px(16.))
+                            .rounded_full()
+                            .bg(p.accent)
+                            .text_color(hsla(0., 0., 1., 0.98))
+                            .text_size(theme::font(10.5))
+                            .font_weight(FontWeight::BOLD)
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(format!("{rank}")),
+                    )
+                })
+                .child(div().flex_1().min_w_0().truncate().child(name))
                 .child(record(&list, "fps", key))
                 .when(!item_disabled, |opt| {
                     opt.on_mouse_down(
@@ -1650,24 +1756,23 @@ impl Desktop {
             },
             cx,
         );
-        let edit_mode = crate::shell::desk::is_edit_mode();
         let p = self.nav.palette;
-        let behavior_cb = |id: &'static str,
-                           text: String,
-                           on: bool,
-                           item_disabled: bool,
-                           make: fn(bool) -> DesktopMonitorPatch,
-                           cx: &mut Context<Self>| {
+        let behavior_row = |id: &'static str,
+                            title: String,
+                            desc: String,
+                            on: bool,
+                            item_disabled: bool,
+                            make: fn(bool) -> DesktopMonitorPatch,
+                            cx: &mut Context<Self>| {
             Button::new(SharedString::from(id))
-                .h(px(OPTION))
+                .w_full()
                 .px(px(8.))
-                .rounded(px(4.))
+                .py(px(6.))
+                .rounded(px(6.))
                 .flex()
-                .items_center()
+                .items_start()
                 .justify_start()
-                .gap(px(8.))
-                .text_size(theme::font(13.))
-                .text_color(if item_disabled { p.muted } else { p.ink })
+                .gap(px(10.))
                 .when(item_disabled, |b| b.opacity(0.55))
                 .role(Role::CheckBox)
                 .aria_toggled(if on { Toggled::True } else { Toggled::False })
@@ -1684,102 +1789,71 @@ impl Desktop {
                             );
                         }))
                 })
-                .child(self.check_box(on, item_disabled))
-                .child(text)
+                .child(div().pt(px(2.)).child(self.check_box(on, item_disabled)))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .items_start()
+                        .gap(px(2.))
+                        .child(
+                            div()
+                                .text_size(theme::font(13.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(if item_disabled { p.muted } else { p.ink })
+                                .child(title),
+                        )
+                        .child(
+                            div()
+                                .text_size(theme::font(12.))
+                                .text_color(p.muted)
+                                .child(desc),
+                        ),
+                )
                 .into_any_element()
         };
-        let edit_mode_cb = Button::new("desktopEditMode")
-            .h(px(OPTION))
-            .px(px(8.))
-            .rounded(px(4.))
-            .flex()
-            .items_center()
-            .justify_start()
-            .gap(px(8.))
-            .text_size(theme::font(13.))
-            .text_color(if desk_off {
-                p.muted
-            } else if edit_mode {
-                p.accent
-            } else {
-                p.ink
-            })
-            .font_weight(if edit_mode {
-                FontWeight::SEMIBOLD
-            } else {
-                FontWeight::NORMAL
-            })
-            .role(Role::CheckBox)
-            .aria_toggled(if edit_mode {
-                Toggled::True
-            } else {
-                Toggled::False
-            })
-            .when(!desk_off, |b| {
-                b.hover(move |s| s.bg(p.hover))
-                    .active(move |s| s.bg(p.press))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        crate::shell::desk::set_edit_mode(!edit_mode);
-                        this.sync_monitors(Some(window), cx);
-                        cx.notify();
-                    }))
-            })
-            .child(self.check_box(edit_mode, desk_off))
-            .child(label("components.alcor.desk.editMode"))
-            .into_any_element();
         let behavior_body = div()
             .flex()
             .flex_col()
-            .gap(px(6.))
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap_x(px(12.))
-                    .gap_y(px(4.))
-                    .child(behavior_cb(
-                        "desktopTopmost",
-                        label("components.desktop.topmost.title"),
-                        monitor.topmost,
-                        desk_off,
-                        |v| DesktopMonitorPatch {
-                            topmost: Some(v),
-                            ..Default::default()
-                        },
-                        cx,
-                    ))
-                    .child(behavior_cb(
-                        "desktopLocked",
-                        label("components.desktop.locked.title"),
-                        monitor.locked,
-                        desk_off || edit_mode,
-                        |v| DesktopMonitorPatch {
-                            locked: Some(v),
-                            ..Default::default()
-                        },
-                        cx,
-                    ))
-                    .child(behavior_cb(
-                        "desktopClickThrough",
-                        label("components.desktop.clickThrough.title"),
-                        monitor.click_through,
-                        desk_off || edit_mode,
-                        |v| DesktopMonitorPatch {
-                            click_through: Some(v),
-                            ..Default::default()
-                        },
-                        cx,
-                    ))
-                    .child(edit_mode_cb),
-            )
-            .when(edit_mode && !desk_off, |d| {
-                d.child(
-                    div()
-                        .text_size(theme::font(12.))
-                        .text_color(p.accent)
-                        .child(label("components.alcor.desk.editModeActiveHint")),
-                )
-            })
+            .gap(px(4.))
+            .child(behavior_row(
+                "desktopTopmost",
+                label("components.desktop.topmost.title"),
+                label("components.alcor.desk.topmostDesc"),
+                monitor.topmost,
+                desk_off,
+                |v| DesktopMonitorPatch {
+                    topmost: Some(v),
+                    ..Default::default()
+                },
+                cx,
+            ))
+            .child(behavior_row(
+                "desktopLocked",
+                label("components.desktop.locked.title"),
+                label("components.alcor.desk.lockedDesc"),
+                monitor.locked,
+                desk_off,
+                |v| DesktopMonitorPatch {
+                    locked: Some(v),
+                    ..Default::default()
+                },
+                cx,
+            ))
+            .child(behavior_row(
+                "desktopClickThrough",
+                label("components.desktop.clickThrough.title"),
+                label("components.desktop.clickThrough.desc"),
+                monitor.click_through,
+                desk_off,
+                |v| DesktopMonitorPatch {
+                    click_through: Some(v),
+                    ..Default::default()
+                },
+                cx,
+            ))
             .into_any_element();
         let behavior_title = label("components.desktop.windowBehavior");
         let behavior_card = SectionCard::new(
@@ -1797,35 +1871,38 @@ impl Desktop {
                 label("components.desktop.topmost.title"),
                 label("components.desktop.locked.title"),
                 label("components.desktop.clickThrough.title"),
-                label("components.alcor.desk.editMode"),
             ],
         )
         .disabled(desk_off);
 
-        let mut cards = vec![
-            SectionCard::new(
-                self.setting(
-                    "desktopMonitor",
-                    self.glyph("ComputerIcon"),
-                    label("components.desktop.title"),
-                    None,
-                    None,
-                    vec![enabled],
-                ),
-                [label("components.desktop.title")],
+        let metrics_card = self.metric_card(
+            "desktopMetrics",
+            Monitor::Desktop,
+            command,
+            &monitor.metrics,
+            &monitor.order,
+            window,
+            cx,
+        );
+
+        let mut cards = vec![SectionCard::new(
+            self.setting(
+                "desktopMonitor",
+                self.glyph("ComputerIcon"),
+                label("components.desktop.title"),
+                None,
+                None,
+                vec![enabled],
             ),
-            self.metric_card(
-                "desktopMetrics",
-                Monitor::Desktop,
-                command,
-                &monitor.metrics,
-                &monitor.order,
-                window,
-                cx,
-            )
-            .disabled(desk_off),
-        ];
-        cards.extend(self.alcor_desktop_extra_cards(opacity, behavior_card, window, cx));
+            [label("components.desktop.title")],
+        )];
+        cards.extend(self.alcor_desktop_extra_cards(
+            opacity,
+            behavior_card,
+            metrics_card,
+            window,
+            cx,
+        ));
         cards
     }
 

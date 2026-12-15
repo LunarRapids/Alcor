@@ -1547,6 +1547,11 @@ impl Desktop {
             .is_focused(window);
         let section_searching = self.section_searching(window, cx);
         if key == "escape" {
+            if self.monitors.desk_designer.is_some() {
+                self.close_desk_designer(cx);
+                cx.stop_propagation();
+                return;
+            }
             if self.process.picking_window {
                 self.cancel_window_pick(cx);
                 cx.stop_propagation();

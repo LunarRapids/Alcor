@@ -9,7 +9,7 @@ use super::*;
 use crate::app_command::{AppCommand, RequestMeta};
 use crate::frontend::state::AlcorHotkeySlot;
 use crate::frontend::widgets::Field;
-use crate::settings::{AlcorSettings, ChartDock, POPUP_DURATIONS_MS, PopupPosition, ToastClickMode};
+use crate::settings::{AlcorSettings, POPUP_DURATIONS_MS, PopupPosition, ToastClickMode};
 use crate::shell::{alcor_rtss, alcor_runtime, alcor_screenshot};
 use alcor_replay::capability::AdmissionResult;
 use alcor_replay::ring_buffer::{estimate_buffer_mb, resolve_effective_buffer_mode};
@@ -424,204 +424,111 @@ impl Desktop {
         )
     }
 
-    /// Streamlined Desktop Monitor cards (chart, appearance & transparency, sizing, behavior, hotkey).
+    /// Streamlined Desktop Monitor cards:
+    /// 1. Modular Bento Layout Designer (enabled ONLY when Desktop Monitor is OFF; disabled while ON)
+    /// 2. Grouped numeric readings & right-side sortable chips (`metrics_card`)
+    /// 3. Appearance & transparency (each control clearly labeled with plain explanation)
+    /// 4. Window behavior (`behavior_card`)
+    /// 5. Toggle notification popup (6 positions + 0.5–3.0 s)
+    /// 6. Show/hide hotkey
     pub(super) fn alcor_desktop_extra_cards(
         &mut self,
         opacity_ctrl: AnyElement,
         behavior_card: SectionCard,
+        metrics_card: SectionCard,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<SectionCard> {
-        let desk_off = !self.held.settings.desktop_monitor.enabled;
+        let desk_on = self.held.settings.desktop_monitor.enabled;
+        let desk_off = !desk_on;
         let alcor = self.held.settings.alcor.clone();
-
-        // 1. Right-side Curve Chart (dynamically populated from currently checked Desktop Monitor metrics)
-        let gpu_list: Vec<String> = self
-            .snapshot
-            .as_deref()
-            .map(|s| devices(Some(s), "gpu").into_iter().map(|d| d.key).collect())
-            .unwrap_or_default();
-        let multi_gpu = gpu_list.len() > 1;
-        let main_gpu_key = self
-            .snapshot
-            .as_deref()
-            .and_then(|s| alcor_view_logic::monitor_projection::main_gpu(&s.hardware))
-            .map(|g| g.info.id.clone())
-            .unwrap_or_default();
-        let gpu_label_prefix = |dev: Option<&str>| -> String {
-            if !multi_gpu {
-                return "GPU".into();
-            }
-            let target = dev.unwrap_or(main_gpu_key.as_str());
-            let idx = gpu_list.iter().position(|k| k == target).unwrap_or(0);
-            format!("GPU {idx}")
-        };
-        let mut featured_opts: Vec<(String, String)> = Vec::new();
-        let l_disk = label("components.alcor.desk.catDisk");
-        let l_net = label("components.alcor.desk.catNetwork");
-        let l_mem = label("components.alcor.desk.catMemory");
-        let l_sys = label("components.alcor.desk.catSystem");
-        let l_fps = label("components.alcor.desk.catFps");
-        let l_usage = label("components.alcor.desk.usage");
-        let l_temp = label("components.alcor.desk.temp");
-        let l_clock = label("components.alcor.desk.clock");
-        let l_power = label("components.alcor.desk.power");
-        let l_vram = label("components.alcor.desk.vram");
-        let l_fan = label("components.alcor.desk.fan");
-        let l_used = label("components.alcor.desk.used");
-        let l_read = label("components.alcor.desk.read");
-        let l_write = label("components.alcor.desk.write");
-        let l_down = label("components.alcor.desk.download");
-        let l_up = label("components.alcor.desk.upload");
-        let l_active = label("components.alcor.desk.activeTime");
-        let l_batt = label("components.alcor.desk.battery");
-        let l_uptime = label("components.alcor.desk.uptime");
-
-        for reading in &self.held.settings.desktop_monitor.metrics {
-            let base = reading.text();
-            let dev = reading.device.as_deref();
-            match reading.metric {
-                Metric::Disk => {
-                    featured_opts.push((format!("{base}:read"), format!("{l_disk} {l_read}")));
-                    featured_opts.push((format!("{base}:write"), format!("{l_disk} {l_write}")));
-                }
-                Metric::Network => {
-                    featured_opts.push((format!("{base}:rx"), format!("{l_net} {l_down}")));
-                    featured_opts.push((format!("{base}:tx"), format!("{l_net} {l_up}")));
-                }
-                Metric::Cpu => featured_opts.push((base, format!("CPU {l_usage}"))),
-                Metric::CpuTemperature => featured_opts.push((base, format!("CPU {l_temp}"))),
-                Metric::CpuClock => featured_opts.push((base, format!("CPU {l_clock}"))),
-                Metric::CpuPower => featured_opts.push((base, format!("CPU {l_power}"))),
-                Metric::Gpu => {
-                    featured_opts.push((base, format!("{} {l_usage}", gpu_label_prefix(dev))))
-                }
-                Metric::GpuTemperature => {
-                    featured_opts.push((base, format!("{} {l_temp}", gpu_label_prefix(dev))))
-                }
-                Metric::GpuMemory => {
-                    featured_opts.push((base, format!("{} {l_vram}", gpu_label_prefix(dev))))
-                }
-                Metric::GpuClock => {
-                    featured_opts.push((base, format!("{} {l_clock}", gpu_label_prefix(dev))))
-                }
-                Metric::GpuPower => {
-                    featured_opts.push((base, format!("{} {l_power}", gpu_label_prefix(dev))))
-                }
-                Metric::GpuFan => {
-                    featured_opts.push((base, format!("{} {l_fan}", gpu_label_prefix(dev))))
-                }
-                Metric::Memory => featured_opts.push((base, format!("{l_mem} {l_usage}"))),
-                Metric::MemoryUsed => featured_opts.push((base, format!("{l_mem} {l_used}"))),
-                Metric::DiskActive => featured_opts.push((base, format!("{l_disk} {l_active}"))),
-                Metric::DiskTemperature => featured_opts.push((base, format!("{l_disk} {l_temp}"))),
-                Metric::Battery => featured_opts.push((base, format!("{l_sys} {l_batt}"))),
-                Metric::Uptime => featured_opts.push((base, format!("{l_sys} {l_uptime}"))),
-            }
-        }
-        if alcor.gamebar_show_fps {
-            featured_opts.push(("fps".into(), format!("{l_fps} FPS")));
-        }
-        if alcor.gamebar_show_low_fps {
-            featured_opts.push(("fps_low".into(), format!("{l_fps} 1% Low")));
-        }
-        let rtss_status = alcor_rtss::status(&alcor.rtss);
-        let rtss_live = alcor.rtss.enabled && rtss_status.is_connected();
-        if rtss_live {
-            if alcor.rtss.show_frametime {
-                featured_opts.push((
-                    "fps_frametime".into(),
-                    format!("{l_fps} {}", label("components.metrics.fpsFrametime")),
-                ));
-            }
-            if alcor.rtss.show_low_01_fps {
-                featured_opts.push(("fps_low_01".into(), format!("{l_fps} 0.1% Low")));
-            }
-            if alcor.rtss.show_avg_fps {
-                featured_opts.push((
-                    "fps_avg".into(),
-                    format!("{l_fps} {}", label("components.metrics.fpsAvg")),
-                ));
-            }
-        }
-        if featured_opts.is_empty() {
-            featured_opts.push(("cpu".into(), format!("CPU {l_usage}")));
-        }
-
         let p = self.nav.palette;
-        let dock = alcor.desktop_chart_dock;
-        let dock_enabled = dock.is_enabled();
 
-        // 1. Modular Zones & Layout card (Curve Dock + Numbers Columns + Ratio + Gap + Size Preset + Font Scale + Reset)
-        let dock_opts = ChartDock::ALL;
-        let dock_labels = vec![
-            label("components.alcor.desk.dockOff"),
-            label("components.alcor.desk.dockRight"),
-            label("components.alcor.desk.dockLeft"),
-            label("components.alcor.desk.dockTop"),
-            label("components.alcor.desk.dockBottom"),
-        ];
-        let dock_sel = dock_opts.iter().position(|d| *d == dock).or(Some(1));
-        let dock_ctrl = self.select(
-            "alcor-desk-dock",
-            label("components.alcor.desk.dockLabel"),
-            dock_labels.clone(),
-            dock_sel,
-            desk_off,
-            move |this, idx, window, cx| {
-                let next_dock = dock_opts[idx];
-                this.send_alcor_update(
-                    |a| {
-                        a.desktop_chart_dock = next_dock;
-                        a.desktop_show_chart = next_dock.is_enabled();
-                    },
-                    window,
-                    cx,
-                );
-            },
-            cx,
-        );
+        let labeled_row = |title: String, desc: String, right: AnyElement| -> AnyElement {
+            div()
+                .w_full()
+                .py(px(4.))
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(12.))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.))
+                        .child(
+                            div()
+                                .text_size(theme::font(13.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(p.ink)
+                                .child(title),
+                        )
+                        .child(
+                            div()
+                                .text_size(theme::font(12.))
+                                .text_color(p.muted)
+                                .child(desc),
+                        ),
+                )
+                .child(div().flex_shrink_0().child(right))
+                .into_any_element()
+        };
 
-        let col_vals: &[u8] = &[0, 1, 2, 3, 4];
-        let col_labels = vec![
-            label("components.alcor.desk.colsAuto"),
-            tr!("components.alcor.desk.colsN", n = 1),
-            tr!("components.alcor.desk.colsN", n = 2),
-            tr!("components.alcor.desk.colsN", n = 3),
-            tr!("components.alcor.desk.colsN", n = 4),
-        ];
-        let col_sel = col_vals
+        // 1. Dedicated Layout Designer Card (ONLY editable while Desktop Monitor is OFF!)
+        let mod_count = alcor.desktop_modules.len();
+        let open_designer_btn = self
+            .btn_small(
+                "alcor-desk-open-designer",
+                label("components.alcor.designer.openBtn"),
+                None,
+                if desk_on { Tone::Plain } else { Tone::Accent },
+            )
+            .disabled(desk_on)
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.open_desk_designer(cx);
+            }))
+            .into_any_element();
+
+        let scale_vals: &[u8] = &[85, 90, 100, 110, 120, 130];
+        let scale_labels: Vec<String> = scale_vals
             .iter()
-            .position(|v| *v == alcor.desktop_metrics_cols)
-            .or(Some(0));
-        let col_ctrl = self.select(
-            "alcor-desk-cols",
-            label("components.alcor.desk.colsLabel"),
-            col_labels.clone(),
-            col_sel,
-            desk_off,
+            .map(|&pct| tr!("components.alcor.desk.fontScale", pct = pct))
+            .collect();
+        let scale_sel = scale_vals
+            .iter()
+            .position(|&pct| pct == alcor.desktop_font_scale_pct)
+            .or(Some(2));
+        let scale_ctrl = self.select(
+            "alcor-desk-font-scale",
+            label("components.alcor.desk.fontScaleLabel"),
+            scale_labels,
+            scale_sel,
+            false,
             move |this, idx, window, cx| {
-                let c = col_vals[idx];
-                this.send_alcor_update(|a| a.desktop_metrics_cols = c, window, cx);
+                let pct = scale_vals[idx];
+                this.send_alcor_update(|a| a.desktop_font_scale_pct = pct, window, cx);
             },
             cx,
         );
 
-        let gap_vals: &[u8] = &[0, 4, 8, 12, 16, 24];
+        let gap_vals: &[u8] = &[4, 6, 8, 10, 12, 16];
         let gap_labels: Vec<String> = gap_vals
             .iter()
             .map(|&g| tr!("components.alcor.desk.gapPx", px = g))
             .collect();
         let gap_sel = gap_vals
             .iter()
-            .position(|v| *v == alcor.desktop_section_gap)
+            .position(|&g| g == alcor.desktop_section_gap)
             .or(Some(2));
         let gap_ctrl = self.select(
             "alcor-desk-gap",
             label("components.alcor.desk.gapLabel"),
             gap_labels,
             gap_sel,
-            desk_off || !dock_enabled,
+            false,
             move |this, idx, window, cx| {
                 let g = gap_vals[idx];
                 this.send_alcor_update(|a| a.desktop_section_gap = g, window, cx);
@@ -629,299 +536,78 @@ impl Desktop {
             cx,
         );
 
-        let cur_ratio = alcor.desktop_left_ratio_pct.clamp(30, 70);
-        let ratio_disabled = desk_off || !dock_enabled;
-        let ratio_stepper = div()
-            .flex()
-            .items_center()
-            .gap(px(4.))
-            .when(ratio_disabled, |d| d.opacity(0.45))
-            .child(
-                self.btn_small("alcor-desk-ratio-dec", "−", None, Tone::Plain)
-                    .disabled(ratio_disabled || cur_ratio <= 30)
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        let next = cur_ratio.saturating_sub(5).max(30);
-                        this.send_alcor_update(|a| a.desktop_left_ratio_pct = next, window, cx);
-                    })),
-            )
-            .child(
-                div()
-                    .min_w(px(96.))
-                    .h(px(28.))
-                    .px(px(8.))
-                    .rounded(px(5.))
-                    .border_1()
-                    .border_color(p.stroke_strong)
-                    .bg(p.control)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_size(theme::font(12.5))
-                    .text_color(if ratio_disabled { p.muted } else { p.ink })
-                    .child(tr!(
-                        "components.alcor.desk.ratio",
-                        left = cur_ratio,
-                        right = 100u8.saturating_sub(cur_ratio)
-                    )),
-            )
-            .child(
-                self.btn_small("alcor-desk-ratio-inc", "+", None, Tone::Plain)
-                    .disabled(ratio_disabled || cur_ratio >= 70)
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        let next = (cur_ratio + 5).min(70);
-                        this.send_alcor_update(|a| a.desktop_left_ratio_pct = next, window, cx);
-                    })),
-            );
-
-        let scale_vals: &[u8] = &[85, 100, 115, 130];
-        let scale_labels: Vec<String> = scale_vals
-            .iter()
-            .map(|&pct| tr!("components.alcor.desk.fontScale", pct = pct))
-            .collect();
-        let scale_sel = scale_vals
-            .iter()
-            .position(|v| *v == alcor.desktop_font_scale_pct)
-            .or(Some(1));
-        let scale_ctrl = self.select(
-            "alcor-desk-font-scale",
-            label("components.alcor.desk.fontScaleLabel"),
-            scale_labels,
-            scale_sel,
-            desk_off,
-            move |this, idx, window, cx| {
-                let fs = scale_vals[idx];
-                this.send_alcor_update(|a| a.desktop_font_scale_pct = fs, window, cx);
-            },
-            cx,
-        );
-
-        let size_presets: &[(Option<f32>, &str)] = &[
-            (None, "components.alcor.desk.sizeAuto"),
-            (Some(380.0), "components.alcor.desk.sizeCompact"),
-            (Some(540.0), "components.alcor.desk.sizeStandard"),
-            (Some(720.0), "components.alcor.desk.sizeWide"),
-        ];
-        let size_labels: Vec<String> = size_presets.iter().map(|(_, k)| label(k)).collect();
-        let size_sel = match alcor.desktop_custom_width {
-            None if alcor.desktop_custom_height.is_none() => Some(0),
-            Some(w) if (w - 380.0).abs() <= 20.0 && alcor.desktop_custom_height.is_none() => {
-                Some(1)
-            }
-            Some(w) if (w - 540.0).abs() <= 20.0 && alcor.desktop_custom_height.is_none() => {
-                Some(2)
-            }
-            Some(w) if (w - 720.0).abs() <= 20.0 && alcor.desktop_custom_height.is_none() => {
-                Some(3)
-            }
-            _ => None,
+        let designer_status = if desk_on {
+            div()
+                .px(px(10.))
+                .py(px(6.))
+                .rounded(px(6.))
+                .border_1()
+                .border_color(p.stroke)
+                .bg(p.layer)
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .text_size(theme::font(12.))
+                .text_color(p.muted)
+                .child(icon("InfoIcon", p.muted).size(px(13.)))
+                .child(label("components.alcor.designer.disabledWhileRunning"))
+        } else {
+            div()
+                .px(px(10.))
+                .py(px(6.))
+                .rounded(px(6.))
+                .border_1()
+                .border_color(p.accent.opacity(0.35))
+                .bg(p.accent.opacity(0.08))
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .text_size(theme::font(12.))
+                .text_color(p.ink)
+                .child(icon("InfoIcon", p.accent).size(px(13.)))
+                .child(tr!(
+                    "components.alcor.designer.readyHint",
+                    count = mod_count
+                ))
         };
-        let size_placeholder = size_sel
-            .map(|i| size_labels[i].clone())
-            .unwrap_or_else(|| {
-                let w = alcor.desktop_custom_width.unwrap_or(480.0).round() as i32;
-                match alcor.desktop_custom_height {
-                    Some(h) => format!("{w}×{} px", h.round() as i32),
-                    None => format!("{w} px"),
-                }
-            });
-        let size_ctrl = self.select(
-            "alcor-desk-size-preset",
-            size_placeholder,
-            size_labels,
-            size_sel,
-            desk_off,
-            move |this, idx, window, cx| {
-                let w = size_presets[idx].0;
-                this.send_alcor_update(
-                    |a| {
-                        a.desktop_custom_width = w;
-                        a.desktop_custom_height = None;
-                    },
-                    window,
-                    cx,
-                );
-            },
-            cx,
-        );
 
-        let is_layout_default = dock == ChartDock::Right
-            && alcor.desktop_metrics_cols == 0
-            && alcor.desktop_left_ratio_pct == 42
-            && alcor.desktop_section_gap == 8
-            && alcor.desktop_font_scale_pct == 100
-            && alcor.desktop_custom_width.is_none()
-            && alcor.desktop_custom_height.is_none();
-        let reset_btn = self
-            .btn_small(
-                "alcor-desk-size-reset",
-                label("components.alcor.desk.resetDefault"),
-                None,
-                Tone::Plain,
-            )
-            .disabled(desk_off || is_layout_default)
-            .on_click(cx.listener(|this, _, window, cx| {
-                this.send_alcor_update(
-                    |a| {
-                        a.desktop_chart_dock = ChartDock::Right;
-                        a.desktop_show_chart = true;
-                        a.desktop_metrics_cols = 0;
-                        a.desktop_left_ratio_pct = 42;
-                        a.desktop_section_gap = 8;
-                        a.desktop_font_scale_pct = 100;
-                        a.desktop_custom_width = None;
-                        a.desktop_custom_height = None;
-                    },
-                    window,
-                    cx,
-                );
-            }))
-            .into_any_element();
-
-        let layout_body = div()
+        let designer_body = div()
             .flex()
             .flex_col()
             .gap(px(8.))
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap(px(8.))
-                    .child(dock_ctrl)
-                    .child(col_ctrl)
-                    .child(gap_ctrl),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap(px(8.))
-                    .child(ratio_stepper)
-                    .child(size_ctrl)
-                    .child(scale_ctrl)
-                    .child(reset_btn),
-            )
+            .child(designer_status)
+            .child(labeled_row(
+                label("components.alcor.desk.fontScaleLabel"),
+                label("components.alcor.desk.fontScaleDesc"),
+                scale_ctrl,
+            ))
+            .child(labeled_row(
+                label("components.alcor.desk.gapLabel"),
+                label("components.alcor.desk.gapDesc"),
+                gap_ctrl,
+            ))
             .into_any_element();
-        let layout_title = label("components.alcor.desk.layoutTitle");
-        let layout_desc = label("components.alcor.desk.layoutDesc");
-        let mut layout_terms = vec![layout_title.clone(), layout_desc.clone()];
-        layout_terms.extend(dock_labels);
-        layout_terms.extend(col_labels);
-        let layout_card = SectionCard::new(
+
+        let designer_title = label("components.alcor.designer.cardTitle");
+        let designer_desc = label("components.alcor.designer.cardDesc");
+        let designer_card = SectionCard::new(
             self.setting_card(
-                "alcor-desk-layout-card",
+                "alcor-desk-designer-card",
                 self.glyph("PanelIcon"),
-                layout_title,
-                Some(layout_desc.into_any_element()),
+                designer_title.clone(),
+                Some(designer_desc.clone().into_any_element()),
                 None,
-                Vec::new(),
-                Some(layout_body),
+                vec![open_designer_btn],
+                Some(designer_body),
             ),
-            layout_terms,
-        )
-        .disabled(desk_off);
-
-        // 2. Curve Zone Metrics multi-select card (1..=4 simultaneous curves)
-        let active_charts: Vec<String> = if alcor.desktop_featured_charts.is_empty() {
-            vec![alcor.gamebar_featured.clone()]
-        } else {
-            alcor.desktop_featured_charts.clone()
-        };
-        let chart_disabled = desk_off || !dock_enabled;
-        let at_max_charts = active_charts.len() >= 4;
-        let chart_chips: Vec<AnyElement> = featured_opts
-            .iter()
-            .enumerate()
-            .map(|(idx, (key, lbl))| {
-                let checked = active_charts
-                    .iter()
-                    .any(|k| k.eq_ignore_ascii_case(key));
-                let cannot_uncheck = checked && active_charts.len() <= 1;
-                let cannot_check = !checked && at_max_charts;
-                let chip_disabled = chart_disabled || cannot_uncheck || cannot_check;
-                let key_owned = key.clone();
-                Button::new(SharedString::from(format!("alcor-desk-chart-chip-{idx}")))
-                    .h(px(OPTION))
-                    .px(px(8.))
-                    .rounded(px(4.))
-                    .flex()
-                    .items_center()
-                    .justify_start()
-                    .gap(px(8.))
-                    .text_size(theme::font(13.))
-                    .text_color(if chip_disabled { p.muted } else { p.ink })
-                    .when(chip_disabled, |b| b.opacity(0.55))
-                    .role(Role::CheckBox)
-                    .aria_toggled(if checked {
-                        Toggled::True
-                    } else {
-                        Toggled::False
-                    })
-                    .when(!chip_disabled, |b| {
-                        b.hover(move |s| s.bg(p.hover))
-                            .active(move |s| s.bg(p.press))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                let k = key_owned.clone();
-                                this.send_alcor_update(
-                                    |a| {
-                                        if a.desktop_featured_charts.is_empty() {
-                                            a.desktop_featured_charts
-                                                .push(a.gamebar_featured.clone());
-                                        }
-                                        if let Some(pos) = a
-                                            .desktop_featured_charts
-                                            .iter()
-                                            .position(|x| x.eq_ignore_ascii_case(&k))
-                                        {
-                                            if a.desktop_featured_charts.len() > 1 {
-                                                a.desktop_featured_charts.remove(pos);
-                                            }
-                                        } else if a.desktop_featured_charts.len() < 4 {
-                                            a.desktop_featured_charts.push(k);
-                                        }
-                                        if let Some(first) = a.desktop_featured_charts.first() {
-                                            a.gamebar_featured = first.clone();
-                                        }
-                                    },
-                                    window,
-                                    cx,
-                                );
-                            }))
-                    })
-                    .child(self.check_box(checked, chip_disabled))
-                    .child(lbl.clone())
-                    .into_any_element()
-            })
-            .collect();
-        let charts_title = label("components.alcor.desk.chartsTitle");
-        let charts_desc = tr!(
-            "components.alcor.desk.chartsDesc",
-            count = active_charts.len()
+            [
+                designer_title,
+                designer_desc,
+                label("components.alcor.designer.openBtn"),
+            ],
         );
-        let chart_card = SectionCard::new(
-            self.setting_card(
-                "alcor-desk-chart-card",
-                self.glyph("ChartLineIcon"),
-                charts_title.clone(),
-                Some(charts_desc.clone().into_any_element()),
-                None,
-                Vec::new(),
-                Some(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .gap_x(px(12.))
-                        .gap_y(px(4.))
-                        .children(chart_chips)
-                        .into_any_element(),
-                ),
-            ),
-            [charts_title, charts_desc],
-        )
-        .disabled(chart_disabled);
 
-        // 3. Appearance & Transparency (theme + opacity + pure transparent in one card)
+        // 2. Appearance & Transparency (every control clearly labeled with plain explanation)
         let bg_keys: &[&str] = &["system", "dark", "light"];
         let bg_labels = vec![
             label("components.alcor.desk.themeSystem"),
@@ -945,23 +631,52 @@ impl Desktop {
             cx,
         );
         let pure_lbl = label("components.alcor.desk.pureTransparent");
-        let pure_cb = self.alcor_check_item(
+        let pure_toggle = self.toggle(
             "alcor-desk-pure-transparent",
             pure_lbl.clone(),
             alcor.desktop_transparent,
             desk_off,
-            |a, v| a.desktop_transparent = v,
+            |this, v, window, cx| {
+                this.send_alcor_update(|a| a.desktop_transparent = v, window, cx);
+            },
+            window,
             cx,
         );
+        let opacity_desc = if alcor.desktop_transparent {
+            label("components.alcor.desk.opacityDisabledByPure")
+        } else {
+            label("components.alcor.desk.opacityDesc")
+        };
+        let appearance_body = div()
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .child(labeled_row(
+                label("components.alcor.desk.theme"),
+                label("components.alcor.desk.themeDesc"),
+                bg_ctrl,
+            ))
+            .child(labeled_row(
+                pure_lbl.clone(),
+                label("components.alcor.desk.pureTransparentDesc"),
+                pure_toggle,
+            ))
+            .child(labeled_row(
+                label("components.desktop.opacity.title"),
+                opacity_desc,
+                opacity_ctrl,
+            ))
+            .into_any_element();
         let appearance_lbl = label("components.alcor.desk.appearance");
         let appearance_card = SectionCard::new(
-            self.setting(
+            self.setting_card(
                 "alcor-desk-appearance",
                 self.glyph("ThemeIcon"),
                 appearance_lbl.clone(),
                 None,
                 None,
-                vec![bg_ctrl, opacity_ctrl, pure_cb],
+                Vec::new(),
+                Some(appearance_body),
             ),
             [
                 appearance_lbl,
@@ -971,7 +686,7 @@ impl Desktop {
         )
         .disabled(desk_off);
 
-        // 4. Desktop Monitor toggle toast popup (position + stay duration)
+        // 3. Desktop Monitor toggle toast popup (position + stay duration)
         let desk_toast_card = self.alcor_popup_card(
             "alcor-desk-toast",
             alcor.desktop_toast_position,
@@ -984,7 +699,7 @@ impl Desktop {
             cx,
         );
 
-        // 5. Hotkey (always stays enabled so user can toggle Desktop Monitor back on with hotkey)
+        // 4. Hotkey (always enabled so user can toggle Desktop Monitor with hotkey)
         let toggle_hk_lbl = label("components.alcor.desk.toggleHotkey");
         let hk_card = SectionCard::new(
             self.setting(
@@ -1006,8 +721,8 @@ impl Desktop {
         );
 
         vec![
-            layout_card,
-            chart_card,
+            designer_card,
+            metrics_card,
             appearance_card,
             behavior_card,
             desk_toast_card,
@@ -1128,189 +843,104 @@ impl Desktop {
                 .into_any_element();
         }
 
-        // Desktop Monitor proportional & dock-aware miniature layout preview!
+        // Desktop Monitor live ordering preview: shows BOTH big category rank AND inner checked small-module order!
         let kinds = arranged(&self.held.settings.desktop_monitor.order);
-        let mut active_cats: Vec<(usize, String)> = Vec::new();
+        let mut group_chips: Vec<AnyElement> = Vec::new();
+        let mut cat_rank = 0usize;
         for key_str in kind_keys {
-            let active = if key_str == "fps" {
-                alcor.gamebar_show_fps
-                    || alcor.gamebar_show_low_fps
-                    || (rtss_live
-                        && (alcor.rtss.show_frametime
-                            || alcor.rtss.show_low_01_fps
-                            || alcor.rtss.show_avg_fps
-                            || alcor.rtss.show_api))
-            } else if let Some(kind) = kinds.iter().find(|k| k.key == key_str.as_str()) {
-                chosen.iter().any(|r| kind.metrics.contains(&r.metric))
-            } else {
-                false
-            };
-            if active {
-                active_cats.push((active_cats.len() + 1, cat_name(key_str)));
-            }
-        }
-
-        let dock = alcor.desktop_chart_dock;
-        let ratio = alcor.desktop_left_ratio_pct.clamp(30, 70);
-        let cols_preview = match alcor.desktop_metrics_cols {
-            0 => if !dock.is_enabled() || dock.is_vertical_split() { 2 } else { 1 },
-            n => (n as usize).clamp(1, 4),
-        };
-        let chart_names: Vec<String> = {
-            let src = if alcor.desktop_featured_charts.is_empty() {
-                vec![alcor.gamebar_featured.clone()]
-            } else {
-                alcor.desktop_featured_charts.clone()
-            };
-            src.into_iter()
-                .take(4)
-                .map(|k| {
-                    let base = k.split(['@', ':']).next().unwrap_or(&k);
-                    match base {
-                        "fps" => "FPS".into(),
+            let inner_names: Vec<String> = if key_str == "fps" {
+                let mut f_order = alcor.desktop_fps_order.clone();
+                for k in ["fps", "fps_low", "fps_frametime", "fps_low_01", "fps_avg", "fps_api"] {
+                    if !f_order.iter().any(|x| x == k) {
+                        f_order.push(k.into());
+                    }
+                }
+                f_order
+                    .into_iter()
+                    .filter(|fk| match fk.as_str() {
+                        "fps" => alcor.gamebar_show_fps,
+                        "fps_low" => alcor.gamebar_show_low_fps,
+                        "fps_frametime" => rtss_live && alcor.rtss.show_frametime,
+                        "fps_low_01" => rtss_live && alcor.rtss.show_low_01_fps,
+                        "fps_avg" => rtss_live && alcor.rtss.show_avg_fps,
+                        "fps_api" => rtss_live && alcor.rtss.show_api,
+                        _ => false,
+                    })
+                    .map(|fk| match fk.as_str() {
+                        "fps" => label("components.metrics.fpsLive"),
                         "fps_low" => "1% Low".into(),
                         "fps_frametime" => label("components.metrics.fpsFrametime"),
                         "fps_low_01" => "0.1% Low".into(),
                         "fps_avg" => label("components.metrics.fpsAvg"),
-                        "cpu" => "CPU".into(),
-                        "gpu" => "GPU".into(),
-                        "memory" => label("components.alcor.desk.catMemory"),
-                        "disk" => label("components.alcor.desk.catDisk"),
-                        "network" => label("components.alcor.desk.catNetwork"),
-                        _ => base.to_uppercase(),
-                    }
-                })
-                .collect()
-        };
-
-        let num_box = div()
-            .p(px(6.))
-            .rounded(px(5.))
-            .border_1()
-            .border_color(p.stroke_strong)
-            .bg(p.control)
-            .flex()
-            .flex_col()
-            .gap(px(4.))
-            .child(
-                div()
-                    .text_size(theme::font(11.))
-                    .text_color(p.muted)
-                    .child(tr!(
-                        "components.alcor.order.numbersZone",
-                        cols = cols_preview
-                    )),
-            )
-            .child(
-                div()
-                    .grid()
-                    .grid_cols(cols_preview as u16)
-                    .gap(px(4.))
-                    .children(if active_cats.is_empty() {
-                        vec![
-                            div()
-                                .text_size(theme::font(11.))
-                                .text_color(p.muted)
-                                .child(label("components.alcor.order.empty"))
-                                .into_any_element(),
-                        ]
-                    } else {
-                        active_cats
-                            .into_iter()
-                            .map(|(n, name)| {
-                                div()
-                                    .px(px(6.))
-                                    .py(px(2.))
-                                    .rounded(px(4.))
-                                    .bg(p.accent.opacity(0.13))
-                                    .text_size(theme::font(11.))
-                                    .text_color(p.ink)
-                                    .truncate()
-                                    .child(format!("{n} {name}"))
-                                    .into_any_element()
-                            })
-                            .collect()
-                    }),
-            );
-
-        let curve_box = div()
-            .p(px(6.))
-            .rounded(px(5.))
-            .border_1()
-            .border_color(p.accent.opacity(0.45))
-            .bg(p.accent.opacity(0.08))
-            .flex()
-            .flex_col()
-            .gap(px(4.))
-            .child(
-                div()
-                    .text_size(theme::font(11.))
-                    .text_color(p.accent)
-                    .child(tr!(
-                        "components.alcor.order.curvesZone",
-                        count = chart_names.len()
-                    )),
-            )
-            .child(
-                div()
-                    .flex()
-                    .when(dock.is_horizontal_split() && chart_names.len() < 4, |d| {
-                        d.flex_col()
+                        _ => label("components.metrics.fpsApi"),
                     })
-                    .flex_wrap()
-                    .gap(px(4.))
-                    .children(chart_names.into_iter().map(|name| {
-                        div()
-                            .flex_1()
-                            .min_w(px(56.))
-                            .px(px(6.))
-                            .py(px(2.))
-                            .rounded(px(4.))
-                            .bg(p.accent.opacity(0.16))
-                            .text_size(theme::font(11.))
-                            .text_color(p.ink)
-                            .truncate()
-                            .child(format!("∿ {name}"))
-                    })),
-            );
+                    .collect()
+            } else if let Some(kind) = kinds.iter().find(|k| k.key == key_str.as_str()) {
+                let mut names = Vec::new();
+                for &m in &kind.metrics {
+                    if chosen.iter().any(|r| r.metric == m) {
+                        names.push(label(&format!(
+                            "components.metric.{}.option",
+                            metric_key(m)
+                        )));
+                    }
+                }
+                names
+            } else {
+                Vec::new()
+            };
 
-        let left_frac = ratio as f32 / 100.0;
-        let right_frac = (100 - ratio) as f32 / 100.0;
-        let diagram = match dock {
-            ChartDock::Off => div().w_full().child(num_box),
-            ChartDock::Right => div()
-                .w_full()
-                .flex()
-                .items_stretch()
-                .gap(px(6.))
-                .child(div().w(gpui::relative(left_frac)).min_w_0().child(num_box))
-                .child(div().w(gpui::relative(right_frac)).min_w_0().child(curve_box)),
-            ChartDock::Left => div()
-                .w_full()
-                .flex()
-                .items_stretch()
-                .gap(px(6.))
-                .child(div().w(gpui::relative(right_frac)).min_w_0().child(curve_box))
-                .child(div().w(gpui::relative(left_frac)).min_w_0().child(num_box)),
-            ChartDock::Bottom => div()
-                .w_full()
-                .flex()
-                .flex_col()
-                .gap(px(6.))
-                .child(num_box)
-                .child(curve_box),
-            ChartDock::Top => div()
-                .w_full()
-                .flex()
-                .flex_col()
-                .gap(px(6.))
-                .child(curve_box)
-                .child(num_box),
-        };
+            if inner_names.is_empty() {
+                continue;
+            }
+            cat_rank += 1;
+            let numbered_inner = inner_names
+                .into_iter()
+                .enumerate()
+                .map(|(i, n)| format!("{}.{}", i + 1, n))
+                .collect::<Vec<_>>()
+                .join(" · ");
+            group_chips.push(
+                div()
+                    .px(px(8.))
+                    .py(px(4.))
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(p.stroke)
+                    .bg(p.control)
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .text_size(theme::font(11.5))
+                    .child(
+                        div()
+                            .w(px(16.))
+                            .h(px(16.))
+                            .rounded(px(4.))
+                            .bg(p.accent)
+                            .text_color(hsla(0., 0., 1., 0.98))
+                            .text_size(theme::font(10.5))
+                            .font_weight(FontWeight::BOLD)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(format!("{cat_rank}")),
+                    )
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(p.ink)
+                            .child(cat_name(key_str)),
+                    )
+                    .child(div().text_color(p.muted).child("→"))
+                    .child(div().text_color(p.ink).child(numbered_inner))
+                    .into_any_element(),
+            );
+        }
 
         div()
             .p(px(10.))
-            .rounded(px(6.))
+            .rounded(px(8.))
             .border_1()
             .border_color(p.stroke)
             .bg(p.layer)
@@ -1332,7 +962,24 @@ impl Desktop {
                     )
                     .child(reset_btn),
             )
-            .child(diagram)
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(6.))
+                    .children(if group_chips.is_empty() {
+                        vec![
+                            div()
+                                .text_size(theme::font(12.))
+                                .text_color(p.muted)
+                                .child(label("components.alcor.order.empty"))
+                                .into_any_element(),
+                        ]
+                    } else {
+                        group_chips
+                    }),
+            )
             .into_any_element()
     }
 
@@ -1433,7 +1080,26 @@ impl Desktop {
             label("components.alcor.popup.desc")
         };
 
-        let mut ctrls = vec![pos_ctrl, dur_ctrl];
+        let p = self.nav.palette;
+        let inline_field = |field_label: String, ctrl: AnyElement| -> AnyElement {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .child(
+                    div()
+                        .text_size(theme::font(12.))
+                        .text_color(p.muted)
+                        .child(field_label),
+                )
+                .child(ctrl)
+                .into_any_element()
+        };
+
+        let mut rows = vec![
+            inline_field(label("components.alcor.popup.posLabel"), pos_ctrl),
+            inline_field(label("components.alcor.lockkeys.duration"), dur_ctrl),
+        ];
         let mut terms = vec![title.clone(), desc.clone()];
         if let Some(mode) = click_mode {
             let click_opts = [
@@ -1453,35 +1119,48 @@ impl Desktop {
                 "alcor-shot-toast-click"
             };
             terms.extend(click_labels.clone());
-            ctrls.push(self.select(
-                click_id,
+            rows.push(inline_field(
                 label("components.alcor.toastClick.title"),
-                click_labels,
-                sel,
-                disabled,
-                move |this, idx, window, cx| {
-                    let next = click_opts[idx];
-                    this.send_alcor_update(|a| apply_click(a, next), window, cx);
-                },
-                cx,
+                self.select(
+                    click_id,
+                    label("components.alcor.toastClick.title"),
+                    click_labels,
+                    sel,
+                    disabled,
+                    move |this, idx, window, cx| {
+                        let next = click_opts[idx];
+                        this.send_alcor_update(|a| apply_click(a, next), window, cx);
+                    },
+                    cx,
+                ),
             ));
         }
 
         SectionCard::new(
-            self.setting(
+            self.setting_card(
                 id,
                 self.glyph("BellIcon"),
                 title,
                 Some(desc.into_any_element()),
                 None,
-                ctrls,
+                Vec::new(),
+                Some(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_x(px(14.))
+                        .gap_y(px(8.))
+                        .children(rows)
+                        .into_any_element(),
+                ),
             ),
             terms,
         )
         .disabled(disabled)
     }
 
-    /// Taskbar Monitor mouse interaction controls (merged into one compact card).
+    /// Taskbar Monitor mouse interaction controls (with clear plain-language explanations).
     pub(super) fn alcor_taskbar_interaction_cards(
         &mut self,
         _window: &mut Window,
@@ -1489,39 +1168,107 @@ impl Desktop {
     ) -> Vec<SectionCard> {
         let alcor = self.held.settings.alcor.clone();
         let disabled = !self.held.settings.taskbar_monitor.enabled;
-        vec![self.alcor_checkbox_card(
-            "alcor-tb-interactions",
-            "PointerIcon",
-            label("components.alcor.interaction.title"),
-            None,
-            Vec::new(),
-            vec![
-                self.alcor_check_item(
-                    "alcor-tb-disable-hover",
-                    label("components.alcor.interaction.disableHover"),
-                    alcor.taskbar_disable_hover_panel,
-                    disabled,
-                    |a, v| a.taskbar_disable_hover_panel = v,
-                    cx,
+        let p = self.nav.palette;
+        let check_row = |id: &'static str,
+                         title: String,
+                         desc: String,
+                         checked: bool,
+                         apply: fn(&mut AlcorSettings, bool),
+                         cx: &mut Context<Self>|
+         -> AnyElement {
+            Button::new(SharedString::from(id))
+                .w_full()
+                .px(px(8.))
+                .py(px(5.))
+                .rounded(px(6.))
+                .flex()
+                .items_start()
+                .justify_start()
+                .gap(px(10.))
+                .when(disabled, |b| b.opacity(0.55))
+                .role(Role::CheckBox)
+                .aria_toggled(if checked { Toggled::True } else { Toggled::False })
+                .when(!disabled, |b| {
+                    b.hover(move |s| s.bg(p.hover))
+                        .active(move |s| s.bg(p.press))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.send_alcor_update(|a| apply(a, !checked), window, cx);
+                        }))
+                })
+                .child(div().pt(px(2.)).child(self.check_box(checked, disabled)))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .items_start()
+                        .gap(px(2.))
+                        .child(
+                            div()
+                                .text_size(theme::font(13.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(if disabled { p.muted } else { p.ink })
+                                .child(title),
+                        )
+                        .child(
+                            div()
+                                .text_size(theme::font(12.))
+                                .text_color(p.muted)
+                                .child(desc),
+                        ),
+                )
+                .into_any_element()
+        };
+
+        let title = label("components.alcor.interaction.title");
+        vec![
+            SectionCard::new(
+                self.setting_card(
+                    "alcor-tb-interactions",
+                    self.glyph("PointerIcon"),
+                    title.clone(),
+                    Some(
+                        label("components.alcor.interaction.desc").into_any_element(),
+                    ),
+                    None,
+                    Vec::new(),
+                    Some(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.))
+                            .child(check_row(
+                                "alcor-tb-disable-hover",
+                                label("components.alcor.interaction.disableHover"),
+                                label("components.alcor.interaction.disableHoverDesc"),
+                                alcor.taskbar_disable_hover_panel,
+                                |a, v| a.taskbar_disable_hover_panel = v,
+                                cx,
+                            ))
+                            .child(check_row(
+                                "alcor-tb-disable-left",
+                                label("components.alcor.interaction.disableLeft"),
+                                label("components.alcor.interaction.disableLeftDesc"),
+                                alcor.taskbar_disable_left_click,
+                                |a, v| a.taskbar_disable_left_click = v,
+                                cx,
+                            ))
+                            .child(check_row(
+                                "alcor-tb-disable-right",
+                                label("components.alcor.interaction.disableRight"),
+                                label("components.alcor.interaction.disableRightDesc"),
+                                alcor.taskbar_disable_right_click,
+                                |a, v| a.taskbar_disable_right_click = v,
+                                cx,
+                            ))
+                            .into_any_element(),
+                    ),
                 ),
-                self.alcor_check_item(
-                    "alcor-tb-disable-left",
-                    label("components.alcor.interaction.disableLeft"),
-                    alcor.taskbar_disable_left_click,
-                    disabled,
-                    |a, v| a.taskbar_disable_left_click = v,
-                    cx,
-                ),
-                self.alcor_check_item(
-                    "alcor-tb-disable-right",
-                    label("components.alcor.interaction.disableRight"),
-                    alcor.taskbar_disable_right_click,
-                    disabled,
-                    |a, v| a.taskbar_disable_right_click = v,
-                    cx,
-                ),
-            ],
-        )]
+                [title],
+            )
+            .disabled(disabled),
+        ]
     }
 
     /// Streamlined Taskbar Media Player cards (5 clean grouped cards, 100% features preserved).
@@ -1761,6 +1508,24 @@ impl Desktop {
             cx,
         );
 
+        let p = self.nav.palette;
+        let inline_field = |field_label: String, ctrl: AnyElement| -> AnyElement {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .child(
+                    div()
+                        .text_size(theme::font(12.))
+                        .text_color(p.muted)
+                        .child(field_label),
+                )
+                .child(ctrl)
+                .into_any_element()
+        };
+        let pos_labeled = inline_field(label("components.alcor.popup.posLabel"), pos_ctrl);
+        let dur_labeled = inline_field(label("components.alcor.lockkeys.duration"), dur_ctrl);
+
         vec![
             self.alcor_toggle_card(
                 "alcor-lockkeys-enabled",
@@ -1778,7 +1543,7 @@ impl Desktop {
                 "TimerIcon",
                 label("components.alcor.lockkeys.appearance"),
                 None,
-                vec![pos_ctrl, dur_ctrl],
+                vec![pos_labeled, dur_labeled],
                 vec![
                     self.alcor_check_item(
                         "alcor-lockkeys-fullscreen",
