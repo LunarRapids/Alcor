@@ -5,6 +5,7 @@
 /dist/
 /Alcor-x64/*
 !/Alcor-x64/uninstall-alcor.bat
+/Alcor-x64*.zip
 /Alcor-x64-offline/
 /release/
 
