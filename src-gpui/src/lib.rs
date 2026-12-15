@@ -262,6 +262,7 @@ pub fn run() -> anyhow::Result<()> {
     }
     if !options.test {
         diagnostics::log_privileged_state();
+        admin::follow_layout_once(&options.identifier);
     }
     if !options.test {
         alcor_core::privilege::raise_self_priority();

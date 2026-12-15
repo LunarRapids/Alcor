@@ -491,7 +491,7 @@ impl Machine {
             serde_json::from_slice(&fs::read(path)?).map_err(|_| TaskmgrError::RecordCorrupt)?;
         if journal.version != 1
             || journal.before != Observation::default()
-            || journal.replacement != super::replacement(&self.dir)
+            || !super::is_our_replacement(&self.dir, &journal.replacement)
             || !super::valid_image(&journal.image)
         {
             return Err(TaskmgrError::RecordMismatch);

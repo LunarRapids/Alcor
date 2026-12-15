@@ -18,8 +18,8 @@ use super::registry;
 use super::state::{self, Phase, Result, Store};
 use super::status::{Failure, Status, Step, status};
 use super::{
-    Assets, INTERFACE, LAUNCHER, MANAGE, RECOVER, RECOVERY_TEXT, lock, machine, parent,
-    replacement, valid_image,
+    Assets, INTERFACE, LAUNCHER, MANAGE, RECOVER, RECOVERY_TEXT, legacy_replacement, lock,
+    machine, parent, replacement, valid_image,
 };
 use crate::security;
 use crate::util::{ServiceIssue, wide};
@@ -52,7 +52,9 @@ pub fn restore() -> Result<()> {
 }
 
 pub(crate) fn restore_registration(dir: &Path) -> Result<()> {
-    Ok(registry::remove_owned(registry::KEY, &replacement(dir))?)
+    registry::remove_owned(registry::KEY, &replacement(dir))?;
+    registry::remove_owned(registry::KEY, &legacy_replacement(dir))?;
+    Ok(())
 }
 
 fn restore_trusted(machine: &registry::Machine) -> Result<()> {

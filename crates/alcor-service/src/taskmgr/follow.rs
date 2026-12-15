@@ -6,7 +6,10 @@ use super::errors::TaskmgrError;
 use super::registry;
 use super::state::{self, Journal, Observation, Phase, Result, Store};
 use super::status::{held_by_other, whole};
-use super::{Assets, INTERFACE, LAUNCHER, RECOVER, RECOVERY_TEXT, is_interface_name, replacement};
+use super::{
+    Assets, INTERFACE, LAUNCHER, LEGACY_LAUNCHER, LEGACY_RECOVER, RECOVER, RECOVERY_TEXT,
+    is_interface_name, is_our_replacement, legacy_replacement, replacement,
+};
 use crate::util;
 
 /// The service installer already holds install.lock when calling this.
@@ -14,7 +17,12 @@ pub(crate) fn restore_for_maintenance(dir: &Path) -> Result<()> {
     let mut machine = registry::Machine::new(dir.into());
     match machine.load()? {
         Some(mut journal) => state::settle(&mut machine, &mut journal),
-        None if machine.observe()?.debugger.as_ref() == Some(&replacement(dir)) => {
+        None if machine
+            .observe()?
+            .debugger
+            .as_ref()
+            .is_some_and(|v| is_our_replacement(dir, v)) =>
+        {
             Err(TaskmgrError::LauncherKept)
         }
         None => Ok(()),
@@ -42,7 +50,10 @@ pub(super) fn can_discard_recovery(
 /// configuration in taskmgr.exe's entry, which Alcor leaves to that program,
 /// or a restore of Alcor's own value that did not finish.
 pub(crate) fn maintenance_error(dir: &Path) -> u32 {
-    if registry::observe(registry::KEY).is_ok_and(|live| held_by_other(&live, &replacement(dir))) {
+    if registry::observe(registry::KEY).is_ok_and(|live| {
+        held_by_other(&live, &replacement(dir))
+            && held_by_other(&live, &legacy_replacement(dir))
+    }) {
         util::TASK_MANAGER_CONFLICT
     } else {
         util::TASK_MANAGER_ACTIVE
@@ -93,6 +104,46 @@ impl Files for Folder<'_> {
     }
 }
 
+/// Brings an enabled replacement to this build without turning it off when
+/// running elevated from the real portable `alcor.exe` (e.g., right after a
+/// portable update from `v1.0.1` -> `v1.0.2`). Safe no-op when not enabled,
+/// already up to date, or not elevated.
+pub fn follow_upgrade_in_place() -> bool {
+    if cfg!(debug_assertions) || !alcor_core::privilege::is_elevated() || ASSETS.get().is_none() {
+        return false;
+    }
+    let Ok(dir) = crate::layout::root() else {
+        return false;
+    };
+    if !dir.exists() {
+        return false;
+    }
+    let Ok(_parent) = super::parent(&dir)
+        .ok()
+        .map(|p| crate::security::protect_directory(p, &dir))
+        .transpose()
+    else {
+        return false;
+    };
+    let Ok(_dir) = crate::security::protect_directory(&dir, &dir) else {
+        return false;
+    };
+    let Ok(_lock) = super::lock(&dir) else {
+        return false;
+    };
+    let machine = registry::Machine::new(dir.clone());
+    let Ok(Some(journal)) = machine.load() else {
+        return false;
+    };
+    let needs_upgrade = journal.replacement != replacement(&dir)
+        || !journal.image.eq_ignore_ascii_case(INTERFACE)
+        || super::status::older_interface(&dir, &journal.image).is_some();
+    if !needs_upgrade {
+        return false;
+    }
+    follow_update(&dir).unwrap_or(false)
+}
+
 /// Brings an enabled replacement to this build without turning it off, before
 /// an update of the service (`install::run_helper`, which holds install.lock):
 /// the interface copy, the launcher, recovery program and instructions in
@@ -113,38 +164,48 @@ pub(crate) fn follow_update(dir: &Path) -> Result<bool> {
     // Source code and embedded helper bytes are from the installed, elevated
     // executable, as for an enable.
     let interface = fs::read(std::env::current_exe()?)?;
+    let expected = replacement(dir);
     if !follow(
         &mut machine,
         &mut Folder(dir),
         &mut journal,
         &interface,
         assets,
+        Some(&expected),
     )? {
         return Ok(false);
     }
     // The copy the record named until now goes, unless it is running.
     sweep_images(&machine);
+    // Clean up legacy v1.0.x argus-taskmgr-* helpers once migrated.
+    if journal.replacement == expected {
+        let _ = fs::remove_file(dir.join(LEGACY_LAUNCHER));
+        let _ = fs::remove_file(dir.join(LEGACY_RECOVER));
+    }
     Ok(true)
 }
 
 /// The order of `follow_update`: the interface copy first, at `INTERFACE`;
-/// then the launcher and recovery program; then the record, when it named a
-/// copy of an earlier version. A failure on the way puts back the copy the
-/// record names, so the record and that copy stay as they were. False,
-/// touching nothing, when not `whole`.
+/// then the launcher and recovery program; then IFEO + the record, when it
+/// named a copy or launcher of an earlier version. A failure on the way puts
+/// back the copy the record names, so the record and that copy stay as they
+/// were. False, touching nothing, when not `whole`.
 pub(super) fn follow(
     store: &mut impl Store,
     files: &mut impl Files,
     journal: &mut Journal,
     interface: &[u8],
     (launcher, recover): Assets,
+    expected_replacement: Option<&super::state::Value>,
 ) -> Result<bool> {
     if !whole(journal, &store.observe()?) {
         return Ok(false);
     }
-    // Otherwise the record names a copy of Alcor 0.5 or earlier, under a name
+    // Otherwise the record names a copy of an earlier version, under a name
     // of its own: it stays as it is until the record moves on.
     let in_place = journal.image.eq_ignore_ascii_case(INTERFACE);
+    let migrate_replacement =
+        expected_replacement.filter(|expected| *expected != &journal.replacement);
     let swapped = if in_place && files.holds(INTERFACE, interface) {
         None
     } else {
@@ -156,7 +217,18 @@ pub(super) fn follow(
                 files.put(name, bytes)?;
             }
         }
-        if !in_place {
+        if let Some(next_replacement) = migrate_replacement {
+            let next = Journal {
+                image: INTERFACE.into(),
+                replacement: next_replacement.clone(),
+                ..journal.clone()
+            };
+            // Update IFEO Debugger to the new launcher before persisting the
+            // updated journal so the launcher on disk matches IFEO throughout.
+            store.write_debugger(Some(next_replacement))?;
+            store.save(&next)?;
+            *journal = next;
+        } else if !in_place {
             let next = Journal {
                 image: INTERFACE.into(),
                 ..journal.clone()

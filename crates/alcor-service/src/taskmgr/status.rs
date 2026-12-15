@@ -11,7 +11,9 @@ use super::errors::{
 use super::probe;
 use super::registry;
 use super::state::{Journal, Observation, Phase, Result, Store, Value};
-use super::{LAUNCHER, RECOVER, machine, replacement, valid_image};
+use super::{
+    LAUNCHER, LEGACY_LAUNCHER, RECOVER, is_our_replacement, machine, replacement, valid_image,
+};
 use crate::security;
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -334,7 +336,8 @@ pub fn status() -> Result<Status> {
         older: None,
     };
     let ours = replacement(&machine.dir);
-    status.can_restore = live.debugger.as_ref() == Some(&ours);
+    let is_ours = |v: &Value| is_our_replacement(&machine.dir, v);
+    status.can_restore = live.debugger.as_ref().is_some_and(is_ours);
     let protected = (|| {
         let parent_dir = machine.dir.parent().ok_or(87u32)?;
         let parent = security::protect_directory(parent_dir, &machine.dir)?;
@@ -344,7 +347,7 @@ pub fn status() -> Result<Status> {
     let _pins = match protected {
         Ok(pins) => pins,
         Err(error) => {
-            if live.debugger.as_ref() == Some(&ours) {
+            if live.debugger.as_ref().is_some_and(is_ours) {
                 status.state = TaskmgrState::RecoveryNeeded;
                 status.can_restore = true;
                 status.detail = if matches!(error, 2 | 3) {
@@ -390,7 +393,7 @@ pub fn status() -> Result<Status> {
     };
     let journal = match machine.load() {
         Ok(journal) => journal,
-        Err(_) if live.debugger.as_ref() == Some(&ours) => {
+        Err(_) if live.debugger.as_ref().is_some_and(is_ours) => {
             status.state = TaskmgrState::RecoveryNeeded;
             status.can_restore = true;
             status.detail = TaskmgrDetail::UnsafeRecovery;
@@ -405,7 +408,9 @@ pub fn status() -> Result<Status> {
             TaskmgrState::Enabled | TaskmgrState::RecoveryNeeded
         ) {
             status.detail = if status.state == TaskmgrState::Enabled {
-                status.older = older_interface(&machine.dir, &journal.image);
+                status.older = older_interface(&machine.dir, &journal.image).or_else(|| {
+                    (journal.replacement != ours).then(|| "1.0.1".to_string())
+                });
                 match &status.older {
                     Some(version) => TaskmgrDetail::EnabledOlder {
                         version: version.clone(),
@@ -424,7 +429,7 @@ pub fn status() -> Result<Status> {
         if status.state == TaskmgrState::Revoked {
             status.detail = TaskmgrDetail::Revoked;
         }
-    } else if live.debugger.as_ref() == Some(&ours) {
+    } else if live.debugger.as_ref().is_some_and(is_ours) {
         status.state = TaskmgrState::RecoveryNeeded;
         status.can_restore = true;
         status.detail = TaskmgrDetail::RecordMissing;
@@ -439,7 +444,10 @@ pub fn status() -> Result<Status> {
         // setup alone, holding nothing of a replacement.
         status.detail = if crate::registration::is_registered() {
             TaskmgrDetail::ServiceDamaged
-        } else if journal.is_some() || machine.dir.join(LAUNCHER).exists() {
+        } else if journal.is_some()
+            || machine.dir.join(LAUNCHER).exists()
+            || machine.dir.join(LEGACY_LAUNCHER).exists()
+        {
             TaskmgrDetail::ServiceRemoved
         } else {
             TaskmgrDetail::NeedsService

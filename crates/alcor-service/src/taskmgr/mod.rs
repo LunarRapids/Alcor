@@ -28,11 +28,17 @@ pub use errors::{
 pub(crate) use follow::{
     follow_update, maintenance_error, recovery_files_unused, restore_for_maintenance, sweep,
 };
+pub use follow::follow_upgrade_in_place;
 pub use status::{Cause, Failure, Status, Step, status};
 pub(crate) use status::{image_version, older};
 
 pub const LAUNCHER: &str = "alcor-taskmgr-launcher.exe";
 pub const RECOVER: &str = "alcor-taskmgr-recover.exe";
+/// Legacy v1.0.0/v1.0.1 helper names before the internal `argus-*` -> `alcor-*` rename.
+pub(super) const LEGACY_LAUNCHER: &str = "argus-taskmgr-launcher.exe";
+pub(super) const LEGACY_RECOVER: &str = "argus-taskmgr-recover.exe";
+pub(super) const LEGACY_INTERFACE: &str = "argus-taskmgr-ui.exe";
+const LEGACY_INTERFACE_STEM: &str = "argus-taskmgr-ui";
 /// The interface copy the replacement starts. Alcor 0.5 and earlier gave each
 /// copy a name of its own (`legacy_image`), which a record may still name.
 pub const INTERFACE: &str = "alcor-taskmgr-ui.exe";
@@ -52,16 +58,21 @@ pub fn id() -> Result<String> {
     .to_ascii_lowercase())
 }
 
-/// What a recovery record may name: `INTERFACE`, or a copy of Alcor 0.5 or
-/// earlier.
+/// What a recovery record may name: `INTERFACE`, `LEGACY_INTERFACE`, or a
+/// GUID-suffixed copy of an earlier version.
 fn valid_image(name: &str) -> bool {
-    name.eq_ignore_ascii_case(INTERFACE) || legacy_image(name)
+    name.eq_ignore_ascii_case(INTERFACE)
+        || name.eq_ignore_ascii_case(LEGACY_INTERFACE)
+        || legacy_image(name)
 }
 
-/// `alcor-taskmgr-ui-<GUID>.exe`, as Alcor 0.5 and earlier named its copies.
+/// `alcor-taskmgr-ui-<GUID>.exe` or `argus-taskmgr-ui-<GUID>.exe`, as earlier
+/// versions named their copies.
 fn legacy_image(name: &str) -> bool {
-    name.to_ascii_lowercase()
+    let lower = name.to_ascii_lowercase();
+    lower
         .strip_prefix("alcor-taskmgr-ui-")
+        .or_else(|| lower.strip_prefix("argus-taskmgr-ui-"))
         .and_then(|s| s.strip_suffix(".exe"))
         .is_some_and(|s| s.len() == 36 && s.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-'))
 }
@@ -69,7 +80,9 @@ fn legacy_image(name: &str) -> bool {
 /// Whether `name` is an interface copy's: one a record may name, or the name
 /// a replaced copy keeps while it still runs.
 pub fn is_interface_name(name: &str) -> bool {
-    valid_image(name) || crate::layout::is_aside(INTERFACE_STEM, name)
+    valid_image(name)
+        || crate::layout::is_aside(INTERFACE_STEM, name)
+        || crate::layout::is_aside(LEGACY_INTERFACE_STEM, name)
 }
 
 /// Whether `path` is one of the replacement's interface copies in this
@@ -94,6 +107,21 @@ fn replacement(dir: &Path) -> Value {
         "{} --task-manager",
         launch::quote(&dir.join(LAUNCHER).to_string_lossy())
     ))
+}
+
+/// Legacy v1.0.0/v1.0.1 IFEO Debugger value before `argus-taskmgr-launcher.exe`
+/// was renamed to `alcor-taskmgr-launcher.exe`.
+pub(super) fn legacy_replacement(dir: &Path) -> Value {
+    Value::string(&format!(
+        "{} --task-manager",
+        launch::quote(&dir.join(LEGACY_LAUNCHER).to_string_lossy())
+    ))
+}
+
+/// Whether `value` is our Task Manager replacement Debugger string (either
+/// current `alcor-taskmgr-launcher.exe` or legacy v1.0.x `argus-taskmgr-launcher.exe`).
+pub(super) fn is_our_replacement(dir: &Path, value: &Value) -> bool {
+    *value == replacement(dir) || *value == legacy_replacement(dir)
 }
 
 fn machine() -> Result<registry::Machine> {
@@ -485,7 +513,9 @@ mod tests {
         let saved = serde_json::to_value(&record.saved).unwrap();
         let files = disk.clone();
         assert_eq!(journal_state(&journal, &record.live), TaskmgrState::Revoked);
-        assert!(!follow(&mut record, &mut disk, &mut journal, b"ui 2", NEW).unwrap());
+        assert!(
+            !follow(&mut record, &mut disk, &mut journal, b"ui 2", NEW, None).unwrap()
+        );
         assert_eq!(record.live, journal.before);
         assert_eq!(serde_json::to_value(&record.saved).unwrap(), saved);
         assert_eq!(disk, files);
@@ -538,8 +568,9 @@ mod tests {
         fn observe(&mut self) -> Result<Observation> {
             Ok(self.live.clone())
         }
-        fn write_debugger(&mut self, _: Option<&Value>) -> Result<()> {
-            panic!("following an update never writes the entry")
+        fn write_debugger(&mut self, value: Option<&Value>) -> Result<()> {
+            self.live.debugger = value.cloned();
+            Ok(())
         }
         fn save(&mut self, journal: &Journal) -> Result<()> {
             if self.fail_save {
@@ -674,7 +705,7 @@ mod tests {
     fn an_enabled_replacement_of_an_earlier_version_moves_to_the_fixed_name() {
         let (mut record, mut disk, mut j) = enabled();
         let (old, entry) = (j.clone(), record.live.clone());
-        assert!(follow(&mut record, &mut disk, &mut j, b"ui 2", NEW).unwrap());
+        assert!(follow(&mut record, &mut disk, &mut j, b"ui 2", NEW, None).unwrap());
         // The record names the fixed copy; the old one waits for the sweep.
         assert_eq!(j.image, INTERFACE);
         assert_eq!(record.saved.as_ref().map(|s| &s.image), Some(&j.image));
@@ -693,7 +724,7 @@ mod tests {
         assert_eq!(record.live, entry);
         // Already this build: nothing is written again.
         let before = (disk.clone(), j.clone());
-        assert!(follow(&mut record, &mut disk, &mut j, b"ui 2", NEW).unwrap());
+        assert!(follow(&mut record, &mut disk, &mut j, b"ui 2", NEW, None).unwrap());
         assert_eq!((&disk, &j.image), (&before.0, &before.1.image));
     }
 
@@ -701,7 +732,7 @@ mod tests {
     fn an_enabled_replacement_follows_a_new_build_in_place() {
         let (mut record, mut disk, mut j) = enabled_with(INTERFACE);
         let saved = serde_json::to_value(&record.saved).unwrap();
-        assert!(follow(&mut record, &mut disk, &mut j, b"ui 2", NEW).unwrap());
+        assert!(follow(&mut record, &mut disk, &mut j, b"ui 2", NEW, None).unwrap());
         assert_eq!(j.image, INTERFACE);
         // The record already names the copy: it is not written again.
         assert_eq!(serde_json::to_value(&record.saved).unwrap(), saved);
@@ -714,7 +745,7 @@ mod tests {
         // another name until it exits, and the copy in place is the new one.
         let (mut record, mut disk, mut j) = enabled_with(INTERFACE);
         disk.run(INTERFACE);
-        assert!(follow(&mut record, &mut disk, &mut j, b"ui 2", NEW).unwrap());
+        assert!(follow(&mut record, &mut disk, &mut j, b"ui 2", NEW, None).unwrap());
         assert_eq!(disk.read(INTERFACE), Some(b"ui 2".as_slice()));
         assert_eq!(
             disk.read("alcor-taskmgr-ui.old.exe"),
@@ -748,7 +779,7 @@ mod tests {
                 }
                 let before = (disk.clone(), j.image.clone(), record.saved.clone());
                 assert!(
-                    !follow(&mut record, &mut disk, &mut j, b"ui 2", NEW).unwrap(),
+                    !follow(&mut record, &mut disk, &mut j, b"ui 2", NEW, None).unwrap(),
                     "{phase:?}"
                 );
                 assert_eq!((&disk, &j.image), (&before.0, &before.1), "{phase:?}");
@@ -777,7 +808,7 @@ mod tests {
             }
             let names: Vec<String> = disk.names().iter().map(|name| name.to_string()).collect();
             let before = (j.clone(), record.saved.clone());
-            assert!(follow(&mut record, &mut disk, &mut j, b"ui 2", NEW).is_err());
+            assert!(follow(&mut record, &mut disk, &mut j, b"ui 2", NEW, None).is_err());
             assert_eq!(disk.names(), names, "{image}");
             assert_eq!(disk.read(&image), Some(b"ui 1".as_slice()), "{image}");
             assert_eq!(disk.read(LAUNCHER), Some(b"launcher 1".as_slice()));
@@ -789,7 +820,7 @@ mod tests {
         let (mut record, mut disk, mut j) = enabled();
         record.fail_save = true;
         let old = j.image.clone();
-        assert!(follow(&mut record, &mut disk, &mut j, b"ui 2", NEW).is_err());
+        assert!(follow(&mut record, &mut disk, &mut j, b"ui 2", NEW, None).is_err());
         assert_eq!(j.image, old);
         assert!(
             disk.names()
@@ -880,5 +911,59 @@ mod tests {
         let mut refused = Failure::new(Step::Check, TaskmgrError::NotAllowed);
         refused.state = Some(TaskmgrState::Conflict);
         assert!(refused.log().contains("not allowed while conflict"));
+    }
+
+    #[test]
+    fn legacy_v101_argus_replacement_is_accepted_and_migrated_in_place() {
+        let dir = Path::new(r"C:\Program Files\Alcor Privileged");
+        let legacy = legacy_replacement(dir);
+        let current = replacement(dir);
+        assert!(is_our_replacement(dir, &legacy));
+        assert!(is_our_replacement(dir, &current));
+        assert!(valid_image(LEGACY_INTERFACE));
+        assert!(is_interface_name(LEGACY_INTERFACE));
+
+        let mut journal = Journal {
+            version: 1,
+            owner: "S-1-5-21-1-2-3-1001".into(),
+            image: LEGACY_INTERFACE.into(),
+            replacement: legacy.clone(),
+            before: Observation::default(),
+            phase: Phase::Active,
+        };
+        let mut store = Record {
+            live: Observation {
+                debugger: Some(legacy.clone()),
+                filtered: false,
+            },
+            saved: Some(journal.clone()),
+            fail_save: false,
+        };
+        let mut disk = Disk::default();
+        for (name, bytes) in [
+            (LEGACY_INTERFACE, b"ui 1.0.1".as_slice()),
+            (LEGACY_LAUNCHER, b"launcher 1.0.1".as_slice()),
+            (LEGACY_RECOVER, b"recover 1.0.1".as_slice()),
+        ] {
+            disk.insert(name, bytes);
+        }
+
+        assert!(
+            follow(
+                &mut store,
+                &mut disk,
+                &mut journal,
+                b"ui 1.0.2",
+                (b"launcher 1.0.2", b"recover 1.0.2"),
+                Some(&current),
+            )
+            .unwrap()
+        );
+        assert_eq!(journal.image, INTERFACE);
+        assert_eq!(journal.replacement, current);
+        assert_eq!(store.live.debugger.as_ref(), Some(&current));
+        assert_eq!(disk.read(INTERFACE), Some(b"ui 1.0.2".as_slice()));
+        assert_eq!(disk.read(LAUNCHER), Some(b"launcher 1.0.2".as_slice()));
+        assert_eq!(disk.read(RECOVER), Some(b"recover 1.0.2".as_slice()));
     }
 }

@@ -48,7 +48,11 @@ fn registry_string(
 }
 pub(super) fn original(id: &str, current: &Path) -> PathBuf {
     use windows::Win32::System::Registry::HKEY_LOCAL_MACHINE;
-    if id != "dev.alcor.taskmanager" || !crate::taskmgr::is_interface_copy(current) {
+    if !matches!(
+        id,
+        "dev.alcor.app" | "dev.alcor.taskmanager" | "dev.argus.taskmanager"
+    ) || !crate::taskmgr::is_interface_copy(current)
+    {
         return current.into();
     }
     let key = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Alcor";

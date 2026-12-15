@@ -37,6 +37,117 @@ impl Paths {
 /// Test identities may keep their folders below a root of their own, so that a
 /// sandbox without access to the real application-data folders can run them.
 const TEST_DATA_ROOT: &str = "ALCOR_TEST_DATA_ROOT";
+/// Persists or loads the portable Alcor root directory under `HKCU\Software\Alcor\PortableRoot`
+/// so elevated/Task Manager copies (`alcor-admin.exe`, `alcor-taskmgr-ui.exe`, or legacy
+/// `argus-*` copies) always resolve the user's real portable `data/` folder instead of creating
+/// a separate empty `data/` folder inside `Program Files\Alcor Privileged`.
+pub(crate) fn portable_root_registry(write: Option<&std::path::Path>) -> Option<PathBuf> {
+    use windows::Win32::System::Registry::*;
+    use windows::core::PCWSTR;
+    let subkey: Vec<u16> = "Software\\Alcor\0".encode_utf16().collect();
+    let value_name: Vec<u16> = "PortableRoot\0".encode_utf16().collect();
+    if let Some(dir) = write {
+        let mut hkey = HKEY::default();
+        let ok = unsafe {
+            RegCreateKeyExW(
+                HKEY_CURRENT_USER,
+                PCWSTR(subkey.as_ptr()),
+                None,
+                None,
+                REG_OPTION_NON_VOLATILE,
+                KEY_SET_VALUE,
+                None,
+                &mut hkey,
+                None,
+            )
+            .is_ok()
+        };
+        if ok {
+            let mut wide: Vec<u16> = dir.to_string_lossy().encode_utf16().collect();
+            wide.push(0);
+            let bytes = unsafe {
+                std::slice::from_raw_parts(wide.as_ptr() as *const u8, wide.len() * 2)
+            };
+            let _ = unsafe {
+                RegSetValueExW(
+                    hkey,
+                    PCWSTR(value_name.as_ptr()),
+                    None,
+                    REG_SZ,
+                    Some(bytes),
+                )
+            };
+            let _ = unsafe { RegCloseKey(hkey) };
+        }
+        return Some(dir.to_path_buf());
+    }
+    let mut hkey = HKEY::default();
+    if unsafe {
+        RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            PCWSTR(subkey.as_ptr()),
+            None,
+            KEY_QUERY_VALUE,
+            &mut hkey,
+        )
+        .is_err()
+    } {
+        return None;
+    }
+    let mut kind = REG_NONE;
+    let mut buf = [0u16; 1024];
+    let mut size = (buf.len() * 2) as u32;
+    let ok = unsafe {
+        RegQueryValueExW(
+            hkey,
+            PCWSTR(value_name.as_ptr()),
+            None,
+            Some(&mut kind),
+            Some(buf.as_mut_ptr() as *mut u8),
+            Some(&mut size),
+        )
+        .is_ok()
+    };
+    let _ = unsafe { RegCloseKey(hkey) };
+    if !ok || !matches!(kind, REG_SZ | REG_EXPAND_SZ) || size < 2 {
+        return None;
+    }
+    let words = (size as usize / 2).min(buf.len());
+    let text = String::from_utf16_lossy(&buf[..words])
+        .trim_end_matches('\0')
+        .to_owned();
+    let path = PathBuf::from(text);
+    path.is_dir().then_some(path)
+}
+
+/// Resolves the user's real portable `alcor.exe` path even when running from a
+/// protected copy (`alcor-admin.exe`, `alcor-taskmgr-ui.exe`, or legacy `argus-*` copies).
+pub(crate) fn resolve_portable_exe(id: &str) -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let is_protected_copy =
+        alcor_service::admin::is_copy(&exe, id) || alcor_service::taskmgr::is_interface_copy(&exe);
+    if !is_protected_copy {
+        if let Some(parent) = exe.parent() {
+            let _ = portable_root_registry(Some(parent));
+        }
+        return Some(exe);
+    }
+    if let Some(src) = alcor_service::admin::source(id) {
+        return Some(src);
+    }
+    if let Some(root) = portable_root_registry(None) {
+        let candidate = root.join("alcor.exe");
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+        return Some(candidate);
+    }
+    if let Some(inst) = crate::autostart::installed(alcor_app::config::product_name()) {
+        return Some(inst);
+    }
+    Some(exe)
+}
+
 impl Paths {
     fn portable_data_dir(&self) -> Option<PathBuf> {
         if cfg!(test)
@@ -46,12 +157,7 @@ impl Paths {
         {
             return None;
         }
-        let exe = std::env::current_exe().ok()?;
-        let base_exe = if alcor_service::admin::is_copy(&exe, &self.id) {
-            alcor_service::admin::source(&self.id).unwrap_or(exe)
-        } else {
-            exe
-        };
+        let base_exe = resolve_portable_exe(&self.id)?;
         let dir = base_exe.parent()?.join("data");
         std::fs::create_dir_all(&dir).ok()?;
         Some(dir)

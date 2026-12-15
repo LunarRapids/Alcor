@@ -1679,17 +1679,16 @@ fn launch_portable_zip(app: &Host, ready: &Ready) -> Failure {
     }
     drop(bytes);
 
-    let current_exe = match std::env::current_exe() {
-        Ok(p) => p,
-        Err(e) => return Failure::io(&e),
-    };
     let id = &app.config().identifier;
-    // If running as an Administrator copy inside Program Files\Alcor Privileged,
-    // replace the user's real portable alcor.exe so the update persists cleanly.
-    let target_exe = if alcor_service::admin::is_copy(&current_exe, id) {
-        alcor_service::admin::source(id).unwrap_or(current_exe)
-    } else {
-        current_exe
+    // If running as a protected copy inside Program Files\Alcor Privileged
+    // (Administrator startup or Task Manager replacement), replace the user's
+    // real portable alcor.exe so the update persists cleanly.
+    let target_exe = match crate::native_runtime::resolve_portable_exe(id) {
+        Some(p) => p,
+        None => match std::env::current_exe() {
+            Ok(p) => p,
+            Err(e) => return Failure::io(&e),
+        },
     };
 
     let Some(dir) = updates_dir(app) else {

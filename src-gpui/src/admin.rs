@@ -52,7 +52,10 @@ pub fn follow_layout_once(id: &str) {
     let id = id.to_owned();
     let spawned = std::thread::Builder::new()
         .name("alcor-admin-layout".into())
-        .spawn(move || alcor_service::admin::follow_layout(&id));
+        .spawn(move || {
+            alcor_service::admin::follow_layout(&id);
+            alcor_service::admin::follow_portable_upgrade(&id);
+        });
     if let Err(error) = spawned {
         alcor_core::diagnostics::warn(
             "administrator shortcut move thread",

@@ -89,13 +89,26 @@ impl Scheduler {
         }
     }
     pub fn get(&self, id: &str, sid: &str) -> Result<IRegisteredTask> {
-        unsafe { self.folder.GetTask(&BSTR::from(name(id, sid))) }.map_err(win)
-    }
-    pub fn remove(&self, id: &str, sid: &str) -> Result<()> {
-        match unsafe { self.folder.DeleteTask(&BSTR::from(name(id, sid)), 0) }.map_err(win) {
-            Err(2) => Ok(()),
+        match unsafe { self.folder.GetTask(&BSTR::from(name(id, sid))) }.map_err(win) {
+            Err(2) => {
+                unsafe { self.folder.GetTask(&BSTR::from(legacy_name(id, sid))) }.map_err(win)
+            }
             result => result,
         }
+    }
+    pub fn remove(&self, id: &str, sid: &str) -> Result<()> {
+        let primary =
+            match unsafe { self.folder.DeleteTask(&BSTR::from(name(id, sid)), 0) }.map_err(win) {
+                Err(2) => Ok(()),
+                result => result,
+            };
+        let legacy = match unsafe { self.folder.DeleteTask(&BSTR::from(legacy_name(id, sid)), 0) }
+            .map_err(win)
+        {
+            Err(2) => Ok(()),
+            result => result,
+        };
+        primary.and(legacy)
     }
     pub fn exists(&self, id: &str, sid: &str) -> Result<bool> {
         match self.get(id, sid) {
@@ -147,7 +160,10 @@ impl Scheduler {
             }
         }
         util::stage("administrator ITaskFolder::RegisterTask", registered)
-            .map_err(|_| util::TASK_REJECTED)
+            .map_err(|_| util::TASK_REJECTED)?;
+        // Clean up any legacy v1.0.x `Argus.<id>.<sid>` scheduled task once migrated.
+        let _ = unsafe { self.folder.DeleteTask(&BSTR::from(legacy_name(id, sid)), 0) };
+        Ok(())
     }
 
     fn register_xml(&self, id: &str, sid: &str, xml: &str) -> Result<()> {
@@ -209,8 +225,13 @@ fn registration_facts(
 fn name(id: &str, sid: &str) -> String {
     format!("Alcor.{id}.{sid}")
 }
+fn legacy_name(id: &str, sid: &str) -> String {
+    format!("Argus.{id}.{sid}")
+}
 fn task_owner<'a>(name: &'a str, id: &str) -> Option<&'a str> {
-    let sid = name.strip_prefix(&format!("Alcor.{id}."))?;
+    let sid = name
+        .strip_prefix(&format!("Alcor.{id}."))
+        .or_else(|| name.strip_prefix(&format!("Argus.{id}.")))?;
     security::validate_sid(sid).ok()?;
     Some(sid)
 }

@@ -38,8 +38,12 @@ pub use ticket::{Prepared, acknowledge, handoff_args, prepare, trusted_handoff};
 /// still name.
 const IMAGE: &str = "alcor-admin.exe";
 const STEM: &str = "alcor-admin";
+const LEGACY_IMAGE: &str = "argus-admin.exe";
+const LEGACY_STEM: &str = "argus-admin";
 const LAUNCHER: &str = "alcor-launcher.exe";
 const LAUNCHER_STEM: &str = "alcor-launcher";
+const LEGACY_LAUNCHER: &str = "argus-launcher.exe";
+const LEGACY_LAUNCHER_STEM: &str = "argus-launcher";
 const ICON: &str = "alcor.ico";
 /// How long a grant waits for a file of its own that another process holds.
 /// Security software can scan a program of tens of megabytes just written
@@ -205,19 +209,27 @@ fn grant(id: &str, sid: &str) -> Result<Option<(PathBuf, Grant)>> {
     }
     Ok(Some((dir, record)))
 }
-/// What a record may name: `IMAGE`, or a copy of Alcor 0.5 or earlier.
+/// What a record may name: `IMAGE`, legacy v1.0.x `argus-admin.exe`, or a
+/// GUID-suffixed copy of an earlier version.
 fn image_name(name: &str) -> bool {
-    name.eq_ignore_ascii_case(IMAGE) || legacy_image_name(name)
+    name.eq_ignore_ascii_case(IMAGE)
+        || name.eq_ignore_ascii_case(LEGACY_IMAGE)
+        || legacy_image_name(name)
 }
 fn legacy_image_name(name: &str) -> bool {
-    name.strip_prefix("alcor-admin-")
+    let lower = name.to_ascii_lowercase();
+    lower
+        .strip_prefix("alcor-admin-")
+        .or_else(|| lower.strip_prefix("argus-admin-"))
         .and_then(|s| s.strip_suffix(".exe"))
         .is_some_and(util::valid_guid)
 }
 /// An administrator copy's file: one a record may name, or the name a
 /// replaced copy keeps while it still runs.
 fn copy_name(name: &str) -> bool {
-    image_name(name) || crate::layout::is_aside(STEM, name)
+    image_name(name)
+        || crate::layout::is_aside(STEM, name)
+        || crate::layout::is_aside(LEGACY_STEM, name)
 }
 /// Whether `path` is an administrator copy of this account's, in its folder
 /// or the one Alcor 0.5 or earlier kept.
@@ -261,18 +273,25 @@ pub fn launcher(id: &str) -> Option<PathBuf> {
         .ok()?
         .map(|(_, r)| r)
         .or_else(|| read_launch(&dir).ok())?;
-    let launcher = dir.join("alcor-launcher.exe");
+    let launcher = dir.join(LAUNCHER);
+    let legacy_launcher = dir.join(LEGACY_LAUNCHER);
     Some(if launcher.is_file() {
         launcher
+    } else if legacy_launcher.is_file() {
+        legacy_launcher
     } else {
         dir.join(record.image)
     })
 }
 pub fn launcher_arguments(id: &str) -> String {
-    if launcher(id).is_some_and(|p| p.file_name().is_some_and(|f| f == "alcor-launcher.exe")) {
-        format!("--alcor-launch {id}")
-    } else {
-        String::new()
+    match launcher(id)
+        .as_deref()
+        .and_then(|p| p.file_name())
+        .and_then(|f| f.to_str())
+    {
+        Some(f) if f.eq_ignore_ascii_case(LAUNCHER) => format!("--alcor-launch {id}"),
+        Some(f) if f.eq_ignore_ascii_case(LEGACY_LAUNCHER) => format!("--argus-launch {id}"),
+        _ => String::new(),
     }
 }
 pub fn enabled(id: &str) -> bool {
@@ -604,6 +623,29 @@ fn remove_empty_runtime(root: &Path) {
     }
 }
 
+/// Silently upgrades an existing Administrator Startup grant and/or Task Manager
+/// replacement when running elevated from the newly updated portable `alcor.exe`
+/// (e.g., right after an in-app update from `v1.0.1` -> `v1.0.2`). No-op when not
+/// elevated, in dev builds, or when running from an already-protected copy.
+pub fn follow_portable_upgrade(id: &str) {
+    if !supported() || !alcor_core::privilege::is_elevated() {
+        return;
+    }
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    if is_copy(&exe, id) || crate::taskmgr::is_interface_copy(&exe) {
+        return;
+    }
+    if let Ok(sid) = security::current_sid()
+        && let Ok(Some((dir, record))) = grant(id, &sid)
+        && outdated(&dir, &record)
+    {
+        let _ = refresh(id, false);
+    }
+    let _ = crate::taskmgr::follow_upgrade_in_place();
+}
+
 /// For an account whose folder an installer running as another account
 /// moved: points this account's shortcuts and sign-in entry at the protected
 /// launcher, from the one Alcor 0.5 or earlier kept, which still forwards to
@@ -688,6 +730,9 @@ fn read_launch(dir: &Path) -> Result<Grant> {
     Ok(value)
 }
 fn outdated(dir: &Path, record: &Grant) -> bool {
+    if !record.image.eq_ignore_ascii_case(IMAGE) {
+        return true;
+    }
     let image = dir.join(&record.image);
     crate::taskmgr::image_version(&image).is_some_and(|version| {
         crate::taskmgr::older(version, crate::VERSION)
@@ -701,7 +746,10 @@ fn outdated(dir: &Path, record: &Grant) -> bool {
 /// pinned or used by Startup Apps. Its action is always a fixed Alcor image.
 pub fn launcher_mode() -> Option<i32> {
     let args: Vec<_> = std::env::args().skip(1).collect();
-    if args.first().is_none_or(|a| a != "--alcor-launch") {
+    if args
+        .first()
+        .is_none_or(|a| a != "--alcor-launch" && a != "--argus-launch")
+    {
         return None;
     }
     Some(
@@ -753,6 +801,8 @@ fn sweep(dir: &crate::cleanup::Directory, keep: Option<&str>) {
     let stale = |name: &str| {
         (copy_name(name) && !keep.is_some_and(|keep| keep.eq_ignore_ascii_case(name)))
             || crate::layout::is_aside(LAUNCHER_STEM, name)
+            || name.eq_ignore_ascii_case(LEGACY_LAUNCHER)
+            || crate::layout::is_aside(LEGACY_LAUNCHER_STEM, name)
     };
     for name in dir.names(stale).unwrap_or_default() {
         let _ = dir.remove_file(&name);
@@ -1014,12 +1064,15 @@ fn remove_runtime_in(root: &Path) -> Result<()> {
 fn runtime_file(name: &str) -> bool {
     copy_name(name)
         || crate::layout::is_aside(LAUNCHER_STEM, name)
+        || crate::layout::is_aside(LEGACY_LAUNCHER_STEM, name)
         || matches!(
             name,
             "grant.json"
                 | "launch.json"
                 | "alcor-launcher.exe"
+                | "argus-launcher.exe"
                 | "alcor.ico"
+                | "argus.ico"
                 | "install.lock"
         )
         || [

@@ -1076,6 +1076,135 @@ pub fn desk_template_modules(_template: &str) -> Vec<DeskModule> {
     ]
 }
 
+fn is_pre_1_0_2_version(version: &str) -> bool {
+    let mut parts = version
+        .split(['-', '+'])
+        .next()
+        .unwrap_or_default()
+        .split('.')
+        .map(|p| p.parse::<u32>().ok());
+    match (parts.next(), parts.next(), parts.next()) {
+        (Some(Some(maj)), Some(Some(min)), Some(Some(pat))) => (maj, min, pat) < (1, 0, 2),
+        _ => false,
+    }
+}
+
+fn metric_category(m: alcor_core::monitors::Metric) -> &'static str {
+    use alcor_core::monitors::Metric;
+    match m {
+        Metric::Cpu | Metric::CpuTemperature | Metric::CpuClock | Metric::CpuPower => "cpu",
+        Metric::Memory | Metric::MemoryUsed => "memory",
+        Metric::Gpu
+        | Metric::GpuTemperature
+        | Metric::GpuMemory
+        | Metric::GpuClock
+        | Metric::GpuPower
+        | Metric::GpuFan => "gpu",
+        Metric::Disk | Metric::DiskActive | Metric::DiskTemperature => "disk",
+        Metric::Network => "network",
+        Metric::Battery | Metric::Uptime => "system",
+    }
+}
+
+/// Synthesizes a 12-column modular Desktop Monitor layout from a v1.0.0/v1.0.1
+/// `settings.json` only if the user had customized categories, disabled charts,
+/// or selected a non-default featured curve.
+fn synthesize_v101_desk_modules(settings: &Settings) -> Option<Vec<DeskModule>> {
+    let mut cats: Vec<&'static str> = Vec::new();
+    let has_cat = |cat: &str| -> bool {
+        settings
+            .desktop_monitor
+            .metrics
+            .iter()
+            .any(|r| metric_category(r.metric) == cat)
+    };
+    for m in &settings.desktop_monitor.order {
+        let cat = metric_category(*m);
+        if has_cat(cat) && !cats.contains(&cat) {
+            cats.push(cat);
+        }
+    }
+    for cat in ["cpu", "gpu", "memory", "disk", "network", "system"] {
+        if has_cat(cat) && !cats.contains(&cat) {
+            cats.push(cat);
+        }
+    }
+    let show_chart = settings.alcor.desktop_show_chart;
+    let featured = settings.alcor.gamebar_featured.trim();
+    let show_fps = settings.alcor.gamebar_show_fps || settings.alcor.gamebar_show_low_fps;
+    let is_classic_cats = cats == ["cpu", "gpu", "memory"];
+    if is_classic_cats && show_chart && show_fps && (featured.is_empty() || featured == "cpu") {
+        return None;
+    }
+
+    let mut out = Vec::new();
+    let mut next_id = 1u32;
+    let mut y = 0u8;
+    for cat in cats {
+        let count = settings
+            .desktop_monitor
+            .metrics
+            .iter()
+            .filter(|r| metric_category(r.metric) == cat)
+            .count();
+        let h = (count as u8 + 1).clamp(2, 5);
+        out.push(DeskModule {
+            id: format!("m{next_id}"),
+            kind: DeskModuleKind::Group {
+                cat: cat.into(),
+                cols: 1,
+            },
+            x: 0,
+            y,
+            w: 3,
+            h,
+        });
+        next_id += 1;
+        y = y.saturating_add(h);
+    }
+    if show_chart {
+        let mut cy = 0u8;
+        if show_fps {
+            out.push(DeskModule {
+                id: format!("m{next_id}"),
+                kind: DeskModuleKind::Curve {
+                    metric: "fps".into(),
+                },
+                x: 3,
+                y: cy,
+                w: 7,
+                h: 6,
+            });
+            next_id += 1;
+            cy = cy.saturating_add(6);
+        }
+        let curve_metric = if featured.is_empty() { "cpu" } else { featured };
+        out.push(DeskModule {
+            id: format!("m{next_id}"),
+            kind: DeskModuleKind::Curve {
+                metric: curve_metric.into(),
+            },
+            x: 3,
+            y: cy,
+            w: 7,
+            h: 5,
+        });
+    } else if show_fps {
+        out.push(DeskModule {
+            id: format!("m{next_id}"),
+            kind: DeskModuleKind::Group {
+                cat: "fps".into(),
+                cols: 1,
+            },
+            x: 0,
+            y,
+            w: 3,
+            h: 3,
+        });
+    }
+    (!out.is_empty()).then_some(out)
+}
+
 /// Removes empty leading top rows and leading left columns so the Bento grid
 /// always anchors cleanly at `(0, 0)` without invisible dead margins.
 pub fn compact_desk_top_rows(modules: &mut [DeskModule]) {
@@ -1565,8 +1694,18 @@ impl Settings {
         self.alcor.desktop_metrics_cols = self.alcor.desktop_metrics_cols.min(4);
         self.alcor.desktop_section_gap = self.alcor.desktop_section_gap.min(24);
         self.alcor.desktop_font_scale_pct = self.alcor.desktop_font_scale_pct.clamp(65, 180);
+        let default_classic = desk_template_modules("classic");
         if self.alcor.desktop_modules.is_empty() {
-            self.alcor.desktop_modules = desk_template_modules("classic");
+            self.alcor.desktop_modules = default_classic.clone();
+        }
+        // Preserve v1.0.0 / v1.0.1 Desktop Monitor custom selections (extra categories
+        // like disk/network/system, disabled chart, or custom featured chart) when
+        // migrating to v1.0.2's modular canvas for the first time.
+        if is_pre_1_0_2_version(&self.seen_version)
+            && self.alcor.desktop_modules == default_classic
+            && let Some(migrated) = synthesize_v101_desk_modules(self)
+        {
+            self.alcor.desktop_modules = migrated;
         }
         sanitize_desk_modules(&mut self.alcor.desktop_modules);
     }
@@ -2628,5 +2767,44 @@ mod tests {
         sanitize_desk_modules(&mut wide);
         assert_eq!(wide.last().unwrap().x, 16);
         assert_eq!(wide.last().unwrap().w, 6);
+    }
+
+    #[test]
+    fn v101_desktop_monitor_custom_metrics_migrate_into_modules() {
+        let mut s: Settings = serde_json::from_str(
+            r#"{
+                "seenVersion": "1.0.1",
+                "desktopMonitor": {
+                    "enabled": true,
+                    "metrics": ["cpu", "gpu", "memory", "disk", "network"],
+                    "order": ["cpu", "gpu", "memory", "disk", "network"]
+                },
+                "alcor": {
+                    "desktopShowChart": false,
+                    "gamebarShowFps": true
+                }
+            }"#,
+        )
+        .unwrap();
+        s.migrate();
+        let cats: Vec<&str> = s
+            .alcor
+            .desktop_modules
+            .iter()
+            .filter_map(|m| match &m.kind {
+                DeskModuleKind::Group { cat, .. } => Some(cat.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(cats.contains(&"disk"), "expected disk group: {cats:?}");
+        assert!(cats.contains(&"network"), "expected network group: {cats:?}");
+        assert!(cats.contains(&"fps"), "expected fps group when chart off: {cats:?}");
+        assert!(
+            !s.alcor
+                .desktop_modules
+                .iter()
+                .any(|m| matches!(m.kind, DeskModuleKind::Curve { .. })),
+            "chart was disabled in v1.0.1"
+        );
     }
 }
