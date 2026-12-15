@@ -509,6 +509,214 @@ impl Desktop {
         )
     }
 
+    /// RTSS high-precision FPS sampling integration card (mirrors Kernel Sensors UX).
+    /// When RTSS is not detected on disk, displays a clear notice and disables the enable switch.
+    pub(super) fn rtss_card(&self, window: &mut Window, cx: &mut Context<Self>) -> SectionCard {
+        use crate::app_command::{AppCommand, RequestMeta};
+        use crate::shell::alcor_rtss;
+
+        let p = self.nav.palette;
+        let rtss = self.held.settings.alcor.rtss.clone();
+        let detected = alcor_rtss::detect_rtss_exe(&rtss.exe_path);
+        let installed = detected.is_some();
+        let status = alcor_rtss::status(&rtss);
+
+        let status_line = if !installed {
+            label("components.alcor.rtss.statusNotInstalled")
+        } else if !rtss.enabled {
+            label("components.alcor.rtss.statusDisabled")
+        } else {
+            match status {
+                alcor_rtss::RtssStatus::Connected { .. } => {
+                    label("components.alcor.rtss.statusConnected")
+                }
+                alcor_rtss::RtssStatus::PausedByPower => {
+                    label("components.alcor.rtss.statusPausedDc")
+                }
+                alcor_rtss::RtssStatus::UacCancelled => {
+                    label("components.alcor.rtss.statusUacCancelled")
+                }
+                alcor_rtss::RtssStatus::NotRunning { .. } => {
+                    label("components.alcor.rtss.statusNotRunning")
+                }
+                alcor_rtss::RtssStatus::NotInstalled => {
+                    label("components.alcor.rtss.statusNotInstalled")
+                }
+            }
+        };
+
+        let site_btn = self
+            .btn(
+                "rtss-official-site",
+                label("components.alcor.rtss.officialSite"),
+                Some("ExternalIcon"),
+                Tone::Plain,
+            )
+            .on_click(cx.listener(|_, _, _, _| {
+                let _ = crate::shell::open_url(
+                    "https://www.guru3d.com/download/rtss-rivatuner-statistics-server-download/",
+                );
+            }))
+            .into_any_element();
+
+        let title = label("components.alcor.rtss.title");
+        let desc = label("components.alcor.rtss.desc");
+        let switch = self.toggle(
+            "settings-rtss-enabled",
+            title.clone(),
+            installed && rtss.enabled,
+            !installed,
+            |this, v, window, cx| {
+                if v {
+                    alcor_rtss::reset_uac_cancelled();
+                }
+                this.send_alcor_update(|a| a.rtss.enabled = v, window, cx);
+            },
+            window,
+            cx,
+        );
+
+        let sub_disabled = !installed || !rtss.enabled;
+        let auto_cb = self.alcor_check_item(
+            "settings-rtss-auto-manage",
+            label("components.alcor.rtss.autoManage"),
+            rtss.auto_manage,
+            sub_disabled,
+            |a, v| {
+                if v {
+                    alcor_rtss::reset_uac_cancelled();
+                }
+                a.rtss.auto_manage = v;
+            },
+            cx,
+        );
+        let hide_tray_cb = self.alcor_check_item(
+            "settings-rtss-hide-tray",
+            label("components.alcor.rtss.hideTray"),
+            rtss.hide_tray_icon,
+            sub_disabled || !rtss.auto_manage,
+            |a, v| a.rtss.hide_tray_icon = v,
+            cx,
+        );
+
+        let path_text = detected
+            .map(|pb| pb.to_string_lossy().into_owned())
+            .unwrap_or_else(|| label("components.alcor.rtss.pathNotFound"));
+        let path_lbl = label("components.alcor.rtss.pathLabel");
+        let pick_btn = self
+            .btn_small(
+                "settings-rtss-pick-exe",
+                label("components.alcor.replay.change"),
+                None,
+                Tone::Plain,
+            )
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.request(
+                    AppCommand::AlcorPickRtssExe,
+                    None,
+                    RequestMeta::default(),
+                    window,
+                    cx,
+                );
+            }))
+            .into_any_element();
+        let mut path_btns = vec![pick_btn];
+        if !rtss.exe_path.trim().is_empty() {
+            path_btns.push(
+                self.btn_small(
+                    "settings-rtss-reset-exe",
+                    label("components.alcor.desk.resetDefault"),
+                    None,
+                    Tone::Plain,
+                )
+                .on_click(cx.listener(|this, _, window, cx| {
+                    alcor_rtss::reset_uac_cancelled();
+                    this.send_alcor_update(|a| a.rtss.exe_path.clear(), window, cx);
+                }))
+                .into_any_element(),
+            );
+        }
+
+        let path_row = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(12.))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .child(
+                        div()
+                            .min_w(px(88.))
+                            .flex_shrink_0()
+                            .text_color(p.ink)
+                            .child(path_lbl.clone()),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(theme::font(12.))
+                            .text_color(p.muted)
+                            .child(path_text),
+                    ),
+            )
+            .child(div().flex().items_center().gap(px(6.)).children(path_btns));
+
+        let tip_txt = label("components.alcor.rtss.tip");
+        let body = div()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_x(px(12.))
+                    .gap_y(px(4.))
+                    .when(sub_disabled, |d| d.opacity(0.55))
+                    .child(auto_cb)
+                    .child(hide_tray_cb),
+            )
+            .child(path_row)
+            .child(
+                div()
+                    .text_size(theme::font(11.5))
+                    .text_color(p.muted)
+                    .child(tip_txt.clone()),
+            )
+            .into_any_element();
+
+        let desc_block = div()
+            .flex()
+            .flex_col()
+            .child(desc.clone())
+            .child(
+                div()
+                    .text_color(if !installed { p.io } else { p.muted })
+                    .child(status_line.clone()),
+            )
+            .into_any_element();
+
+        SectionCard::new(
+            self.setting_card(
+                "rtssSampling",
+                self.glyph("GaugeIcon"),
+                title.clone(),
+                Some(desc_block),
+                None,
+                vec![site_btn, switch],
+                Some(body),
+            ),
+            [title, desc, status_line, path_lbl, tip_txt, "RTSS".into()],
+        )
+    }
+
     pub(in crate::frontend) fn set_sensors(
         &mut self,
         enabled: bool,

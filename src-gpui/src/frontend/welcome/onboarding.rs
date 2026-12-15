@@ -734,7 +734,61 @@ impl Desktop {
                             }),
                             if rep_ok { "ok" } else { "off" },
                         ),
-                    ));
+                    ))
+                    .child(self.onboarding_row(
+                        label("onboarding.features.screenshotTitle"),
+                        Some(label("onboarding.features.screenshotHint")),
+                        self.toggle(
+                            "onboarding-feat-screenshot",
+                            label("onboarding.features.screenshotTitle"),
+                            settings.alcor.screenshot.enabled,
+                            false,
+                            |this, on, window, cx| {
+                                this.send_alcor_update(
+                                    |a| a.screenshot.enabled = on,
+                                    window,
+                                    cx,
+                                );
+                            },
+                            window,
+                            cx,
+                        ),
+                    ))
+                    .child({
+                        let rtss_installed = crate::shell::alcor_rtss::detect_rtss_exe(
+                            &settings.alcor.rtss.exe_path,
+                        )
+                        .is_some();
+                        if rtss_installed {
+                            self.onboarding_row(
+                                label("onboarding.features.rtssTitle"),
+                                Some(label("onboarding.features.rtssHintReady")),
+                                self.toggle(
+                                    "onboarding-feat-rtss",
+                                    label("onboarding.features.rtssTitle"),
+                                    settings.alcor.rtss.enabled,
+                                    false,
+                                    |this, on, window, cx| {
+                                        if on {
+                                            crate::shell::alcor_rtss::reset_uac_cancelled();
+                                        }
+                                        this.send_alcor_update(|a| a.rtss.enabled = on, window, cx);
+                                    },
+                                    window,
+                                    cx,
+                                ),
+                            )
+                        } else {
+                            self.onboarding_row(
+                                label("onboarding.features.rtssTitle"),
+                                Some(label("onboarding.features.rtssHintMissing")),
+                                self.state_pill(
+                                    label("onboarding.features.rtssNotInstalled"),
+                                    "neutral",
+                                ),
+                            )
+                        }
+                    });
             }
             "quicksetup" => {
                 let theme = settings.theme;

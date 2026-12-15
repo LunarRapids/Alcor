@@ -137,6 +137,12 @@
     "taskbarHint": "Displays live system metrics directly on the Windows taskbar.",
     "lockKeysTitle": "Lock-key HUD",
     "lockKeysHint": "Shows status notifications when Caps, Num, or Scroll Lock toggles.",
+    "screenshotTitle": "Quick screenshot",
+    "screenshotHint": "Zero idle overhead; captures a lossless PNG instantly when the hotkey is pressed.",
+    "rtssTitle": "RTSS high-precision FPS sampling",
+    "rtssHintReady": "RTSS detected. Enable to unlock Frametime, 0.1% Low, and Graphics API in the desktop monitor.",
+    "rtssHintMissing": "RTSS not found. Once installed, enable it in Settings → Permissions & system.",
+    "rtssNotInstalled": "Not installed",
     "replayTitle": "Hardware instant replay",
     "replayReady": "Supported"
   },

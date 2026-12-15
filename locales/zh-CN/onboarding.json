@@ -137,6 +137,12 @@
     "taskbarHint": "在任务栏直接常驻显示实时系统读数。",
     "lockKeysTitle": "锁定键悬浮提示",
     "lockKeysHint": "Caps / Num / Scroll Lock 切换时弹出状态提示浮窗。",
+    "screenshotTitle": "快捷截图",
+    "screenshotHint": "后台零常驻占用，按下快捷键瞬间截取无损 PNG 原图。",
+    "rtssTitle": "RTSS 高精度帧率采样",
+    "rtssHintReady": "已检测到 RTSS，启用后可在桌面监控中查看帧时间、0.1% Low 与图形 API。",
+    "rtssHintMissing": "未检测到 RTSS，安装后可在“设置 → 权限与系统”中开启高精度帧率采样。",
+    "rtssNotInstalled": "未安装",
     "replayTitle": "硬件级即时回放",
     "replayReady": "支持硬件编码"
   },

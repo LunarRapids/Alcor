@@ -313,6 +313,7 @@ impl Desktop {
                     ),
                     [lang_title],
                 ));
+                cards.push(self.net_unit_card(cx));
                 cards.push(self.hotkey_card(window, cx));
             }
             "privilege" => {
@@ -321,17 +322,45 @@ impl Desktop {
                 if self.kernel_sensors_supported() {
                     cards.push(self.sensors_card(window, cx));
                 }
+                cards.push(self.rtss_card(window, cx));
                 cards.push(self.task_manager_card(cx));
             }
             "data" => {
                 self.data_cards(&mut cards, window, cx);
                 let chart = self.chart_select("chart-mode", window, cx);
-                cards.push(self.setting_text(
-                    "chartMode",
-                    "PulseIcon",
-                    "settings.motion.chart.title",
-                    "settings.motion.chart.desc",
-                    vec![chart],
+                let chart_capped = alcor_core::qos::dc_balanced_animations_active()
+                    && self.charts.clock.borrow().mode == crate::frontend::motion::Mode::Fluid;
+                let chart_desc: AnyElement = if chart_capped {
+                    let p = self.nav.palette;
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.))
+                        .child(label("settings.motion.chart.desc"))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(5.))
+                                .text_color(p.accent)
+                                .child(icon("InfoIcon", p.accent).size(px(13.)))
+                                .child(label("settings.motion.chart.dcCappedNote")),
+                        )
+                        .into_any_element()
+                } else {
+                    label("settings.motion.chart.desc").into_any_element()
+                };
+                let chart_title = label("settings.motion.chart.title");
+                cards.push(SectionCard::new(
+                    self.setting(
+                        "chartMode",
+                        self.glyph("PulseIcon"),
+                        chart_title.clone(),
+                        Some(chart_desc),
+                        None,
+                        vec![chart],
+                    ),
+                    [chart_title, label("settings.motion.chart.desc")],
                 ));
                 let gpu = self.gpu_select(!self.held.settings.hardware_acceleration, cx);
                 cards.push(

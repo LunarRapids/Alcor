@@ -589,7 +589,8 @@ impl DeskMonitor {
             self.extras.left_ratio_pct,
             width,
             height,
-            self.extras.show_chart,
+            self.extras.chart_dock,
+            self.extras.section_gap,
         );
         let scale = window.scale_factor();
         let (wide, tall) = (
@@ -659,14 +660,20 @@ impl Render for DeskMonitor {
         let placed = self.placed;
         let settings = &self.settings;
         let left_ratio_pct = self.extras.left_ratio_pct;
-        let show_chart = self.extras.show_chart;
+        let chart_dock = self.extras.chart_dock;
+        let section_gap = self.extras.section_gap;
         let spots = desk::Spots::default();
         let width = desk::panel_width_for(self.gauges.len(), Some(&self.extras));
         let owner_sel = owner.clone();
         let on_select: Rc<dyn Fn(String, &mut Window, &mut App)> = Rc::new(move |key, _, cx| {
             let _ = owner_sel.update(cx, |this, cx| {
                 if this.extras.selected_key != key {
-                    this.extras.selected_key = key;
+                    this.extras.selected_key = key.clone();
+                    if this.extras.featured_charts.is_empty() {
+                        this.extras.featured_charts.push(key);
+                    } else {
+                        this.extras.featured_charts[0] = key;
+                    }
                     cx.notify();
                 }
             });
@@ -727,7 +734,8 @@ impl Render for DeskMonitor {
                                     left_ratio_pct,
                                     size.0,
                                     size.1,
-                                    show_chart,
+                                    chart_dock,
+                                    section_gap,
                                 );
                                 let moved = placed.is_none_or(|(width, height, at)| {
                                     state::measurement_changed(px(width), px(size.0), scale)
@@ -1355,14 +1363,28 @@ impl Desktop {
             rtss_api: rtss_last.as_ref().map(|r| r.api.to_string()),
             frametime_curve,
             low_01_fps_curve,
-            selected_key: alcor.gamebar_featured.clone(),
+            selected_key: alcor
+                .desktop_featured_charts
+                .first()
+                .cloned()
+                .unwrap_or_else(|| alcor.gamebar_featured.clone()),
+            featured_charts: if alcor.desktop_featured_charts.is_empty() {
+                vec![alcor.gamebar_featured.clone()]
+            } else {
+                alcor.desktop_featured_charts.clone()
+            },
             show_fps: alcor.gamebar_show_fps,
             show_low_fps: alcor.gamebar_show_low_fps,
             show_frametime: alcor.rtss.show_frametime,
             show_low_01_fps: alcor.rtss.show_low_01_fps,
             show_avg_fps: alcor.rtss.show_avg_fps,
             show_api: alcor.rtss.show_api,
-            show_chart: alcor.desktop_show_chart,
+            show_chart: alcor.desktop_chart_dock.is_enabled(),
+            chart_dock: alcor.desktop_chart_dock,
+            metrics_cols: alcor.desktop_metrics_cols,
+            section_gap: alcor.desktop_section_gap,
+            edit_mode: crate::shell::desk::is_edit_mode(),
+            drag_dock_target: crate::shell::desk::drag_dock_target(),
             pure_transparent: alcor.desktop_transparent,
             bg_theme: alcor.desktop_bg_theme.clone(),
             opacity: self.held.settings.desktop_monitor.opacity,

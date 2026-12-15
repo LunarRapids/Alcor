@@ -195,9 +195,9 @@ impl Sort {
     /// The order `page`'s table opens in, if the page has one.
     pub(in crate::frontend) fn initial(page: Page) -> Option<Sort> {
         let (key, descending) = match page {
-            Page::Processes => (SortColumn::Process(ProcessColumn::Cpu), true),
+            Page::Processes => (SortColumn::Process(ProcessColumn::Name), false),
             Page::Services => (SortColumn::Service(ServiceSort::DisplayName), false),
-            Page::Startup => (SortColumn::Startup(StartupSort::Name), false),
+            Page::Startup => (SortColumn::Startup(StartupSort::Enabled), true),
             Page::Network => (SortColumn::Connection(ConnectionSort::LocalPort), false),
             Page::Performance
             | Page::Components
@@ -282,9 +282,9 @@ impl Default for Sorts {
     /// The order each list opens in.
     fn default() -> Self {
         Sorts {
-            processes: (ProcessColumn::Cpu, true),
+            processes: (ProcessColumn::Name, false),
             services: (ServiceSort::DisplayName, false),
-            startup: (StartupSort::Name, false),
+            startup: (StartupSort::Enabled, true),
             connections: (ConnectionSort::LocalPort, false),
         }
     }
@@ -510,6 +510,6 @@ mod tests {
         assert_eq!(sorts.of(Page::Services), Some(by_state));
         // The other lists stay as they were.
         assert_eq!(sorts.of(Page::Startup), Sort::initial(Page::Startup));
-        assert_eq!(sorts.processes, (ProcessColumn::Cpu, true));
+        assert_eq!(sorts.processes, (ProcessColumn::Name, false));
     }
 }

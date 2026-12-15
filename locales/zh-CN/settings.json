@@ -296,6 +296,7 @@
     "chart": {
       "title": "曲线动画",
       "desc": "帧率越高，曲线越流畅，资源占用也越高。",
+      "dcCappedNote": "当前已由“电源与续航”自动限制为 60 帧。",
       "fluid": "流畅（{fps} 帧/秒）",
       "balanced": "均衡（{fps} 帧/秒）",
       "pixel": "省电（逐像素移动）",
@@ -317,6 +318,7 @@
   },
   "data": {
     "intervalDesc": "间隔越短，曲线越精细，Alcor 自身的资源开销也越高。",
+    "intervalDcCappedNote": "当前处于离电省电模式，退至后台后将自动放缓采样。",
     "minimized": {
       "title": "最小化时的刷新间隔",
       "desc": "间隔越长，后台开销越低，但规则对新启动程序的生效最多延后一个间隔；长于 5 秒时，历史记录也随之变稀。桌面监控或任务栏监控显示期间按刷新频率采样。"
@@ -753,20 +755,21 @@
     "modeAuto": "自动区分（推荐）",
     "modeAlwaysAc": "始终使用插电策略",
     "modeAlwaysDc": "始终使用离电策略",
-    "modeAutoDescAc": "当前已生效：插电满血策略。拔掉电源 1.5 秒后自动切换为离电节能策略。",
-    "modeAutoDescDc": "当前已生效：离电节能策略。接通电源 1.5 秒后自动恢复插电满血策略。",
-    "modeAlwaysAcDesc": "已固定为插电满血策略，不随电源状态降频；下方离电节能选项已置灰停用。",
-    "modeAlwaysDcDesc": "已固定为离电节能策略，即使插电也按下方离电选项运行以获得最低功耗。",
+    "modeAutoDescAc": "当前已生效：插电高性能模式。拔掉电源后自动切换为离电省电模式。",
+    "modeAutoDescDc": "当前已生效：离电省电模式。接通电源后自动恢复插电高性能模式。",
+    "modeAutoDescDesktop": "当前设备无电池，默认按插电模式运行；如需持续节能，可切换为“始终使用离电策略”。",
+    "modeAlwaysAcDesc": "已固定为插电高性能模式，不随电源状态变化；下方离电节能选项已停用。",
+    "modeAlwaysDcDesc": "已固定为离电省电模式，即使插电也按下方离电选项运行以降低功耗。",
     "replayTitle": "离电时即时回放行为",
-    "replayDesc": "设置切换至电池供电时对后台硬件回放录制的处理方式。",
+    "replayDesc": "设置切换至电池供电时，对正在运行的即时回放采取的处理方式。",
     "replayKeepRemind": "保持运行并弹窗提醒（默认）",
-    "replayPauseRelease": "自动暂停并释放显卡（插电恢复）",
+    "replayPauseRelease": "自动暂停以省电（插电自动恢复）",
     "replayKeepSilent": "保持运行且静默不提示",
-    "hwSaveTitle": "离电硬件与后台深度省电",
-    "hwSaveDesc": "离电时降低后台与全屏期间的采样频率、放缓慢速传感器轮询，并避免唤醒混合显卡笔记本上已休眠的独显。",
-    "fpsSleepTitle": "离电自动休眠帧率监控与 RTSS",
-    "fpsSleepDesc": "离电且非全屏游戏时暂停系统级 ETW 帧率会话，并安全退出由 Alcor 按需启动的 RTSS 进程。",
-    "animBalancedTitle": "离电界面动画降频至 60 帧",
-    "animBalancedDesc": "离电时将主窗口曲线由 120 帧降至 60 帧、浮窗与滚动文字同步降频，保留亚克力与圆角视觉效果。"
+    "hwSaveTitle": "离电后台与硬件省电",
+    "hwSaveDesc": "离电时适当放缓后台与全屏期间的数据更新，减少不必要的硬件唤醒以延长续航。",
+    "fpsSleepTitle": "离电自动休眠帧率监控",
+    "fpsSleepDesc": "离电且非全屏游戏时暂停帧率采集，并自动关闭按需启动的 RTSS 以减少耗电。",
+    "animBalancedTitle": "离电限制界面动画帧率",
+    "animBalancedDesc": "离电时将主窗口曲线与浮窗动效限制在最高 60 帧，在保持流畅外观的同时节省电量。"
   }
 }

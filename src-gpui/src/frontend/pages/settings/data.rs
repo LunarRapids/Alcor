@@ -47,20 +47,39 @@ impl Desktop {
             },
             cx,
         );
-        cards.push(self.setting_text(
-            "interval",
-            "TimerIcon",
-            "shell.interval.label",
-            "settings.data.intervalDesc",
-            vec![interval],
-        ));
-        // Unified background interval (minimized + tray).
-        cards.push(self.background_card(
-            "settings",
-            "backgroundInterval",
-            "MinimizeIcon",
-            "both",
-            cx,
+        let interval_capped =
+            alcor_core::qos::dc_hardware_power_save_active() && self.interval < 2500;
+        let interval_desc: AnyElement = if interval_capped {
+            let p = self.nav.palette;
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(4.))
+                .child(label("settings.data.intervalDesc"))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(5.))
+                        .text_color(p.accent)
+                        .child(icon("InfoIcon", p.accent).size(px(13.)))
+                        .child(label("settings.data.intervalDcCappedNote")),
+                )
+                .into_any_element()
+        } else {
+            label("settings.data.intervalDesc").into_any_element()
+        };
+        let interval_title = label("shell.interval.label");
+        cards.push(SectionCard::new(
+            self.setting(
+                "interval",
+                self.glyph("TimerIcon"),
+                interval_title.clone(),
+                Some(interval_desc),
+                None,
+                vec![interval],
+            ),
+            [interval_title, label("settings.data.intervalDesc")],
         ));
         let minutes = self.release_hidden_minutes();
         let release = self.select(
@@ -92,6 +111,9 @@ impl Desktop {
             "settings.data.releaseHidden.desc",
             vec![release],
         ));
+    }
+
+    pub(super) fn net_unit_card(&self, cx: &mut Context<Self>) -> SectionCard {
         let byte_unit = ByteUnit::load(&self.prefs);
         let unit = self.prefs.get::<String>("netUnit", "bytes".into());
         let units = self.segments(
@@ -112,13 +134,13 @@ impl Desktop {
             ],
             cx,
         );
-        cards.push(self.setting_text(
+        self.setting_text(
             "netUnit",
             "TransferIcon",
             "settings.data.netUnit.title",
             "settings.data.netUnit.desc",
             vec![units],
-        ));
+        )
     }
 
     pub(in crate::frontend) fn clear_history(

@@ -296,6 +296,7 @@
     "chart": {
       "title": "Chart animations",
       "desc": "Higher frame rates make charts smoother but use more resources.",
+      "dcCappedNote": "Currently capped at 60 FPS by Power & battery policy.",
       "fluid": "Smooth ({fps} fps)",
       "balanced": "Balanced ({fps} fps)",
       "pixel": "Power saving (pixel steps)",
@@ -317,6 +318,7 @@
   },
   "data": {
     "intervalDesc": "Shorter intervals give finer charts but make Alcor itself use more resources.",
+    "intervalDcCappedNote": "Battery-saving mode is active; sampling slows down automatically in the background.",
     "minimized": {
       "title": "Refresh rate while minimized",
       "desc": "Longer intervals cost less in the background, but rules can take up to one interval to apply to newly started programs, and above 5 seconds history is recorded more sparsely. While the desktop or taskbar monitor is shown, sampling follows the refresh rate."
@@ -774,20 +776,21 @@
     "modeAuto": "Automatic (recommended)",
     "modeAlwaysAc": "Always use AC policy",
     "modeAlwaysDc": "Always use battery policy",
-    "modeAutoDescAc": "Active: full AC policy. Switches to battery-saving policy 1.5 s after unplugging.",
-    "modeAutoDescDc": "Active: battery-saving policy. Restores full AC policy 1.5 s after plugging in.",
-    "modeAlwaysAcDesc": "Locked to full AC policy regardless of power state; battery options below are disabled.",
-    "modeAlwaysDcDesc": "Locked to battery-saving policy even while plugged in for minimal power draw.",
+    "modeAutoDescAc": "Active: full AC mode. Switches to battery-saving mode automatically when unplugged.",
+    "modeAutoDescDc": "Active: battery-saving mode. Restores full AC mode automatically when plugged in.",
+    "modeAutoDescDesktop": "No battery detected; running in AC mode by default. Switch to “Always use battery policy” for lower power draw.",
+    "modeAlwaysAcDesc": "Locked to AC mode regardless of power state; battery-saving options below are disabled.",
+    "modeAlwaysDcDesc": "Locked to battery-saving mode even while plugged in to minimize power consumption.",
     "replayTitle": "Instant Replay on battery",
-    "replayDesc": "Choose how background hardware replay behaves when running on battery power.",
+    "replayDesc": "Choose how running Instant Replay behaves when switching to battery power.",
     "replayKeepRemind": "Keep running and remind (default)",
-    "replayPauseRelease": "Auto-pause and release GPU (resume on AC)",
+    "replayPauseRelease": "Auto-pause to save power (resume on AC)",
     "replayKeepSilent": "Keep running silently",
-    "hwSaveTitle": "Battery hardware & background power save",
-    "hwSaveDesc": "Slows background and fullscreen polling, paces slow sensor reads, and avoids waking sleeping discrete GPUs on hybrid laptops.",
-    "fpsSleepTitle": "Sleep FPS tracing & managed RTSS on battery",
-    "fpsSleepDesc": "Pauses native ETW FPS tracing outside fullscreen games and gracefully stops Alcor-launched RTSS while on battery.",
-    "animBalancedTitle": "Step animations down to 60 FPS on battery",
-    "animBalancedDesc": "Steps chart curves from 120 to 60 FPS and throttles popups and marquee ticks on battery while keeping acrylic and visual effects intact."
+    "hwSaveTitle": "Battery background & hardware power save",
+    "hwSaveDesc": "Slows background and fullscreen data updates and reduces unnecessary hardware wakeups on battery.",
+    "fpsSleepTitle": "Sleep FPS monitoring on battery",
+    "fpsSleepDesc": "Pauses FPS monitoring outside fullscreen games and stops managed RTSS while on battery.",
+    "animBalancedTitle": "Cap interface animation frame rate on battery",
+    "animBalancedDesc": "Caps chart curves and overlay animations at 60 FPS on battery while preserving smooth visual styling."
   }
 }

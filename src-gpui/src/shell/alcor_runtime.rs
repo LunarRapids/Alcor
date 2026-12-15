@@ -155,6 +155,7 @@ pub fn init(app: &Host, main_hwnd: HWND) {
 
     let popups = Arc::new(AlcorPopupsHandle::spawn(
         alcor.lock_keys.duration_ms,
+        alcor.lock_keys.position,
         alcor.lock_keys.acrylic_enabled,
         is_dark,
     ));
@@ -225,11 +226,13 @@ pub fn init(app: &Host, main_hwnd: HWND) {
                 super::sync_tray_badge();
                 app_replay.emit(crate::native_runtime::HostEvent::AlcorSettingsChanged);
                 if !silent {
+                    let rep_cfg = app_replay.settings().get().alcor.replay;
                     // Green indicator for "enabled"
-                    popups_replay.show_status(
+                    popups_replay.show_status_at(
                         alcor_core::tr!("alcor.status.replayOn"),
                         StatusTone::Success,
-                        2000,
+                        rep_cfg.toast_duration_ms,
+                        rep_cfg.toast_position,
                     );
                 }
             }
@@ -237,11 +240,13 @@ pub fn init(app: &Host, main_hwnd: HWND) {
                 REPLAY_ACTIVE.store(false, Ordering::Release);
                 super::sync_tray_badge();
                 app_replay.emit(crate::native_runtime::HostEvent::AlcorSettingsChanged);
+                let rep_cfg = app_replay.settings().get().alcor.replay;
                 // Red indicator for "disabled"
-                popups_replay.show_status(
+                popups_replay.show_status_at(
                     alcor_core::tr!("alcor.status.replayOff"),
                     StatusTone::Error,
-                    2000,
+                    rep_cfg.toast_duration_ms,
+                    rep_cfg.toast_position,
                 );
             }
             ReplayNotice::Saved(path) => {
@@ -249,12 +254,13 @@ pub fn init(app: &Host, main_hwnd: HWND) {
                     .file_name()
                     .and_then(|n| n.to_str())
                     .unwrap_or("replay.mp4");
-                let click_mode = app_replay.settings().get().alcor.replay.toast_click_mode;
-                let on_click = build_reveal_click_callback(&path, click_mode);
-                popups_replay.show_status_clickable(
+                let rep_cfg = app_replay.settings().get().alcor.replay;
+                let on_click = build_reveal_click_callback(&path, rep_cfg.toast_click_mode);
+                popups_replay.show_status_clickable_at(
                     alcor_core::tr!("alcor.status.replaySaved", name = fname),
                     StatusTone::Info,
-                    3200,
+                    rep_cfg.toast_duration_ms,
+                    rep_cfg.toast_position,
                     on_click,
                 );
             }
@@ -504,6 +510,7 @@ pub fn apply_settings(app: &Host, alcor: &AlcorSettings) {
             .store(alcor.lock_keys.suppress_in_fullscreen, Ordering::Release);
         st.popups.update_prefs(
             alcor.lock_keys.duration_ms,
+            alcor.lock_keys.position,
             alcor.lock_keys.acrylic_enabled,
             is_dark,
         );
@@ -555,6 +562,7 @@ pub fn sync_theme(app: &Host) {
             .update_config(settings.alcor.media.clone(), super::taskbar_light());
         st.popups.update_prefs(
             settings.alcor.lock_keys.duration_ms,
+            settings.alcor.lock_keys.position,
             settings.alcor.lock_keys.acrylic_enabled,
             super::dark(settings.theme),
         );
@@ -816,6 +824,8 @@ pub fn take_screenshot(app: &Host) {
     let Some(st) = STATE.get() else { return };
     let popups = st.popups.clone();
     let click_mode = sc.toast_click_mode;
+    let toast_pos = sc.toast_position;
+    let toast_dur = sc.toast_duration_ms;
     alcor_screenshot::capture_async(sc, move |res| match res {
         Ok(path) => {
             let fname = path
@@ -823,19 +833,21 @@ pub fn take_screenshot(app: &Host) {
                 .and_then(|n| n.to_str())
                 .unwrap_or("screenshot.png");
             let on_click = build_reveal_click_callback(&path, click_mode);
-            popups.show_status_clickable(
+            popups.show_status_clickable_at(
                 alcor_core::tr!("alcor.status.screenshotSaved", name = fname),
                 StatusTone::Success,
-                2600,
+                toast_dur,
+                toast_pos,
                 on_click,
             );
         }
         Err(err) => {
             alcor_core::diagnostics::warn("quick screenshot", &err);
-            popups.show_status(
+            popups.show_status_at(
                 alcor_core::tr!("alcor.status.screenshotFailed"),
                 StatusTone::Error,
-                3200,
+                toast_dur.max(2000),
+                toast_pos,
             );
         }
     });
@@ -869,7 +881,8 @@ pub fn toggle_gamebar(app: &Host) {
     let _ = app.settings().save(&unsaved);
     app.emit(crate::native_runtime::HostEvent::AlcorSettingsChanged);
     if let Some(st) = STATE.get() {
-        st.popups.show_status(
+        let alcor_cfg = app.settings().get().alcor;
+        st.popups.show_status_at(
             if next_enabled {
                 alcor_core::tr!("alcor.status.desktopOn")
             } else {
@@ -881,7 +894,8 @@ pub fn toggle_gamebar(app: &Host) {
             } else {
                 StatusTone::Error
             },
-            1800,
+            alcor_cfg.desktop_toast_duration_ms,
+            alcor_cfg.desktop_toast_position,
         );
     }
 }

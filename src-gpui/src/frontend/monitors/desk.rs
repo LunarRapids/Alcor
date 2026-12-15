@@ -46,6 +46,7 @@ pub(in crate::frontend) struct XboxExtras {
     pub frametime_curve: Vec<f32>,
     pub low_01_fps_curve: Vec<f32>,
     pub selected_key: String,
+    pub featured_charts: Vec<String>,
     pub show_fps: bool,
     pub show_low_fps: bool,
     pub show_frametime: bool,
@@ -53,6 +54,11 @@ pub(in crate::frontend) struct XboxExtras {
     pub show_avg_fps: bool,
     pub show_api: bool,
     pub show_chart: bool,
+    pub chart_dock: crate::settings::ChartDock,
+    pub metrics_cols: u8,
+    pub section_gap: u8,
+    pub edit_mode: bool,
+    pub drag_dock_target: Option<crate::settings::ChartDock>,
     /// When true, background & borders are 100% transparent without frost blur.
     pub pure_transparent: bool,
     /// "system" | "dark" | "light"
@@ -69,7 +75,7 @@ pub(in crate::frontend) struct XboxExtras {
 
 pub(in crate::frontend) fn panel_width_for(gauges_len: usize, extras: Option<&XboxExtras>) -> f32 {
     if let Some(w) = extras.and_then(|e| e.custom_width) {
-        return w.clamp(130., 1280.);
+        return w.clamp(240., 1160.);
     }
     let scale = extras.map_or(1.0, |e| (e.font_scale_pct.clamp(80, 150) as f32) / 100.0);
     let extra_rows = extras.map_or(0, |e| {
@@ -83,18 +89,51 @@ pub(in crate::frontend) fn panel_width_for(gauges_len: usize, extras: Option<&Xb
         };
         usize::from(e.show_fps) + usize::from(e.show_low_fps) + rtss_rows
     });
-    let show_chart = extras.map_or(true, |e| e.show_chart);
+    let dock = extras.map_or(crate::settings::ChartDock::Right, |e| e.chart_dock);
+    let cols = extras.map_or(0, |e| e.metrics_cols);
+    let chart_cnt = extras
+        .map(|e| e.featured_charts.len().clamp(1, 4))
+        .unwrap_or(1);
     let many_rows = gauges_len + extra_rows > 4;
-    if !show_chart {
-        let base = if many_rows { 268. } else { 154. };
-        return (base * scale).clamp(130., 560.);
+    if !dock.is_enabled() {
+        let col_count = if cols == 0 {
+            if many_rows { 2 } else { 1 }
+        } else {
+            cols as usize
+        };
+        let base = match col_count {
+            1 => 164.,
+            2 => 286.,
+            3 => 410.,
+            _ => 536.,
+        };
+        return (base * scale).clamp(150., 960.);
     }
-    let base = if many_rows {
-        PANEL_WIDTH_DOUBLE
-    } else {
-        PANEL_WIDTH_SINGLE
+    if dock.is_vertical_split() {
+        let col_base: f32 = match cols {
+            0 => if many_rows { 460. } else { 360. },
+            1 => 260.,
+            2 => 380.,
+            3 => 510.,
+            _ => 640.,
+        };
+        let chart_base: f32 = match chart_cnt {
+            1 => 340.,
+            2 => 440.,
+            3 => 560.,
+            _ => 660.,
+        };
+        return (col_base.max(chart_base) * scale).clamp(300., 1120.);
+    }
+    let base = match cols {
+        0 => if many_rows { PANEL_WIDTH_DOUBLE } else { PANEL_WIDTH_SINGLE },
+        1 => PANEL_WIDTH_SINGLE,
+        2 => PANEL_WIDTH_DOUBLE,
+        3 => 620.,
+        _ => 740.,
     };
-    (base * scale).clamp(300., 1200.)
+    let bump = if chart_cnt >= 3 { 48. } else { 0. };
+    ((base + bump) * scale).clamp(300., 1160.)
 }
 
 /// What the monitor draws.
@@ -790,8 +829,16 @@ pub(in crate::frontend) fn panel(
         .map_or(1.0, |e| (e.font_scale_pct.clamp(80, 150) as f32) / 100.0);
     let left_ratio = drawn
         .extras
-        .map_or(0.46, |e| (e.left_ratio_pct.clamp(30, 72) as f32) / 100.0);
-    let locked = drawn.extras.is_some_and(|e| e.locked);
+        .map_or(0.42, |e| (e.left_ratio_pct.clamp(30, 70) as f32) / 100.0);
+    let dock = drawn
+        .extras
+        .map_or(crate::settings::ChartDock::Right, |e| e.chart_dock);
+    let show_chart = dock.is_enabled();
+    let metrics_cols_pref = drawn.extras.map_or(0, |e| e.metrics_cols);
+    let section_gap = drawn.extras.map_or(8.0, |e| f32::from(e.section_gap.min(24)));
+    let edit_mode = drawn.extras.is_some_and(|e| e.edit_mode);
+    let drag_dock = drawn.extras.and_then(|e| e.drag_dock_target);
+    let locked = drawn.extras.is_some_and(|e| e.locked) && !edit_mode;
 
     let accent_rgb = crate::shell::alcor_render::system_accent_rgb(dark);
     let curve_stroke = crate::shell::alcor_render::rgb_to_hsla(accent_rgb, 0.96);
@@ -845,43 +892,68 @@ pub(in crate::frontend) fn panel(
         hsla(0., 0., 0.0, 0.18)
     };
 
+    let match_row_idx = |key_q: &str| -> Option<usize> {
+        rows.iter()
+            .position(|r| r.key.eq_ignore_ascii_case(key_q))
+            .or_else(|| {
+                rows.iter().position(|r| {
+                    if let Some((metric_part, suffix)) = key_q.split_once(':') {
+                        r.key.eq_ignore_ascii_case(key_q)
+                            || (r.key.starts_with(metric_part)
+                                && r.key.as_bytes().get(metric_part.len()) == Some(&b'@')
+                                && r.key.ends_with(&format!(":{suffix}")))
+                    } else {
+                        r.key.starts_with(key_q)
+                            && matches!(r.key.as_bytes().get(key_q.len()), Some(b'@' | b':'))
+                    }
+                })
+            })
+    };
+
     let selected_key = drawn
         .extras
         .map(|e| e.selected_key.as_str())
         .unwrap_or("cpu");
-    let featured_idx = rows
-        .iter()
-        .position(|r| r.key.eq_ignore_ascii_case(selected_key))
-        .or_else(|| {
-            // Handle device-qualified keys cleanly (e.g. "disk:read" -> "disk@0:read",
-            // "gpu" -> "gpu@0") without falsely matching "gpuTemperature" or "fps_low".
-            rows.iter().position(|r| {
-                if let Some((metric_part, suffix)) = selected_key.split_once(':') {
-                    let metric_match = r.key.eq_ignore_ascii_case(selected_key)
-                        || (r.key.starts_with(metric_part)
-                            && r.key.as_bytes().get(metric_part.len()) == Some(&b'@')
-                            && r.key.ends_with(&format!(":{suffix}")));
-                    metric_match
-                } else {
-                    r.key.starts_with(selected_key)
-                        && matches!(
-                            r.key.as_bytes().get(selected_key.len()),
-                            Some(b'@' | b':')
-                        )
+    let mut featured_indices: Vec<usize> = Vec::new();
+    if let Some(extras) = drawn.extras {
+        for k in &extras.featured_charts {
+            if let Some(idx) = match_row_idx(k)
+                && !featured_indices.contains(&idx)
+            {
+                featured_indices.push(idx);
+                if featured_indices.len() >= 4 {
+                    break;
                 }
-            })
-        })
-        .unwrap_or(0);
-
-    let show_chart = drawn.extras.map_or(true, |e| e.show_chart);
+            }
+        }
+    }
+    if featured_indices.is_empty() {
+        featured_indices.push(match_row_idx(selected_key).unwrap_or(0));
+    }
 
     let panel_w = width.unwrap_or_else(|| panel_width_for(drawn.gauges.len(), drawn.extras));
-    let left_w = if !show_chart {
+    let edit_bar_h: f32 = if edit_mode { 32.0 } else { 0.0 };
+    let divider_w: f32 = if show_chart {
+        section_gap.max(if edit_mode { 10.0 } else { 4.0 })
+    } else {
+        0.0
+    };
+    let numbers_w = if !show_chart || dock.is_vertical_split() {
         panel_w
     } else {
-        (panel_w * left_ratio).clamp(112., panel_w - 120.)
+        ((panel_w - divider_w) * left_ratio).clamp(112., (panel_w - divider_w - 112.).max(112.))
     };
-    let two_cols = rows.len() > 4 && left_w >= 190.;
+    let num_cols: usize = if metrics_cols_pref == 0 {
+        if !show_chart || dock.is_vertical_split() {
+            ((numbers_w / (122.0 * font_scale)).floor() as usize).clamp(1, 4)
+        } else if rows.len() > 4 && numbers_w >= 190. {
+            2
+        } else {
+            1
+        }
+    } else {
+        (metrics_cols_pref as usize).clamp(1, 4)
+    };
 
     let row_h = (27.0 * font_scale).round();
     let row_fs = (12.0 * font_scale).round();
@@ -889,9 +961,13 @@ pub(in crate::frontend) fn panel(
     let cat_h = (cat_fs + 5.0).round();
 
     let make_row_el = |idx: usize, row: &GameBarRow| -> AnyElement {
-        let is_sel = show_chart && idx == featured_idx;
+        let is_sel = show_chart && featured_indices.contains(&idx);
         let key_click = row.key.clone();
-        let on_select = if show_chart { drawn.on_select.clone() } else { None };
+        let on_select = if show_chart && !edit_mode {
+            drawn.on_select.clone()
+        } else {
+            None
+        };
         let mut item = div()
             .id(SharedString::from(format!("desk-row-{idx}-{}", row.key)))
             .w_full()
@@ -902,7 +978,7 @@ pub(in crate::frontend) fn panel(
             .items_center()
             .justify_between()
             .gap(px(4.))
-            .when(show_chart, |d| d.cursor_pointer())
+            .when(show_chart && !edit_mode, |d| d.cursor_pointer())
             .when(is_sel, |d| {
                 d.bg(pill_bg).when(!pure, |d| d.border_1().border_color(pill_border))
             })
@@ -982,7 +1058,7 @@ pub(in crate::frontend) fn panel(
     let mut cat_blocks: Vec<AnyElement> = Vec::new();
     let mut cat_rows_count = 0usize;
     for cat in &cats_present {
-        let mut members: Vec<(usize, &GameBarRow)> = rows
+        let members: Vec<(usize, &GameBarRow)> = rows
             .iter()
             .enumerate()
             .filter(|(_, r)| &r.cat == cat)
@@ -991,23 +1067,17 @@ pub(in crate::frontend) fn panel(
             continue;
         }
         let mut grid_rows: Vec<AnyElement> = Vec::new();
-        if two_cols {
-            let mut iter = members.drain(..);
-            while let Some((i1, r1)) = iter.next() {
+        if num_cols > 1 {
+            for chunk in members.chunks(num_cols) {
                 cat_rows_count += 1;
-                let second = iter.next();
-                let mut pair = div()
-                    .w_full()
-                    .flex()
-                    .items_center()
-                    .gap(px(4.))
-                    .child(div().flex_1().min_w_0().child(make_row_el(i1, r1)));
-                if let Some((i2, r2)) = second {
-                    pair = pair.child(div().flex_1().min_w_0().child(make_row_el(i2, r2)));
-                } else {
-                    pair = pair.child(div().flex_1().min_w_0());
+                let mut line = div().w_full().flex().items_center().gap(px(4.));
+                for &(idx, r) in chunk {
+                    line = line.child(div().flex_1().min_w_0().child(make_row_el(idx, r)));
                 }
-                grid_rows.push(pair.into_any_element());
+                for _ in chunk.len()..num_cols {
+                    line = line.child(div().flex_1().min_w_0());
+                }
+                grid_rows.push(line.into_any_element());
             }
         } else {
             for (i, r) in members {
@@ -1038,18 +1108,85 @@ pub(in crate::frontend) fn panel(
         );
     }
 
-    let left_pane = div()
-        .w(px(left_w))
-        .flex_shrink_0()
-        .py(px(10.))
-        .pl(px(10.))
-        .pr(px(4.))
+    let exact_numbers_h = 20.0
+        + cats_present.len() as f32 * cat_h
+        + cat_rows_count as f32 * (row_h + 2.0)
+        + cats_present.len().saturating_sub(1) as f32 * 4.0;
+
+    let chart_count = featured_indices.len().clamp(1, 4);
+    let min_curves_h = if !show_chart {
+        0.0
+    } else if dock.is_vertical_split() {
+        118.0 * font_scale
+    } else {
+        match chart_count {
+            1 => 168.0 * font_scale,
+            2 => 220.0 * font_scale,
+            3 => 280.0 * font_scale,
+            _ => 260.0 * font_scale,
+        }
+    };
+    let min_body_h = if !show_chart {
+        exact_numbers_h.max(120.0 * font_scale)
+    } else if dock.is_vertical_split() {
+        (exact_numbers_h + divider_w + min_curves_h).max(240.0 * font_scale)
+    } else {
+        exact_numbers_h.max(min_curves_h).max(176.0 * font_scale)
+    };
+    let panel_h = drawn
+        .extras
+        .and_then(|e| e.custom_height)
+        .map(|h| h.max(min_body_h + edit_bar_h))
+        .unwrap_or(min_body_h + edit_bar_h);
+    let body_h = (panel_h - edit_bar_h).max(min_body_h);
+    let numbers_h = if show_chart && dock.is_vertical_split() {
+        ((body_h - divider_w) * left_ratio)
+            .max(exact_numbers_h.min(body_h - divider_w - 86.0))
+            .clamp(84.0, (body_h - divider_w - 84.0).max(84.0))
+    } else {
+        body_h
+    };
+    let curves_h = if show_chart && dock.is_vertical_split() {
+        (body_h - divider_w - numbers_h).max(84.0)
+    } else {
+        body_h
+    };
+    let curves_w = if show_chart && dock.is_horizontal_split() {
+        (panel_w - divider_w - numbers_w).max(112.0)
+    } else {
+        panel_w
+    };
+
+    let edit_zone_border = curve_stroke.opacity(0.65);
+    let edit_zone_bg = if dark {
+        hsla(210. / 360., 0.22, 0.14, 0.55)
+    } else {
+        hsla(210. / 360., 0.20, 0.94, 0.65)
+    };
+
+    let numbers_pane = div()
+        .when(dock.is_horizontal_split() && show_chart, |d| {
+            d.w(px(numbers_w)).h(px(body_h)).flex_shrink_0()
+        })
+        .when(dock.is_vertical_split() && show_chart, |d| {
+            d.w_full().h(px(numbers_h)).flex_shrink_0()
+        })
+        .when(!show_chart, |d| d.w_full().h(px(body_h)))
+        .overflow_hidden()
+        .py(px(8.))
+        .px(px(8.))
+        .when(edit_mode, |d| {
+            d.rounded(px(6.))
+                .border_1()
+                .border_color(edit_zone_border)
+                .bg(edit_zone_bg)
+        })
         .flex()
         .flex_col()
         .gap(px(4.))
         .children(cat_blocks);
 
-    let featured = rows.get(featured_idx).cloned().unwrap_or(GameBarRow {
+    let fallback_row = GameBarRow {
         key: "cpu".into(),
         cat: MetricCat::Cpu,
         label: crate::frontend::theme::label("components.alcor.desk.usage"),
@@ -1063,164 +1200,456 @@ pub(in crate::frontend) fn panel(
         y_max: 100.0,
         samples: vec![0.0; 2],
         level: Level::Normal,
-    });
+    };
 
-    let samples = featured.samples.clone();
-    let y_max = featured.y_max.max(1.0);
-
-    // Chart automatically expands vertically to fill right_pane's entire lower portion.
-    let chart_canvas = canvas(
-        move |bounds, _, _| bounds,
-        move |bounds, _, window, _| {
-            if samples.len() < 2 || f32::from(bounds.size.width) <= 4.0 {
-                return;
-            }
-            let w = f32::from(bounds.size.width);
-            let h = f32::from(bounds.size.height);
-            let x0 = f32::from(bounds.origin.x);
-            let y0 = f32::from(bounds.origin.y);
-            let n = samples.len();
-
-            let mut fill_path = PathBuilder::fill();
-            fill_path.move_to(point(px(x0), px(y0 + h)));
-            let mut stroke_path = PathBuilder::stroke(px(2.0));
-
-            for (i, &val) in samples.iter().enumerate() {
-                let frac_x = if n > 1 { i as f32 / (n - 1) as f32 } else { 1.0 };
-                let frac_y = (val / y_max).clamp(0.0, 1.0);
-                let px_x = x0 + frac_x * w;
-                let px_y = y0 + h - frac_y * (h - 4.0) - 2.0;
-                let pt = point(px(px_x), px(px_y));
-                fill_path.line_to(pt);
-                if i == 0 {
-                    stroke_path.move_to(pt);
-                } else {
-                    stroke_path.line_to(pt);
+    let build_chart_tile = |row: GameBarRow, compact: bool| -> AnyElement {
+        let samples = row.samples.clone();
+        let y_max = row.y_max.max(1.0);
+        let tile_canvas = canvas(
+            move |bounds, _, _| bounds,
+            move |bounds, _, window, _| {
+                if samples.len() < 2 || f32::from(bounds.size.width) <= 4.0 {
+                    return;
                 }
-            }
-            fill_path.line_to(point(px(x0 + w), px(y0 + h)));
-            fill_path.close();
+                let w = f32::from(bounds.size.width);
+                let h = f32::from(bounds.size.height);
+                let x0 = f32::from(bounds.origin.x);
+                let y0 = f32::from(bounds.origin.y);
+                let n = samples.len();
 
-            if let Ok(built_fill) = fill_path.build() {
-                window.paint_path(built_fill, curve_fill);
-            }
-            if let Ok(built_stroke) = stroke_path.build() {
-                window.paint_path(built_stroke, curve_stroke);
-            }
-            window.paint_quad(fill(
-                Bounds::new(point(px(x0), px(y0 + h - 1.0)), size(px(w), px(1.0))),
-                rule_color,
-            ));
-        },
-    )
-    .w_full()
-    .flex_1()
-    .min_h(px(76.));
+                let mut fill_path = PathBuilder::fill();
+                fill_path.move_to(point(px(x0), px(y0 + h)));
+                let mut stroke_path = PathBuilder::stroke(px(if compact { 1.6 } else { 2.0 }));
 
-    let big_fs = (32.0 * font_scale).round();
-    let big_lh = (35.0 * font_scale).round();
-    let sub_fs = (12.0 * font_scale).round();
+                for (i, &val) in samples.iter().enumerate() {
+                    let frac_x = if n > 1 { i as f32 / (n - 1) as f32 } else { 1.0 };
+                    let frac_y = (val / y_max).clamp(0.0, 1.0);
+                    let px_x = x0 + frac_x * w;
+                    let px_y = y0 + h - frac_y * (h - 4.0) - 2.0;
+                    let pt = point(px(px_x), px(px_y));
+                    fill_path.line_to(pt);
+                    if i == 0 {
+                        stroke_path.move_to(pt);
+                    } else {
+                        stroke_path.line_to(pt);
+                    }
+                }
+                fill_path.line_to(point(px(x0 + w), px(y0 + h)));
+                fill_path.close();
 
-    let exact_left_h = 20.0
-        + cats_present.len() as f32 * cat_h
-        + cat_rows_count as f32 * (row_h + 2.0)
-        + cats_present.len().saturating_sub(1) as f32 * 4.0;
-    let panel_h = drawn
-        .extras
-        .and_then(|e| e.custom_height)
-        .unwrap_or(exact_left_h)
-        .max(exact_left_h)
-        .max(176.0 * font_scale);
-
-    let splitter = div()
-        .w(px(5.))
-        .h(px(panel_h))
-        .flex()
-        .items_center()
-        .justify_center()
-        .when(!locked && !pure, |d| {
-            d.child(div().w(px(2.)).h(px(30.)).rounded_full().bg(rule_color))
-        });
-
-    let right_pane = div()
-        .flex_1()
-        .min_w_0()
-        .h(px(panel_h))
-        .pl(px(8.))
-        .pr(px(14.))
-        .py(px(10.))
-        .flex()
-        .flex_col()
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .flex_shrink_0()
-                .child(
-                    div()
-                        .flex()
-                        .items_baseline()
-                        .justify_between()
-                        .gap(px(6.))
-                        .child(
-                            div()
-                                .text_size(px(big_fs))
-                                .line_height(px(big_lh))
-                                .font_weight(FontWeight::BOLD)
-                                .text_color(value_color(featured.level))
-                                .truncate()
-                                .child(featured.big_value),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(row_fs))
-                                .text_color(ink_sub)
-                                .flex_shrink_0()
-                                .child(featured.y_max_label),
-                        ),
-                )
-                .when(!featured.subtitle.is_empty(), |d| {
-                    d.child(
-                        div()
-                            .mt(px(3.))
-                            .text_size(px(sub_fs))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(ink_sub)
-                            .truncate()
-                            .child(featured.subtitle),
-                    )
-                }),
+                if let Ok(built_fill) = fill_path.build() {
+                    window.paint_path(built_fill, curve_fill);
+                }
+                if let Ok(built_stroke) = stroke_path.build() {
+                    window.paint_path(built_stroke, curve_stroke);
+                }
+                window.paint_quad(fill(
+                    Bounds::new(point(px(x0), px(y0 + h - 1.0)), size(px(w), px(1.0))),
+                    rule_color,
+                ));
+            },
         )
-        .child(
+        .w_full()
+        .flex_1()
+        .min_h(px(if compact { 32. } else { 64. }));
+
+        if compact {
+            let hdr_fs = (11.5 * font_scale).round();
+            let val_fs = (15.5 * font_scale).round();
             div()
-                .mt(px(10.))
                 .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .p(px(6.))
+                .rounded(px(6.))
+                .when(!pure, |d| d.bg(pill_bg.opacity(0.6)))
                 .flex()
                 .flex_col()
-                .gap(px(4.))
-                .child(chart_canvas)
+                .gap(px(3.))
                 .child(
                     div()
                         .flex_shrink_0()
                         .flex()
-                        .items_center()
+                        .items_baseline()
                         .justify_between()
-                        .text_size(px((11.0 * font_scale).round()))
-                        .text_color(ink_sub)
-                        .child(crate::frontend::theme::label("components.alcor.desk.window60s"))
-                        .child("0"),
-                ),
-        );
+                        .gap(px(4.))
+                        .child(
+                            div()
+                                .text_size(px(hdr_fs))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(ink_sub)
+                                .truncate()
+                                .child(format!("{} · {}", row.cat.title(multi_gpu), row.label)),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(val_fs))
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(value_color(row.level))
+                                .flex_shrink_0()
+                                .child(row.value_short),
+                        ),
+                )
+                .child(tile_canvas)
+                .into_any_element()
+        } else {
+            let big_fs = (30.0 * font_scale).round();
+            let big_lh = (33.0 * font_scale).round();
+            let sub_fs = (12.0 * font_scale).round();
+            div()
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_shrink_0()
+                        .child(
+                            div()
+                                .flex()
+                                .items_baseline()
+                                .justify_between()
+                                .gap(px(6.))
+                                .child(
+                                    div()
+                                        .text_size(px(big_fs))
+                                        .line_height(px(big_lh))
+                                        .font_weight(FontWeight::BOLD)
+                                        .text_color(value_color(row.level))
+                                        .truncate()
+                                        .child(row.big_value),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(row_fs))
+                                        .text_color(ink_sub)
+                                        .flex_shrink_0()
+                                        .child(row.y_max_label),
+                                ),
+                        )
+                        .when(!row.subtitle.is_empty(), |d| {
+                            d.child(
+                                div()
+                                    .mt(px(3.))
+                                    .text_size(px(sub_fs))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(ink_sub)
+                                    .truncate()
+                                    .child(row.subtitle),
+                            )
+                        }),
+                )
+                .child(
+                    div()
+                        .mt(px(8.))
+                        .flex_1()
+                        .flex()
+                        .flex_col()
+                        .gap(px(3.))
+                        .child(tile_canvas)
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .text_size(px((11.0 * font_scale).round()))
+                                .text_color(ink_sub)
+                                .child(crate::frontend::theme::label(
+                                    "components.alcor.desk.window60s",
+                                ))
+                                .child("0"),
+                        ),
+                )
+                .into_any_element()
+        }
+    };
+
+    let selected_rows: Vec<GameBarRow> = featured_indices
+        .iter()
+        .map(|&idx| rows.get(idx).cloned().unwrap_or_else(|| fallback_row.clone()))
+        .collect();
+    let multi_chart = selected_rows.len() > 1;
+    let use_2x2 = selected_rows.len() == 4 && curves_w >= 260. && curves_h >= 176.;
+
+    let curves_content: AnyElement = if use_2x2 {
+        let mut iter = selected_rows.into_iter();
+        let r0 = iter.next().unwrap();
+        let r1 = iter.next().unwrap();
+        let r2 = iter.next().unwrap();
+        let r3 = iter.next().unwrap();
+        div()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .gap(px(6.))
+                    .child(build_chart_tile(r0, true))
+                    .child(build_chart_tile(r1, true)),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .gap(px(6.))
+                    .child(build_chart_tile(r2, true))
+                    .child(build_chart_tile(r3, true)),
+            )
+            .into_any_element()
+    } else if dock.is_vertical_split() && multi_chart {
+        div()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .flex()
+            .gap(px(6.))
+            .children(selected_rows.into_iter().map(|r| build_chart_tile(r, true)))
+            .into_any_element()
+    } else {
+        div()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .children(
+                selected_rows
+                    .into_iter()
+                    .map(|r| build_chart_tile(r, multi_chart)),
+            )
+            .into_any_element()
+    };
+
+    let curves_pane = div()
+        .flex_1()
+        .min_w_0()
+        .min_h_0()
+        .when(dock.is_horizontal_split(), |d| d.h(px(body_h)))
+        .when(dock.is_vertical_split(), |d| d.w_full().h(px(curves_h)))
+        .p(px(8.))
+        .when(edit_mode, |d| {
+            d.rounded(px(6.))
+                .border_1()
+                .border_color(edit_zone_border)
+                .bg(edit_zone_bg)
+        })
+        .flex()
+        .flex_col()
+        .when(edit_mode, |d| {
+            d.child(
+                div()
+                    .h(px(22.))
+                    .mb(px(4.))
+                    .px(px(6.))
+                    .rounded(px(4.))
+                    .bg(curve_stroke.opacity(0.20))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .text_size(px(11.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(ink_hi)
+                    .child(crate::frontend::theme::label(
+                        "components.alcor.desk.editCurveHandle",
+                    )),
+            )
+        })
+        .child(curves_content);
+
+    let splitter = if dock.is_vertical_split() {
+        div()
+            .w_full()
+            .h(px(divider_w))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .when(edit_mode || (!locked && !pure), |d| {
+                d.child(
+                    div()
+                        .h(px(if edit_mode { 3. } else { 2. }))
+                        .w(px(if edit_mode { 42. } else { 30. }))
+                        .rounded_full()
+                        .bg(if edit_mode { curve_stroke } else { rule_color }),
+                )
+            })
+    } else {
+        div()
+            .w(px(divider_w))
+            .h(px(body_h))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .when(edit_mode || (!locked && !pure), |d| {
+                d.child(
+                    div()
+                        .w(px(if edit_mode { 3. } else { 2. }))
+                        .h(px(if edit_mode { 42. } else { 30. }))
+                        .rounded_full()
+                        .bg(if edit_mode { curve_stroke } else { rule_color }),
+                )
+            })
+    };
+
+    let body = match dock {
+        crate::settings::ChartDock::Off => div()
+            .w_full()
+            .h(px(body_h))
+            .flex()
+            .items_stretch()
+            .child(numbers_pane),
+        crate::settings::ChartDock::Right => div()
+            .w_full()
+            .h(px(body_h))
+            .flex()
+            .items_stretch()
+            .child(numbers_pane)
+            .child(splitter)
+            .child(curves_pane),
+        crate::settings::ChartDock::Left => div()
+            .w_full()
+            .h(px(body_h))
+            .flex()
+            .items_stretch()
+            .child(curves_pane)
+            .child(splitter)
+            .child(numbers_pane),
+        crate::settings::ChartDock::Bottom => div()
+            .w_full()
+            .h(px(body_h))
+            .flex()
+            .flex_col()
+            .items_stretch()
+            .child(numbers_pane)
+            .child(splitter)
+            .child(curves_pane),
+        crate::settings::ChartDock::Top => div()
+            .w_full()
+            .h(px(body_h))
+            .flex()
+            .flex_col()
+            .items_stretch()
+            .child(curves_pane)
+            .child(splitter)
+            .child(numbers_pane),
+    };
 
     let mut root = div()
+        .relative()
         .w(px(panel_w))
         .h(px(panel_h))
-        .when(!pure, |d| d.rounded(px(8.)))
+        .when(!pure || edit_mode, |d| d.rounded(px(8.)))
+        .when(edit_mode, |d| {
+            d.border_1()
+                .border_color(curve_stroke.opacity(0.9))
+                .bg(if dark {
+                    hsla(220. / 360., 0.16, 0.10, 0.78)
+                } else {
+                    hsla(210. / 360., 0.16, 0.96, 0.82)
+                })
+        })
         .flex()
-        .items_stretch()
-        .child(left_pane);
-    if show_chart {
-        root = root.child(splitter).child(right_pane);
+        .flex_col();
+
+    if edit_mode {
+        let ratio_pct = drawn.extras.map_or(42, |e| e.left_ratio_pct);
+        let done_btn = div()
+            .id("desk-edit-done")
+            .px(px(10.))
+            .h(px(22.))
+            .rounded(px(5.))
+            .bg(curve_stroke)
+            .text_color(hsla(0., 0., 1., 0.98))
+            .text_size(px(11.5))
+            .font_weight(FontWeight::SEMIBOLD)
+            .cursor_pointer()
+            .flex()
+            .items_center()
+            .child(crate::frontend::theme::label(
+                "components.alcor.desk.editDone",
+            ))
+            .on_mouse_down(MouseButton::Left, |_, _, _| {
+                crate::shell::desk::set_edit_mode(false);
+            });
+        let edit_bar = div()
+            .w_full()
+            .h(px(edit_bar_h))
+            .flex_shrink_0()
+            .px(px(10.))
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(8.))
+            .border_b_1()
+            .border_color(rule_color)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(11.5))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(ink_hi)
+                    .child(alcor_core::tr!(
+                        "components.alcor.desk.editBarInfo",
+                        w = panel_w.round() as i32,
+                        h = panel_h.round() as i32,
+                        ratio = ratio_pct
+                    )),
+            )
+            .child(done_btn);
+        root = root.child(edit_bar);
     }
+
+    root = root.child(body);
+
+    // Live drop-zone overlay when dragging the Curve zone handle toward any side in Edit Mode.
+    if let Some(target) = drag_dock {
+        let drop_fill = curve_stroke.opacity(0.28);
+        let drop_box = div()
+            .absolute()
+            .rounded(px(6.))
+            .border_2()
+            .border_color(curve_stroke)
+            .bg(drop_fill);
+        let overlay = match target {
+            crate::settings::ChartDock::Left => drop_box
+                .top(px(edit_bar_h + 4.))
+                .bottom(px(4.))
+                .left(px(4.))
+                .w(px((panel_w * 0.42).max(80.))),
+            crate::settings::ChartDock::Right => drop_box
+                .top(px(edit_bar_h + 4.))
+                .bottom(px(4.))
+                .right(px(4.))
+                .w(px((panel_w * 0.42).max(80.))),
+            crate::settings::ChartDock::Top => drop_box
+                .top(px(edit_bar_h + 4.))
+                .left(px(4.))
+                .right(px(4.))
+                .h(px((body_h * 0.42).max(60.))),
+            crate::settings::ChartDock::Bottom => drop_box
+                .bottom(px(4.))
+                .left(px(4.))
+                .right(px(4.))
+                .h(px((body_h * 0.42).max(60.))),
+            crate::settings::ChartDock::Off => drop_box,
+        };
+        root = root.child(overlay);
+    }
+
     root
 }

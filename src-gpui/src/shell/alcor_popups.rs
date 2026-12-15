@@ -12,8 +12,9 @@ use super::alcor_render::{
 };
 use super::taskbar_draw::Painter;
 use alcor_media::lock_keys::{LockKeyEvent, LockKeyKind};
+use crate::settings::PopupPosition;
 use std::cell::RefCell;
-use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU8, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 use windows::Win32::Foundation::{
@@ -137,6 +138,39 @@ unsafe fn reassert_topmost_if_obscured(hwnd: HWND) {
     }
 }
 
+fn compute_popup_origin(
+    wa: RECT,
+    w: i32,
+    h: i32,
+    s: f32,
+    pos: PopupPosition,
+    top_margin_dip: f32,
+    bottom_margin_dip: f32,
+    fs_quiet: bool,
+) -> (i32, i32, i32) {
+    let side_margin = (24.0 * s).round() as i32;
+    let top_margin = (top_margin_dip * s).round() as i32;
+    let bottom_margin = (bottom_margin_dip * s).round() as i32;
+    let slide_abs = if fs_quiet {
+        0
+    } else {
+        (12.0 * s).round() as i32
+    };
+    let x = match pos {
+        PopupPosition::TopLeft | PopupPosition::BottomLeft => wa.left + side_margin,
+        PopupPosition::TopRight | PopupPosition::BottomRight => wa.right - w - side_margin,
+        PopupPosition::TopCenter | PopupPosition::BottomCenter => {
+            wa.left + (wa.right - wa.left - w) / 2
+        }
+    };
+    let (y, signed_slide) = if pos.is_bottom() {
+        (wa.bottom - h - bottom_margin, slide_abs)
+    } else {
+        (wa.top + top_margin, -slide_abs)
+    };
+    (x, y, signed_slide)
+}
+
 const ANIM_TICK_AC_MS: i32 = 8; // 125 Hz via CREATE_WAITABLE_TIMER_HIGH_RESOLUTION on AC
 const ANIM_TICK_DC_MS: i32 = 16; // 60 Hz power-saving animation on battery DC
 const ENTER_MS: f32 = 160.0;
@@ -161,6 +195,7 @@ struct StatusPayload {
     text: String,
     tone: StatusTone,
     duration_ms: u32,
+    position: PopupPosition,
     actions: Vec<PopupAction>,
     on_body_click: Option<Arc<dyn Fn() + Send + Sync>>,
 }
@@ -175,6 +210,7 @@ struct SharedPopups {
     lock_payload: Mutex<Option<LockKeyEvent>>,
     status_payload: Mutex<Option<StatusPayload>>,
     lock_duration_ms: AtomicU32,
+    lock_position: AtomicU8,
     lock_acrylic: AtomicBool,
     dark_mode: AtomicBool,
 }
@@ -185,11 +221,17 @@ pub struct AlcorPopupsHandle {
 }
 
 impl AlcorPopupsHandle {
-    pub fn spawn(lock_duration_ms: u32, lock_acrylic: bool, dark_mode: bool) -> Self {
+    pub fn spawn(
+        lock_duration_ms: u32,
+        lock_position: PopupPosition,
+        lock_acrylic: bool,
+        dark_mode: bool,
+    ) -> Self {
         let shared = Arc::new(SharedPopups {
             lock_payload: Mutex::new(None),
             status_payload: Mutex::new(None),
             lock_duration_ms: AtomicU32::new(lock_duration_ms.clamp(500, 10_000)),
+            lock_position: AtomicU8::new(lock_position.as_u8()),
             lock_acrylic: AtomicBool::new(lock_acrylic),
             dark_mode: AtomicBool::new(dark_mode),
         });
@@ -207,10 +249,19 @@ impl AlcorPopupsHandle {
         Self { shared, hwnd }
     }
 
-    pub fn update_prefs(&self, lock_duration_ms: u32, lock_acrylic: bool, dark_mode: bool) {
+    pub fn update_prefs(
+        &self,
+        lock_duration_ms: u32,
+        lock_position: PopupPosition,
+        lock_acrylic: bool,
+        dark_mode: bool,
+    ) {
         self.shared
             .lock_duration_ms
             .store(lock_duration_ms.clamp(500, 10_000), Ordering::Release);
+        self.shared
+            .lock_position
+            .store(lock_position.as_u8(), Ordering::Release);
         self.shared
             .lock_acrylic
             .store(lock_acrylic, Ordering::Release);
@@ -236,18 +287,30 @@ impl AlcorPopupsHandle {
         }
     }
 
-    /// Always-topmost status toast (NEVER suppressed in fullscreen games; adaptive width).
+    /// Always-topmost status toast at top-center (NEVER suppressed in fullscreen games).
     pub fn show_status(&self, text: impl Into<String>, tone: StatusTone, duration_ms: u32) {
-        self.show_status_clickable(text, tone, duration_ms, None);
+        self.show_status_clickable_at(text, tone, duration_ms, PopupPosition::TopCenter, None);
     }
 
-    /// Always-topmost status toast with an optional body click callback (e.g. reveal saved file).
-    /// When `on_body_click` is `None`, the toast stays strictly click-through (`WS_EX_TRANSPARENT`).
-    pub fn show_status_clickable(
+    /// Always-topmost status toast at a configurable screen anchor position.
+    pub fn show_status_at(
         &self,
         text: impl Into<String>,
         tone: StatusTone,
         duration_ms: u32,
+        position: PopupPosition,
+    ) {
+        self.show_status_clickable_at(text, tone, duration_ms, position, None);
+    }
+
+    /// Always-topmost status toast with an optional body click callback and configurable position.
+    /// When `on_body_click` is `None`, the toast stays strictly click-through (`WS_EX_TRANSPARENT`).
+    pub fn show_status_clickable_at(
+        &self,
+        text: impl Into<String>,
+        tone: StatusTone,
+        duration_ms: u32,
+        position: PopupPosition,
         on_body_click: Option<Arc<dyn Fn() + Send + Sync>>,
     ) {
         *self
@@ -257,7 +320,8 @@ impl AlcorPopupsHandle {
             .unwrap_or_else(|e| e.into_inner()) = Some(StatusPayload {
             text: text.into(),
             tone,
-            duration_ms: duration_ms.clamp(1200, 15_000),
+            duration_ms: duration_ms.clamp(500, 15_000),
+            position,
             actions: Vec::new(),
             on_body_click,
         });
@@ -289,7 +353,8 @@ impl AlcorPopupsHandle {
             .unwrap_or_else(|e| e.into_inner()) = Some(StatusPayload {
             text: text.into(),
             tone,
-            duration_ms: duration_ms.clamp(1200, 15_000),
+            duration_ms: duration_ms.clamp(500, 15_000),
+            position: PopupPosition::TopCenter,
             actions,
             on_body_click: None,
         });
@@ -692,9 +757,8 @@ impl PopupsCtx {
 
         self.lock_canvas = Some(canvas);
 
-        let x = wa.left + (wa.right - wa.left - w) / 2;
-        let y = wa.bottom - h - (44.0 * s).round() as i32;
-        let slide = (12.0 * s).round() as i32;
+        let pos = PopupPosition::from_u8(self.shared.lock_position.load(Ordering::Acquire));
+        let (x, y, slide) = compute_popup_origin(wa, w, h, s, pos, 24.0, 44.0, false);
 
         let already_visible = matches!(
             self.lock_anim.phase,
@@ -1029,15 +1093,7 @@ impl PopupsCtx {
 
         self.status_canvas = Some(canvas);
 
-        let x = wa.left + (wa.right - wa.left - w) / 2;
-        let y = wa.top + (24.0 * s).round() as i32;
-        // Zero window-position movement over fullscreen games (opacity-only fade via DComp)
-        // to avoid 125 Hz SetWindowPos / DWM recomposition spikes while gaming.
-        let slide = if fs_quiet {
-            0
-        } else {
-            (12.0 * s).round() as i32
-        };
+        let (x, y, slide) = compute_popup_origin(wa, w, h, s, payload.position, 24.0, 44.0, fs_quiet);
 
         if animate_enter {
             self.status_anim = AnimState {
@@ -1046,7 +1102,7 @@ impl PopupsCtx {
                 base_x: x,
                 base_y: y,
                 slide_px: slide,
-                last_dy: -slide,
+                last_dy: slide,
             };
         }
 
@@ -1080,7 +1136,7 @@ impl PopupsCtx {
                     self.status_hwnd,
                     Some(HWND_TOPMOST),
                     x,
-                    y - slide,
+                    y + slide,
                     w,
                     h,
                     SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOOWNERZORDER,
@@ -1100,7 +1156,7 @@ impl PopupsCtx {
             AnimPhase::Entering => {
                 let t = (self.status_anim.started.elapsed().as_secs_f32() * 1000.0) / ENTER_MS;
                 let e = ease_out_cubic(t);
-                let dy = -((1.0 - e) * self.status_anim.slide_px as f32).round() as i32;
+                let dy = ((1.0 - e) * self.status_anim.slide_px as f32).round() as i32;
                 if let (Some(dcomp), Some(c)) = (&mut self.status_dcomp, &self.status_canvas) {
                     c.to_bgra_bytes_alpha_into(&mut self.status_scratch, false, e);
                     dcomp.present(self.status_w, self.status_h, &self.status_scratch);
@@ -1126,7 +1182,7 @@ impl PopupsCtx {
             AnimPhase::Exiting => {
                 let t = (self.status_anim.started.elapsed().as_secs_f32() * 1000.0) / EXIT_MS;
                 let e = ease_in_cubic(t);
-                let dy = -(e * self.status_anim.slide_px as f32).round() as i32;
+                let dy = (e * self.status_anim.slide_px as f32).round() as i32;
                 let alpha = (1.0 - e).clamp(0.0, 1.0);
                 if let (Some(dcomp), Some(c)) = (&mut self.status_dcomp, &self.status_canvas) {
                     c.to_bgra_bytes_alpha_into(&mut self.status_scratch, false, alpha);

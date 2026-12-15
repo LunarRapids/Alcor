@@ -31,7 +31,9 @@ impl Desktop {
 
         let effective_note = match power.mode {
             PowerPolicyMode::Auto => {
-                if effective_ac {
+                if !has_battery {
+                    label("settings.power.modeAutoDescDesktop")
+                } else if effective_ac {
                     label("settings.power.modeAutoDescAc")
                 } else {
                     label("settings.power.modeAutoDescDc")
@@ -84,8 +86,13 @@ impl Desktop {
             mode_terms,
         );
 
-        // When "Always AC" is chosen, all DC-specific sub-policies are greyed out.
-        let dc_disabled = power.mode == PowerPolicyMode::AlwaysAc;
+        // Rule 1:
+        // - AlwaysAc disables all 4 DC sub-options.
+        // - Desktop without battery in Auto mode also disables all 4 DC sub-options
+        //   (can never trigger battery mode unless explicitly set to AlwaysDc).
+        // - Laptop with battery in Auto + AC keeps them editable for pre-configuration.
+        let dc_disabled = power.mode == PowerPolicyMode::AlwaysAc
+            || (!has_battery && power.mode == PowerPolicyMode::Auto);
 
         // 1. Instant Replay battery policy (defaults to KeepAndRemind)
         let replay_opts = [

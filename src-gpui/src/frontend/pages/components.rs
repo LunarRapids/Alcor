@@ -878,8 +878,12 @@ impl Desktop {
             let part = row.id.clone();
             let desktop = desktop.clone();
             let (group, controls) = named.unzip();
+            let opt_group = group
+                .clone()
+                .unwrap_or_else(|| SharedString::from(format!("{anchor_name}-drag")));
+            let sortable_opt = row.metrics.len() > 1;
             let element = Button::new(SharedString::from(anchor_name.clone()))
-                .when_some(group, |option, group| option.group(group))
+                .group(opt_group.clone())
                 .relative()
                 .h(px(OPTION))
                 .min_w_0()
@@ -900,9 +904,19 @@ impl Desktop {
                         .hover(move |style| style.bg(p.hover))
                         .active(move |style| style.bg(p.press))
                 })
+                .when(sortable_opt && !lifted, |option| option.cursor_grab())
                 .child(self.check_box(on, false))
-                .child(div().min_w_0().truncate().child(name))
+                .child(div().flex_1().min_w_0().truncate().child(name))
                 .children(controls)
+                .when(sortable_opt, |option| {
+                    option.child(
+                        div()
+                            .flex_shrink_0()
+                            .opacity(0.0)
+                            .group_hover(opt_group, |s| s.opacity(0.75))
+                            .child(icon("GripIcon", p.muted).size(px(12.))),
+                    )
+                })
                 .child(record(&list, &row.id, key))
                 .when(test, |option| option.child(anchor(anchor_name)))
                 .on_mouse_down(
@@ -1058,7 +1072,9 @@ impl Desktop {
             let keys = fps_keys.clone();
             let key_owned = key.to_owned();
             let key_click = key.to_owned();
+            let opt_group = SharedString::from(format!("{id}-fps-{key}-grp"));
             let element = Button::new(SharedString::from(format!("{id}-fps-{key}")))
+                .group(opt_group.clone())
                 .relative()
                 .h(px(OPTION))
                 .min_w_0()
@@ -1075,11 +1091,21 @@ impl Desktop {
                 .role(Role::CheckBox)
                 .aria_toggled(if on { Toggled::True } else { Toggled::False })
                 .when(!lifted && !item_disabled, |opt| {
-                    opt.hover(move |s| s.bg(p.hover))
+                    opt.cursor_grab()
+                        .hover(move |s| s.bg(p.hover))
                         .active(move |s| s.bg(p.press))
                 })
                 .child(self.check_box(on, item_disabled))
-                .child(div().min_w_0().truncate().child(name))
+                .child(div().flex_1().min_w_0().truncate().child(name))
+                .when(!item_disabled, |opt| {
+                    opt.child(
+                        div()
+                            .flex_shrink_0()
+                            .opacity(0.0)
+                            .group_hover(opt_group, |s| s.opacity(0.75))
+                            .child(icon("GripIcon", p.muted).size(px(12.))),
+                    )
+                })
                 .child(record(&list, "fps", key))
                 .when(!item_disabled, |opt| {
                     opt.on_mouse_down(
@@ -1125,6 +1151,52 @@ impl Desktop {
                     })
                 });
             shift::shifted(element, offset, 1.).into_any_element()
+        };
+
+        // Compute sequential 1-based rank for each category that has at least one active reading.
+        let mut active_cat_ranks: HashMap<String, usize> = HashMap::new();
+        {
+            let mut rank = 0usize;
+            for key_str in &kind_keys {
+                let has_active = if monitor == Monitor::Desktop && key_str == "fps" {
+                    let a = &self.held.settings.alcor;
+                    a.gamebar_show_fps
+                        || a.gamebar_show_low_fps
+                        || (rtss_live
+                            && (a.rtss.show_frametime
+                                || a.rtss.show_low_01_fps
+                                || a.rtss.show_avg_fps
+                                || a.rtss.show_api))
+                } else if let Some(kind) = kinds.iter().find(|k| k.key == key_str.as_str()) {
+                    chosen.iter().any(|r| kind.metrics.contains(&r.metric))
+                } else {
+                    false
+                };
+                if has_active {
+                    rank += 1;
+                    active_cat_ranks.insert(key_str.clone(), rank);
+                }
+            }
+        }
+        let rank_badge = |rank: Option<usize>| -> AnyElement {
+            match rank {
+                Some(n) => div()
+                    .min_w(px(18.))
+                    .h(px(18.))
+                    .px(px(4.))
+                    .rounded_full()
+                    .bg(p.accent.opacity(0.14))
+                    .text_color(p.accent)
+                    .text_size(theme::font(11.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .flex_shrink_0()
+                    .child(n.to_string())
+                    .into_any_element(),
+                None => div().w(px(18.)).flex_shrink_0().into_any_element(),
+            }
         };
 
         let block_lifted = lift.as_ref().filter(|lift| lift.list == id);
@@ -1185,6 +1257,52 @@ impl Desktop {
                     }
                     let keys = kind_keys.clone();
                     let desktop = desktop.clone();
+                    let fps_rank = active_cat_ranks.get("fps").copied();
+                    let fps_grid = div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.))
+                        .child(
+                            grid()
+                                .relative()
+                                .child(record(&format!("{id}/fps"), "fps", ""))
+                                .children(fps_keys.iter().map(|k| fps_option(k))),
+                        )
+                        .when(!rtss_live, |col| {
+                            col.child(
+                                div()
+                                    .px(px(6.))
+                                    .flex()
+                                    .items_center()
+                                    .flex_wrap()
+                                    .gap(px(6.))
+                                    .text_size(theme::font(12.))
+                                    .text_color(p.muted)
+                                    .child(icon("InfoIcon", p.muted).size(px(13.)))
+                                    .child(label("components.alcor.rtss.deskHint"))
+                                    .child(
+                                        Button::new("desk-goto-rtss-settings")
+                                            .px(px(6.))
+                                            .py(px(1.))
+                                            .rounded(px(4.))
+                                            .text_size(theme::font(12.))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(p.accent)
+                                            .hover(move |s| s.bg(p.hover))
+                                            .child(label("components.alcor.rtss.gotoSettings"))
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.locate_setting(
+                                                    "privilege",
+                                                    "rtssSampling",
+                                                    window,
+                                                    cx,
+                                                );
+                                            })),
+                                    ),
+                            )
+                        });
                     let fps_row = div()
                         .flex()
                         .items_start()
@@ -1197,18 +1315,16 @@ impl Desktop {
                                 .min_h(px(OPTION))
                                 .flex()
                                 .items_center()
+                                .gap(px(8.))
                                 .cursor_grab()
                                 .text_size(theme::font(13.))
                                 .text_color(p.ink)
+                                .child(rank_badge(fps_rank))
                                 .child(label("components.metrics.fpsGroup")),
                         )
-                        .child(
-                            grid()
-                                .relative()
-                                .child(record(&format!("{id}/fps"), "fps", ""))
-                                .children(fps_keys.iter().map(|k| fps_option(k))),
-                        );
+                        .child(fps_grid);
                     let block = block
+                        .hover(move |s| s.bg(p.hover.opacity(0.45)))
                         .when(index > 0, |block| {
                             block.child(
                                 div()
@@ -1220,7 +1336,12 @@ impl Desktop {
                                     .bg(p.stroke),
                             )
                         })
-                        .child(grip(p.faint).cursor_grab())
+                        .child(
+                            grip(p.muted)
+                                .opacity(0.55)
+                                .group_hover(group.clone(), |s| s.opacity(1.0))
+                                .cursor_grab(),
+                        )
                         .child(fps_row)
                         .on_mouse_down(
                             MouseButton::Left,
@@ -1281,7 +1402,9 @@ impl Desktop {
                 let keys = kind_keys.clone();
                 let key = kind.key;
                 let desktop = desktop.clone();
+                let kind_rank = active_cat_ranks.get(key).copied();
                 let block = block
+                    .hover(move |s| s.bg(p.hover.opacity(0.45)))
                     .when(index > 0, |block| {
                         block.child(
                             div()
@@ -1293,15 +1416,39 @@ impl Desktop {
                                 .bg(p.stroke),
                         )
                     })
-                    .child(grip(p.faint).cursor_grab().when(test, |grip| {
-                        grip.child(anchor(format!("{id}-grip-{}", kind.key)))
-                    }))
+                    .child(
+                        grip(p.muted)
+                            .opacity(0.55)
+                            .group_hover(group.clone(), |s| s.opacity(1.0))
+                            .cursor_grab()
+                            .when(test, |grip| {
+                                grip.child(anchor(format!("{id}-grip-{}", kind.key)))
+                            }),
+                    )
                     .child(
                         div()
                             .flex()
                             .flex_col()
                             .gap(px(6.))
-                            .children(rows.iter().map(|row| row_element(kind, row))),
+                            .children(rows.iter().enumerate().map(|(ri, row)| {
+                                let row_el = row_element(kind, row);
+                                if ri == 0 {
+                                    div()
+                                        .relative()
+                                        .child(
+                                            div()
+                                                .absolute()
+                                                .left(px(-16.))
+                                                .top(px(7.))
+                                                .child(rank_badge(kind_rank)),
+                                        )
+                                        .pl(px(8.))
+                                        .child(row_el)
+                                        .into_any_element()
+                                } else {
+                                    div().pl(px(8.)).child(row_el).into_any_element()
+                                }
+                            })),
                     )
                     .on_mouse_down(
                         MouseButton::Left,
@@ -1369,7 +1516,8 @@ impl Desktop {
                     .cursor_grabbing(),
             )
         });
-        let body = div()
+        let preview_bar = self.alcor_order_preview_bar(monitor, &kind_keys, chosen, window, cx);
+        let drag_area = div()
             .relative()
             .flex()
             .flex_col()
@@ -1388,7 +1536,13 @@ impl Desktop {
             )
             .on_drop(cx.listener(move |this, _: &Lifted, window, cx| {
                 this.finish_readings_drag(id, monitor, command, window, cx);
-            }))
+            }));
+        let body = div()
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .child(preview_bar)
+            .child(drag_area)
             .into_any_element();
         self.setting_with_body(
             id,
@@ -1496,24 +1650,28 @@ impl Desktop {
             },
             cx,
         );
+        let edit_mode = crate::shell::desk::is_edit_mode();
+        let p = self.nav.palette;
         let behavior_cb = |id: &'static str,
                            text: String,
                            on: bool,
+                           item_disabled: bool,
                            make: fn(bool) -> DesktopMonitorPatch,
                            cx: &mut Context<Self>| {
-            let p = self.nav.palette;
             Button::new(SharedString::from(id))
                 .h(px(OPTION))
                 .px(px(8.))
                 .rounded(px(4.))
                 .flex()
                 .items_center()
+                .justify_start()
                 .gap(px(8.))
                 .text_size(theme::font(13.))
-                .text_color(if desk_off { p.muted } else { p.ink })
+                .text_color(if item_disabled { p.muted } else { p.ink })
+                .when(item_disabled, |b| b.opacity(0.55))
                 .role(Role::CheckBox)
                 .aria_toggled(if on { Toggled::True } else { Toggled::False })
-                .when(!desk_off, |b| {
+                .when(!item_disabled, |b| {
                     b.hover(move |s| s.bg(p.hover))
                         .active(move |s| s.bg(p.press))
                         .on_click(cx.listener(move |this, _, window, cx| {
@@ -1526,45 +1684,102 @@ impl Desktop {
                             );
                         }))
                 })
-                .child(self.check_box(on, desk_off))
+                .child(self.check_box(on, item_disabled))
                 .child(text)
                 .into_any_element()
         };
+        let edit_mode_cb = Button::new("desktopEditMode")
+            .h(px(OPTION))
+            .px(px(8.))
+            .rounded(px(4.))
+            .flex()
+            .items_center()
+            .justify_start()
+            .gap(px(8.))
+            .text_size(theme::font(13.))
+            .text_color(if desk_off {
+                p.muted
+            } else if edit_mode {
+                p.accent
+            } else {
+                p.ink
+            })
+            .font_weight(if edit_mode {
+                FontWeight::SEMIBOLD
+            } else {
+                FontWeight::NORMAL
+            })
+            .role(Role::CheckBox)
+            .aria_toggled(if edit_mode {
+                Toggled::True
+            } else {
+                Toggled::False
+            })
+            .when(!desk_off, |b| {
+                b.hover(move |s| s.bg(p.hover))
+                    .active(move |s| s.bg(p.press))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        crate::shell::desk::set_edit_mode(!edit_mode);
+                        this.sync_monitors(Some(window), cx);
+                        cx.notify();
+                    }))
+            })
+            .child(self.check_box(edit_mode, desk_off))
+            .child(label("components.alcor.desk.editMode"))
+            .into_any_element();
         let behavior_body = div()
             .flex()
-            .flex_wrap()
-            .gap_x(px(12.))
-            .gap_y(px(4.))
-            .child(behavior_cb(
-                "desktopTopmost",
-                label("components.desktop.topmost.title"),
-                monitor.topmost,
-                |v| DesktopMonitorPatch {
-                    topmost: Some(v),
-                    ..Default::default()
-                },
-                cx,
-            ))
-            .child(behavior_cb(
-                "desktopLocked",
-                label("components.desktop.locked.title"),
-                monitor.locked,
-                |v| DesktopMonitorPatch {
-                    locked: Some(v),
-                    ..Default::default()
-                },
-                cx,
-            ))
-            .child(behavior_cb(
-                "desktopClickThrough",
-                label("components.desktop.clickThrough.title"),
-                monitor.click_through,
-                |v| DesktopMonitorPatch {
-                    click_through: Some(v),
-                    ..Default::default()
-                },
-                cx,
-            ))
+            .flex_col()
+            .gap(px(6.))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_x(px(12.))
+                    .gap_y(px(4.))
+                    .child(behavior_cb(
+                        "desktopTopmost",
+                        label("components.desktop.topmost.title"),
+                        monitor.topmost,
+                        desk_off,
+                        |v| DesktopMonitorPatch {
+                            topmost: Some(v),
+                            ..Default::default()
+                        },
+                        cx,
+                    ))
+                    .child(behavior_cb(
+                        "desktopLocked",
+                        label("components.desktop.locked.title"),
+                        monitor.locked,
+                        desk_off || edit_mode,
+                        |v| DesktopMonitorPatch {
+                            locked: Some(v),
+                            ..Default::default()
+                        },
+                        cx,
+                    ))
+                    .child(behavior_cb(
+                        "desktopClickThrough",
+                        label("components.desktop.clickThrough.title"),
+                        monitor.click_through,
+                        desk_off || edit_mode,
+                        |v| DesktopMonitorPatch {
+                            click_through: Some(v),
+                            ..Default::default()
+                        },
+                        cx,
+                    ))
+                    .child(edit_mode_cb),
+            )
+            .when(edit_mode && !desk_off, |d| {
+                d.child(
+                    div()
+                        .text_size(theme::font(12.))
+                        .text_color(p.accent)
+                        .child(label("components.alcor.desk.editModeActiveHint")),
+                )
+            })
             .into_any_element();
         let behavior_title = label("components.desktop.windowBehavior");
         let behavior_card = SectionCard::new(
@@ -1582,6 +1797,7 @@ impl Desktop {
                 label("components.desktop.topmost.title"),
                 label("components.desktop.locked.title"),
                 label("components.desktop.clickThrough.title"),
+                label("components.alcor.desk.editMode"),
             ],
         )
         .disabled(desk_off);

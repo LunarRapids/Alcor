@@ -338,11 +338,113 @@ impl Default for AlcorMediaSettings {
     }
 }
 
+/// Screen anchor position for floating status and lock-key popups.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PopupPosition {
+    #[default]
+    TopCenter,
+    TopLeft,
+    TopRight,
+    BottomCenter,
+    BottomLeft,
+    BottomRight,
+}
+
+impl PopupPosition {
+    pub const ALL: [Self; 6] = [
+        Self::TopCenter,
+        Self::TopLeft,
+        Self::TopRight,
+        Self::BottomCenter,
+        Self::BottomLeft,
+        Self::BottomRight,
+    ];
+
+    pub fn is_bottom(self) -> bool {
+        matches!(self, Self::BottomCenter | Self::BottomLeft | Self::BottomRight)
+    }
+
+    pub fn as_u8(self) -> u8 {
+        match self {
+            Self::TopCenter => 0,
+            Self::TopLeft => 1,
+            Self::TopRight => 2,
+            Self::BottomCenter => 3,
+            Self::BottomLeft => 4,
+            Self::BottomRight => 5,
+        }
+    }
+
+    pub fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::TopLeft,
+            2 => Self::TopRight,
+            3 => Self::BottomCenter,
+            4 => Self::BottomLeft,
+            5 => Self::BottomRight,
+            _ => Self::TopCenter,
+        }
+    }
+}
+
+/// Supported popup stay durations (ms).
+pub const POPUP_DURATIONS_MS: [u32; 5] = [500, 1000, 1500, 2000, 3000];
+
+/// Docking side for the Desktop Monitor curve zone relative to the numbers zone.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ChartDock {
+    Off,
+    #[default]
+    Right,
+    Left,
+    Top,
+    Bottom,
+}
+
+impl ChartDock {
+    pub const ALL: [Self; 5] = [Self::Off, Self::Right, Self::Left, Self::Top, Self::Bottom];
+
+    pub fn is_horizontal_split(self) -> bool {
+        matches!(self, Self::Left | Self::Right)
+    }
+
+    pub fn is_vertical_split(self) -> bool {
+        matches!(self, Self::Top | Self::Bottom)
+    }
+
+    pub fn is_enabled(self) -> bool {
+        self != Self::Off
+    }
+
+    pub fn as_u8(self) -> u8 {
+        match self {
+            Self::Off => 0,
+            Self::Right => 1,
+            Self::Left => 2,
+            Self::Top => 3,
+            Self::Bottom => 4,
+        }
+    }
+
+    pub fn from_u8(v: u8) -> Self {
+        match v {
+            0 => Self::Off,
+            2 => Self::Left,
+            3 => Self::Top,
+            4 => Self::Bottom,
+            _ => Self::Right,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct AlcorLockKeysSettings {
     pub enabled: bool,
     pub duration_ms: u32,
+    pub position: PopupPosition,
     pub animated: bool,
     pub acrylic_enabled: bool,
     pub suppress_in_fullscreen: bool,
@@ -353,6 +455,7 @@ impl Default for AlcorLockKeysSettings {
         Self {
             enabled: true,
             duration_ms: 2000,
+            position: PopupPosition::BottomCenter,
             animated: true,
             acrylic_enabled: true,
             suppress_in_fullscreen: true,
@@ -396,14 +499,14 @@ pub enum ReplayBatteryPolicy {
     KeepSilent,
 }
 
-/// Click behavior on the top-center "Saved Screenshot / Saved Replay" status toast.
+/// Click behavior on the "Saved Screenshot / Saved Replay" status toast.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ToastClickMode {
-    /// Pure click-through toast; never intercepts mouse clicks.
+    /// Pure click-through toast; never intercepts mouse clicks (default).
+    #[default]
     Off,
     /// Clickable on normal desktop to reveal the saved file in Explorer; click-through in fullscreen games.
-    #[default]
     DesktopOnly,
     /// Globally clickable everywhere (including fullscreen games) to reveal the saved file in Explorer.
     Always,
@@ -481,6 +584,8 @@ pub struct AlcorScreenshotSettings {
     pub organize_by_app: bool,
     pub copy_to_clipboard: bool,
     pub toast_click_mode: ToastClickMode,
+    pub toast_position: PopupPosition,
+    pub toast_duration_ms: u32,
 }
 
 /// Resolves the current user's Windows Pictures known folder (`FOLDERID_Pictures`),
@@ -525,7 +630,9 @@ impl Default for AlcorScreenshotSettings {
             cursor_mode: "hidden".into(),
             organize_by_app: false,
             copy_to_clipboard: false,
-            toast_click_mode: ToastClickMode::DesktopOnly,
+            toast_click_mode: ToastClickMode::Off,
+            toast_position: PopupPosition::TopCenter,
+            toast_duration_ms: 2000,
         }
     }
 }
@@ -557,6 +664,8 @@ pub struct AlcorReplaySettings {
     /// Save into `<export_dir>\<AppName>\` (or `Desktop\`) when true, else directly in `<export_dir>\`.
     pub organize_by_app: bool,
     pub toast_click_mode: ToastClickMode,
+    pub toast_position: PopupPosition,
+    pub toast_duration_ms: u32,
     pub dc_toast_suppressed_date: Option<String>,
 }
 
@@ -807,7 +916,9 @@ impl Default for AlcorReplaySettings {
             disk_segment_secs: 3,
             target_monitor: "foregroundWindow".into(),
             organize_by_app: false,
-            toast_click_mode: ToastClickMode::DesktopOnly,
+            toast_click_mode: ToastClickMode::Off,
+            toast_position: PopupPosition::TopCenter,
+            toast_duration_ms: 2000,
             dc_toast_suppressed_date: None,
         }
     }
@@ -822,23 +933,34 @@ pub struct AlcorSettings {
     pub power: AlcorPowerSettings,
     pub rtss: AlcorRtssSettings,
     pub screenshot: AlcorScreenshotSettings,
-    /// Featured metric shown in the Desktop Monitor right-hand 60s graph.
+    /// Featured metric shown in the Desktop Monitor 1st 60s graph (legacy mirror of `desktop_featured_charts[0]`).
     pub gamebar_featured: String,
+    /// Up to 4 simultaneous curve metrics shown in the Desktop Monitor curve zone.
+    pub desktop_featured_charts: Vec<String>,
     pub gamebar_show_fps: bool,
     pub gamebar_show_low_fps: bool,
     /// When true, Desktop Monitor uses 100% pure transparency (NO Acrylic blur) and locks opacity.
     pub desktop_transparent: bool,
-    /// When true, shows the right-hand giant value, model name & 60s curve graph.
+    /// Legacy mirror of `desktop_chart_dock != ChartDock::Off`.
     pub desktop_show_chart: bool,
+    /// Docking side of the curve zone (`Off` / `Right` / `Left` / `Top` / `Bottom`).
+    pub desktop_chart_dock: ChartDock,
+    /// Numbers zone column count (`0` = Auto, `1..=4` = fixed columns).
+    pub desktop_metrics_cols: u8,
+    /// Spacing (DIPs, 0..=24) between the Numbers zone and Curves zone.
+    pub desktop_section_gap: u8,
     /// "system" | "dark" | "light"
     pub desktop_bg_theme: String,
-    /// Left pane width ratio percentage (30..=72).
+    /// Primary pane ratio percentage (30..=70) for the numbers zone.
     pub desktop_left_ratio_pct: u8,
     /// Optional manually resized overall panel size (logical DIPs).
     pub desktop_custom_width: Option<f32>,
     pub desktop_custom_height: Option<f32>,
-    /// Font / UI scale inside Desktop Monitor (85..=125).
+    /// Font / UI scale inside Desktop Monitor (85..=130).
     pub desktop_font_scale_pct: u8,
+    /// Status toast position & stay duration when toggling Desktop Monitor.
+    pub desktop_toast_position: PopupPosition,
+    pub desktop_toast_duration_ms: u32,
     pub gamebar_hotkey: String,
     /// Disable hovering the Taskbar Monitor to pop up the floating detail panel
     /// (hover highlight visual effect on the widget itself is preserved).
@@ -865,15 +987,21 @@ impl Default for AlcorSettings {
             rtss: AlcorRtssSettings::default(),
             screenshot: AlcorScreenshotSettings::default(),
             gamebar_featured: "cpu".into(),
+            desktop_featured_charts: vec!["cpu".into()],
             gamebar_show_fps: true,
             gamebar_show_low_fps: true,
             desktop_transparent: true,
             desktop_show_chart: true,
+            desktop_chart_dock: ChartDock::Right,
+            desktop_metrics_cols: 0,
+            desktop_section_gap: 8,
             desktop_bg_theme: "dark".into(),
             desktop_left_ratio_pct: 42,
             desktop_custom_width: None,
             desktop_custom_height: None,
             desktop_font_scale_pct: 100,
+            desktop_toast_position: PopupPosition::TopCenter,
+            desktop_toast_duration_ms: 1500,
             gamebar_hotkey: "Ctrl+KeyI".into(),
             taskbar_disable_hover_panel: false,
             taskbar_disable_left_click: false,
@@ -1114,6 +1242,29 @@ impl Settings {
             &self.alcor.screenshot.save_dir,
             default_screenshot_save_dir(),
         );
+        // Keep legacy `desktop_show_chart` and `desktop_chart_dock` aligned.
+        if !self.alcor.desktop_show_chart && self.alcor.desktop_chart_dock == ChartDock::Right {
+            self.alcor.desktop_chart_dock = ChartDock::Off;
+        } else {
+            self.alcor.desktop_show_chart = self.alcor.desktop_chart_dock.is_enabled();
+        }
+        // Seed multi-curve list from legacy single featured metric when empty; cap at 4.
+        self.alcor.desktop_featured_charts.retain(|k| !k.trim().is_empty());
+        if self.alcor.desktop_featured_charts.is_empty() {
+            let seed = if self.alcor.gamebar_featured.trim().is_empty() {
+                "cpu".to_string()
+            } else {
+                self.alcor.gamebar_featured.clone()
+            };
+            self.alcor.desktop_featured_charts.push(seed);
+        }
+        self.alcor.desktop_featured_charts.truncate(4);
+        if let Some(first) = self.alcor.desktop_featured_charts.first() {
+            self.alcor.gamebar_featured = first.clone();
+        }
+        self.alcor.desktop_left_ratio_pct = self.alcor.desktop_left_ratio_pct.clamp(30, 70);
+        self.alcor.desktop_metrics_cols = self.alcor.desktop_metrics_cols.min(4);
+        self.alcor.desktop_section_gap = self.alcor.desktop_section_gap.min(24);
     }
 
     /// The sampler's cadences while minimized and while in the tray.
@@ -2082,11 +2233,23 @@ mod tests {
         assert_eq!(def.screenshot.cursor_mode, "hidden");
         assert!(!def.screenshot.organize_by_app);
         assert!(!def.screenshot.copy_to_clipboard);
-        assert_eq!(def.screenshot.toast_click_mode, ToastClickMode::DesktopOnly);
+        assert_eq!(def.screenshot.toast_click_mode, ToastClickMode::Off);
+        assert_eq!(def.screenshot.toast_position, PopupPosition::TopCenter);
+        assert_eq!(def.screenshot.toast_duration_ms, 2000);
         assert!(Path::new(&def.screenshot.save_dir).ends_with("Alcor"));
 
         assert!(!def.replay.organize_by_app);
-        assert_eq!(def.replay.toast_click_mode, ToastClickMode::DesktopOnly);
+        assert_eq!(def.replay.toast_click_mode, ToastClickMode::Off);
+        assert_eq!(def.replay.toast_position, PopupPosition::TopCenter);
+        assert_eq!(def.replay.toast_duration_ms, 2000);
         assert!(Path::new(&def.replay.export_dir).ends_with("Alcor"));
+
+        assert_eq!(def.lock_keys.position, PopupPosition::BottomCenter);
+        assert_eq!(def.desktop_chart_dock, ChartDock::Right);
+        assert_eq!(def.desktop_metrics_cols, 0);
+        assert_eq!(def.desktop_section_gap, 8);
+        assert_eq!(def.desktop_featured_charts, vec!["cpu".to_string()]);
+        assert_eq!(def.desktop_toast_position, PopupPosition::TopCenter);
+        assert_eq!(def.desktop_toast_duration_ms, 1500);
     }
 }
