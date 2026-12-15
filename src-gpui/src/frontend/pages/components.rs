@@ -1766,13 +1766,13 @@ impl Desktop {
                             cx: &mut Context<Self>| {
             Button::new(SharedString::from(id))
                 .w_full()
-                .px(px(8.))
-                .py(px(6.))
-                .rounded(px(6.))
+                .px(px(10.))
+                .py(px(8.))
+                .rounded(px(7.))
                 .flex()
                 .items_start()
                 .justify_start()
-                .gap(px(10.))
+                .gap(px(12.))
                 .when(item_disabled, |b| b.opacity(0.55))
                 .role(Role::CheckBox)
                 .aria_toggled(if on { Toggled::True } else { Toggled::False })
@@ -1797,10 +1797,11 @@ impl Desktop {
                         .flex()
                         .flex_col()
                         .items_start()
-                        .gap(px(2.))
+                        .gap(px(4.))
                         .child(
                             div()
                                 .text_size(theme::font(13.))
+                                .line_height(px(18.))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(if item_disabled { p.muted } else { p.ink })
                                 .child(title),
@@ -1808,6 +1809,7 @@ impl Desktop {
                         .child(
                             div()
                                 .text_size(theme::font(12.))
+                                .line_height(px(17.))
                                 .text_color(p.muted)
                                 .child(desc),
                         ),
@@ -1817,7 +1819,7 @@ impl Desktop {
         let behavior_body = div()
             .flex()
             .flex_col()
-            .gap(px(4.))
+            .gap(px(6.))
             .child(behavior_row(
                 "desktopTopmost",
                 label("components.desktop.topmost.title"),

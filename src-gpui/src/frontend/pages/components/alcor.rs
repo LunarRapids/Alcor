@@ -9,6 +9,7 @@ use super::*;
 use crate::app_command::{AppCommand, RequestMeta};
 use crate::frontend::state::AlcorHotkeySlot;
 use crate::frontend::widgets::Field;
+use crate::frontend::widgets::ButtonExt;
 use crate::settings::{AlcorSettings, POPUP_DURATIONS_MS, PopupPosition, ToastClickMode};
 use crate::shell::{alcor_rtss, alcor_runtime, alcor_screenshot};
 use alcor_replay::capability::AdmissionResult;
@@ -444,24 +445,26 @@ impl Desktop {
         let alcor = self.held.settings.alcor.clone();
         let p = self.nav.palette;
 
-        let labeled_row = |title: String, desc: String, right: AnyElement| -> AnyElement {
+        let labeled_row = |top_divider: bool, title: String, desc: String, right: AnyElement| -> AnyElement {
             div()
                 .w_full()
-                .py(px(4.))
+                .py(px(8.))
+                .when(top_divider, |d| d.border_t_1().border_color(p.stroke))
                 .flex()
                 .items_center()
                 .justify_between()
-                .gap(px(12.))
+                .gap(px(14.))
                 .child(
                     div()
                         .flex_1()
                         .min_w_0()
                         .flex()
                         .flex_col()
-                        .gap(px(2.))
+                        .gap(px(4.))
                         .child(
                             div()
                                 .text_size(theme::font(13.))
+                                .line_height(px(18.))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(p.ink)
                                 .child(title),
@@ -469,6 +472,7 @@ impl Desktop {
                         .child(
                             div()
                                 .text_size(theme::font(12.))
+                                .line_height(px(17.))
                                 .text_color(p.muted)
                                 .child(desc),
                         ),
@@ -480,16 +484,28 @@ impl Desktop {
         // 1. Dedicated Layout Designer Card (ONLY editable while Desktop Monitor is OFF!)
         let mod_count = alcor.desktop_modules.len();
         let open_designer_btn = self
-            .btn_small(
+            .btn(
                 "alcor-desk-open-designer",
                 label("components.alcor.designer.openBtn"),
-                None,
+                Some("PanelIcon"),
                 if desk_on { Tone::Plain } else { Tone::Accent },
             )
-            .disabled(desk_on)
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.open_desk_designer(cx);
-            }))
+            .px(px(14.))
+            .rounded(px(6.))
+            .font_weight(FontWeight::MEDIUM)
+            .when(desk_on, |b| {
+                b.disabled(true)
+                    .opacity(0.45)
+                    .bg(p.layer)
+                    .border_color(p.stroke)
+                    .text_color(p.muted)
+                    .cursor_default()
+            })
+            .when(!desk_on, |b| {
+                b.cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
+                    this.open_desk_designer(cx);
+                }))
+            })
             .into_any_element();
 
         let scale_vals: &[u8] = &[85, 90, 100, 110, 120, 130];
@@ -538,33 +554,35 @@ impl Desktop {
 
         let designer_status = if desk_on {
             div()
-                .px(px(10.))
-                .py(px(6.))
-                .rounded(px(6.))
+                .px(px(12.))
+                .py(px(8.))
+                .rounded(px(8.))
                 .border_1()
                 .border_color(p.stroke)
                 .bg(p.layer)
                 .flex()
                 .items_center()
-                .gap(px(6.))
+                .gap(px(8.))
                 .text_size(theme::font(12.))
+                .line_height(px(18.))
                 .text_color(p.muted)
-                .child(icon("InfoIcon", p.muted).size(px(13.)))
+                .child(icon("InfoIcon", p.muted).size(px(14.)))
                 .child(label("components.alcor.designer.disabledWhileRunning"))
         } else {
             div()
-                .px(px(10.))
-                .py(px(6.))
-                .rounded(px(6.))
+                .px(px(12.))
+                .py(px(8.))
+                .rounded(px(8.))
                 .border_1()
                 .border_color(p.accent.opacity(0.35))
                 .bg(p.accent.opacity(0.08))
                 .flex()
                 .items_center()
-                .gap(px(6.))
+                .gap(px(8.))
                 .text_size(theme::font(12.))
+                .line_height(px(18.))
                 .text_color(p.ink)
-                .child(icon("InfoIcon", p.accent).size(px(13.)))
+                .child(icon("InfoIcon", p.accent).size(px(14.)))
                 .child(tr!(
                     "components.alcor.designer.readyHint",
                     count = mod_count
@@ -574,14 +592,16 @@ impl Desktop {
         let designer_body = div()
             .flex()
             .flex_col()
-            .gap(px(8.))
-            .child(designer_status)
+            .gap(px(2.))
+            .child(div().pb(px(6.)).child(designer_status))
             .child(labeled_row(
+                true,
                 label("components.alcor.desk.fontScaleLabel"),
                 label("components.alcor.desk.fontScaleDesc"),
                 scale_ctrl,
             ))
             .child(labeled_row(
+                true,
                 label("components.alcor.desk.gapLabel"),
                 label("components.alcor.desk.gapDesc"),
                 gap_ctrl,
@@ -650,18 +670,21 @@ impl Desktop {
         let appearance_body = div()
             .flex()
             .flex_col()
-            .gap(px(6.))
+            .gap(px(2.))
             .child(labeled_row(
+                false,
                 label("components.alcor.desk.theme"),
                 label("components.alcor.desk.themeDesc"),
                 bg_ctrl,
             ))
             .child(labeled_row(
+                true,
                 pure_lbl.clone(),
                 label("components.alcor.desk.pureTransparentDesc"),
                 pure_toggle,
             ))
             .child(labeled_row(
+                true,
                 label("components.desktop.opacity.title"),
                 opacity_desc,
                 opacity_ctrl,
@@ -1160,7 +1183,66 @@ impl Desktop {
         .disabled(disabled)
     }
 
-    /// Taskbar Monitor mouse interaction controls (with clear plain-language explanations).
+    /// Reusable spacious checkbox row with title + clear plain-language description.
+    fn alcor_desc_check_row(
+        &self,
+        id: &'static str,
+        title: String,
+        desc: String,
+        checked: bool,
+        disabled: bool,
+        apply: fn(&mut AlcorSettings, bool),
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let p = self.nav.palette;
+        Button::new(SharedString::from(id))
+            .w_full()
+            .px(px(10.))
+            .py(px(8.))
+            .rounded(px(7.))
+            .flex()
+            .items_start()
+            .justify_start()
+            .gap(px(12.))
+            .when(disabled, |b| b.opacity(0.55))
+            .role(Role::CheckBox)
+            .aria_toggled(if checked { Toggled::True } else { Toggled::False })
+            .when(!disabled, |b| {
+                b.hover(move |s| s.bg(p.hover))
+                    .active(move |s| s.bg(p.press))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.send_alcor_update(|a| apply(a, !checked), window, cx);
+                    }))
+            })
+            .child(div().pt(px(2.)).child(self.check_box(checked, disabled)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .items_start()
+                    .gap(px(4.))
+                    .child(
+                        div()
+                            .text_size(theme::font(13.))
+                            .line_height(px(18.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(if disabled { p.muted } else { p.ink })
+                            .child(title),
+                    )
+                    .child(
+                        div()
+                            .text_size(theme::font(12.))
+                            .line_height(px(17.))
+                            .text_color(p.muted)
+                            .child(desc),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    /// Taskbar Monitor mouse interaction controls (spacious layout with clear plain-language explanations).
     pub(super) fn alcor_taskbar_interaction_cards(
         &mut self,
         _window: &mut Window,
@@ -1168,59 +1250,6 @@ impl Desktop {
     ) -> Vec<SectionCard> {
         let alcor = self.held.settings.alcor.clone();
         let disabled = !self.held.settings.taskbar_monitor.enabled;
-        let p = self.nav.palette;
-        let check_row = |id: &'static str,
-                         title: String,
-                         desc: String,
-                         checked: bool,
-                         apply: fn(&mut AlcorSettings, bool),
-                         cx: &mut Context<Self>|
-         -> AnyElement {
-            Button::new(SharedString::from(id))
-                .w_full()
-                .px(px(8.))
-                .py(px(5.))
-                .rounded(px(6.))
-                .flex()
-                .items_start()
-                .justify_start()
-                .gap(px(10.))
-                .when(disabled, |b| b.opacity(0.55))
-                .role(Role::CheckBox)
-                .aria_toggled(if checked { Toggled::True } else { Toggled::False })
-                .when(!disabled, |b| {
-                    b.hover(move |s| s.bg(p.hover))
-                        .active(move |s| s.bg(p.press))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.send_alcor_update(|a| apply(a, !checked), window, cx);
-                        }))
-                })
-                .child(div().pt(px(2.)).child(self.check_box(checked, disabled)))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .items_start()
-                        .gap(px(2.))
-                        .child(
-                            div()
-                                .text_size(theme::font(13.))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(if disabled { p.muted } else { p.ink })
-                                .child(title),
-                        )
-                        .child(
-                            div()
-                                .text_size(theme::font(12.))
-                                .text_color(p.muted)
-                                .child(desc),
-                        ),
-                )
-                .into_any_element()
-        };
-
         let title = label("components.alcor.interaction.title");
         vec![
             SectionCard::new(
@@ -1228,37 +1257,38 @@ impl Desktop {
                     "alcor-tb-interactions",
                     self.glyph("PointerIcon"),
                     title.clone(),
-                    Some(
-                        label("components.alcor.interaction.desc").into_any_element(),
-                    ),
+                    Some(label("components.alcor.interaction.desc").into_any_element()),
                     None,
                     Vec::new(),
                     Some(
                         div()
                             .flex()
                             .flex_col()
-                            .gap(px(4.))
-                            .child(check_row(
+                            .gap(px(6.))
+                            .child(self.alcor_desc_check_row(
                                 "alcor-tb-disable-hover",
                                 label("components.alcor.interaction.disableHover"),
                                 label("components.alcor.interaction.disableHoverDesc"),
                                 alcor.taskbar_disable_hover_panel,
+                                disabled,
                                 |a, v| a.taskbar_disable_hover_panel = v,
                                 cx,
                             ))
-                            .child(check_row(
+                            .child(self.alcor_desc_check_row(
                                 "alcor-tb-disable-left",
                                 label("components.alcor.interaction.disableLeft"),
                                 label("components.alcor.interaction.disableLeftDesc"),
                                 alcor.taskbar_disable_left_click,
+                                disabled,
                                 |a, v| a.taskbar_disable_left_click = v,
                                 cx,
                             ))
-                            .child(check_row(
+                            .child(self.alcor_desc_check_row(
                                 "alcor-tb-disable-right",
                                 label("components.alcor.interaction.disableRight"),
                                 label("components.alcor.interaction.disableRightDesc"),
                                 alcor.taskbar_disable_right_click,
+                                disabled,
                                 |a, v| a.taskbar_disable_right_click = v,
                                 cx,
                             ))
@@ -1449,37 +1479,54 @@ impl Desktop {
             )
             .disabled(hover_off),
             bg_card,
-            self.alcor_checkbox_card(
-                "alcor-media-interactions",
-                "PointerIcon",
-                label("components.alcor.interaction.title"),
-                None,
-                Vec::new(),
-                vec![
-                    self.alcor_check_item(
-                        "alcor-media-disable-hover",
-                        label("components.alcor.interaction.disableHover"),
-                        m.disable_hover_flyout,
-                        !m.enabled,
-                        |a, v| a.media.disable_hover_flyout = v,
-                        cx,
+            SectionCard::new(
+                self.setting_card(
+                    "alcor-media-interactions",
+                    self.glyph("PointerIcon"),
+                    label("components.alcor.interaction.title"),
+                    Some(label("components.alcor.interaction.mediaDesc").into_any_element()),
+                    None,
+                    Vec::new(),
+                    Some(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(6.))
+                            .child(self.alcor_desc_check_row(
+                                "alcor-media-disable-hover",
+                                label("components.alcor.interaction.disableHover"),
+                                label("components.alcor.interaction.mediaDisableHoverDesc"),
+                                m.disable_hover_flyout,
+                                !m.enabled,
+                                |a, v| a.media.disable_hover_flyout = v,
+                                cx,
+                            ))
+                            .child(self.alcor_desc_check_row(
+                                "alcor-media-disable-left",
+                                label("components.alcor.interaction.disableLeftMedia"),
+                                label("components.alcor.interaction.mediaDisableLeftDesc"),
+                                m.disable_left_click_switch,
+                                !m.enabled,
+                                |a, v| a.media.disable_left_click_switch = v,
+                                cx,
+                            ))
+                            .child(self.alcor_desc_check_row(
+                                "alcor-media-disable-right",
+                                label("components.alcor.interaction.disableRight"),
+                                label("components.alcor.interaction.mediaDisableRightDesc"),
+                                m.disable_right_click_panel,
+                                !m.enabled,
+                                |a, v| a.media.disable_right_click_panel = v,
+                                cx,
+                            ))
+                            .into_any_element(),
                     ),
-                    self.alcor_check_item(
-                        "alcor-media-disable-left",
-                        label("components.alcor.interaction.disableLeftMedia"),
-                        m.disable_left_click_switch,
-                        !m.enabled,
-                        |a, v| a.media.disable_left_click_switch = v,
-                        cx,
-                    ),
-                    self.alcor_check_item(
-                        "alcor-media-disable-right",
-                        label("components.alcor.interaction.disableRight"),
-                        m.disable_right_click_panel,
-                        !m.enabled,
-                        |a, v| a.media.disable_right_click_panel = v,
-                        cx,
-                    ),
+                ),
+                [
+                    label("components.alcor.interaction.title"),
+                    label("components.alcor.interaction.disableHover"),
+                    label("components.alcor.interaction.disableLeftMedia"),
+                    label("components.alcor.interaction.disableRight"),
                 ],
             )
             .disabled(!m.enabled),
@@ -1623,7 +1670,7 @@ impl Desktop {
                     Tone::Accent
                 },
             )
-            .disabled(!hw_supported)
+            .inert_dimmed(!hw_supported)
             .on_click(cx.listener(|this, _, window, cx| {
                 this.request(
                     AppCommand::AlcorToggleReplay,
@@ -1642,7 +1689,7 @@ impl Desktop {
                 None,
                 Tone::Plain,
             )
-            .disabled(!is_active)
+            .inert_dimmed(!is_active)
             .on_click(cx.listener(|this, _, window, cx| {
                 this.request(
                     AppCommand::AlcorSaveReplay,
@@ -2083,7 +2130,7 @@ impl Desktop {
             .into_any_element();
         let temp_btn = self
             .btn_small("alcor-replay-temp-dir", change_lbl, None, Tone::Plain)
-            .disabled(temp_disabled)
+            .inert_dimmed(temp_disabled)
             .on_click(cx.listener(|this, _, window, cx| {
                 this.request(
                     AppCommand::AlcorPickReplayDir { is_temp: true },

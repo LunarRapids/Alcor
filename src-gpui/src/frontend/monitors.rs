@@ -720,30 +720,26 @@ impl Render for DeskMonitor {
                                 let scale = window.scale_factor();
                                 let physical =
                                     |value: Pixels| (f32::from(value) * scale).round() as i32;
-                                crate::shell::desk::set_spots(
-                                    spots
-                                        .borrow()
-                                        .iter()
-                                        .map(|(reading, group)| crate::shell::desk::Spot {
-                                            reading: reading.clone(),
-                                            rect: [
-                                                physical(group.left()),
-                                                physical(group.top()),
-                                                physical(group.right()),
-                                                physical(group.bottom()),
-                                            ],
-                                        })
-                                        .collect(),
-                                );
+                                let spots_ref = spots.borrow();
+                                if !spots_ref.is_empty() || crate::shell::desk::spot_count() > 0 {
+                                    crate::shell::desk::set_spots(
+                                        spots_ref
+                                            .iter()
+                                            .map(|(reading, group)| crate::shell::desk::Spot {
+                                                reading: reading.clone(),
+                                                rect: [
+                                                    physical(group.left()),
+                                                    physical(group.top()),
+                                                    physical(group.right()),
+                                                    physical(group.bottom()),
+                                                ],
+                                            })
+                                            .collect(),
+                                    );
+                                }
+                                drop(spots_ref);
                                 let size =
                                     (f32::from(bounds.size.width), f32::from(bounds.size.height));
-                                crate::shell::desk::set_layout_metrics(
-                                    left_ratio_pct,
-                                    size.0,
-                                    size.1,
-                                    chart_dock,
-                                    section_gap,
-                                );
                                 let moved = placed.is_none_or(|(width, height, at)| {
                                     state::measurement_changed(px(width), px(size.0), scale)
                                         || state::measurement_changed(px(height), px(size.1), scale)
@@ -761,6 +757,13 @@ impl Render for DeskMonitor {
                                     measured.set(size);
                                 }
                                 if resized || moved {
+                                    crate::shell::desk::set_layout_metrics(
+                                        left_ratio_pct,
+                                        size.0,
+                                        size.1,
+                                        chart_dock,
+                                        section_gap,
+                                    );
                                     let owner = owner.clone();
                                     window.defer(cx, move |window, cx| {
                                         let _ =
@@ -1005,8 +1008,7 @@ impl Desktop {
                         || alcor_cfg.rtss.show_api)));
         let effective_readings = self.desk_effective_readings(&desktop.metrics);
         let gauges = self.monitor_gauges(&effective_readings);
-        let curves = self.desk_curves(&desktop, &gauges);
-        let y_max_labels = self.desk_y_max_labels(&gauges);
+        let (curves, y_max_labels) = self.desk_curves_and_peaks(&gauges);
         let mut extras = self.build_xbox_extras(false);
         extras.y_max_labels = y_max_labels;
         extras.checked_reading_keys = desktop.metrics.iter().map(Reading::text).collect();
@@ -1066,7 +1068,10 @@ impl Desktop {
         out
     }
 
-    fn desk_y_max_labels(&self, gauges: &[Gauge]) -> Vec<String> {
+    /// Single-pass extraction of 60-sample curves AND real dynamic peak/ceiling labels
+    /// (cuts `Timeline` scans and allocations in half; unbounded metrics display real 60s
+    /// peak values when active and stay blank when idle instead of showing fake limits).
+    fn desk_curves_and_peaks(&self, gauges: &[Gauge]) -> (Vec<Curve>, Vec<String>) {
         let bits = self.bits();
         let unit = ByteUnit::current();
         let fmt_rate = |bps: f64| -> String {
@@ -1076,7 +1081,7 @@ impl Desktop {
                 if bits_s >= 1_000_000_000.0 {
                     format!("{:.1} Gbps", bits_s / 1_000_000_000.0)
                 } else if bits_s >= 1_000_000.0 {
-                    format!("{:.0} Mbps", bits_s / 1_000_000.0)
+                    format!("{:.1} Mbps", bits_s / 1_000_000.0)
                 } else if bits_s >= 1_000.0 {
                     format!("{:.0} Kbps", bits_s / 1_000.0)
                 } else {
@@ -1091,7 +1096,7 @@ impl Desktop {
                 if v >= step * step * step {
                     format!("{:.1} GB/s", v / (step * step * step))
                 } else if v >= step * step {
-                    format!("{:.0} MB/s", v / (step * step))
+                    format!("{:.1} MB/s", v / (step * step))
                 } else if v >= step {
                     format!("{:.0} KB/s", v / step)
                 } else {
@@ -1099,68 +1104,100 @@ impl Desktop {
                 }
             }
         };
-        gauges
-            .iter()
-            .map(|g| {
-                let raw_hi = if let Some(pair) = &g.pair {
-                    let a = combined(&self.charts.timeline, &pair[0], CURVE_SAMPLES);
-                    let b = combined(&self.charts.timeline, &pair[1], CURVE_SAMPLES);
-                    let both: Vec<Option<f64>> = a.into_iter().chain(b).collect();
-                    span(&both, pair[0].scale).map(|(_, hi)| hi)
-                } else if let Some(trend) = &g.trend {
-                    let vals = combined(&self.charts.timeline, trend, CURVE_SAMPLES);
-                    span(&vals, trend.scale).map(|(_, hi)| hi)
-                } else {
-                    None
+        let mut curves = Vec::with_capacity(gauges.len());
+        let mut labels = Vec::with_capacity(gauges.len());
+        for g in gauges {
+            let (curve, raw_peak) = if let Some(pair) = &g.pair {
+                let a = combined(&self.charts.timeline, &pair[0], CURVE_SAMPLES);
+                let b = combined(&self.charts.timeline, &pair[1], CURVE_SAMPLES);
+                let peak = a
+                    .iter()
+                    .chain(&b)
+                    .flatten()
+                    .copied()
+                    .reduce(f64::max)
+                    .filter(|v| *v > 0.0);
+                let both: Vec<Option<f64>> = a.iter().chain(&b).copied().collect();
+                let c = match span(&both, pair[0].scale) {
+                    Some(sp) => vec![scaled(&a, sp), scaled(&b, sp)],
+                    None => Vec::new(),
                 };
-                match g.reading.metric {
-                    Metric::Cpu
-                    | Metric::Gpu
-                    | Metric::Memory
-                    | Metric::GpuMemory
-                    | Metric::GpuFan
-                    | Metric::DiskActive
-                    | Metric::Battery => "100%".into(),
-                    Metric::CpuTemperature | Metric::GpuTemperature | Metric::DiskTemperature => {
-                        let hi = raw_hi.unwrap_or(100.0).max(60.0);
-                        let ceil = if hi <= 80.0 {
-                            80.0
-                        } else if hi <= 100.0 {
-                            100.0
-                        } else {
-                            (hi / 10.0).ceil() * 10.0
-                        };
-                        format!("{ceil:.0} °C")
-                    }
-                    Metric::CpuClock => {
-                        let mhz = raw_hi.unwrap_or(5000.0).max(1000.0);
-                        format!("{:.1} GHz", mhz / 1000.0)
-                    }
-                    Metric::GpuClock => {
-                        let mhz = raw_hi.unwrap_or(2500.0).max(500.0);
-                        format!("{:.0} MHz", (mhz / 100.0).ceil() * 100.0)
-                    }
-                    Metric::CpuPower | Metric::GpuPower => {
-                        let w = raw_hi.unwrap_or(100.0).max(20.0);
-                        let ceil = (w / 25.0).ceil() * 25.0;
-                        format!("{ceil:.0} W")
-                    }
-                    Metric::MemoryUsed => {
-                        if let Some(snap) = self.snapshot.as_deref() {
-                            let gb = snap.system.mem_total as f64 / (1024.0 * 1024.0 * 1024.0);
-                            format!("{gb:.0} GB")
-                        } else {
-                            "100%".into()
-                        }
-                    }
-                    Metric::Disk | Metric::Network => {
-                        let peak = raw_hi.unwrap_or(1_048_576.0);
-                        fmt_rate(peak)
-                    }
-                    Metric::Uptime => String::new(),
+                (c, peak)
+            } else if let Some(trend) = &g.trend {
+                let vals = combined(&self.charts.timeline, trend, CURVE_SAMPLES);
+                let peak = vals.iter().flatten().copied().reduce(f64::max);
+                let c = match span(&vals, trend.scale) {
+                    Some(sp) => vec![scaled(&vals, sp)],
+                    None => Vec::new(),
+                };
+                (c, peak)
+            } else {
+                (Vec::new(), None)
+            };
+
+            let lbl = match g.reading.metric {
+                // Physically bounded 0-100% metrics
+                Metric::Cpu
+                | Metric::Gpu
+                | Metric::Memory
+                | Metric::GpuMemory
+                | Metric::GpuFan
+                | Metric::DiskActive
+                | Metric::Battery => "100%".into(),
+                Metric::MemoryUsed => self
+                    .snapshot
+                    .as_deref()
+                    .map(|snap| {
+                        let gb = snap.system.mem_total as f64 / (1024.0 * 1024.0 * 1024.0);
+                        format!("{gb:.0} GB")
+                    })
+                    .unwrap_or_default(),
+                // Dynamic unbounded metrics: display real 60s peak when active, blank when idle
+                Metric::CpuTemperature | Metric::GpuTemperature | Metric::DiskTemperature => {
+                    raw_peak
+                        .filter(|v| *v > 0.5)
+                        .map(|v| alcor_core::tr!("components.alcor.desk.peakVal", val = format!("{v:.0} °C")))
+                        .unwrap_or_default()
                 }
-            })
-            .collect()
+                Metric::CpuClock => raw_peak
+                    .filter(|v| *v > 10.0)
+                    .map(|mhz| {
+                        alcor_core::tr!(
+                            "components.alcor.desk.peakVal",
+                            val = format!("{:.2} GHz", mhz / 1000.0)
+                        )
+                    })
+                    .unwrap_or_default(),
+                Metric::GpuClock => raw_peak
+                    .filter(|v| *v > 10.0)
+                    .map(|mhz| {
+                        alcor_core::tr!(
+                            "components.alcor.desk.peakVal",
+                            val = format!("{mhz:.0} MHz")
+                        )
+                    })
+                    .unwrap_or_default(),
+                Metric::CpuPower | Metric::GpuPower => raw_peak
+                    .filter(|v| *v > 0.5)
+                    .map(|w| {
+                        alcor_core::tr!(
+                            "components.alcor.desk.peakVal",
+                            val = format!("{w:.0} W")
+                        )
+                    })
+                    .unwrap_or_default(),
+                Metric::Disk | Metric::Network => raw_peak
+                    .filter(|v| *v >= 1024.0)
+                    .map(|bps| {
+                        alcor_core::tr!("components.alcor.desk.peakVal", val = fmt_rate(bps))
+                    })
+                    .unwrap_or_default(),
+                Metric::Uptime => String::new(),
+            };
+            curves.push(curve);
+            labels.push(lbl);
+        }
+        (curves, labels)
     }
 
     fn build_xbox_extras(&self, poll_live_fps: bool) -> XboxExtras {
@@ -1188,9 +1225,13 @@ impl Desktop {
                     || rtss_cfg.show_api));
         let dc_sleep_fps = alcor_core::qos::dc_sleep_fps_monitor_active();
         if poll_live_fps && want_fps && alcor_core::qos::is_display_on() {
-            // Priority 1: Pure RTSS shared-memory sampling when enabled & power allows.
-            let rtss_sample = crate::shell::alcor_rtss::poll_sample(rtss_cfg);
-            let rtss_alive = crate::shell::alcor_rtss::is_connected_fast();
+            // Priority 1: Pure RTSS shared-memory sampling only when enabled.
+            let rtss_sample = if rtss_cfg.enabled {
+                crate::shell::alcor_rtss::poll_sample(rtss_cfg)
+            } else {
+                None
+            };
+            let rtss_alive = rtss_cfg.enabled && crate::shell::alcor_rtss::is_connected_fast();
             let snap = if let Some(rs) = rtss_sample {
                 // RTSS is delivering live frames: stop Alcor's native ETW session to avoid duplicate tracing.
                 if DESK_FPS_REQUESTED.swap(false, std::sync::atomic::Ordering::AcqRel) {
@@ -1361,21 +1402,46 @@ impl Desktop {
                     alcor_service::FpsSnapshot::default()
                 }
             };
-            if let Ok(mut ring) = DESK_FPS_RING.lock() {
-                if ring.len() >= 60 {
-                    ring.pop_front();
+            if snap.active {
+                if let Ok(mut ring) = DESK_FPS_RING.lock() {
+                    if ring.len() >= 60 {
+                        ring.pop_front();
+                    }
+                    ring.push_back(snap.fps);
                 }
-                ring.push_back(if snap.active { snap.fps } else { 0.0 });
-            }
-            if let Ok(mut low_ring) = DESK_LOW_FPS_RING.lock() {
-                if low_ring.len() >= 60 {
-                    low_ring.pop_front();
+                if let Ok(mut low_ring) = DESK_LOW_FPS_RING.lock() {
+                    if low_ring.len() >= 60 {
+                        low_ring.pop_front();
+                    }
+                    low_ring.push_back(snap.fps_1_percent_low);
                 }
-                low_ring.push_back(if snap.active {
-                    snap.fps_1_percent_low
-                } else {
-                    0.0
-                });
+            } else {
+                // Zero-allocation idle: clear stale history once 3D session ends so idle draws cost nothing.
+                if let Ok(mut ring) = DESK_FPS_RING.lock()
+                    && !ring.is_empty()
+                {
+                    ring.clear();
+                }
+                if let Ok(mut ring) = DESK_LOW_FPS_RING.lock()
+                    && !ring.is_empty()
+                {
+                    ring.clear();
+                }
+                if let Ok(mut ring) = DESK_FRAMETIME_RING.lock()
+                    && !ring.is_empty()
+                {
+                    ring.clear();
+                }
+                if let Ok(mut ring) = DESK_LOW_01_FPS_RING.lock()
+                    && !ring.is_empty()
+                {
+                    ring.clear();
+                }
+                if let Ok(mut ring) = DESK_AVG_FPS_RING.lock()
+                    && !ring.is_empty()
+                {
+                    ring.clear();
+                }
             }
             if let Ok(mut last) = DESK_LAST_FPS.lock() {
                 *last = Some(snap);
@@ -1581,14 +1647,6 @@ impl Desktop {
             cat_order: alcor.desktop_cat_order.clone(),
             fps_order: alcor.desktop_fps_order.clone(),
         }
-    }
-
-    /// Always produce 60-sample curves for Xbox Game Bar's right-hand cyan graph.
-    fn desk_curves(&self, _settings: &DesktopMonitor, gauges: &[Gauge]) -> Vec<Curve> {
-        gauges
-            .iter()
-            .map(|gauge| desk_curve(&self.charts.timeline, gauge))
-            .collect()
     }
 
     fn open_desk_monitor(
@@ -1857,8 +1915,7 @@ impl Desktop {
             let settings = view.read(cx).settings.clone();
             let effective_readings = self.desk_effective_readings(&settings.metrics);
             let gauges = self.monitor_gauges(&effective_readings);
-            let curves = self.desk_curves(&settings, &gauges);
-            let y_max_labels = self.desk_y_max_labels(&gauges);
+            let (curves, y_max_labels) = self.desk_curves_and_peaks(&gauges);
             let mut extras = self.build_xbox_extras(true);
             extras.y_max_labels = y_max_labels;
             extras.checked_reading_keys = settings.metrics.iter().map(Reading::text).collect();

@@ -453,6 +453,7 @@
       "download": "Down",
       "upload": "Up",
       "peak": "Peak",
+      "peakVal": "Peak {val}",
       "memUsedDetail": "Used {used} / {total} GB",
       "waiting3d": "Waiting for 3D frames",
       "fps1Low": "1% Low FPS",
@@ -617,13 +618,17 @@
     "interaction": {
       "title": "Mouse interaction",
       "desc": "Turn off specific pointer triggers on the taskbar monitor to prevent accidental clicks.",
+      "mediaDesc": "Turn off specific pointer triggers on the taskbar media player to prevent accidental clicks.",
       "disableHover": "Disable hover panel",
       "disableHoverDesc": "Prevents the live detail card from popping up when hovering over taskbar readings.",
+      "mediaDisableHoverDesc": "Prevents the media hover card from popping up when hovering over the taskbar player.",
       "disableLeft": "Disable left-click",
       "disableLeftDesc": "Prevents clicking taskbar readings from showing or hiding the Alcor window.",
       "disableLeftMedia": "Disable left-click player toggle",
+      "mediaDisableLeftDesc": "Prevents clicking the taskbar player from switching to or opening the active media app.",
       "disableRight": "Disable right-click",
-      "disableRightDesc": "Prevents right-clicking taskbar readings from opening the quick panel."
+      "disableRightDesc": "Prevents right-clicking taskbar readings from opening the quick panel.",
+      "mediaDisableRightDesc": "Prevents right-clicking the taskbar player from opening the quick settings panel."
     },
     "media": {
       "title": "Taskbar player",

@@ -444,6 +444,7 @@
       "download": "下载",
       "upload": "上传",
       "peak": "峰值",
+      "peakVal": "峰值 {val}",
       "memUsedDetail": "已用 {used} / {total} GB",
       "waiting3d": "等待 3D 渲染帧",
       "fps1Low": "1% Low 最低帧",
@@ -608,13 +609,17 @@
     "interaction": {
       "title": "鼠标交互",
       "desc": "可按习惯关闭任务栏监控上的特定鼠标触发行为，防止平时误触。",
+      "mediaDesc": "可按习惯关闭任务栏播放器上的特定鼠标触发行为，防止平时误触。",
       "disableHover": "禁用悬停面板",
       "disableHoverDesc": "关闭指针停留在任务栏读数上时弹出的实时详情卡片。",
+      "mediaDisableHoverDesc": "关闭指针停留在任务栏播放器上时弹出的歌曲悬浮卡片。",
       "disableLeft": "禁用左键交互",
       "disableLeftDesc": "关闭单击任务栏读数时显示或隐藏 Alcor 主窗口的操作。",
       "disableLeftMedia": "禁用左键开关播放器",
+      "mediaDisableLeftDesc": "关闭单击任务栏播放器时切出或打开对应媒体应用窗口的操作。",
       "disableRight": "禁用右键交互",
-      "disableRightDesc": "关闭右键单击任务栏读数时弹出的快捷设置面板。"
+      "disableRightDesc": "关闭右键单击任务栏读数时弹出的快捷设置面板。",
+      "mediaDisableRightDesc": "关闭右键单击任务栏播放器时弹出的快捷设置面板。"
     },
     "media": {
       "title": "任务栏播放器",

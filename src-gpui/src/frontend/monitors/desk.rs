@@ -85,13 +85,16 @@ pub(in crate::frontend) struct XboxExtras {
     pub fps_order: Vec<String>,
 }
 
-fn active_modules(extras: Option<&XboxExtras>) -> Vec<DeskModule> {
+static DEFAULT_DESK_MODULES: std::sync::LazyLock<Vec<DeskModule>> =
+    std::sync::LazyLock::new(|| desk_template_modules("classic"));
+
+fn active_modules(extras: Option<&XboxExtras>) -> &[DeskModule] {
     if let Some(ex) = extras
         && !ex.modules.is_empty()
     {
-        return ex.modules.clone();
+        return &ex.modules;
     }
-    desk_template_modules("classic")
+    DEFAULT_DESK_MODULES.as_slice()
 }
 
 fn grid_metrics(extras: Option<&XboxExtras>, modules: &[DeskModule]) -> (f32, f32, f32, f32, u8, u8) {
@@ -117,7 +120,7 @@ fn grid_metrics(extras: Option<&XboxExtras>, modules: &[DeskModule]) -> (f32, f3
 
 pub(in crate::frontend) fn panel_width_for(_gauges_len: usize, extras: Option<&XboxExtras>) -> f32 {
     let modules = active_modules(extras);
-    let (cell_w, _, gap, pad, used_cols, _) = grid_metrics(extras, &modules);
+    let (cell_w, _, gap, pad, used_cols, _) = grid_metrics(extras, modules);
     let w = used_cols as f32 * cell_w + (used_cols.saturating_sub(1)) as f32 * gap + pad * 2.;
     w.clamp(180., 1160.)
 }
@@ -388,59 +391,51 @@ struct ResolvedMetric {
     level: Level,
 }
 
-fn fps_ceiling(peak: f32) -> f32 {
-    if peak <= 60.0 {
-        60.0
-    } else if peak <= 120.0 {
-        120.0
-    } else if peak <= 165.0 {
-        165.0
-    } else if peak <= 240.0 {
-        240.0
-    } else {
-        (peak / 60.0).ceil() * 60.0
+fn normalize_dynamic(raw: &[f32], live: f32) -> (Vec<f32>, f32) {
+    let peak = raw
+        .iter()
+        .copied()
+        .fold(0.0f32, f32::max)
+        .max(live.max(0.0));
+    if peak <= 0.01 {
+        return (Vec::new(), 0.0);
     }
-}
-
-fn normalize_series(raw: &[f32], ceiling: f32) -> Vec<f32> {
-    let denom = ceiling.max(1.0);
-    if raw.len() >= 2 {
-        raw.iter().map(|&v| (v / denom).clamp(0.0, 1.0)).collect()
+    // Dynamic headroom (15% above 60s peak) so curves never clip or imply a fake fixed ceiling.
+    let ceiling = (peak * 1.15).max(1.0);
+    let samples = if raw.len() >= 2 {
+        raw.iter().map(|&v| (v / ceiling).clamp(0.0, 1.0)).collect()
     } else {
-        let v = raw.first().copied().unwrap_or(0.0);
-        vec![(v / denom).clamp(0.0, 1.0); 2]
-    }
+        vec![(live / ceiling).clamp(0.0, 1.0); 2]
+    };
+    (samples, peak)
 }
 
 fn resolve_metric(metric_key: &str, drawn: &Drawn<'_>) -> ResolvedMetric {
     let extras = drawn.extras;
     let key_lower = metric_key.trim().to_ascii_lowercase();
 
-    // 1. FPS & RTSS metrics
+    // 1. FPS & RTSS metrics (dynamic peak scaling, blank when waiting for 3D frames)
     if key_lower.starts_with("fps") {
         let waiting = crate::frontend::theme::label("components.alcor.desk.waiting3d");
         match key_lower.as_str() {
             "fps" => {
-                let (val, sub, curve, ceil) = if let Some(ex) = extras
+                let (val, sub, curve, peak_lbl) = if let Some(ex) = extras
                     && ex.fps.active
                     && ex.fps.fps > 0.5
                 {
-                    let peak = ex
-                        .fps_curve
-                        .iter()
-                        .copied()
-                        .fold(60.0f32, f32::max)
-                        .max(ex.fps.fps);
-                    let c = fps_ceiling(peak);
-                    let s = normalize_series(&ex.fps_curve, c);
+                    let (s, peak) = normalize_dynamic(&ex.fps_curve, ex.fps.fps);
+                    let pl = alcor_core::tr!(
+                        "components.alcor.desk.peakVal",
+                        val = format!("{peak:.0} FPS")
+                    );
                     (
                         format!("{:.0} FPS", ex.fps.fps),
                         format!("{:.1} ms", ex.fps.frametime_ms),
                         s,
-                        c,
+                        pl,
                     )
                 } else {
-                    ("-- FPS".into(), waiting, vec![0.0; 2], 60.0)
+                    ("-- FPS".into(), waiting, Vec::new(), String::new())
                 };
                 return ResolvedMetric {
                     cat: "fps",
@@ -448,32 +443,31 @@ fn resolve_metric(metric_key: &str, drawn: &Drawn<'_>) -> ResolvedMetric {
                     value_primary: val,
                     value_secondary: None,
                     subtitle: sub,
-                    y_max_label: format!("{ceil:.0} FPS"),
+                    y_max_label: peak_lbl,
                     samples1: curve,
                     samples2: None,
                     level: Level::Normal,
                 };
             }
             "fps_low" => {
-                let (val, sub, curve, ceil) = if let Some(ex) = extras
+                let (val, sub, curve, peak_lbl) = if let Some(ex) = extras
                     && ex.fps.active
                     && ex.fps.fps_1_percent_low > 0.5
                 {
-                    let peak = ex
-                        .low_fps_curve
-                        .iter()
-                        .copied()
-                        .fold(60.0f32, f32::max)
-                        .max(ex.fps.fps_1_percent_low);
-                    let c = fps_ceiling(peak);
+                    let (s, peak) =
+                        normalize_dynamic(&ex.low_fps_curve, ex.fps.fps_1_percent_low);
+                    let pl = alcor_core::tr!(
+                        "components.alcor.desk.peakVal",
+                        val = format!("{peak:.0} FPS")
+                    );
                     (
                         format!("{:.0} FPS", ex.fps.fps_1_percent_low),
                         crate::frontend::theme::label("components.alcor.desk.fps1Low"),
-                        normalize_series(&ex.low_fps_curve, c),
-                        c,
+                        s,
+                        pl,
                     )
                 } else {
-                    ("-- FPS".into(), waiting, vec![0.0; 2], 60.0)
+                    ("-- FPS".into(), waiting, Vec::new(), String::new())
                 };
                 return ResolvedMetric {
                     cat: "fps",
@@ -481,39 +475,31 @@ fn resolve_metric(metric_key: &str, drawn: &Drawn<'_>) -> ResolvedMetric {
                     value_primary: val,
                     value_secondary: None,
                     subtitle: sub,
-                    y_max_label: format!("{ceil:.0} FPS"),
+                    y_max_label: peak_lbl,
                     samples1: curve,
                     samples2: None,
                     level: Level::Normal,
                 };
             }
             "fps_frametime" => {
-                let (val, sub, curve, ceil) = if let Some(ex) = extras
+                let (val, sub, curve, peak_lbl) = if let Some(ex) = extras
                     && ex.rtss_connected
                     && let Some(ft) = ex.rtss_frametime_ms
                     && ft > 0.05
                 {
-                    let peak = ex
-                        .frametime_curve
-                        .iter()
-                        .copied()
-                        .fold(16.7f32, f32::max)
-                        .max(ft);
-                    let c = if peak <= 16.7 {
-                        20.0
-                    } else if peak <= 33.4 {
-                        40.0
-                    } else {
-                        (peak / 10.0).ceil() * 10.0
-                    };
+                    let (s, peak) = normalize_dynamic(&ex.frametime_curve, ft);
+                    let pl = alcor_core::tr!(
+                        "components.alcor.desk.peakVal",
+                        val = format!("{peak:.1} ms")
+                    );
                     (
                         format!("{ft:.1} ms"),
                         crate::frontend::theme::label("components.alcor.desk.frametimeSub"),
-                        normalize_series(&ex.frametime_curve, c),
-                        c,
+                        s,
+                        pl,
                     )
                 } else {
-                    ("-- ms".into(), waiting, vec![0.0; 2], 20.0)
+                    ("-- ms".into(), waiting, Vec::new(), String::new())
                 };
                 return ResolvedMetric {
                     cat: "fps",
@@ -521,33 +507,31 @@ fn resolve_metric(metric_key: &str, drawn: &Drawn<'_>) -> ResolvedMetric {
                     value_primary: val,
                     value_secondary: None,
                     subtitle: sub,
-                    y_max_label: format!("{ceil:.0} ms"),
+                    y_max_label: peak_lbl,
                     samples1: curve,
                     samples2: None,
                     level: Level::Normal,
                 };
             }
             "fps_low_01" => {
-                let (val, sub, curve, ceil) = if let Some(ex) = extras
+                let (val, sub, curve, peak_lbl) = if let Some(ex) = extras
                     && ex.rtss_connected
                     && let Some(v) = ex.rtss_low_01_fps
                     && v > 0.5
                 {
-                    let peak = ex
-                        .low_01_fps_curve
-                        .iter()
-                        .copied()
-                        .fold(60.0f32, f32::max)
-                        .max(v);
-                    let c = fps_ceiling(peak);
+                    let (s, peak) = normalize_dynamic(&ex.low_01_fps_curve, v);
+                    let pl = alcor_core::tr!(
+                        "components.alcor.desk.peakVal",
+                        val = format!("{peak:.0} FPS")
+                    );
                     (
                         format!("{v:.0} FPS"),
                         crate::frontend::theme::label("components.alcor.desk.fps01Low"),
-                        normalize_series(&ex.low_01_fps_curve, c),
-                        c,
+                        s,
+                        pl,
                     )
                 } else {
-                    ("-- FPS".into(), waiting, vec![0.0; 2], 60.0)
+                    ("-- FPS".into(), waiting, Vec::new(), String::new())
                 };
                 return ResolvedMetric {
                     cat: "fps",
@@ -555,33 +539,31 @@ fn resolve_metric(metric_key: &str, drawn: &Drawn<'_>) -> ResolvedMetric {
                     value_primary: val,
                     value_secondary: None,
                     subtitle: sub,
-                    y_max_label: format!("{ceil:.0} FPS"),
+                    y_max_label: peak_lbl,
                     samples1: curve,
                     samples2: None,
                     level: Level::Normal,
                 };
             }
             "fps_avg" => {
-                let (val, sub, curve, ceil) = if let Some(ex) = extras
+                let (val, sub, curve, peak_lbl) = if let Some(ex) = extras
                     && ex.rtss_connected
                     && let Some(v) = ex.rtss_avg_fps
                     && v > 0.5
                 {
-                    let peak = ex
-                        .avg_fps_curve
-                        .iter()
-                        .copied()
-                        .fold(60.0f32, f32::max)
-                        .max(v);
-                    let c = fps_ceiling(peak);
+                    let (s, peak) = normalize_dynamic(&ex.avg_fps_curve, v);
+                    let pl = alcor_core::tr!(
+                        "components.alcor.desk.peakVal",
+                        val = format!("{peak:.0} FPS")
+                    );
                     (
                         format!("{v:.0} FPS"),
                         crate::frontend::theme::label("components.alcor.desk.fpsAvgSub"),
-                        normalize_series(&ex.avg_fps_curve, c),
-                        c,
+                        s,
+                        pl,
                     )
                 } else {
-                    ("-- FPS".into(), waiting, vec![0.0; 2], 60.0)
+                    ("-- FPS".into(), waiting, Vec::new(), String::new())
                 };
                 return ResolvedMetric {
                     cat: "fps",
@@ -589,7 +571,7 @@ fn resolve_metric(metric_key: &str, drawn: &Drawn<'_>) -> ResolvedMetric {
                     value_primary: val,
                     value_secondary: None,
                     subtitle: sub,
-                    y_max_label: format!("{ceil:.0} FPS"),
+                    y_max_label: peak_lbl,
                     samples1: curve,
                     samples2: None,
                     level: Level::Normal,
@@ -607,7 +589,7 @@ fn resolve_metric(metric_key: &str, drawn: &Drawn<'_>) -> ResolvedMetric {
                     value_secondary: None,
                     subtitle: crate::frontend::theme::label("components.alcor.desk.graphicsApiSub"),
                     y_max_label: String::new(),
-                    samples1: vec![0.0; 2],
+                    samples1: Vec::new(),
                     samples2: None,
                     level: Level::Normal,
                 };
@@ -642,22 +624,20 @@ fn resolve_metric(metric_key: &str, drawn: &Drawn<'_>) -> ResolvedMetric {
         let y_max_label = extras
             .and_then(|e| e.y_max_labels.get(idx))
             .cloned()
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| "100%".into());
+            .unwrap_or_default();
         let subtitle = cat_hw_subtitle(cat, extras);
         let raw_curve = drawn.curves.get(idx);
 
         if matches!(g.reading.metric, Metric::Disk | Metric::Network) {
             let s1 = raw_curve
                 .and_then(|c| c.first())
-                .filter(|s| s.len() >= 2)
+                .filter(|s| s.len() >= 2 && s.iter().any(|&v| v > 0.001))
                 .cloned()
-                .unwrap_or_else(|| vec![0.0; 2]);
+                .unwrap_or_default();
             let s2 = raw_curve
                 .and_then(|c| c.get(1))
-                .filter(|s| s.len() >= 2)
-                .cloned()
-                .unwrap_or_else(|| vec![0.0; 2]);
+                .filter(|s| s.len() >= 2 && s.iter().any(|&v| v > 0.001))
+                .cloned();
             let (l1, l2) = if g.reading.metric == Metric::Disk {
                 (
                     crate::frontend::theme::label("components.alcor.desk.read"),
@@ -679,7 +659,7 @@ fn resolve_metric(metric_key: &str, drawn: &Drawn<'_>) -> ResolvedMetric {
                 subtitle,
                 y_max_label,
                 samples1: s1,
-                samples2: Some(s2),
+                samples2: s2,
                 level: g.level,
             };
         }
@@ -689,8 +669,9 @@ fn resolve_metric(metric_key: &str, drawn: &Drawn<'_>) -> ResolvedMetric {
             .filter(|s| s.len() >= 2)
             .cloned()
             .unwrap_or_else(|| {
-                let pct = g.fraction.unwrap_or(0.0) as f32;
-                vec![pct.clamp(0.0, 1.0); 2]
+                g.fraction
+                    .map(|f| vec![(f as f32).clamp(0.0, 1.0); 2])
+                    .unwrap_or_default()
             });
         return ResolvedMetric {
             cat,
@@ -736,7 +717,7 @@ pub(in crate::frontend) fn panel(
     let dark = effective_dark(extras, p);
     let scale = extras.map_or(1.0, |e| (e.font_scale_pct.clamp(85, 130) as f32) / 100.0);
     let modules = active_modules(extras);
-    let (cell_w, cell_h, gap, pad, used_cols, used_rows) = grid_metrics(extras, &modules);
+    let (cell_w, cell_h, gap, pad, used_cols, used_rows) = grid_metrics(extras, modules);
 
     let panel_w =
         used_cols as f32 * cell_w + (used_cols.saturating_sub(1)) as f32 * gap + pad * 2.;
@@ -786,7 +767,7 @@ pub(in crate::frontend) fn panel(
         .h(px(panel_h))
         .when(!pure, |d| d.rounded(px(12.)));
 
-    for module in &modules {
+    for module in modules {
         let left = pad + module.x as f32 * (cell_w + gap);
         let top = pad + module.y as f32 * (cell_h + gap);
         let mod_w = module.w as f32 * cell_w + (module.w.saturating_sub(1)) as f32 * gap;
@@ -1037,13 +1018,13 @@ pub(in crate::frontend) fn panel(
                     move |bounds, _, window, _| {
                         let w = f32::from(bounds.size.width);
                         let h = f32::from(bounds.size.height);
-                        if s1.len() < 2 || w <= 4.0 || h <= 6.0 {
+                        if w <= 4.0 || h <= 6.0 {
                             return;
                         }
                         let x0 = f32::from(bounds.origin.x);
                         let y0 = f32::from(bounds.origin.y);
 
-                        // Subtle horizontal guide lines
+                        // Subtle horizontal guide lines + baseline
                         for frac in [0.33f32, 0.66f32] {
                             let gy = y0 + h * frac;
                             window.paint_quad(fill(
@@ -1051,31 +1032,38 @@ pub(in crate::frontend) fn panel(
                                 grid_line,
                             ));
                         }
+                        window.paint_quad(fill(
+                            Bounds::new(point(px(x0), px(y0 + h - 1.0)), size(px(w), px(1.0))),
+                            grid_line,
+                        ));
 
-                        // Primary area + stroke
-                        let n = s1.len();
-                        let mut fill_path = PathBuilder::fill();
-                        fill_path.move_to(point(px(x0), px(y0 + h)));
-                        let mut stroke_path = PathBuilder::stroke(px(if is_large { 2.2 } else { 1.8 }));
-                        for (i, &frac_y) in s1.iter().enumerate() {
-                            let fx = i as f32 / (n - 1) as f32;
-                            let px_x = x0 + fx * w;
-                            let px_y = y0 + h - frac_y.clamp(0.0, 1.0) * (h - 4.0) - 2.0;
-                            let pt = point(px(px_x), px(px_y));
-                            fill_path.line_to(pt);
-                            if i == 0 {
-                                stroke_path.move_to(pt);
-                            } else {
-                                stroke_path.line_to(pt);
+                        // Skip GPU path tessellation & ugly flat bottom bar when no live samples exist.
+                        if s1.len() >= 2 {
+                            let n = s1.len();
+                            let mut fill_path = PathBuilder::fill();
+                            fill_path.move_to(point(px(x0), px(y0 + h)));
+                            let mut stroke_path =
+                                PathBuilder::stroke(px(if is_large { 2.2 } else { 1.8 }));
+                            for (i, &frac_y) in s1.iter().enumerate() {
+                                let fx = i as f32 / (n - 1) as f32;
+                                let px_x = x0 + fx * w;
+                                let px_y = y0 + h - frac_y.clamp(0.0, 1.0) * (h - 4.0) - 2.0;
+                                let pt = point(px(px_x), px(px_y));
+                                fill_path.line_to(pt);
+                                if i == 0 {
+                                    stroke_path.move_to(pt);
+                                } else {
+                                    stroke_path.line_to(pt);
+                                }
                             }
-                        }
-                        fill_path.line_to(point(px(x0 + w), px(y0 + h)));
-                        fill_path.close();
-                        if let Ok(built) = fill_path.build() {
-                            window.paint_path(built, primary_fill);
-                        }
-                        if let Ok(built) = stroke_path.build() {
-                            window.paint_path(built, primary_stroke);
+                            fill_path.line_to(point(px(x0 + w), px(y0 + h)));
+                            fill_path.close();
+                            if let Ok(built) = fill_path.build() {
+                                window.paint_path(built, primary_fill);
+                            }
+                            if let Ok(built) = stroke_path.build() {
+                                window.paint_path(built, primary_stroke);
+                            }
                         }
 
                         // Secondary series (Disk Write / Network Upload)
@@ -1099,12 +1087,6 @@ pub(in crate::frontend) fn panel(
                                 window.paint_path(built, stroke2);
                             }
                         }
-
-                        // Baseline
-                        window.paint_quad(fill(
-                            Bounds::new(point(px(x0), px(y0 + h - 1.0)), size(px(w), px(1.0))),
-                            grid_line,
-                        ));
                     },
                 )
                 .w_full()
