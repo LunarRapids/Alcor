@@ -71,6 +71,33 @@ Alcor 基于开源项目 [Argus](https://github.com/Ray-lea/Argus) 重构，融�
 </tr>
 </table>
 
+## 🎨 浅色与深色主题预览
+
+Alcor 支持跟随系统、浅色与深色主题实时切换（上方展示深色模式，下方展示浅色模式下的进程、分核性能、系统硬件概况与设置页面）：
+
+<table>
+<tr>
+<td width="50%" align="center" valign="top">
+<img src="docs/images/processes-light.png" width="390" alt="Alcor 浅色主题 — 进程管理">
+<br><sub>浅色主题 · 进程管理与实时概览</sub>
+</td>
+<td width="50%" align="center" valign="top">
+<img src="docs/images/performance-light.png" width="390" alt="Alcor 浅色主题 — 分核性能监控">
+<br><sub>浅色主题 · 性能页与分核曲线</sub>
+</td>
+</tr>
+<tr>
+<td width="50%" align="center" valign="top">
+<img src="docs/images/system-light.png" width="390" alt="Alcor 浅色主题 — 系统硬件信息与日志">
+<br><sub>浅色主题 · 硬件概况与系统日志入口</sub>
+</td>
+<td width="50%" align="center" valign="top">
+<img src="docs/images/settings-light.png" width="390" alt="Alcor 浅色主题 — 常规与外观设置">
+<br><sub>浅色主题 · 外观、导航与权限设置</sub>
+</td>
+</tr>
+</table>
+
 ## 📦 下载与使用
 
 在仓库 **Releases** 页面下载最新压缩包 `Alcor-x64.zip`，解压至任意目录双击 `alcor.exe` 即可使用：

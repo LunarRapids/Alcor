@@ -71,6 +71,33 @@ Native taskbar media controller and floating control flyout featuring track marq
 </tr>
 </table>
 
+## 🎨 Light & Dark Theme Gallery
+
+Alcor supports instant switching between System, Light, and Dark themes (Dark mode is shown above; Light mode previews for Processes, Performance, System specs, and Settings are shown below):
+
+<table>
+<tr>
+<td width="50%" align="center" valign="top">
+<img src="../docs/images/processes-light-en.png" width="390" alt="Alcor Light Theme — Processes">
+<br><sub>Light Theme · Processes & Live Summary</sub>
+</td>
+<td width="50%" align="center" valign="top">
+<img src="../docs/images/performance-light-en.png" width="390" alt="Alcor Light Theme — Performance">
+<br><sub>Light Theme · Per-Core Performance Graphs</sub>
+</td>
+</tr>
+<tr>
+<td width="50%" align="center" valign="top">
+<img src="../docs/images/system-light-en.png" width="390" alt="Alcor Light Theme — System Hardware & Logs">
+<br><sub>Light Theme · Hardware Specs & System Logs</sub>
+</td>
+<td width="50%" align="center" valign="top">
+<img src="../docs/images/settings-light-en.png" width="390" alt="Alcor Light Theme — Settings">
+<br><sub>Light Theme · Appearance, Navigation & Permissions</sub>
+</td>
+</tr>
+</table>
+
 ## 📦 Download & Usage
 
 Download `Alcor-x64.zip` from **Releases**, extract to any folder, and run `alcor.exe`:
