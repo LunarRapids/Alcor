@@ -17,7 +17,7 @@
 
 <br>
 
-Alcor 基于开源项目 [Argus](https://github.com/Ray-lea/Argus) 重构，并参考 [FluentFlyout](https://github.com/unchihugo/FluentFlyout) 的任务栏交互设计，全部采用 **Rust + Windows NT 原生接口与 GPUI / DirectComposition 渲染** 构建。集原生进程与全硬件监控、自由拼装桌面浮窗、双引擎游戏帧率监测、三厂商硬件即时回放、零后台占用快捷截图与插电/离电智能电源策略于一体，兼顾流畅观感与长效续航。
+Alcor 基于开源项目 [Argus](https://github.com/Ray-lea/Argus) 重构，并参考 [FluentFlyout](https://github.com/unchihugo/FluentFlyout) 的任务栏交互设计，全部采用 **Rust + Windows NT 原生接口与 GPUI / DirectComposition 渲染** 构建。集原生进程与全硬件监控、自由拼装桌面浮窗、双引擎游戏帧率监测、硬件即时回放、零后台占用快捷截图等功能为一体，支持根据电源状态自动调整自身策略，兼顾续航和实用性。
 
 <p align="center">
   <img src="docs/images/processes.png" width="840" alt="Alcor 主界面 — 进程与系统监控">
@@ -31,27 +31,27 @@ Alcor 基于开源项目 [Argus](https://github.com/Ray-lea/Argus) 重构，并�
 <img src="docs/images/desk-designer.png" width="390" alt="Alcor 桌面监控自由拼装面板">
 <br><br>
 <b>自由拼装桌面监控画布</b><br>
-内置可视化网格拼装面板，支持分组数字（1–4 列自由切换）、全指标实时曲线与大数字磁贴任意拖拽、缩放与磁吸避让；画布支持四向扩展与 30 步撤销（<code>Ctrl+Z</code>），并可精细调节字号缩放（65%–180%）、模块间距与纯透明文字阴影。
+内置可视化网格拼装面板，支持分组数字、全指标实时曲线与大数字磁贴任意拖拽、缩放并磁吸拼接。
 </td>
 <td width="50%" valign="top">
 <img src="docs/images/desktop-hud.png" width="390" alt="Alcor 桌面悬浮监控与双引擎帧率">
 <br><br>
 <b>桌面悬浮监控与双引擎游戏帧率</b><br>
-覆盖 CPU、多显卡、内存、磁盘、网络、系统与游戏帧率，支持毛玻璃或纯透明外观、鼠标穿透与锁定位置。内置免注入 <b>ETW</b> 帧率与 <b>1% Low</b> 采集，兼容反作弊；亦支持按需静默接入 <b>RTSS</b> 获取帧时间、<b>0.1% Low</b> 与图形 API，未接管游戏时自动无缝回退至原生引擎。
+覆盖 CPU、GPU、内存、磁盘、网络、系统与游戏帧率。内置免注入 <b>ETW</b> 帧率采集，兼容反作弊；亦支持接入 <b>RTSS</b> 。
 </td>
 </tr>
 <tr>
 <td width="50%" valign="top">
 <img src="docs/images/components-replay.png" width="390" alt="三厂商硬件级即时回放">
 <br><br>
-<b>三厂商硬件级即时回放</b><br>
-原生调用 NVIDIA NVENC / AMD AMF / Intel QSV 硬件编码（优先 AV1，自动回落 HEVC / H.264），支持原生分辨率、高帧率、自适应码率、自动 SDR 色彩映射或原生 10-bit HDR、麦克风混音、内存/硬盘智能缓冲与按应用自动分文件夹保存。
+<b>硬件级即时回放</b><br>
+原生调用 NVIDIA NVENC / AMD AMF / Intel QSV 硬件编码，可自由调节回放视频质量。
 </td>
 <td width="50%" valign="top">
 <img src="docs/images/components-screenshot.png" width="390" alt="零后台占用快捷截图">
 <br><br>
 <b>零后台占用快捷截图（支持 HDR）</b><br>
-平时无后台常驻资源开销，按下快捷键（默认 <code>Ctrl+F9</code>）即时截取无损 PNG 原图；支持鼠标所在屏、主屏幕或指定显示器、竖屏自动纠偏、原生 16-bit HDR 截图与剪贴板写入、按应用分目录整理及自定义保存提示条。
+平时无后台常驻资源开销，按下快捷键即时截取无损 PNG 原图，支持原生 16-bit HDR 截图与剪贴板写入。
 </td>
 </tr>
 <tr>
@@ -59,13 +59,13 @@ Alcor 基于开源项目 [Argus](https://github.com/Ray-lea/Argus) 重构，并�
 <img src="docs/images/components-media.png" width="390" alt="任务栏媒体组件与锁定键浮窗">
 <br><br>
 <b>任务栏监控、媒体组件与锁定键浮窗</b><br>
-集成任务栏原生硬件读数与媒体控制组件（参考 <a href="https://github.com/unchihugo/FluentFlyout">FluentFlyout</a>），支持曲目滚动、进度条拖拽与自定义点击/悬停交互；同步提供 Caps / Num / Scroll Lock 状态浮窗，可统一自定义提示位置与停留时长。
+集成任务栏原生硬件读数与媒体控制组件（参考 <a href="https://github.com/unchihugo/FluentFlyout">FluentFlyout</a>），同步提供 Caps / Num / Scroll Lock 状态浮窗。
 </td>
 <td width="50%" valign="top">
 <img src="docs/images/settings-power.png" width="390" alt="插电与离电智能电源策略">
 <br><br>
-<b>插电 / 离电智能电源与续航策略</b><br>
-自动识别外接电源与电池供电（亦可手动固定策略）：离电时自动放缓后台与硬件采样、休眠闲置帧率监控与按需启动的 RTSS、将界面与浮窗动画平稳限帧至 60 FPS，并可自定义即时回放的离电处理方式，兼顾体验与续航。
+<b>智能电源与续航策略</b><br>
+自动识别外接电源与电池供电，调节自身运行策略，兼顾体验与续航。
 </td>
 </tr>
 </table>
@@ -92,13 +92,11 @@ Alcor 基于开源项目 [Argus](https://github.com/Ray-lea/Argus) 重构，并�
 <table>
 <tr>
 <td width="33%" valign="top"><b>全硬件监控底座（继承自 <a href="https://github.com/Ray-lea/Argus">Argus</a>）</b><br>完整保留原生进程管理、分核性能曲线、服务、启动项、网络连接与任务栏监控，多显卡、多磁盘与多网卡均可按设备独立勾选与拖拽排序。</td>
-<td width="33%" valign="top"><b>多屏与旋转屏适配</b><br>回放与截图均原生适配竖屏、旋转屏与宽屏比例；切换主显示器时自动切换录制目标并收起桌面浮窗，连续保存回放自动从上次切点续录。</td>
-<td width="33%" valign="top"><b>交互细节与防冲突护栏</b><br>快捷键支持自动检测重复与系统占用；全屏游戏兼容全局快捷键，浮窗与任务栏组件智能避让系统弹窗与任务栏图标。</td>
+<td width="33%" valign="top"><b>交互细节与防冲突护栏</b><br>快捷键支持自动检测重复与系统占用，全屏游戏兼容全局快捷键，浮窗与任务栏组件智能避让系统弹窗与任务栏图标。</td>
 </tr>
 <tr>
 <td width="33%" valign="top"><b>硬件概况与日志入口</b><br>在「系统」页按需查看主板、处理器、内存、显卡、显示器与存储规格并一键复制，集成常用 Windows 系统日志目录快捷入口。</td>
-<td width="33%" valign="top"><b>中英双语与首次引导</b><br>完整支持简体中文与英文界面，初次启动提供权限、内核传感器、RTSS 接入与核心特色功能分步引导，开箱即可完成常用配置。</td>
-<td width="33%" valign="top"><b>绿色便携与一键热更新</b><br>免安装解压即用，配置、日志与缓存集中保存在程序目录内，支持应用内一键静默更新，并附带一键彻底卸载脚本。</td>
+<td width="33%" valign="top"><b>绿色便携与一键更新</b><br>免安装解压即用，配置、日志与缓存集中保存在程序目录内，支持应用内一键更新，并附带一键彻底卸载脚本。</td>
 </tr>
 </table>
 
