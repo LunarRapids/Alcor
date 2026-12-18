@@ -173,11 +173,12 @@ impl From<TrayMenu> for String {
     }
 }
 
+pub use alcor_core::game_detect::{FpsDetectMode, GameRules};
 pub use alcor_core::monitors::{
-    Decimals, DeskGrouping, DeskLayout, DeskStyle, DesktopMonitor, LIMIT_HOLDS, Limit, MAX_AVERAGE,
-    MAX_TASKBAR_NAME, MONITOR_OPACITIES, Metric, Reading, TaskbarMonitor, TaskbarPlace,
-    TaskbarSize, TaskbarStyle, Thresholds, ValueFormat, font_family, lenient_metrics,
-    lenient_monitor, lenient_order, taskbar_name, taskbar_names, taskbar_swapped,
+    Decimals, DeskAnchor, DeskGrouping, DeskLayout, DeskStyle, DesktopMonitor, LIMIT_HOLDS, Limit,
+    MAX_AVERAGE, MAX_TASKBAR_NAME, MONITOR_OPACITIES, Metric, Reading, TaskbarMonitor,
+    TaskbarPlace, TaskbarSize, TaskbarStyle, Thresholds, ValueFormat, font_family,
+    lenient_metrics, lenient_monitor, lenient_order, taskbar_name, taskbar_names, taskbar_swapped,
 };
 
 /// Which releases count as updates.
@@ -389,7 +390,7 @@ impl PopupPosition {
 }
 
 /// Supported popup stay durations (ms).
-pub const POPUP_DURATIONS_MS: [u32; 5] = [500, 1000, 1500, 2000, 3000];
+pub const POPUP_DURATIONS_MS: [u32; 6] = [500, 1000, 1500, 2000, 3000, 5000];
 
 /// Docking side for the Desktop Monitor curve zone relative to the numbers zone.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -512,6 +513,43 @@ pub enum ToastClickMode {
     Always,
 }
 
+/// How pure FPS-only modules behave on Desktop Monitor when no live game/FPS is active.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum FpsIdleMode {
+    /// Keep FPS cards visible with `-- FPS` placeholder (default).
+    #[default]
+    AlwaysShow,
+    /// Hide FPS-only modules and shrink the Desktop Monitor window tightly around remaining cards
+    /// (hides the whole window if the preset contains only FPS modules).
+    HideAndShrink,
+    /// Hide FPS-only modules while keeping remaining modules at their exact grid coordinates.
+    HideKeepSlot,
+}
+
+/// Sensitivity threshold for the optional DC high-drain process alert toast.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DrainAlertSensitivity {
+    /// >= 45% CPU sustained for 60 seconds.
+    Gentle,
+    /// >= 30% CPU sustained for 30 seconds (default).
+    #[default]
+    Standard,
+    /// >= 20% CPU sustained for 20 seconds.
+    Sensitive,
+}
+
+impl DrainAlertSensitivity {
+    pub const fn thresholds(self) -> (f64, u32) {
+        match self {
+            Self::Gentle => (45.0, 60),
+            Self::Standard => (30.0, 30),
+            Self::Sensitive => (20.0, 20),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct AlcorPowerSettings {
@@ -523,6 +561,11 @@ pub struct AlcorPowerSettings {
     pub dc_sleep_fps_monitor: bool,
     /// Step curves 120->60 FPS, popups 125->60 Hz, marquee 60->30 FPS on DC while keeping visual materials intact.
     pub dc_balanced_animations: bool,
+    /// Optional DC high-power background process toast alert (default OFF).
+    pub drain_alert_enabled: bool,
+    pub drain_alert_sensitivity: DrainAlertSensitivity,
+    pub drain_alert_position: PopupPosition,
+    pub drain_alert_duration_ms: u32,
 }
 
 impl Default for AlcorPowerSettings {
@@ -533,6 +576,10 @@ impl Default for AlcorPowerSettings {
             dc_hardware_power_save: true,
             dc_sleep_fps_monitor: true,
             dc_balanced_animations: true,
+            drain_alert_enabled: false,
+            drain_alert_sensitivity: DrainAlertSensitivity::Standard,
+            drain_alert_position: PopupPosition::TopCenter,
+            drain_alert_duration_ms: 2000,
         }
     }
 }
@@ -670,6 +717,9 @@ pub struct AlcorReplaySettings {
     pub toast_position: PopupPosition,
     pub toast_duration_ms: u32,
     pub dc_toast_suppressed_date: Option<String>,
+    /// Automatically start Instant Replay when entering a recognized game and stop when leaving
+    /// (always subordinated to DC power policy and manual user overrides).
+    pub auto_with_game: bool,
 }
 
 /// Resolves the current user's Windows Videos known folder (`FOLDERID_Videos`),
@@ -923,6 +973,7 @@ impl Default for AlcorReplaySettings {
             toast_position: PopupPosition::TopCenter,
             toast_duration_ms: 2000,
             dc_toast_suppressed_date: None,
+            auto_with_game: false,
         }
     }
 }
@@ -1345,6 +1396,63 @@ pub fn sanitize_desk_modules(modules: &mut Vec<DeskModule>) {
     resolve_desk_collisions(modules, None);
 }
 
+/// Built-in default preset identifier.
+pub const DEFAULT_DESK_PRESET_ID: &str = "default";
+
+/// Named custom Desktop Monitor preset storing modular Bento layout, scale, spacing,
+/// and background appearance.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct DeskPreset {
+    pub id: String,
+    /// Display name (empty for `"default"` means use localized default preset label).
+    pub name: String,
+    pub modules: Vec<DeskModule>,
+    pub font_scale_pct: u8,
+    pub section_gap: u8,
+    pub opacity: u8,
+    pub transparent: bool,
+    pub text_shadow: bool,
+    pub bg_theme: String,
+}
+
+impl Default for DeskPreset {
+    fn default() -> Self {
+        Self {
+            id: DEFAULT_DESK_PRESET_ID.into(),
+            name: String::new(),
+            modules: desk_template_modules("classic"),
+            font_scale_pct: 100,
+            section_gap: 4,
+            opacity: 15,
+            transparent: true,
+            text_shadow: true,
+            bg_theme: "dark".into(),
+        }
+    }
+}
+
+impl DeskPreset {
+    pub fn sanitized(&mut self) {
+        if self.id.trim().is_empty() {
+            self.id = DEFAULT_DESK_PRESET_ID.into();
+        }
+        self.name = self.name.trim().chars().take(48).collect();
+        self.font_scale_pct = self.font_scale_pct.clamp(65, 180);
+        self.section_gap = self.section_gap.min(24);
+        if !MONITOR_OPACITIES.contains(&self.opacity) {
+            self.opacity = 15;
+        }
+        if !matches!(self.bg_theme.as_str(), "system" | "dark" | "light") {
+            self.bg_theme = "dark".into();
+        }
+        if self.modules.is_empty() {
+            self.modules = desk_template_modules("classic");
+        }
+        sanitize_desk_modules(&mut self.modules);
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct AlcorSettings {
@@ -1354,6 +1462,26 @@ pub struct AlcorSettings {
     pub power: AlcorPowerSettings,
     pub rtss: AlcorRtssSettings,
     pub screenshot: AlcorScreenshotSettings,
+    /// Unified game recognition rules (FPS mode, custom game whitelist & blacklist).
+    pub game_rules: GameRules,
+    /// Unlimited user-defined Desktop Monitor presets (always contains at least 1 preset).
+    pub desktop_presets: Vec<DeskPreset>,
+    /// Currently active Desktop Monitor preset ID.
+    pub desktop_active_preset_id: String,
+    /// Automatically switch Desktop Monitor presets when entering/exiting recognized games.
+    pub desktop_auto_switch_preset: bool,
+    /// Preset ID applied automatically while a recognized game is in the foreground.
+    pub desktop_game_preset_id: String,
+    /// Preset ID applied automatically when returning to desktop / non-game apps.
+    pub desktop_idle_preset_id: String,
+    /// Optional global hotkey to cycle through saved Desktop Monitor presets (empty = disabled).
+    pub desktop_preset_hotkey: String,
+    /// Behavior of FPS-only Desktop Monitor modules when no active game/FPS is detected.
+    pub desktop_fps_idle_mode: FpsIdleMode,
+    /// Optional read-only local shared memory telemetry API (`Local\AlcorTelemetryV1`, default OFF).
+    pub telemetry_shm_enabled: bool,
+    /// Page displayed when launching Alcor or reopening the main window from the tray (`"processes"`, `"performance"`, etc.).
+    pub default_page: String,
     /// Modular Bento grid modules rendered by the Desktop Monitor window.
     pub desktop_modules: Vec<DeskModule>,
     /// Featured metric shown in the Desktop Monitor 1st 60s graph (legacy mirror of `desktop_featured_charts[0]`).
@@ -1412,6 +1540,16 @@ impl Default for AlcorSettings {
             power: AlcorPowerSettings::default(),
             rtss: AlcorRtssSettings::default(),
             screenshot: AlcorScreenshotSettings::default(),
+            game_rules: GameRules::default(),
+            desktop_presets: vec![DeskPreset::default()],
+            desktop_active_preset_id: DEFAULT_DESK_PRESET_ID.into(),
+            desktop_auto_switch_preset: false,
+            desktop_game_preset_id: String::new(),
+            desktop_idle_preset_id: String::new(),
+            desktop_preset_hotkey: String::new(),
+            desktop_fps_idle_mode: FpsIdleMode::AlwaysShow,
+            telemetry_shm_enabled: false,
+            default_page: "processes".into(),
             desktop_modules: desk_template_modules("classic"),
             gamebar_featured: "cpu".into(),
             desktop_featured_charts: vec!["cpu".into()],
@@ -1708,6 +1846,337 @@ impl Settings {
             self.alcor.desktop_modules = migrated;
         }
         sanitize_desk_modules(&mut self.alcor.desktop_modules);
+        // Normalize custom game whitelist/blacklist.
+        self.alcor.game_rules.whitelist =
+            alcor_core::game_detect::normalize_exe_list(&self.alcor.game_rules.whitelist);
+        self.alcor.game_rules.blacklist =
+            alcor_core::game_detect::normalize_exe_list(&self.alcor.game_rules.blacklist);
+        // Guarantee at least one Desktop Monitor preset and preserve v1.0.2 customizations seamlessly.
+        self.ensure_desktop_presets();
+    }
+
+    /// Ensures `alcor.desktop_presets` is non-empty, sanitized, and aligned with the active preset.
+    pub fn ensure_desktop_presets(&mut self) {
+        if self.alcor.desktop_presets.is_empty() {
+            self.alcor.desktop_presets.push(self.capture_live_desk_preset(
+                DEFAULT_DESK_PRESET_ID.into(),
+                String::new(),
+            ));
+            self.alcor.desktop_active_preset_id = DEFAULT_DESK_PRESET_ID.into();
+        } else {
+            let mut seen = std::collections::HashSet::new();
+            for (idx, preset) in self.alcor.desktop_presets.iter_mut().enumerate() {
+                preset.sanitized();
+                if !seen.insert(preset.id.clone()) {
+                    preset.id = format!("preset-{}", idx + 1);
+                    seen.insert(preset.id.clone());
+                }
+            }
+            // Upgrade bridge: if only the untouched default preset exists while live settings
+            // hold customized v1.0.2 layout or appearance, capture live state into it.
+            let default_preset = DeskPreset::default();
+            if self.alcor.desktop_presets.len() == 1
+                && self.alcor.desktop_presets[0] == default_preset
+                && (self.alcor.desktop_modules != default_preset.modules
+                    || self.alcor.desktop_font_scale_pct != default_preset.font_scale_pct
+                    || self.alcor.desktop_section_gap != default_preset.section_gap
+                    || self.desktop_monitor.opacity != default_preset.opacity
+                    || self.alcor.desktop_transparent != default_preset.transparent
+                    || self.alcor.desktop_text_shadow != default_preset.text_shadow
+                    || self.alcor.desktop_bg_theme != default_preset.bg_theme)
+            {
+                self.alcor.desktop_presets[0] = self.capture_live_desk_preset(
+                    DEFAULT_DESK_PRESET_ID.into(),
+                    String::new(),
+                );
+            }
+        }
+        if !self
+            .alcor
+            .desktop_presets
+            .iter()
+            .any(|p| p.id == self.alcor.desktop_active_preset_id)
+        {
+            self.alcor.desktop_active_preset_id = self.alcor.desktop_presets[0].id.clone();
+        }
+        // Clear stale auto-switch references if a referenced preset no longer exists.
+        if !self.alcor.desktop_game_preset_id.is_empty()
+            && !self
+                .alcor
+                .desktop_presets
+                .iter()
+                .any(|p| p.id == self.alcor.desktop_game_preset_id)
+        {
+            self.alcor.desktop_game_preset_id.clear();
+        }
+        if !self.alcor.desktop_idle_preset_id.is_empty()
+            && !self
+                .alcor
+                .desktop_presets
+                .iter()
+                .any(|p| p.id == self.alcor.desktop_idle_preset_id)
+        {
+            self.alcor.desktop_idle_preset_id.clear();
+        }
+    }
+
+    /// Captures the current live Desktop Monitor layout & appearance into a `DeskPreset`.
+    pub fn capture_live_desk_preset(&self, id: String, name: String) -> DeskPreset {
+        let mut p = DeskPreset {
+            id,
+            name,
+            modules: self.alcor.desktop_modules.clone(),
+            font_scale_pct: self.alcor.desktop_font_scale_pct,
+            section_gap: self.alcor.desktop_section_gap,
+            opacity: self.desktop_monitor.opacity,
+            transparent: self.alcor.desktop_transparent,
+            text_shadow: self.alcor.desktop_text_shadow,
+            bg_theme: self.alcor.desktop_bg_theme.clone(),
+        };
+        p.sanitized();
+        p
+    }
+
+    /// Syncs the currently active preset entry from live Desktop Monitor settings so
+    /// switching away and back always preserves font scale, spacing, opacity, and layout edits.
+    pub fn sync_active_desk_preset_from_live(&mut self) {
+        self.ensure_desktop_presets();
+        let active_id = self.alcor.desktop_active_preset_id.clone();
+        let live_modules = self.alcor.desktop_modules.clone();
+        let font_scale_pct = self.alcor.desktop_font_scale_pct;
+        let section_gap = self.alcor.desktop_section_gap;
+        let opacity = self.desktop_monitor.opacity;
+        let transparent = self.alcor.desktop_transparent;
+        let text_shadow = self.alcor.desktop_text_shadow;
+        let bg_theme = self.alcor.desktop_bg_theme.clone();
+        if let Some(p) = self
+            .alcor
+            .desktop_presets
+            .iter_mut()
+            .find(|p| p.id == active_id)
+        {
+            p.modules = live_modules;
+            p.font_scale_pct = font_scale_pct;
+            p.section_gap = section_gap;
+            p.opacity = opacity;
+            p.transparent = transparent;
+            p.text_shadow = text_shadow;
+            p.bg_theme = bg_theme;
+            p.sanitized();
+        }
+    }
+
+    /// Applies a saved Desktop Monitor preset by `id` onto the live Desktop Monitor settings.
+    pub fn apply_desktop_preset(&mut self, id: &str) -> bool {
+        let Some(preset) = self
+            .alcor
+            .desktop_presets
+            .iter()
+            .find(|p| p.id == id)
+            .cloned()
+        else {
+            return false;
+        };
+        self.alcor.desktop_active_preset_id = preset.id;
+        self.alcor.desktop_modules = preset.modules;
+        self.alcor.desktop_font_scale_pct = preset.font_scale_pct;
+        self.alcor.desktop_section_gap = preset.section_gap;
+        self.desktop_monitor.opacity = preset.opacity;
+        self.alcor.desktop_transparent = preset.transparent;
+        self.alcor.desktop_text_shadow = preset.text_shadow;
+        self.alcor.desktop_bg_theme = preset.bg_theme;
+        true
+    }
+
+    /// Generates a fresh unique preset ID not currently in `desktop_presets`.
+    fn next_desk_preset_id(&self) -> String {
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0);
+        for suffix in 0u32..1000 {
+            let candidate = if suffix == 0 {
+                format!("preset-{now_ms}")
+            } else {
+                format!("preset-{now_ms}-{suffix}")
+            };
+            if !self.alcor.desktop_presets.iter().any(|p| p.id == candidate) {
+                return candidate;
+            }
+        }
+        format!("preset-{}", self.alcor.desktop_presets.len() + 1)
+    }
+
+    /// Checks whether a preset display name is already used by another preset (case-insensitive).
+    pub fn desk_preset_name_exists(
+        &self,
+        name: &str,
+        default_display_name: &str,
+        exclude_id: Option<&str>,
+    ) -> bool {
+        let needle = name.trim();
+        if needle.is_empty() {
+            return false;
+        }
+        self.alcor.desktop_presets.iter().any(|p| {
+            if exclude_id.is_some_and(|ex| p.id == ex) {
+                return false;
+            }
+            let effective = if p.name.trim().is_empty() {
+                default_display_name
+            } else {
+                p.name.trim()
+            };
+            effective.eq_ignore_ascii_case(needle)
+        })
+    }
+
+    /// Saves `modules` (plus current live scale/spacing/appearance) as a brand-new named preset
+    /// and activates it. Returns `Err("empty")` or `Err("duplicate")` on validation failure.
+    pub fn save_as_new_desktop_preset(
+        &mut self,
+        name: &str,
+        default_display_name: &str,
+        mut modules: Vec<DeskModule>,
+    ) -> Result<String, &'static str> {
+        let trimmed: String = name.trim().chars().take(48).collect();
+        if trimmed.is_empty() {
+            return Err("empty");
+        }
+        if self.desk_preset_name_exists(&trimmed, default_display_name, None) {
+            return Err("duplicate");
+        }
+        sanitize_desk_modules(&mut modules);
+        self.alcor.desktop_modules = modules;
+        let id = self.next_desk_preset_id();
+        let preset = self.capture_live_desk_preset(id.clone(), trimmed);
+        self.alcor.desktop_presets.push(preset);
+        self.alcor.desktop_active_preset_id = id.clone();
+        Ok(id)
+    }
+
+    /// Renames an existing Desktop Monitor preset with empty/duplicate validation.
+    pub fn rename_desktop_preset(
+        &mut self,
+        id: &str,
+        new_name: &str,
+        default_display_name: &str,
+    ) -> Result<(), &'static str> {
+        let trimmed: String = new_name.trim().chars().take(48).collect();
+        if trimmed.is_empty() {
+            return Err("empty");
+        }
+        if self.desk_preset_name_exists(&trimmed, default_display_name, Some(id)) {
+            return Err("duplicate");
+        }
+        let Some(p) = self.alcor.desktop_presets.iter_mut().find(|p| p.id == id) else {
+            return Err("missing");
+        };
+        p.name = trimmed;
+        Ok(())
+    }
+
+    /// Duplicates an existing preset with a unique name and activates the new copy.
+    pub fn duplicate_desktop_preset(
+        &mut self,
+        id: &str,
+        default_display_name: &str,
+        copy_suffix: &str,
+    ) -> Option<String> {
+        let src = self
+            .alcor
+            .desktop_presets
+            .iter()
+            .find(|p| p.id == id)?
+            .clone();
+        let base_name = if src.name.trim().is_empty() {
+            default_display_name.to_string()
+        } else {
+            src.name.clone()
+        };
+        let mut candidate = format!("{base_name} {copy_suffix}");
+        let mut n = 2u32;
+        while self.desk_preset_name_exists(&candidate, default_display_name, None) {
+            candidate = format!("{base_name} {copy_suffix} {n}");
+            n += 1;
+        }
+        let new_id = self.next_desk_preset_id();
+        let mut copy = src;
+        copy.id = new_id.clone();
+        copy.name = candidate.chars().take(48).collect();
+        self.alcor.desktop_presets.push(copy);
+        self.apply_desktop_preset(&new_id);
+        Some(new_id)
+    }
+
+    /// Deletes a preset by `id` (refuses when only 1 preset remains).
+    pub fn delete_desktop_preset(&mut self, id: &str) -> bool {
+        if self.alcor.desktop_presets.len() <= 1 {
+            return false;
+        }
+        let Some(idx) = self.alcor.desktop_presets.iter().position(|p| p.id == id) else {
+            return false;
+        };
+        self.alcor.desktop_presets.remove(idx);
+        if self.alcor.desktop_game_preset_id == id {
+            self.alcor.desktop_game_preset_id.clear();
+        }
+        if self.alcor.desktop_idle_preset_id == id {
+            self.alcor.desktop_idle_preset_id.clear();
+        }
+        if self.alcor.desktop_active_preset_id == id {
+            let next_id = self.alcor.desktop_presets[0].id.clone();
+            self.apply_desktop_preset(&next_id);
+        }
+        true
+    }
+
+    /// Serializes a single Desktop Monitor preset to pretty JSON for export.
+    pub fn export_desktop_preset_json(
+        &self,
+        id: &str,
+        default_display_name: &str,
+    ) -> Option<String> {
+        let mut preset = self
+            .alcor
+            .desktop_presets
+            .iter()
+            .find(|p| p.id == id)?
+            .clone();
+        if preset.name.trim().is_empty() {
+            preset.name = default_display_name.to_string();
+        }
+        serde_json::to_string_pretty(&preset).ok()
+    }
+
+    /// Imports a single Desktop Monitor preset from JSON, deduplicating ID & name cleanly,
+    /// and activates it.
+    pub fn import_desktop_preset_json(
+        &mut self,
+        json: &str,
+        default_display_name: &str,
+        imported_fallback_name: &str,
+    ) -> Result<String, String> {
+        let mut preset: DeskPreset =
+            serde_json::from_str(json).map_err(|e| e.to_string())?;
+        preset.sanitized();
+        let base_name = if preset.name.trim().is_empty() {
+            imported_fallback_name.to_string()
+        } else {
+            preset.name.clone()
+        };
+        let mut candidate = base_name.clone();
+        let mut n = 2u32;
+        while self.desk_preset_name_exists(&candidate, default_display_name, None) {
+            candidate = format!("{base_name} ({n})");
+            n += 1;
+        }
+        let new_id = self.next_desk_preset_id();
+        preset.id = new_id.clone();
+        preset.name = candidate.chars().take(48).collect();
+        self.alcor.desktop_presets.push(preset);
+        self.apply_desktop_preset(&new_id);
+        Ok(new_id)
     }
 
     /// The sampler's cadences while minimized and while in the tray.
@@ -2047,6 +2516,12 @@ mod tests {
                 click_through: true,
                 opacity: 70,
                 position: Some([10, 20]),
+                anchor: Some(DeskAnchor {
+                    right: false,
+                    bottom: false,
+                    margin_x: 10,
+                    margin_y: 20,
+                }),
             },
             taskbar_monitor: TaskbarMonitor {
                 enabled: true,
@@ -2805,6 +3280,94 @@ mod tests {
                 .iter()
                 .any(|m| matches!(m.kind, DeskModuleKind::Curve { .. })),
             "chart was disabled in v1.0.1"
+        );
+    }
+
+    #[test]
+    fn desktop_presets_crud_and_v102_upgrade_preserve_layout() {
+        let mut s: Settings = serde_json::from_str(
+            r#"{
+                "desktopMonitor": { "opacity": 60 },
+                "alcor": {
+                    "desktopFontScalePct": 115,
+                    "desktopSectionGap": 8
+                }
+            }"#,
+        )
+        .unwrap();
+        s.migrate();
+        assert_eq!(s.alcor.desktop_presets.len(), 1);
+        let default_id = s.alcor.desktop_active_preset_id.clone();
+        assert_eq!(s.alcor.desktop_presets[0].id, default_id);
+        assert_eq!(s.alcor.desktop_presets[0].font_scale_pct, 115);
+        assert_eq!(s.alcor.desktop_presets[0].section_gap, 8);
+        assert_eq!(s.alcor.desktop_presets[0].opacity, 60);
+
+        // Save as new preset with different font scale / opacity.
+        s.alcor.desktop_font_scale_pct = 90;
+        s.desktop_monitor.opacity = 15;
+        let mods = s.alcor.desktop_modules.clone();
+        let game_id = s
+            .save_as_new_desktop_preset("Gaming HUD", "Default Preset", mods.clone())
+            .expect("save new preset");
+        assert_eq!(s.alcor.desktop_presets.len(), 2);
+        assert_eq!(s.alcor.desktop_active_preset_id, game_id);
+
+        // Duplicate name rejected (case-insensitive) and empty name rejected.
+        assert_eq!(
+            s.save_as_new_desktop_preset("  gaming hud ", "Default Preset", mods.clone()),
+            Err("duplicate")
+        );
+        assert_eq!(
+            s.save_as_new_desktop_preset("   ", "Default Preset", mods),
+            Err("empty")
+        );
+
+        // Rename & duplicate.
+        s.rename_desktop_preset(&game_id, "FPS Compact", "Default Preset")
+            .unwrap();
+        assert_eq!(
+            s.alcor
+                .desktop_presets
+                .iter()
+                .find(|p| p.id == game_id)
+                .unwrap()
+                .name,
+            "FPS Compact"
+        );
+        let dup_id = s
+            .duplicate_desktop_preset(&game_id, "Default Preset", "Copy")
+            .unwrap();
+        assert_eq!(s.alcor.desktop_presets.len(), 3);
+
+        // Switch back to default preset restores original settings.
+        assert!(s.apply_desktop_preset(&default_id));
+        assert_eq!(s.desktop_monitor.opacity, 60);
+        assert_eq!(s.alcor.desktop_font_scale_pct, 115);
+
+        // Delete works down to 1 preset, refuses deleting the last one.
+        assert!(s.delete_desktop_preset(&dup_id));
+        assert!(s.delete_desktop_preset(&game_id));
+        assert_eq!(s.alcor.desktop_presets.len(), 1);
+        assert!(!s.delete_desktop_preset(&default_id));
+
+        // JSON export/import round-trip produces a unique copy if name collides.
+        let exported = s
+            .export_desktop_preset_json(&default_id, "Default Preset")
+            .unwrap();
+        let imported_id = s
+            .import_desktop_preset_json(&exported, "Default Preset", "Imported")
+            .unwrap();
+        assert_eq!(s.alcor.desktop_presets.len(), 2);
+        assert_ne!(imported_id, default_id);
+        assert!(
+            s.alcor
+                .desktop_presets
+                .iter()
+                .find(|p| p.id == imported_id)
+                .unwrap()
+                .name
+                .contains("(2)")
         );
     }
 }

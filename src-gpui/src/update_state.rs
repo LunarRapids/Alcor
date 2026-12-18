@@ -1,4 +1,5 @@
 //! What the updater knows between its steps: the status the interface shows
+#![cfg_attr(feature = "offline", allow(dead_code))]
 //! and the rules by which a check, a channel change and an installation
 //! take turns. Nothing here reaches the network, the disk or a window;
 //! `updater` does, and holds this state through `Host`.

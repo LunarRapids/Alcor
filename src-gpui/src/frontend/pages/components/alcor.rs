@@ -11,7 +11,7 @@ use crate::frontend::state::AlcorHotkeySlot;
 use crate::frontend::widgets::Field;
 use crate::frontend::widgets::ButtonExt;
 use crate::settings::{AlcorSettings, POPUP_DURATIONS_MS, PopupPosition, ToastClickMode};
-use crate::shell::{alcor_rtss, alcor_runtime, alcor_screenshot};
+use crate::shell::{alcor_runtime, alcor_screenshot};
 use alcor_replay::capability::AdmissionResult;
 use alcor_replay::ring_buffer::{estimate_buffer_mb, resolve_effective_buffer_mode};
 use alcor_replay::{
@@ -93,11 +93,16 @@ impl Desktop {
         let norm = |s: &str| s.trim().to_ascii_lowercase();
         let target = norm(trimmed);
         let a = &self.held.settings.alcor;
-        let peers: [(Option<AlcorHotkeySlot>, &str, String); 5] = [
+        let peers: [(Option<AlcorHotkeySlot>, &str, String); 6] = [
             (
                 Some(AlcorHotkeySlot::DesktopToggle),
                 &a.gamebar_hotkey,
                 label("components.alcor.desk.toggleHotkey"),
+            ),
+            (
+                Some(AlcorHotkeySlot::DeskPresetCycle),
+                &a.desktop_preset_hotkey,
+                label("components.alcor.presets.cycleHotkeyTitle"),
             ),
             (
                 Some(AlcorHotkeySlot::ReplayToggle),
@@ -140,6 +145,7 @@ impl Desktop {
             AlcorHotkeySlot::ReplaySave => 0x4102,
             AlcorHotkeySlot::DesktopToggle => 0x4103,
             AlcorHotkeySlot::Screenshot => 0x4104,
+            AlcorHotkeySlot::DeskPresetCycle => 0x4105,
         };
         if alcor_runtime::is_hotkey_system_busy(sys_id) {
             return Some(tr!(
@@ -160,6 +166,7 @@ impl Desktop {
         self.send_alcor_update(
             |a| match slot {
                 AlcorHotkeySlot::DesktopToggle => a.gamebar_hotkey = chord,
+                AlcorHotkeySlot::DeskPresetCycle => a.desktop_preset_hotkey = chord,
                 AlcorHotkeySlot::ReplayToggle => a.replay.hotkey_toggle = chord,
                 AlcorHotkeySlot::ReplaySave => a.replay.hotkey_save = chord,
                 AlcorHotkeySlot::Screenshot => a.screenshot.hotkey = chord,
@@ -401,6 +408,35 @@ impl Desktop {
         self.send_alcor_update(|a| a.desktop_font_scale_pct = clamped, window, cx);
     }
 
+    fn commit_desk_preset_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(input) = self.overlay.inputs.get("alcor-preset-rename").cloned() else {
+            return;
+        };
+        let raw = input.read(cx).value().trim().to_string();
+        let default_name = label("components.alcor.presets.defaultName");
+        let active_id = self.held.settings.alcor.desktop_active_preset_id.clone();
+        let mut test_settings = self.held.settings.settings.clone();
+        test_settings.ensure_desktop_presets();
+        match test_settings.rename_desktop_preset(&active_id, &raw, &default_name) {
+            Ok(()) => {
+                self.overlay.alcor_preset_renaming = false;
+                self.overlay.alcor_preset_rename_err = None;
+                let next_alcor = test_settings.alcor;
+                self.send_alcor_update(move |a| *a = next_alcor, window, cx);
+            }
+            Err("empty") => {
+                self.overlay.alcor_preset_rename_err =
+                    Some(label("components.alcor.presets.errEmpty"));
+                cx.notify();
+            }
+            Err(_) => {
+                self.overlay.alcor_preset_rename_err =
+                    Some(label("components.alcor.presets.errDuplicate"));
+                cx.notify();
+            }
+        }
+    }
+
     pub(in crate::frontend) fn send_alcor_update(
         &mut self,
         mutate: impl FnOnce(&mut AlcorSettings),
@@ -531,17 +567,16 @@ impl Desktop {
     }
 
     /// Streamlined Desktop Monitor cards:
-    /// 1. Modular Bento Layout Designer (enabled ONLY when Desktop Monitor is OFF; disabled while ON)
-    /// 2. Grouped numeric readings & right-side sortable chips (`metrics_card`)
-    /// 3. Appearance & transparency (each control clearly labeled with plain explanation)
+    /// 1. Monitor Presets & Auto-Switch
+    /// 2. Freeform Bento Layout Designer (opens anytime; temporarily pauses floating monitor while open)
+    /// 3. Appearance & transparency
     /// 4. Window behavior (`behavior_card`)
-    /// 5. Toggle notification popup (6 positions + 0.5–3.0 s)
-    /// 6. Show/hide hotkey
+    /// 5. Toggle notification popup (6 positions + 0.5–5.0 s)
+    /// 6. Hotkeys (toggle monitor + cycle presets)
     pub(super) fn alcor_desktop_extra_cards(
         &mut self,
         opacity_ctrl: AnyElement,
         behavior_card: SectionCard,
-        metrics_card: SectionCard,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<SectionCard> {
@@ -592,30 +627,404 @@ impl Desktop {
                 .into_any_element()
         };
 
-        // 1. Dedicated Layout Designer Card (ONLY editable while Desktop Monitor is OFF!)
+        // 0. Standalone Desktop Monitor Presets Card (placed directly between Master Toggle and Layout Canvas)
+        let default_preset_lbl = label("components.alcor.presets.defaultName");
+        let presets = if alcor.desktop_presets.is_empty() {
+            vec![crate::settings::DeskPreset::default()]
+        } else {
+            alcor.desktop_presets.clone()
+        };
+        let preset_display = |p: &crate::settings::DeskPreset| -> String {
+            if p.name.trim().is_empty() {
+                default_preset_lbl.clone()
+            } else {
+                p.name.clone()
+            }
+        };
+        let preset_ids: Vec<String> = presets.iter().map(|p| p.id.clone()).collect();
+        let preset_labels: Vec<String> = presets.iter().map(&preset_display).collect();
+        let active_preset_idx = preset_ids
+            .iter()
+            .position(|id| *id == alcor.desktop_active_preset_id)
+            .or(Some(0));
+        let active_preset_id = active_preset_idx
+            .and_then(|i| preset_ids.get(i).cloned())
+            .unwrap_or_else(|| crate::settings::DEFAULT_DESK_PRESET_ID.into());
+        let active_preset_name = active_preset_idx
+            .and_then(|i| preset_labels.get(i).cloned())
+            .unwrap_or_else(|| default_preset_lbl.clone());
+
+        let preset_ids_sw = preset_ids.clone();
+        let preset_select = self.select(
+            "alcor-desk-preset-select",
+            label("components.alcor.presets.title"),
+            preset_labels.clone(),
+            active_preset_idx,
+            false,
+            move |this, idx, window, cx| {
+                if let Some(id) = preset_ids_sw.get(idx).cloned() {
+                    this.overlay.alcor_preset_renaming = false;
+                    this.overlay.alcor_preset_rename_err = None;
+                    this.request(
+                        AppCommand::AlcorApplyDeskPreset { id },
+                        Some(Answer::Settings),
+                        RequestMeta::default(),
+                        window,
+                        cx,
+                    );
+                }
+            },
+            cx,
+        );
+
+        let can_delete_preset = presets.len() > 1;
+        let active_name_for_rename = active_preset_name.clone();
+        let rename_btn = self
+            .btn_small(
+                "alcor-preset-rename-btn",
+                label("components.alcor.presets.rename"),
+                None,
+                Tone::Plain,
+            )
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.overlay.alcor_preset_renaming = !this.overlay.alcor_preset_renaming;
+                this.overlay.alcor_preset_rename_err = None;
+                if this.overlay.alcor_preset_renaming {
+                    let seed = active_name_for_rename.clone();
+                    let inp = this.inline_input(
+                        "alcor-preset-rename",
+                        &seed,
+                        Self::commit_desk_preset_rename,
+                        window,
+                        cx,
+                    );
+                    inp.update(cx, |s, cx| {
+                        s.set_value(seed, window, cx);
+                        s.focus(window, cx);
+                    });
+                }
+                cx.notify();
+            }))
+            .into_any_element();
+
+        let active_id_dup = active_preset_id.clone();
+        let def_lbl_dup = default_preset_lbl.clone();
+        let dup_btn = self
+            .btn_small(
+                "alcor-preset-dup-btn",
+                label("components.alcor.presets.duplicate"),
+                Some("CopyIcon"),
+                Tone::Plain,
+            )
+            .on_click(cx.listener(move |this, _, window, cx| {
+                let copy_suffix = label("components.alcor.presets.copySuffix");
+                let mut next_settings = this.held.settings.settings.clone();
+                next_settings.ensure_desktop_presets();
+                if next_settings
+                    .duplicate_desktop_preset(&active_id_dup, &def_lbl_dup, &copy_suffix)
+                    .is_some()
+                {
+                    let next_alcor = next_settings.alcor;
+                    this.send_alcor_update(move |a| *a = next_alcor, window, cx);
+                }
+            }))
+            .into_any_element();
+
+        let active_id_del = active_preset_id.clone();
+        let active_name_del = active_preset_name.clone();
+        let del_btn = self
+            .btn_small(
+                "alcor-preset-del-btn",
+                label("components.alcor.presets.delete"),
+                Some("TrashIcon"),
+                Tone::Plain,
+            )
+            .inert_dimmed(!can_delete_preset)
+            .on_click(cx.listener(move |this, _, window, cx| {
+                if !can_delete_preset {
+                    return;
+                }
+                let del_id = active_id_del.clone();
+                this.ask(
+                    label("components.alcor.presets.deleteTitle"),
+                    tr!("components.alcor.presets.deleteDesc", name = active_name_del.clone()),
+                    label("common.delete"),
+                    true,
+                    move |this, window, cx| {
+                        let mut next_settings = this.held.settings.settings.clone();
+                        next_settings.ensure_desktop_presets();
+                        if next_settings.delete_desktop_preset(&del_id) {
+                            let next_alcor = next_settings.alcor;
+                            this.send_alcor_update(move |a| *a = next_alcor, window, cx);
+                        }
+                    },
+                    window,
+                    cx,
+                );
+            }))
+            .into_any_element();
+
+        let active_id_exp = active_preset_id.clone();
+        let def_lbl_exp = default_preset_lbl.clone();
+        let export_preset_btn = self
+            .btn_small(
+                "alcor-preset-export-btn",
+                label("components.alcor.presets.export"),
+                Some("DumpIcon"),
+                Tone::Plain,
+            )
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.request(
+                    AppCommand::AlcorExportDeskPreset {
+                        id: active_id_exp.clone(),
+                        default_name: def_lbl_exp.clone(),
+                    },
+                    None,
+                    RequestMeta::default(),
+                    window,
+                    cx,
+                );
+            }))
+            .into_any_element();
+
+        let def_lbl_imp = default_preset_lbl.clone();
+        let import_preset_btn = self
+            .btn_small(
+                "alcor-preset-import-btn",
+                label("components.alcor.presets.import"),
+                Some("FolderIcon"),
+                Tone::Plain,
+            )
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.request(
+                    AppCommand::AlcorImportDeskPreset {
+                        default_name: def_lbl_imp.clone(),
+                        fallback_name: label("components.alcor.presets.importedName"),
+                    },
+                    Some(Answer::Settings),
+                    RequestMeta::default(),
+                    window,
+                    cx,
+                );
+            }))
+            .into_any_element();
+
+        let rename_inline: Option<AnyElement> = self.overlay.alcor_preset_renaming.then(|| {
+            let inp = self.inline_input(
+                "alcor-preset-rename",
+                &active_preset_name,
+                Self::commit_desk_preset_rename,
+                window,
+                cx,
+            );
+            div()
+                .pb(px(6.))
+                .flex()
+                .flex_col()
+                .gap(px(4.))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(div().flex_1().min_w_0().child(self.text_field(
+                            &inp,
+                            widgets::input(&inp),
+                            Field::Boxed,
+                            label("components.alcor.presets.namePlaceholder").into(),
+                            true,
+                            window,
+                            cx,
+                        )))
+                        .child(
+                            self.btn_small(
+                                "alcor-preset-rename-save",
+                                label("common.marks.save"),
+                                None,
+                                Tone::Accent,
+                            )
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.commit_desk_preset_rename(window, cx);
+                            })),
+                        )
+                        .child(
+                            self.btn_small(
+                                "alcor-preset-rename-cancel",
+                                label("common.cancel"),
+                                None,
+                                Tone::Plain,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.overlay.alcor_preset_renaming = false;
+                                this.overlay.alcor_preset_rename_err = None;
+                                cx.notify();
+                            })),
+                        ),
+                )
+                .when_some(self.overlay.alcor_preset_rename_err.clone(), |d, err| {
+                    d.child(
+                        div()
+                            .text_size(theme::font(12.))
+                            .text_color(p.danger)
+                            .child(err),
+                    )
+                })
+                .into_any_element()
+        });
+
+        let auto_sw_on = alcor.desktop_auto_switch_preset;
+        let auto_sw_lbl = label("components.alcor.presets.autoSwitchTitle");
+        let auto_sw_toggle = self.toggle(
+            "alcor-desk-auto-switch-preset",
+            auto_sw_lbl.clone(),
+            auto_sw_on,
+            false,
+            |this, v, window, cx| {
+                this.send_alcor_update(
+                    |a| {
+                        a.desktop_auto_switch_preset = v;
+                        if v && a.desktop_game_preset_id.is_empty() {
+                            a.desktop_game_preset_id = a.desktop_active_preset_id.clone();
+                        }
+                        if v && a.desktop_idle_preset_id.is_empty() {
+                            a.desktop_idle_preset_id = a.desktop_active_preset_id.clone();
+                        }
+                    },
+                    window,
+                    cx,
+                );
+            },
+            window,
+            cx,
+        );
+        let game_rules_btn = self
+            .btn_small(
+                "alcor-desk-game-rules-btn",
+                label("settings.gameRules.editBtn"),
+                Some("FilterIcon"),
+                Tone::Plain,
+            )
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.open_dialog("gameRules", json!({}), window, cx);
+            }))
+            .into_any_element();
+
+        let game_preset_ids = preset_ids.clone();
+        let game_preset_sel = preset_ids
+            .iter()
+            .position(|id| *id == alcor.desktop_game_preset_id)
+            .or(active_preset_idx);
+        let game_preset_select = self.select(
+            "alcor-desk-game-preset",
+            label("components.alcor.presets.gamePreset"),
+            preset_labels.clone(),
+            game_preset_sel,
+            !auto_sw_on,
+            move |this, idx, window, cx| {
+                if let Some(id) = game_preset_ids.get(idx).cloned() {
+                    this.send_alcor_update(|a| a.desktop_game_preset_id = id, window, cx);
+                }
+            },
+            cx,
+        );
+
+        let idle_preset_ids = preset_ids.clone();
+        let idle_preset_sel = preset_ids
+            .iter()
+            .position(|id| *id == alcor.desktop_idle_preset_id)
+            .or(active_preset_idx);
+        let idle_preset_select = self.select(
+            "alcor-desk-idle-preset",
+            label("components.alcor.presets.idlePreset"),
+            preset_labels.clone(),
+            idle_preset_sel,
+            !auto_sw_on,
+            move |this, idx, window, cx| {
+                if let Some(id) = idle_preset_ids.get(idx).cloned() {
+                    this.send_alcor_update(|a| a.desktop_idle_preset_id = id, window, cx);
+                }
+            },
+            cx,
+        );
+
+        let presets_body = div()
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .child(
+                div()
+                    .pb(px(6.))
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(rename_btn)
+                    .child(dup_btn)
+                    .child(del_btn)
+                    .child(export_preset_btn)
+                    .child(import_preset_btn),
+            )
+            .children(rename_inline)
+            .child(labeled_row(
+                true,
+                false,
+                auto_sw_lbl.clone(),
+                label("components.alcor.presets.autoSwitchDesc"),
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(game_rules_btn)
+                    .child(auto_sw_toggle)
+                    .into_any_element(),
+            ))
+            .child(labeled_row(
+                true,
+                !auto_sw_on,
+                label("components.alcor.presets.gamePreset"),
+                label("components.alcor.presets.gamePresetDesc"),
+                game_preset_select,
+            ))
+            .child(labeled_row(
+                true,
+                !auto_sw_on,
+                label("components.alcor.presets.idlePreset"),
+                label("components.alcor.presets.idlePresetDesc"),
+                idle_preset_select,
+            ))
+            .into_any_element();
+
+        let presets_title = label("components.alcor.presets.title");
+        let presets_desc = label("components.alcor.presets.desc");
+        let presets_card = SectionCard::new(
+            self.setting_card(
+                "alcor-desk-presets-card",
+                self.glyph("DashboardIcon"),
+                presets_title.clone(),
+                Some(presets_desc.clone().into_any_element()),
+                None,
+                vec![preset_select],
+                Some(presets_body),
+            ),
+            [presets_title, presets_desc, auto_sw_lbl],
+        );
+
+        // 1. Dedicated Layout Designer Card (always enabled; temporarily hides floating monitor while open)
+        let _ = desk_on;
         let open_designer_btn = self
             .btn(
                 "alcor-desk-open-designer",
                 label("components.alcor.designer.openBtn"),
                 Some("PanelIcon"),
-                if desk_on { Tone::Plain } else { Tone::Accent },
+                Tone::Accent,
             )
             .px(px(14.))
             .rounded(px(6.))
             .font_weight(FontWeight::MEDIUM)
-            .when(desk_on, |b| {
-                b.disabled(true)
-                    .opacity(0.45)
-                    .bg(p.layer)
-                    .border_color(p.stroke)
-                    .text_color(p.muted)
-                    .cursor_default()
-            })
-            .when(!desk_on, |b| {
-                b.cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
-                    this.open_desk_designer(cx);
-                }))
-            })
+            .cursor_pointer()
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.open_desk_designer(cx);
+            }))
             .into_any_element();
 
         const SCALE_PRESETS: &[u8] = &[70, 75, 80, 85, 90, 95, 100, 110, 120, 130, 140, 150];
@@ -788,36 +1197,39 @@ impl Desktop {
             gap_select
         };
 
-        let designer_status: Option<AnyElement> = desk_on.then(|| {
-            div()
-                .pb(px(6.))
-                .child(
-                    div()
-                        .px(px(12.))
-                        .py(px(8.))
-                        .rounded(px(8.))
-                        .border_1()
-                        .border_color(p.stroke)
-                        .bg(p.layer)
-                        .flex()
-                        .items_center()
-                        .gap(px(8.))
-                        .text_size(theme::font(12.))
-                        .line_height(px(18.))
-                        .text_color(p.muted)
-                        .child(icon("InfoIcon", p.muted).size(px(14.)))
-                        .child(label("components.alcor.designer.disabledWhileRunning")),
-                )
-                .into_any_element()
-        });
+        let fps_idle_modes = [
+            alcor_app::settings::FpsIdleMode::AlwaysShow,
+            alcor_app::settings::FpsIdleMode::HideAndShrink,
+            alcor_app::settings::FpsIdleMode::HideKeepSlot,
+        ];
+        let fps_idle_labels = vec![
+            label("components.alcor.desk.fpsIdleAlwaysShow"),
+            label("components.alcor.desk.fpsIdleHideShrink"),
+            label("components.alcor.desk.fpsIdleHideKeepSlot"),
+        ];
+        let fps_idle_sel = fps_idle_modes
+            .iter()
+            .position(|m| *m == alcor.desktop_fps_idle_mode)
+            .or(Some(0));
+        let fps_idle_select = self.select(
+            "alcor-desk-fps-idle-mode",
+            label("components.alcor.desk.fpsIdleTitle"),
+            fps_idle_labels,
+            fps_idle_sel,
+            false,
+            move |this, idx, window, cx| {
+                let m = fps_idle_modes[idx];
+                this.send_alcor_update(|a| a.desktop_fps_idle_mode = m, window, cx);
+            },
+            cx,
+        );
 
         let designer_body = div()
             .flex()
             .flex_col()
             .gap(px(2.))
-            .children(designer_status)
             .child(labeled_row(
-                desk_on,
+                false,
                 false,
                 label("components.alcor.desk.fontScaleLabel"),
                 label("components.alcor.desk.fontScaleDesc"),
@@ -829,6 +1241,13 @@ impl Desktop {
                 label("components.alcor.desk.gapLabel"),
                 label("components.alcor.desk.gapDesc"),
                 gap_ctrl,
+            ))
+            .child(labeled_row(
+                true,
+                false,
+                label("components.alcor.desk.fpsIdleTitle"),
+                label("components.alcor.desk.fpsIdleDesc"),
+                fps_idle_select,
             ))
             .into_any_element();
 
@@ -975,257 +1394,148 @@ impl Desktop {
             cx,
         );
 
-        // 4. Hotkey (always enabled so user can toggle Desktop Monitor with hotkey)
+        // 4. Hotkeys (toggle monitor + cycle presets, always enabled)
+        let hotkeys_title = label("components.alcor.replay.hotkeys");
         let toggle_hk_lbl = label("components.alcor.desk.toggleHotkey");
-        let desk_hk_err =
-            self.alcor_hotkey_conflict(AlcorHotkeySlot::DesktopToggle, &alcor.gamebar_hotkey);
+        let cycle_hk_lbl = label("components.alcor.presets.cycleHotkeyTitle");
+        let cycle_hk_desc = label("components.alcor.presets.cycleHotkeyDesc");
+        let desk_hk_err = self
+            .alcor_hotkey_conflict(AlcorHotkeySlot::DesktopToggle, &alcor.gamebar_hotkey)
+            .or_else(|| {
+                self.alcor_hotkey_conflict(
+                    AlcorHotkeySlot::DeskPresetCycle,
+                    &alcor.desktop_preset_hotkey,
+                )
+            });
+        let toggle_hk_ctrls = self.alcor_hotkey_controls(
+            "alcor-hk-desk",
+            AlcorHotkeySlot::DesktopToggle,
+            &alcor.gamebar_hotkey,
+            false,
+            window,
+            cx,
+        );
+        let cycle_hk_ctrls = self.alcor_hotkey_controls(
+            "alcor-preset-cycle-hk",
+            AlcorHotkeySlot::DeskPresetCycle,
+            &alcor.desktop_preset_hotkey,
+            false,
+            window,
+            cx,
+        );
+        let hk_body = div()
+            .flex()
+            .flex_col()
+            .gap(px(2.))
+            .child(labeled_row(
+                false,
+                false,
+                toggle_hk_lbl.clone(),
+                label("components.alcor.desk.toggleHotkeyDesc"),
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .children(toggle_hk_ctrls)
+                    .into_any_element(),
+            ))
+            .child(labeled_row(
+                true,
+                false,
+                cycle_hk_lbl.clone(),
+                cycle_hk_desc,
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .children(cycle_hk_ctrls)
+                    .into_any_element(),
+            ))
+            .into_any_element();
         let hk_card = SectionCard::new(
-            self.setting(
+            self.setting_card(
                 "alcor-desk-hotkey-card",
                 self.glyph("KeyboardIcon"),
-                toggle_hk_lbl.clone(),
+                hotkeys_title.clone(),
                 None,
                 desk_hk_err,
-                self.alcor_hotkey_controls(
-                    "alcor-hk-desk",
-                    AlcorHotkeySlot::DesktopToggle,
-                    &alcor.gamebar_hotkey,
-                    false,
-                    window,
-                    cx,
-                ),
+                Vec::new(),
+                Some(hk_body),
             ),
-            [toggle_hk_lbl],
+            [hotkeys_title, toggle_hk_lbl, cycle_hk_lbl],
         );
 
-        // Unified order: Canvas -> Metrics -> Appearance -> Popup -> Behavior -> Hotkey
+        // Unified order: Presets -> Canvas -> Appearance -> Behavior -> Popup -> Hotkeys
         vec![
+            presets_card,
             designer_card,
-            metrics_card,
             appearance_card,
-            desk_toast_card,
             behavior_card,
+            desk_toast_card,
             hk_card,
         ]
     }
 
-    /// Adaptive live layout & ordering preview bar for Desktop Monitor (mirrors dock, ratio,
-    /// columns, and multi-curve slots) and Taskbar Monitor (horizontal reading strip).
+    /// Live ordering preview strip for Taskbar Monitor readings.
     pub(super) fn alcor_order_preview_bar(
         &self,
         monitor: Monitor,
-        kind_keys: &[String],
+        _kind_keys: &[String],
         chosen: &[Reading],
         _window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let p = self.nav.palette;
-        let alcor = &self.held.settings.alcor;
-        let rtss_live =
-            alcor.rtss.enabled && alcor_rtss::status(&alcor.rtss).is_connected();
-
-        let cat_name = |k: &str| -> String {
-            match k {
-                "fps" => label("components.metrics.fpsGroup"),
-                other => label(&format!("components.metrics.group.{other}")),
-            }
-        };
-
         let reset_btn = self
             .btn_small(
-                SharedString::from(format!(
-                    "alcor-order-reset-{}",
-                    if monitor == Monitor::Desktop { "desk" } else { "tb" }
-                )),
+                "alcor-order-reset-tb",
                 label("components.alcor.order.resetOrder"),
                 None,
                 Tone::Plain,
             )
             .on_click(cx.listener(move |this, _, window, cx| {
-                if monitor == Monitor::Desktop {
-                    let def = AlcorSettings::default();
-                    this.send_alcor_update(
-                        |a| {
-                            a.desktop_cat_order = def.desktop_cat_order;
-                            a.desktop_fps_order = def.desktop_fps_order;
-                        },
-                        window,
-                        cx,
-                    );
-                }
                 this.arrange_readings(monitor, Vec::new(), window, cx);
             }))
             .into_any_element();
 
-        if monitor == Monitor::Taskbar {
-            let items: Vec<String> = chosen
-                .iter()
-                .map(|r| label(&format!("components.metric.{}.name", metric_key(r.metric))))
-                .collect();
-            let chips = if items.is_empty() {
-                vec![
-                    div()
-                        .text_size(theme::font(12.))
-                        .text_color(p.muted)
-                        .child(label("components.alcor.order.empty"))
-                        .into_any_element(),
-                ]
-            } else {
-                items
-                    .into_iter()
-                    .enumerate()
-                    .map(|(i, name)| {
-                        div()
-                            .px(px(7.))
-                            .py(px(2.))
-                            .rounded(px(4.))
-                            .bg(p.accent.opacity(0.12))
-                            .text_size(theme::font(11.5))
-                            .text_color(p.ink)
-                            .child(format!("{}. {name}", i + 1))
-                            .into_any_element()
-                    })
-                    .collect()
-            };
-            return div()
-                .p(px(10.))
-                .rounded(px(6.))
-                .border_1()
-                .border_color(p.stroke)
-                .bg(p.layer)
-                .flex()
-                .flex_col()
-                .gap(px(6.))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(8.))
-                        .child(
-                            div()
-                                .text_size(theme::font(12.))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(p.muted)
-                                .child(label("components.alcor.order.taskbarPreview")),
-                        )
-                        .child(reset_btn),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .gap(px(6.))
-                        .children(chips),
-                )
-                .into_any_element();
-        }
-
-        // Desktop Monitor live ordering preview: shows BOTH big category rank AND inner checked small-module order!
-        let kinds = arranged(&self.held.settings.desktop_monitor.order);
-        let mut group_chips: Vec<AnyElement> = Vec::new();
-        let mut cat_rank = 0usize;
-        for key_str in kind_keys {
-            let inner_names: Vec<String> = if key_str == "fps" {
-                let mut f_order = alcor.desktop_fps_order.clone();
-                for k in ["fps", "fps_low", "fps_frametime", "fps_low_01", "fps_avg", "fps_api"] {
-                    if !f_order.iter().any(|x| x == k) {
-                        f_order.push(k.into());
-                    }
-                }
-                f_order
-                    .into_iter()
-                    .filter(|fk| match fk.as_str() {
-                        "fps" => alcor.gamebar_show_fps,
-                        "fps_low" => alcor.gamebar_show_low_fps,
-                        "fps_frametime" => rtss_live && alcor.rtss.show_frametime,
-                        "fps_low_01" => rtss_live && alcor.rtss.show_low_01_fps,
-                        "fps_avg" => rtss_live && alcor.rtss.show_avg_fps,
-                        "fps_api" => rtss_live && alcor.rtss.show_api,
-                        _ => false,
-                    })
-                    .map(|fk| match fk.as_str() {
-                        "fps" => label("components.metrics.fpsLive"),
-                        "fps_low" => "1% Low".into(),
-                        "fps_frametime" => label("components.metrics.fpsFrametime"),
-                        "fps_low_01" => "0.1% Low".into(),
-                        "fps_avg" => label("components.metrics.fpsAvg"),
-                        _ => label("components.metrics.fpsApi"),
-                    })
-                    .collect()
-            } else if let Some(kind) = kinds.iter().find(|k| k.key == key_str.as_str()) {
-                let mut names = Vec::new();
-                for &m in &kind.metrics {
-                    if chosen.iter().any(|r| r.metric == m) {
-                        names.push(label(&format!(
-                            "components.metric.{}.option",
-                            metric_key(m)
-                        )));
-                    }
-                }
-                names
-            } else {
-                Vec::new()
-            };
-
-            if inner_names.is_empty() {
-                continue;
-            }
-            cat_rank += 1;
-            let numbered_inner = inner_names
+        let items: Vec<String> = chosen
+            .iter()
+            .map(|r| label(&format!("components.metric.{}.name", metric_key(r.metric))))
+            .collect();
+        let chips = if items.is_empty() {
+            vec![
+                div()
+                    .text_size(theme::font(12.))
+                    .text_color(p.muted)
+                    .child(label("components.alcor.order.empty"))
+                    .into_any_element(),
+            ]
+        } else {
+            items
                 .into_iter()
                 .enumerate()
-                .map(|(i, n)| format!("{}. {}", i + 1, n))
-                .collect::<Vec<_>>()
-                .join(" · ");
-            group_chips.push(
-                div()
-                    .px(px(8.))
-                    .py(px(4.))
-                    .rounded(px(6.))
-                    .border_1()
-                    .border_color(p.stroke)
-                    .bg(p.control)
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .text_size(theme::font(11.5))
-                    .child(
-                        div()
-                            .w(px(16.))
-                            .h(px(16.))
-                            .rounded(px(4.))
-                            .bg(p.accent)
-                            .text_color(hsla(0., 0., 1., 0.98))
-                            .text_size(theme::font(10.5))
-                            .font_weight(FontWeight::BOLD)
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(format!("{cat_rank}")),
-                    )
-                    .child(
-                        div()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(p.ink)
-                            .child(cat_name(key_str)),
-                    )
-                    .child(div().text_color(p.muted).child("→"))
-                    .child(div().text_color(p.ink).child(numbered_inner))
-                    .into_any_element(),
-            );
-        }
-
+                .map(|(i, name)| {
+                    div()
+                        .px(px(7.))
+                        .py(px(2.))
+                        .rounded(px(4.))
+                        .bg(p.accent.opacity(0.12))
+                        .text_size(theme::font(11.5))
+                        .text_color(p.ink)
+                        .child(format!("{}. {name}", i + 1))
+                        .into_any_element()
+                })
+                .collect()
+        };
         div()
             .p(px(10.))
-            .rounded(px(8.))
+            .rounded(px(6.))
             .border_1()
             .border_color(p.stroke)
             .bg(p.layer)
             .flex()
             .flex_col()
-            .gap(px(8.))
+            .gap(px(6.))
             .child(
                 div()
                     .flex()
@@ -1237,7 +1547,7 @@ impl Desktop {
                             .text_size(theme::font(12.))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(p.muted)
-                            .child(label("components.alcor.order.desktopPreview")),
+                            .child(label("components.alcor.order.taskbarPreview")),
                     )
                     .child(reset_btn),
             )
@@ -1247,22 +1557,12 @@ impl Desktop {
                     .flex_wrap()
                     .items_center()
                     .gap(px(6.))
-                    .children(if group_chips.is_empty() {
-                        vec![
-                            div()
-                                .text_size(theme::font(12.))
-                                .text_color(p.muted)
-                                .child(label("components.alcor.order.empty"))
-                                .into_any_element(),
-                        ]
-                    } else {
-                        group_chips
-                    }),
+                    .children(chips),
             )
             .into_any_element()
     }
 
-    fn popup_position_select(
+    pub(in crate::frontend) fn popup_position_select(
         &self,
         id: &'static str,
         current: PopupPosition,
@@ -1294,7 +1594,7 @@ impl Desktop {
         )
     }
 
-    fn popup_duration_select(
+    pub(in crate::frontend) fn popup_duration_select(
         &self,
         id: &'static str,
         current_ms: u32,
@@ -1309,6 +1609,7 @@ impl Desktop {
             label("components.alcor.lockkeys.sec15"),
             label("components.alcor.lockkeys.sec20"),
             label("components.alcor.lockkeys.sec30"),
+            label("components.alcor.lockkeys.sec50"),
         ];
         let sel = vals.iter().position(|ms| *ms == current_ms).or(Some(3));
         self.select(
@@ -1970,6 +2271,44 @@ impl Desktop {
             [replay_title, status_desc],
         );
 
+        let auto_game_title = label("components.alcor.replay.autoGameTitle");
+        let auto_game_desc = label("components.alcor.replay.autoGameDesc");
+        let auto_game_rules_btn = self
+            .btn_small(
+                "alcor-replay-game-rules",
+                label("settings.gameRules.editBtn"),
+                Some("FilterIcon"),
+                Tone::Plain,
+            )
+            .inert_dimmed(replay_off)
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.open_dialog("gameRules", json!({}), window, cx);
+            }))
+            .into_any_element();
+        let auto_game_toggle = self.toggle(
+            "alcor-replay-auto-game",
+            auto_game_title.clone(),
+            rep.auto_with_game,
+            replay_off,
+            |this, v, window, cx| {
+                this.send_alcor_update(|a| a.replay.auto_with_game = v, window, cx);
+            },
+            window,
+            cx,
+        );
+        let auto_game_card = SectionCard::new(
+            self.setting(
+                "alcor-replay-auto-game-card",
+                self.glyph("FilterIcon"),
+                auto_game_title.clone(),
+                Some(auto_game_desc.clone().into_any_element()),
+                None,
+                vec![auto_game_rules_btn, auto_game_toggle],
+            ),
+            [auto_game_title, auto_game_desc],
+        )
+        .disabled(replay_off);
+
         let res_keys: &[&str] = &["native", "2160p", "1440p", "1080p", "720p"];
         let res_labels = vec![
             label("components.alcor.replay.resNative"),
@@ -2404,7 +2743,34 @@ impl Desktop {
                 .child(btn)
         };
         let change_lbl = label("components.alcor.replay.change");
-        let export_btn = self
+        let open_dir_lbl = label("system.openFolder");
+        let export_open_path = if rep.export_dir.trim().is_empty() {
+            crate::settings::default_replay_export_dir()
+                .to_string_lossy()
+                .into_owned()
+        } else {
+            rep.export_dir.clone()
+        };
+        let export_open_btn = self
+            .btn_small(
+                "alcor-replay-export-open",
+                open_dir_lbl.clone(),
+                Some("FolderIcon"),
+                Tone::Plain,
+            )
+            .inert_dimmed(replay_off)
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.request(
+                    AppCommand::AlcorOpenDir {
+                        path: export_open_path.clone(),
+                    },
+                    None,
+                    RequestMeta::default(),
+                    window,
+                    cx,
+                );
+            }));
+        let export_change_btn = self
             .btn_small(
                 "alcor-replay-export-dir",
                 change_lbl.clone(),
@@ -2420,9 +2786,43 @@ impl Desktop {
                     window,
                     cx,
                 );
-            }))
+            }));
+        let export_btn = div()
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .child(export_open_btn)
+            .child(export_change_btn)
             .into_any_element();
-        let temp_btn = self
+
+        let temp_open_path = if rep.temp_dir.trim().is_empty() {
+            crate::settings::default_replay_cache_dir()
+                .to_string_lossy()
+                .into_owned()
+        } else {
+            rep.temp_dir.clone()
+        };
+        let temp_open_btn = self
+            .btn_small(
+                "alcor-replay-temp-open",
+                open_dir_lbl,
+                Some("FolderIcon"),
+                Tone::Plain,
+            )
+            .inert_dimmed(temp_disabled)
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.request(
+                    AppCommand::AlcorOpenDir {
+                        path: temp_open_path.clone(),
+                    },
+                    None,
+                    RequestMeta::default(),
+                    window,
+                    cx,
+                );
+            }));
+        let temp_change_btn = self
             .btn_small("alcor-replay-temp-dir", change_lbl, None, Tone::Plain)
             .inert_dimmed(temp_disabled)
             .on_click(cx.listener(|this, _, window, cx| {
@@ -2433,7 +2833,14 @@ impl Desktop {
                     window,
                     cx,
                 );
-            }))
+            }));
+        let temp_btn = div()
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .child(temp_open_btn)
+            .child(temp_change_btn)
             .into_any_element();
         let folders_title = label("components.alcor.replay.folders");
         let export_dir_lbl = label("components.alcor.replay.exportDir");
@@ -2547,6 +2954,7 @@ impl Desktop {
 
         vec![
             status_card,
+            auto_game_card,
             quality_card,
             dur_card,
             buf_card,
@@ -2709,6 +3117,26 @@ impl Desktop {
             shot.save_dir.clone()
         };
         let save_dir_lbl = label("components.alcor.screenshot.saveDirLabel");
+        let shot_open_path = save_path.clone();
+        let open_dir_btn = self
+            .btn_small(
+                "alcor-shot-open-dir",
+                label("system.openFolder"),
+                Some("FolderIcon"),
+                Tone::Plain,
+            )
+            .inert_dimmed(shot_off)
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.request(
+                    AppCommand::AlcorOpenDir {
+                        path: shot_open_path.clone(),
+                    },
+                    None,
+                    RequestMeta::default(),
+                    window,
+                    cx,
+                );
+            }));
         let pick_dir_btn = self
             .btn_small(
                 "alcor-shot-pick-dir",
@@ -2725,7 +3153,14 @@ impl Desktop {
                     window,
                     cx,
                 );
-            }))
+            }));
+        let save_btns = div()
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .child(open_dir_btn)
+            .child(pick_dir_btn)
             .into_any_element();
         let save_row = div()
             .flex()
@@ -2756,7 +3191,7 @@ impl Desktop {
                             .child(save_path),
                     ),
             )
-            .child(pick_dir_btn);
+            .child(save_btns);
 
         let org_lbl = label("components.alcor.archive.organizeByApp");
         let org_cb = self.alcor_check_item(

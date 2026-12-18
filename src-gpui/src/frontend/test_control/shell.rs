@@ -189,26 +189,6 @@ impl Desktop {
             );
             self.refill_limit_boxes(window, cx);
         }
-        // An item of the desktop monitor's menu, as if chosen: the ones
-        // that change its settings.
-        if let Some(item) = control["desktopMonitorMenu"].as_str() {
-            use crate::native_runtime::{DeskMenuAction, DesktopMonitorEvent};
-            let action = match item {
-                "topmost" => Some(DeskMenuAction::Topmost),
-                "locked" => Some(DeskMenuAction::Locked),
-                "hide" => Some(DeskMenuAction::Hide),
-                "look:strip" => Some(DeskMenuAction::LookStrip),
-                look if look.starts_with("look:") => {
-                    serde_json::from_value::<crate::settings::DeskStyle>(json!(&look[5..]))
-                        .ok()
-                        .map(DeskMenuAction::LookPanel)
-                }
-                _ => None,
-            };
-            if let Some(action) = action {
-                self.desktop_monitor_event(&DesktopMonitorEvent::Menu(action), window, cx);
-            }
-        }
         // The taskbar monitor's panel, opened over the monitor on its
         // stand-in but never activated ("open"), closed ("close"), or one of
         // its controls as if used, by its key ("style:curves",

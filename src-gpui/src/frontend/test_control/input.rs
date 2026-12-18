@@ -117,13 +117,7 @@ impl Desktop {
                 let rail = match self.nav.page {
                     Page::Settings => &mut self.nav.settings_rail,
                     Page::Components => &mut self.nav.components_rail,
-                    Page::Processes
-                    | Page::Performance
-                    | Page::Services
-                    | Page::Startup
-                    | Page::Network
-                    | Page::System
-                    | Page::About => {
+                    _ => {
                         panic!("reveal: {} has no sections", self.nav.page.as_str())
                     }
                 };

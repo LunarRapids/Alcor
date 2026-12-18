@@ -33,34 +33,39 @@ impl Desktop {
 
     /// Brings the notice in, whatever was shown before.
     pub(in crate::frontend) fn show_portable_notice(&mut self) {
-        let open = |make: fn() -> crate::app_command::AppCommand| -> Handler {
-            Rc::new(
-                move |this: &mut Desktop, window: &mut Window, cx: &mut Context<Desktop>| {
-                    this.request(
-                        make(),
-                        None,
-                        crate::app_command::RequestMeta::default(),
-                        window,
-                        cx,
-                    )
-                },
-            )
-        };
-        self.toast_titled(
-            ToastKind::Info,
-            Some(label("shell.portable.title")),
-            label("shell.portable.body"),
-            STAY,
-            vec![
-                (
-                    label("shell.portable.website"),
-                    open(|| crate::app_command::AppCommand::OpenDownloadPage),
-                ),
-                (
-                    label("shell.portable.github"),
-                    open(|| crate::app_command::AppCommand::OpenLatestRelease),
-                ),
-            ],
-        );
+        #[cfg(feature = "offline")]
+        return;
+        #[cfg(not(feature = "offline"))]
+        {
+            let open = |make: fn() -> crate::app_command::AppCommand| -> Handler {
+                Rc::new(
+                    move |this: &mut Desktop, window: &mut Window, cx: &mut Context<Desktop>| {
+                        this.request(
+                            make(),
+                            None,
+                            crate::app_command::RequestMeta::default(),
+                            window,
+                            cx,
+                        )
+                    },
+                )
+            };
+            self.toast_titled(
+                ToastKind::Info,
+                Some(label("shell.portable.title")),
+                label("shell.portable.body"),
+                STAY,
+                vec![
+                    (
+                        label("shell.portable.website"),
+                        open(|| crate::app_command::AppCommand::OpenDownloadPage),
+                    ),
+                    (
+                        label("shell.portable.github"),
+                        open(|| crate::app_command::AppCommand::OpenLatestRelease),
+                    ),
+                ],
+            );
+        }
     }
 }

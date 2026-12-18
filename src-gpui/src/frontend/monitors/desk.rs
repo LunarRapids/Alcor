@@ -73,6 +73,61 @@ pub(in crate::frontend) struct XboxExtras {
     pub opacity: u8,
     pub font_scale_pct: u8,
     pub fps_order: Vec<String>,
+    pub fps_idle_mode: crate::settings::FpsIdleMode,
+}
+
+/// Returns true if a Bento module displays exclusively FPS/frametime/RTSS game telemetry.
+pub(in crate::frontend) fn is_fps_only_module(m: &DeskModule) -> bool {
+    match &m.kind {
+        DeskModuleKind::Group { cat, .. } => cat.eq_ignore_ascii_case("fps"),
+        DeskModuleKind::Curve { metric } | DeskModuleKind::Kpi { metric } => {
+            metric.to_ascii_lowercase().starts_with("fps")
+        }
+    }
+}
+
+/// Returns true when the Desktop Monitor should hide its entire window because
+/// `FpsIdleMode::HideAndShrink` is active, no game/FPS is running, and every
+/// configured module in the preset is FPS-only.
+pub(in crate::frontend) fn desk_hidden_for_idle_fps(extras: &XboxExtras) -> bool {
+    if extras.fps_idle_mode != crate::settings::FpsIdleMode::HideAndShrink || extras.fps.active {
+        return false;
+    }
+    let mods = active_modules(Some(extras));
+    !mods.is_empty() && mods.iter().all(is_fps_only_module)
+}
+
+/// Resolves the modules to lay out and the `(origin_x, origin_y)` cell shift for
+/// `FpsIdleMode`:
+/// - `AlwaysShow`: all modules at original coordinates.
+/// - `HideAndShrink` (when idle): non-FPS modules only, shifted so `(min_x, min_y)` maps to `(0, 0)`
+///   and the window shrinks tightly around the remaining visible modules.
+/// - `HideKeepSlot` (when idle): full grid preserved, FPS modules skipped during paint.
+fn layout_modules<'a>(
+    extras: Option<&'a XboxExtras>,
+    all: &'a [DeskModule],
+) -> (Vec<&'a DeskModule>, u8, u8, bool) {
+    let mode = extras.map_or(crate::settings::FpsIdleMode::AlwaysShow, |e| e.fps_idle_mode);
+    let fps_active = extras.is_some_and(|e| e.fps.active);
+    if fps_active || mode == crate::settings::FpsIdleMode::AlwaysShow {
+        return (all.iter().collect(), 0, 0, false);
+    }
+    match mode {
+        crate::settings::FpsIdleMode::AlwaysShow => (all.iter().collect(), 0, 0, false),
+        crate::settings::FpsIdleMode::HideKeepSlot => (all.iter().collect(), 0, 0, true),
+        crate::settings::FpsIdleMode::HideAndShrink => {
+            let visible: Vec<&DeskModule> = all
+                .iter()
+                .filter(|m| !is_fps_only_module(m))
+                .collect();
+            if visible.is_empty() {
+                return (Vec::new(), 0, 0, true);
+            }
+            let min_x = visible.iter().map(|m| m.x).min().unwrap_or(0);
+            let min_y = visible.iter().map(|m| m.y).min().unwrap_or(0);
+            (visible, min_x, min_y, true)
+        }
+    }
 }
 
 static DEFAULT_DESK_MODULES: std::sync::LazyLock<Vec<DeskModule>> =
@@ -87,7 +142,12 @@ fn active_modules(extras: Option<&XboxExtras>) -> &[DeskModule] {
     DEFAULT_DESK_MODULES.as_slice()
 }
 
-fn grid_metrics(extras: Option<&XboxExtras>, modules: &[DeskModule]) -> (f32, f32, f32, f32, u8, u8) {
+fn grid_metrics(
+    extras: Option<&XboxExtras>,
+    modules: &[&DeskModule],
+    shift_x: u8,
+    shift_y: u8,
+) -> (f32, f32, f32, f32, u8, u8) {
     let scale = extras.map_or(1.0, |e| (e.font_scale_pct.clamp(65, 180) as f32) / 100.0);
     let gap = (extras.map_or(4, |e| e.section_gap.min(24)) as f32 * scale).round();
     let pad = (BASE_PAD * scale).round();
@@ -95,13 +155,13 @@ fn grid_metrics(extras: Option<&XboxExtras>, modules: &[DeskModule]) -> (f32, f3
     let cell_h = (BASE_CELL_H * scale).round();
     let used_cols = modules
         .iter()
-        .map(|m| m.x.saturating_add(m.w))
+        .map(|m| m.x.saturating_sub(shift_x).saturating_add(m.w))
         .max()
         .unwrap_or(DESK_GRID_COLS)
         .clamp(2, DESK_GRID_MAX_COLS);
     let used_rows = modules
         .iter()
-        .map(|m| m.y.saturating_add(m.h))
+        .map(|m| m.y.saturating_sub(shift_y).saturating_add(m.h))
         .max()
         .unwrap_or(2)
         .clamp(1, DESK_GRID_MAX_ROWS);
@@ -109,8 +169,9 @@ fn grid_metrics(extras: Option<&XboxExtras>, modules: &[DeskModule]) -> (f32, f3
 }
 
 pub(in crate::frontend) fn panel_width_for(_gauges_len: usize, extras: Option<&XboxExtras>) -> f32 {
-    let modules = active_modules(extras);
-    let (cell_w, _, gap, pad, used_cols, _) = grid_metrics(extras, modules);
+    let all = active_modules(extras);
+    let (mods, shift_x, shift_y, _) = layout_modules(extras, all);
+    let (cell_w, _, gap, pad, used_cols, _) = grid_metrics(extras, &mods, shift_x, shift_y);
     let w = used_cols as f32 * cell_w + (used_cols.saturating_sub(1)) as f32 * gap + pad * 2.;
     w.clamp(180., 3200.)
 }
@@ -699,7 +760,7 @@ fn resolve_metric(metric_key: &str, drawn: &Drawn<'_>) -> ResolvedMetric {
         value_secondary: None,
         subtitle: cat_hw_subtitle(cat, extras),
         y_max_label: String::new(),
-        samples1: vec![0.0; 2],
+        samples1: Vec::new(),
         samples2: None,
         level: Level::Normal,
     }
@@ -754,8 +815,10 @@ pub(in crate::frontend) fn panel(
         }
     });
     let scale = extras.map_or(1.0, |e| (e.font_scale_pct.clamp(65, 180) as f32) / 100.0);
-    let modules = active_modules(extras);
-    let (cell_w, cell_h, gap, pad, used_cols, used_rows) = grid_metrics(extras, modules);
+    let all_modules = active_modules(extras);
+    let (modules, shift_x, shift_y, hide_fps) = layout_modules(extras, all_modules);
+    let (cell_w, cell_h, gap, pad, used_cols, used_rows) =
+        grid_metrics(extras, &modules, shift_x, shift_y);
 
     let panel_w =
         used_cols as f32 * cell_w + (used_cols.saturating_sub(1)) as f32 * gap + pad * 2.;
@@ -812,8 +875,13 @@ pub(in crate::frontend) fn panel(
         .when(!pure, |d| d.rounded(px(12.)));
 
     for module in modules {
-        let left = pad + module.x as f32 * (cell_w + gap);
-        let top = pad + module.y as f32 * (cell_h + gap);
+        if hide_fps && is_fps_only_module(module) {
+            continue;
+        }
+        let mx = module.x.saturating_sub(shift_x);
+        let my = module.y.saturating_sub(shift_y);
+        let left = pad + mx as f32 * (cell_w + gap);
+        let top = pad + my as f32 * (cell_h + gap);
         let mod_w = module.w as f32 * cell_w + (module.w.saturating_sub(1)) as f32 * gap;
         let mod_h = module.h as f32 * cell_h + (module.h.saturating_sub(1)) as f32 * gap;
 
@@ -1105,7 +1173,7 @@ pub(in crate::frontend) fn panel(
                         ));
 
                         // Skip GPU path tessellation & ugly flat bottom bar when no live samples exist.
-                        if s1.len() >= 2 {
+                        if s1.len() >= 2 && s1.iter().any(|&v| v > 0.0005) {
                             let n = s1.len();
                             let mut fill_path = PathBuilder::fill();
                             fill_path.move_to(point(px(x0), px(y0 + h)));

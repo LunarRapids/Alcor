@@ -191,7 +191,14 @@ pub fn set_tray(
 /// shows, hides or rearranges the monitor's window from the settings
 /// returned.
 pub fn set_desktop_monitor(app: &Host, patch: DesktopMonitorPatch) -> Result<SettingsView, String> {
+    let opacity_changed = patch.opacity.is_some();
     app_commands::set_desktop_monitor(app.settings(), patch)?;
+    if opacity_changed {
+        let unsaved = app.settings().change(|s| {
+            s.sync_active_desk_preset_from_live();
+        });
+        let _ = app.settings().save(&unsaved);
+    }
     Ok(settings_view(app))
 }
 
@@ -311,13 +318,26 @@ pub fn set_alcor_settings(
 ) -> Result<SettingsView, String> {
     let alcor_clone = alcor.clone();
     let unsaved = app.settings().change(move |s| {
+        let prev_active = s.alcor.desktop_active_preset_id.clone();
         s.alcor = alcor_clone.clone();
+        s.alcor.game_rules.whitelist =
+            alcor_core::game_detect::normalize_exe_list(&s.alcor.game_rules.whitelist);
+        s.alcor.game_rules.blacklist =
+            alcor_core::game_detect::normalize_exe_list(&s.alcor.game_rules.blacklist);
+        s.ensure_desktop_presets();
+        if s.alcor.desktop_active_preset_id == prev_active {
+            s.sync_active_desk_preset_from_live();
+        } else {
+            let active_id = s.alcor.desktop_active_preset_id.clone();
+            let _ = s.apply_desktop_preset(&active_id);
+        }
     });
     app.settings()
         .save(&unsaved)
         .map_err(|e| alcor_core::os_message::io_error(&e))?;
-    crate::shell::apply_thresholds_enabled(alcor.thresholds_enabled);
-    crate::shell::alcor_runtime::apply_settings(app, &alcor);
+    let updated_alcor = app.settings().get().alcor;
+    crate::shell::apply_thresholds_enabled(updated_alcor.thresholds_enabled);
+    crate::shell::alcor_runtime::apply_settings(app, &updated_alcor);
     Ok(settings_view(app))
 }
 
@@ -451,5 +471,97 @@ pub fn alcor_resize_desktop(
     app.settings()
         .save(&unsaved)
         .map_err(|e| alcor_core::os_message::io_error(&e))?;
+    Ok(settings_view(app))
+}
+
+pub fn alcor_open_dir(path: &str) -> Result<(), String> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return Err(alcor_core::tr!("host.fileMissing"));
+    }
+    super::open_folder(std::path::Path::new(trimmed))
+}
+
+pub fn alcor_apply_desk_preset(app: &Host, id: &str) -> Result<SettingsView, String> {
+    crate::shell::alcor_runtime::clear_runtime_desk_preset_override();
+    let target_id = id.to_owned();
+    let unsaved = app.settings().change(move |s| {
+        s.ensure_desktop_presets();
+        let _ = s.apply_desktop_preset(&target_id);
+    });
+    app.settings()
+        .save(&unsaved)
+        .map_err(|e| alcor_core::os_message::io_error(&e))?;
+    let updated_alcor = app.settings().get().alcor;
+    crate::shell::alcor_runtime::apply_settings(app, &updated_alcor);
+    app.emit(crate::native_runtime::HostEvent::AlcorSettingsChanged);
+    Ok(settings_view(app))
+}
+
+pub fn alcor_export_desk_preset(
+    app: &Host,
+    id: &str,
+    default_name: &str,
+) -> Result<(), String> {
+    let settings = app.settings().get();
+    let Some(json) = settings.export_desktop_preset_json(id, default_name) else {
+        return Err(alcor_core::tr!("host.fileMissing"));
+    };
+    let suggested_name = settings
+        .alcor
+        .desktop_presets
+        .iter()
+        .find(|p| p.id == id)
+        .map(|p| {
+            let base = if p.name.trim().is_empty() {
+                default_name
+            } else {
+                p.name.trim()
+            };
+            format!("{}.json", alcor_app::settings::sanitize_folder_name(base))
+        })
+        .unwrap_or_else(|| "alcor-preset.json".into());
+    let title = alcor_core::tr!("components.alcor.presets.exportDialogTitle");
+    if let Some(dest) = rfd::FileDialog::new()
+        .set_title(&title)
+        .add_filter("JSON", &["json"])
+        .set_file_name(&suggested_name)
+        .save_file()
+    {
+        std::fs::write(&dest, json).map_err(|e| alcor_core::os_message::io_error(&e))?;
+    }
+    Ok(())
+}
+
+pub fn alcor_import_desk_preset(
+    app: &Host,
+    default_name: &str,
+    fallback_name: &str,
+) -> Result<SettingsView, String> {
+    let title = alcor_core::tr!("components.alcor.presets.importDialogTitle");
+    let Some(src) = rfd::FileDialog::new()
+        .set_title(&title)
+        .add_filter("JSON", &["json"])
+        .pick_file()
+    else {
+        return Ok(settings_view(app));
+    };
+    let raw = std::fs::read_to_string(&src).map_err(|e| alcor_core::os_message::io_error(&e))?;
+    // Pre-validate JSON before mutating settings store.
+    serde_json::from_str::<crate::settings::DeskPreset>(&raw)
+        .map_err(|_| alcor_core::tr!("components.alcor.presets.importInvalid"))?;
+    let def_name = default_name.to_owned();
+    let fb_name = fallback_name.to_owned();
+    let unsaved = app.settings().change(move |s| {
+        s.ensure_desktop_presets();
+        let _ = s.import_desktop_preset_json(&raw, &def_name, &fb_name);
+    });
+    crate::shell::alcor_runtime::clear_runtime_desk_preset_override();
+    app.settings()
+        .save(&unsaved)
+        .map_err(|e| alcor_core::os_message::io_error(&e))?;
+    let updated_alcor = app.settings().get().alcor;
+    crate::shell::alcor_runtime::apply_settings(app, &updated_alcor);
+    app.emit(crate::native_runtime::HostEvent::AlcorSettingsChanged);
     Ok(settings_view(app))
 }

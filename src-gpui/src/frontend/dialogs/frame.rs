@@ -34,12 +34,12 @@ pub(in crate::frontend) enum ModalKind {
     FileLock,
     Columns,
     Visibility,
+    GameRules,
     Note,
     Update,
     License,
     Notices,
     Shortcuts,
-    HistoryRange,
     Onboarding,
     WhatsNew,
     Fonts,
@@ -65,12 +65,12 @@ impl ModalKind {
             "filelock" => Some(Self::FileLock),
             "columns" => Some(Self::Columns),
             "visibility" => Some(Self::Visibility),
+            "gameRules" => Some(Self::GameRules),
             "note" => Some(Self::Note),
             "update" => Some(Self::Update),
             "license" => Some(Self::License),
             "notices" => Some(Self::Notices),
             "shortcuts" => Some(Self::Shortcuts),
-            "historyRange" => Some(Self::HistoryRange),
             "onboarding" => Some(Self::Onboarding),
             "whatsnew" => Some(Self::WhatsNew),
             "fonts" => Some(Self::Fonts),
@@ -97,12 +97,12 @@ impl ModalKind {
             Self::FileLock => "filelock",
             Self::Columns => "columns",
             Self::Visibility => "visibility",
+            Self::GameRules => "gameRules",
             Self::Note => "note",
             Self::Update => "update",
             Self::License => "license",
             Self::Notices => "notices",
             Self::Shortcuts => "shortcuts",
-            Self::HistoryRange => "historyRange",
             Self::Onboarding => "onboarding",
             Self::WhatsNew => "whatsnew",
             Self::Fonts => "fonts",
@@ -365,9 +365,6 @@ impl Desktop {
             .into_iter()
             .chain(self.overlay.below.drain(..));
         for modal in closed.collect::<Vec<_>>() {
-            if modal.kind == ModalKind::HistoryRange {
-                self.history_picker_closed();
-            }
             self.forget_dialog(modal.id);
         }
     }
@@ -421,9 +418,6 @@ impl Desktop {
                 self.overlay.forms.remove("taskPassword");
                 self.overlay.forms.remove("taskUser");
             }
-        }
-        if closed.kind == ModalKind::HistoryRange {
-            self.history_picker_closed();
         }
         if !self
             .overlay
@@ -929,14 +923,13 @@ impl Desktop {
                 let dialog = self.surface(dialog, id, 420., 16., window, cx);
                 self.note_dialog(dialog, &modal, window, cx)
             }
-            ModalKind::HistoryRange => {
-                let width = self.history_range_width();
-                let dialog = self.surface(dialog, id, width, 16., window, cx);
-                self.history_range_dialog(dialog, &modal, window, cx)
-            }
             ModalKind::Visibility => {
-                let dialog = self.surface(dialog, id, 580., 16., window, cx);
+                let dialog = self.surface(dialog, id, 600., 16., window, cx);
                 self.visibility_dialog(dialog, &modal, window, cx)
+            }
+            ModalKind::GameRules => {
+                let dialog = self.surface(dialog, id, 600., 16., window, cx);
+                self.game_rules_dialog(dialog, &modal, window, cx)
             }
             ModalKind::Fonts => {
                 let dialog = self.surface(dialog, id, 640., 16., window, cx);

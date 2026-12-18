@@ -223,7 +223,6 @@ impl Desktop {
                 "skippedRequest":self.trace.skipped_request,
                 "performance":self.performance_test_state(),
                 "star":self.star_test_state(),
-                "history":self.history_inspect(cx),
                 "sequence":self.sequence,"timestamp":self.snapshot.as_deref().map(|s| s.timestamp),"processIcons":self.process.icons.borrow().len(),
                 "allocationHeadroomBytes":crate::memory_pressure::available_memory(),
                 "nativeWindow":native_window,
@@ -254,7 +253,6 @@ impl Desktop {
                     "missing": watch.map_or(0, |watch| {
                         watch.points.iter().filter(|point| point.memory.is_none()).count()
                     }),
-                    "lanes": self.watch_lanes_inspect(),
                 })
             } else {
                 Value::Null

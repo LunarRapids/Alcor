@@ -3,7 +3,6 @@
 //! host-only operations (hotkeys, autostart, updater, admin/taskmgr bridges).
 
 mod dispatch;
-mod history;
 mod process;
 mod services;
 mod settings;
@@ -22,11 +21,6 @@ use alcor_core::{os_message, tr};
 use alcor_service::{Operation, Reply, Routed};
 
 pub use dispatch::{OnMain, execute, execute_on_main};
-pub use history::{
-    clear_history, history_channels, history_events, history_frame, history_move, history_open_dir,
-    history_points, history_range, history_reset_dir, history_table, history_usage,
-    set_history_enabled, set_history_options, watch_points, watch_process,
-};
 pub(crate) use process::set_extra_counters;
 pub use process::{
     app_info, control_process_window, create_dump, debug_process, desktop_shell, disk_details,
@@ -41,7 +35,8 @@ pub use services::{
     set_service_start_type_registry, set_startup_enabled,
 };
 pub use settings::{
-    administrator_status, ai_access_status, alcor_pick_replay_dir, alcor_pick_rtss_exe,
+    administrator_status, ai_access_status, alcor_apply_desk_preset, alcor_export_desk_preset,
+    alcor_import_desk_preset, alcor_open_dir, alcor_pick_replay_dir, alcor_pick_rtss_exe,
     alcor_pick_screenshot_dir, alcor_resize_desktop, alcor_save_replay, alcor_toggle_replay, apply_administrator_mode, complete_onboarding, finish_hotkey,
     get_settings, manage_privileged_service, note_version_seen, privileged_service_status,
     resume_hotkey, rule_stats, save_change, set_administrator_mode, set_ai_access,
@@ -403,360 +398,11 @@ mod tests {
     use alcor_core::history as core_history;
     use std::time::Duration;
 
-    fn unwrap_series(reply: AppReply) -> core_history::HistorySeries {
-        match reply {
-            AppReply::Series(series) => series,
-            _ => panic!("expected Series reply"),
-        }
-    }
-
     fn unwrap_settings(reply: AppReply) -> SettingsView {
         match reply {
             AppReply::Settings(settings) => settings,
             _ => panic!("expected Settings reply"),
         }
-    }
-
-    #[test]
-    fn history_dispatch_serves_page_contracts() {
-        use serde_json::json;
-        let base = 1_800_000_000_000i64;
-        let dir =
-            std::env::temp_dir().join(format!("alcor-history-dispatch-{}", std::process::id()));
-        core_history::prepare_directory(&dir, None).unwrap();
-        let host = Host::for_test("dev.alcor.taskmanager.test.history-dispatch", &dir);
-        let mut rec = core_history::HistoryRecorder::new(dir.clone());
-        for n in 0..10 {
-            rec.record(&alcor_core::Snapshot {
-                seq: n as u64,
-                timestamp: base + n * 1000,
-                system: alcor_core::SystemStats {
-                    cpu: 25.,
-                    mem_used: 85,
-                    mem_total: 100,
-                    ..Default::default()
-                },
-                hardware: Default::default(),
-                processes: Vec::new(),
-                sessions: Vec::new(),
-                leaks: Vec::new(),
-                process_network: false,
-            });
-        }
-        let live = unwrap_series(
-            execute(
-                &host,
-                AppCommand::HistoryPoints {
-                    from: base,
-                    to: base + 9000,
-                    bucket: 1000,
-                    origin: base,
-                    keys: vec!["cpu".into(), "absent".into()],
-                },
-            )
-            .unwrap(),
-        );
-        assert_eq!(live.ts.len(), 10);
-        assert_eq!(live.series["cpu"].mean[0], Some(25.));
-        assert!(live.series["absent"].mean[0].is_none());
-        drop(rec);
-        assert_eq!(
-            serde_json::to_value(
-                execute(
-                    &host,
-                    AppCommand::HistoryEvents {
-                        from: base,
-                        to: base + 10_000,
-                    }
-                )
-                .unwrap()
-                .into_value()
-            )
-            .unwrap(),
-            json!({"events":[], "truncated":false})
-        );
-        assert_eq!(
-            execute(
-                &host,
-                AppCommand::HistoryEvents {
-                    from: base,
-                    to: base + 60_000,
-                }
-            )
-            .unwrap()
-            .into_value(),
-            json!({"events":[{"kind":"mem","from":base,"to":base+60_000,"peak":85.0,"peakAt":base,"top":null}],"truncated":false})
-        );
-        for invalid in [
-            json!({"from":base,"to":base}),
-            json!({"from":2,"to":1}),
-            json!({"from":0,"to":34_560_000_001i64}),
-            json!({"from":i64::MIN,"to":i64::MAX}),
-            json!({"from":"0","to":1}),
-            json!({"to":1}),
-        ] {
-            let parsed = AppCommand::from_test_control("history_events", &invalid)
-                .and_then(|(cmd, _)| execute(&host, cmd));
-            assert!(parsed.is_err());
-        }
-        assert!(
-            execute(
-                &host,
-                AppCommand::HistoryEvents {
-                    from: 0,
-                    to: 34_560_000_000i64,
-                }
-            )
-            .is_ok()
-        );
-        assert_eq!(
-            execute(&host, AppCommand::HistoryRange)
-                .unwrap()
-                .into_value(),
-            json!([base, base + 5000])
-        );
-        let series = unwrap_series(
-            execute(
-                &host,
-                AppCommand::HistoryPoints {
-                    from: base,
-                    to: base + 10_000,
-                    bucket: 5000,
-                    origin: base,
-                    keys: vec!["cpu".into(), "cpuPeak".into()],
-                },
-            )
-            .unwrap(),
-        );
-        assert_eq!(series.series["cpuPeak"].mean, vec![Some(25.0), Some(25.0)]);
-        let frame = execute(&host, AppCommand::HistoryFrame { ts: base })
-            .unwrap()
-            .into_value();
-        assert_eq!(frame["system"]["cpuKernel"], 0.);
-        assert_eq!(frame["system"]["cpuPeak"], 25.);
-        assert!(
-            execute(
-                &host,
-                AppCommand::HistoryChannels {
-                    from: base,
-                    to: base + 10_000,
-                }
-            )
-            .unwrap()
-            .into_value()
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|v| v["key"] == "cpuVoltage" && v["service"] == true)
-        );
-        assert_eq!(
-            execute(
-                &host,
-                AppCommand::HistoryTable {
-                    from: base,
-                    to: base + 10_000,
-                    trend: "cpu".into(),
-                    points: 4,
-                }
-            )
-            .unwrap()
-            .into_value()["recorded"],
-            10_000
-        );
-        let usage = execute(&host, AppCommand::HistoryUsage)
-            .unwrap()
-            .into_value();
-        assert_eq!(usage["days"], 1);
-        assert_eq!(usage["breakdown"]["watch"], 0);
-        std::fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[test]
-    fn history_settings_move_clear_and_reset_through_sampler_and_dispatch() {
-        use serde_json::json;
-        use std::sync::{Arc, mpsc};
-        let root = std::env::temp_dir().join(format!(
-            "alcor-history-host-{:?}",
-            unsafe { windows::Win32::System::Com::CoCreateGuid() }.unwrap()
-        ));
-        let default = root.join("default");
-        let other = root.join("other");
-        core_history::prepare_directory(&default, None).unwrap();
-        let meta = alcor_core::MetaStore::new();
-        let rules = Arc::new(alcor_service::RuleRunner::spawn(false));
-        let sampler = crate::sampler::Sampler::spawn(
-            {
-                let meta = meta.clone();
-                move || alcor_core::Collector::new(meta)
-            },
-            rules.clone(),
-        );
-        let (tx, rx) = mpsc::channel();
-        sampler.send(crate::sampler::Control::Subscribe(
-            alcor_app::channel::Channel::new(move |s: alcor_core::Snapshot| {
-                tx.send(
-                    s.processes
-                        .iter()
-                        .find(|p| p.pid == std::process::id())
-                        .map(|p| p.create_time),
-                )?;
-                Ok(())
-            }),
-        ));
-        let host = Host::for_test_with(
-            "dev.alcor.taskmanager.test.history-options",
-            &root.join("settings.json"),
-            &default,
-            true,
-            AppState {
-                meta,
-                rules,
-                sampler,
-                elevated: false,
-                task_manager_start: false,
-                services: Default::default(),
-            },
-        );
-        let ask = |cmd: AppCommand| execute(&host, cmd).unwrap();
-        ask(AppCommand::SetHistoryEnabled { enabled: true });
-        let options: crate::settings::HistoryOptionsPatch = serde_json::from_value(
-            json!({"keepDays":null,"keepBytes":null,"record":{"cpuExtra":false},"processes":40}),
-        )
-        .unwrap();
-        let v = unwrap_settings(ask(AppCommand::SetHistoryOptions { options }));
-        assert_eq!(v.settings.history_processes, 40);
-        assert!(!v.settings.history_record.cpu_extra);
-        assert!(v.settings.history_dir.is_none() && v.settings.history_keep_days.is_none());
-        let bad_options: crate::settings::HistoryOptionsPatch =
-            serde_json::from_value(json!({"processes":2})).unwrap();
-        assert!(
-            execute(
-                &host,
-                AppCommand::SetHistoryOptions {
-                    options: bad_options
-                }
-            )
-            .is_err()
-        );
-        let sample = || rx.recv_timeout(Duration::from_secs(25)).unwrap();
-        sample();
-        let created = sample().unwrap();
-        ask(AppCommand::WatchProcess {
-            action: alcor_core::watch::WatchAction::Start {
-                pid: std::process::id(),
-                create_time: created,
-                name: "test".into(),
-            },
-        });
-        core_history::prepare_directory(&default, Some(&other)).unwrap();
-        let existing = std::fs::read_dir(&default)
-            .unwrap()
-            .flatten()
-            .find(|f| f.path().extension().is_some_and(|ext| ext == "hist"))
-            .unwrap()
-            .file_name();
-        std::fs::write(other.join(&existing), b"existing").unwrap();
-        assert!(
-            execute(
-                &host,
-                AppCommand::HistoryMove {
-                    dir: other.display().to_string(),
-                    move_records: true,
-                }
-            )
-            .is_err()
-        );
-        assert!(host.settings().get().history_dir.is_none());
-        assert_eq!(
-            ask(AppCommand::WatchProcess {
-                action: alcor_core::watch::WatchAction::Status,
-            })
-            .into_value()["liveRuns"],
-            1
-        );
-        assert_eq!(std::fs::read(other.join(&existing)).unwrap(), b"existing");
-        std::fs::remove_file(other.join(existing)).unwrap();
-        // The move barrier flushes the just-observed frame and closes its writer.
-        let v = ask(AppCommand::HistoryMove {
-            dir: other.display().to_string(),
-            move_records: true,
-        })
-        .into_value();
-        assert_eq!(v["historyDir"], json!(other));
-        assert_eq!(
-            ask(AppCommand::WatchProcess {
-                action: alcor_core::watch::WatchAction::Status,
-            })
-            .into_value()["liveRuns"],
-            1
-        );
-        assert!(other.join("program-watch.v1.bin").is_file());
-        assert_eq!(std::fs::read_dir(&default).unwrap().count(), 1);
-        let range = ask(AppCommand::HistoryRange).into_value();
-        let frame = ask(AppCommand::HistoryFrame {
-            ts: range[1].as_i64().unwrap(),
-        })
-        .into_value();
-        assert!(frame["system"].get("cpuKernel").is_none());
-        assert!(frame["system"]["cpu"].is_number());
-        let usage = ask(AppCommand::HistoryUsage).into_value();
-        assert_eq!(usage["limit"], json!({"days":null,"bytes":null}));
-        assert!(usage["estimate"]["bytesPerDay"].as_u64().unwrap() > 0);
-        assert!(
-            execute(
-                &host,
-                AppCommand::HistoryMove {
-                    dir: other.join("child").display().to_string(),
-                    move_records: true,
-                }
-            )
-            .is_err()
-        );
-        ask(AppCommand::SetHistoryEnabled { enabled: false });
-        let v = unwrap_settings(ask(AppCommand::HistoryResetDir {
-            move_records: false,
-        }));
-        assert!(v.settings.history_dir.is_none());
-        assert!(ask(AppCommand::HistoryRange).into_value().is_null());
-        ask(AppCommand::HistoryMove {
-            dir: other.display().to_string(),
-            move_records: false,
-        });
-        assert!(ask(AppCommand::HistoryRange).into_value().is_array());
-        assert!(ask(AppCommand::ClearHistory).into_value().is_null());
-        assert_eq!(ask(AppCommand::HistoryUsage).into_value()["bytes"], 0);
-        let expired = other.join("2001-01-01.hist");
-        std::fs::write(&expired, b"ARGH\x03").unwrap();
-        let opt2: crate::settings::HistoryOptionsPatch =
-            serde_json::from_value(json!({"keepDays":1})).unwrap();
-        ask(AppCommand::SetHistoryOptions { options: opt2 });
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        while expired.exists() && std::time::Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        assert!(!expired.exists());
-        let shared = root.join("shared");
-        std::fs::create_dir(&shared).unwrap();
-        std::fs::write(shared.join("notes"), b"keep").unwrap();
-        let view = ask(AppCommand::HistoryMove {
-            dir: shared.display().to_string(),
-            move_records: false,
-        })
-        .into_value();
-        let actual = shared.join("Alcor History");
-        assert_eq!(view["historyDir"], json!(actual));
-        assert_eq!(
-            ask(AppCommand::HistoryUsage).into_value()["dir"],
-            json!(actual)
-        );
-        assert_eq!(
-            crate::settings::SettingsStore::load(root.join("settings.json"))
-                .get()
-                .history_dir,
-            Some(actual)
-        );
-        host.app().sampler.shutdown();
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     /// A deletion that fails comes back with its cause, which the log keeps
@@ -973,23 +619,6 @@ mod tests {
         assert!(!view.unread && view.history && !view.hotkey_enabled);
         assert_eq!(view.history_keep_days, Some(365));
         assert_eq!(view.history_dir.as_ref(), Some(&configured));
-        // Asked of the sampler, which is not running here.
-        assert!(watch(&read, WatchAction::Status).is_err());
-        move_history(&read).unwrap();
-        assert_eq!(*read.history_dir().read(), moved);
-        assert_eq!(std::fs::read(moved.join(day)).unwrap(), b"configured");
-        execute(&read, AppCommand::ClearHistory).unwrap();
-        assert!(!moved.join(day).exists());
-        assert_eq!(std::fs::read(history.join(day)).unwrap(), b"default");
-        // A regular file as the parent keeps Explorer off the test desktop.
-        use alcor_app::commands::HistoryCommandError;
-        for (host, expected) in [
-            (&unread, HistoryCommandError::SettingsUnread),
-            (&read, HistoryCommandError::Open),
-        ] {
-            *host.history_dir().path.write().unwrap() = file.join("history");
-            assert_eq!(history_open_dir(host), Err(expected));
-        }
         std::fs::remove_dir_all(root).unwrap();
     }
 }

@@ -76,5 +76,8 @@
     "development": "开发版",
     "test": "测试版",
     "stable": "稳定版"
-  }
+  },
+  "pickProgram": "选择程序…",
+  "pickProgramTitle": "选择程序可执行文件",
+  "programFilter": "程序文件 (*.exe)"
 }

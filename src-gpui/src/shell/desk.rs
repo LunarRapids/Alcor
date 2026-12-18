@@ -1,22 +1,15 @@
 //! The desktop monitor's window, as the system sees it: never activated by
 //! a click, dragged by any point unless locked and never past its
-//! display's work area, a double click showing
-//! Alcor and a right click opening its menu; above other windows or among
-//! them, translucent or not, and passing clicks through when asked. The
-//! interface draws its content (`frontend::monitors`).
-//!
-//! The pointer is handled here, before GPUI sees it: a drag moves the window
-//! by the pointer's travel on the screen, which stays right however fast the
-//! pointer goes, and the menu runs its own message loop outside GPUI's event
-//! handling, as the tray's menu does. Resting on a group of readings opens
-//! the card of its device beside the window (`hover`).
+//! display's work area, anchored to the nearest screen corner so resizing or
+//! switching presets stays cleanly pinned to the screen edge; above other
+//! windows or among them, translucent or not, and passing clicks through when
+//! asked. The interface draws its content (`frontend::monitors`).
 mod hover;
 
-pub(crate) use hover::{Placed, Spot, hovered, set_spots, shown_rect, spot, spot_count};
+pub(crate) use hover::{Placed, hovered, shown_rect, spot, spot_count};
 
-use super::{RUNTIME, show_main, wide};
-use crate::settings::{DeskLayout, DesktopMonitor};
-use alcor_core::tr;
+use super::RUNTIME;
+use crate::settings::{DeskAnchor, DesktopMonitor};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use windows::Win32::Foundation::*;
@@ -27,7 +20,6 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::PCWSTR;
 
 /// The window cannot be dragged when locked.
 static LOCKED: AtomicBool = AtomicBool::new(false);
@@ -184,10 +176,7 @@ unsafe extern "system" fn procedure(
             }
             match press {
                 Some(press) if press.moved => {
-                    let origin = client_origin(hwnd);
-                    emit(crate::native_runtime::DesktopMonitorEvent::Moved([
-                        origin.x, origin.y,
-                    ]));
+                    emit_moved_with_anchor(hwnd);
                     return LRESULT(0);
                 }
                 Some(press) => {
@@ -215,13 +204,10 @@ unsafe extern "system" fn procedure(
             if let Some(press) = PRESS.lock().unwrap().take()
                 && press.moved
             {
-                let origin = client_origin(hwnd);
-                emit(crate::native_runtime::DesktopMonitorEvent::Moved([
-                    origin.x, origin.y,
-                ]));
+                emit_moved_with_anchor(hwnd);
             }
         }
-        WM_RBUTTONDOWN => {
+        WM_RBUTTONDOWN | WM_RBUTTONUP => {
             hover::pressed();
             return LRESULT(0);
         }
@@ -229,10 +215,6 @@ unsafe extern "system" fn procedure(
         // Desktop monitor does NOT pop up legacy hover cards on mouse hover.
         windows::Win32::UI::Controls::WM_MOUSELEAVE => {}
         windows::Win32::UI::Controls::WM_MOUSEHOVER => {
-            return LRESULT(0);
-        }
-        WM_RBUTTONUP => {
-            menu(hwnd);
             return LRESULT(0);
         }
         WM_DISPLAYCHANGE => {
@@ -285,109 +267,110 @@ fn move_client(hwnd: HWND, x: i32, y: i32) {
     }
 }
 
-/// The monitor's menu at the pointer. Showing Alcor happens here; the
-/// interface changes the settings for the other items.
-fn menu(hwnd: HWND) {
-    let Some(app) = RUNTIME.host.get() else {
-        return;
+/// Captures the window's final position and nearest screen-corner anchor after a user drag.
+fn emit_moved_with_anchor(hwnd: HWND) {
+    let origin = client_origin(hwnd);
+    let mut client = RECT::default();
+    let _ = unsafe { GetClientRect(hwnd, &mut client) };
+    let w = client.right.max(1);
+    let h = client.bottom.max(1);
+    let work = work_area(origin.x + w / 2, origin.y + h / 2);
+    let anchor = compute_anchor(origin.x, origin.y, w, h, work);
+    emit(crate::native_runtime::DesktopMonitorEvent::Moved {
+        position: [origin.x, origin.y],
+        anchor,
+    });
+}
+
+/// Computes the nearest screen corner (`top-left`, `top-right`, `bottom-left`, `bottom-right`)
+/// and exact edge margins (in physical pixels) for a window at `(x, y, width, height)` within `work`.
+pub fn compute_anchor(x: i32, y: i32, width: i32, height: i32, work: RECT) -> DeskAnchor {
+    let w = width.max(1);
+    let h = height.max(1);
+    let cx = x + w / 2;
+    let cy = y + h / 2;
+    let mx = work.left + (work.right - work.left) / 2;
+    let my = work.top + (work.bottom - work.top) / 2;
+    let right = cx > mx;
+    let bottom = cy > my;
+    let margin_x = if right {
+        (work.right - (x + w)).max(0)
+    } else {
+        (x - work.left).max(0)
     };
-    let monitor = app.settings().get().desktop_monitor;
-    unsafe {
-        let Ok(menu) = CreatePopupMenu() else {
-            return;
-        };
-        let check = |on: bool| if on { MF_CHECKED } else { MF_UNCHECKED };
-        // How it looks: a panel in one of its styles, or a strip.
-        let Ok(looks) = CreatePopupMenu() else {
-            let _ = DestroyMenu(menu);
-            return;
-        };
-        let look_items = [
-            (10, tr!("components.desktop.menu.list"), MF_STRING),
-            (11, tr!("components.desktop.menu.curves"), MF_STRING),
-            (12, tr!("components.desktop.menu.gauges"), MF_STRING),
-            (0, String::new(), MF_SEPARATOR),
-            (13, tr!("components.desktop.menu.strip"), MF_STRING),
-        ];
-        let look_texts: Vec<Vec<u16>> = look_items.iter().map(|(_, text, _)| wide(text)).collect();
-        for ((id, _, flags), text) in look_items.iter().zip(&look_texts) {
-            let text = if *flags == MF_SEPARATOR {
-                PCWSTR::null()
-            } else {
-                PCWSTR(text.as_ptr())
-            };
-            let _ = AppendMenuW(looks, *flags, *id, text);
-        }
-        let chosen = match (monitor.layout, monitor.style) {
-            (DeskLayout::Strip, _) => 13,
-            (DeskLayout::Panel, DeskStyle::List) => 10,
-            (DeskLayout::Panel, DeskStyle::Curves) => 11,
-            (DeskLayout::Panel, DeskStyle::Gauges) => 12,
-        };
-        let _ = CheckMenuRadioItem(looks, 10, 13, chosen, MF_BYCOMMAND.0);
-        let items = [
-            (1, tr!("components.desktop.menu.open"), MF_STRING),
-            (0, String::new(), MF_SEPARATOR),
-            (
-                looks.0 as usize,
-                tr!("components.desktop.menu.look"),
-                MF_POPUP,
-            ),
-            (
-                2,
-                tr!("components.desktop.menu.topmost"),
-                MF_STRING | check(monitor.topmost),
-            ),
-            (
-                3,
-                tr!("components.desktop.menu.locked"),
-                MF_STRING | check(monitor.locked),
-            ),
-            (0, String::new(), MF_SEPARATOR),
-            (4, tr!("components.desktop.menu.settings"), MF_STRING),
-            (5, tr!("components.desktop.menu.hide"), MF_STRING),
-        ];
-        let texts: Vec<Vec<u16>> = items.iter().map(|(_, text, _)| wide(text)).collect();
-        for ((id, _, flags), text) in items.iter().zip(&texts) {
-            let text = if *flags == MF_SEPARATOR {
-                PCWSTR::null()
-            } else {
-                PCWSTR(text.as_ptr())
-            };
-            let _ = AppendMenuW(menu, *flags, *id, text);
-        }
-        let point = cursor();
-        let _ = SetForegroundWindow(hwnd);
-        let selected = TrackPopupMenu(
-            menu,
-            TPM_RETURNCMD | TPM_RIGHTBUTTON,
-            point.x,
-            point.y,
-            None,
-            hwnd,
-            None,
-        )
-        .0;
-        let _ = DestroyMenu(menu);
-        use crate::native_runtime::DeskMenuAction;
-        use alcor_app::settings::DeskStyle;
-        let item = match selected {
-            1 => {
-                show_main(app);
-                return;
-            }
-            2 => DeskMenuAction::Topmost,
-            3 => DeskMenuAction::Locked,
-            4 => DeskMenuAction::Settings,
-            5 => DeskMenuAction::Hide,
-            10 => DeskMenuAction::LookPanel(DeskStyle::List),
-            11 => DeskMenuAction::LookPanel(DeskStyle::Curves),
-            12 => DeskMenuAction::LookPanel(DeskStyle::Gauges),
-            13 => DeskMenuAction::LookStrip,
-            _ => return,
-        };
-        emit(crate::native_runtime::DesktopMonitorEvent::Menu(item));
+    let margin_y = if bottom {
+        (work.bottom - (y + h)).max(0)
+    } else {
+        (y - work.top).max(0)
+    };
+    DeskAnchor {
+        right,
+        bottom,
+        margin_x,
+        margin_y,
     }
+}
+
+/// Recomputes `(x, y)` for a new `(width, height)` while keeping the anchored screen corner
+/// and edge margins pinned cleanly inside `work` (never floats off-edge or clips off-screen).
+pub fn place_from_anchor(anchor: DeskAnchor, width: i32, height: i32, work: RECT) -> (i32, i32) {
+    let raw_x = if anchor.right {
+        work.right - anchor.margin_x - width
+    } else {
+        work.left + anchor.margin_x
+    };
+    let raw_y = if anchor.bottom {
+        work.bottom - anchor.margin_y - height
+    } else {
+        work.top + anchor.margin_y
+    };
+    inside(raw_x, raw_y, width, height, work)
+}
+
+/// Places the desktop monitor for `(width, height)` using its saved 4-corner anchor when available,
+/// seamlessly inferring or falling back to top-right when opening for the first time.
+pub fn place_anchored(
+    position: Option<[i32; 2]>,
+    anchor: Option<DeskAnchor>,
+    current: Option<(i32, i32, i32, i32)>,
+    width: i32,
+    height: i32,
+    margin: i32,
+) -> (i32, i32) {
+    if let Some(anc) = anchor {
+        // Resolve which monitor owns the monitor window: prefer saved drag position if still valid,
+        // else current window center, else primary display.
+        let work = if let Some([px, py]) = position {
+            let rect = RECT {
+                left: px,
+                top: py,
+                right: px + 16,
+                bottom: py + 16,
+            };
+            let mon = unsafe { MonitorFromRect(&rect, MONITOR_DEFAULTTONULL) };
+            if !mon.is_invalid() {
+                monitor_work(mon)
+            } else {
+                monitor_work(unsafe { MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY) })
+            }
+        } else if let Some((cx, cy, cw, ch)) = current {
+            work_area(cx + cw / 2, cy + ch / 2)
+        } else {
+            monitor_work(unsafe { MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY) })
+        };
+        return place_from_anchor(anc, width, height, work);
+    }
+
+    // Legacy fallback (no saved DeskAnchor yet): keep nearest corner based on current or saved rect.
+    if let Some((x, y, old_w, old_h)) = current {
+        let work = work_area(x + old_w / 2, y + old_h / 2);
+        let inferred = compute_anchor(x, y, old_w, old_h, work);
+        return place_from_anchor(inferred, width, height, work);
+    }
+
+    let (x, y) = origin(position, width, height, margin);
+    let work = work_area(x + width / 2, y + height / 2);
+    inside(x, y, width, height, work)
 }
 
 /// Where the monitor opens, physical pixels: where it was left, if that is
@@ -452,10 +435,24 @@ pub fn inside(x: i32, y: i32, width: i32, height: i32, work: RECT) -> (i32, i32)
     )
 }
 
+/// Hides the desktop monitor window without destroying it (used when an FPS-only
+/// preset auto-hides while no game is running).
+pub(crate) fn hide(window: super::WindowHandle) {
+    unsafe {
+        if IsWindowVisible(window.0).as_bool() {
+            let _ = windows::Win32::UI::WindowsAndMessaging::ShowWindow(
+                window.0,
+                windows::Win32::UI::WindowsAndMessaging::SW_HIDE,
+            );
+        }
+    }
+}
+
 /// Where a window at (x, y) goes as its client area turns from
 /// `old_width` wide to `width` × `height`: it keeps its right edge when
 /// its middle is on the right half of its display, its left edge
 /// otherwise, and stays inside that display's work area.
+#[cfg(test)]
 pub fn resized(x: i32, y: i32, old_width: i32, width: i32, height: i32) -> (i32, i32) {
     let work = work_area(x + old_width / 2, y);
     inside(kept(x, old_width, width, work), y, width, height, work)
@@ -463,6 +460,7 @@ pub fn resized(x: i32, y: i32, old_width: i32, width: i32, height: i32) -> (i32,
 
 /// The left edge of a window `old_width` wide at `x` that turns `width`
 /// wide, its right edge kept on the right half of `work`.
+#[cfg(test)]
 pub fn kept(x: i32, old_width: i32, width: i32, work: RECT) -> i32 {
     if x + old_width / 2 > work.left + (work.right - work.left) / 2 {
         x + old_width - width
@@ -774,7 +772,7 @@ pub(crate) fn visible(window: super::WindowHandle) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{inside, kept};
+    use super::{compute_anchor, inside, kept, place_from_anchor};
     use windows::Win32::Foundation::RECT;
 
     const WORK: RECT = RECT {
@@ -808,5 +806,34 @@ mod tests {
         assert_eq!(kept(1632, 264, 600, WORK), 1296);
         assert_eq!(kept(24, 264, 600, WORK), 24);
         assert_eq!(kept(1296, 600, 264, WORK), 1632);
+    }
+
+    #[test]
+    fn four_corner_anchor_prevents_floating_when_switching_tall_and_wide_presets() {
+        // Bottom-left: tall narrow preset (240x500) placed 12px from bottom-left corner.
+        let bl = compute_anchor(12, WORK.bottom - 12 - 500, 240, 500, WORK);
+        assert!(!bl.right && bl.bottom && bl.margin_x == 12 && bl.margin_y == 12);
+        // Switching to short wide preset (720x140) stays pinned 12px from bottom & left!
+        let (x, y) = place_from_anchor(bl, 720, 140, WORK);
+        assert_eq!(x, 12);
+        assert_eq!(y + 140, WORK.bottom - 12);
+        // Switching back to tall narrow restores exact original pixel coordinates.
+        assert_eq!(place_from_anchor(bl, 240, 500, WORK), (12, WORK.bottom - 12 - 500));
+
+        // Bottom-right: tall narrow -> short wide stays pinned 16px from bottom & right!
+        let br = compute_anchor(WORK.right - 16 - 240, WORK.bottom - 16 - 500, 240, 500, WORK);
+        assert!(br.right && br.bottom && br.margin_x == 16 && br.margin_y == 16);
+        let (x, y) = place_from_anchor(br, 720, 140, WORK);
+        assert_eq!(x + 720, WORK.right - 16);
+        assert_eq!(y + 140, WORK.bottom - 16);
+
+        // Top-left & Top-right stay pinned to top corners.
+        let tl = compute_anchor(20, 18, 240, 500, WORK);
+        assert!(!tl.right && !tl.bottom);
+        assert_eq!(place_from_anchor(tl, 720, 140, WORK), (20, 18));
+
+        let tr = compute_anchor(WORK.right - 20 - 240, 18, 240, 500, WORK);
+        assert!(tr.right && !tr.bottom);
+        assert_eq!(place_from_anchor(tr, 720, 140, WORK), (WORK.right - 20 - 720, 18));
     }
 }

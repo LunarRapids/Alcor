@@ -761,7 +761,7 @@
     "modeAlwaysAcDesc": "已固定为插电高性能模式，不随电源状态变化；下方离电节能选项已停用。",
     "modeAlwaysDcDesc": "已固定为离电省电模式，即使插电也按下方离电选项运行以降低功耗。",
     "replayTitle": "离电时即时回放行为",
-    "replayDesc": "设置切换至电池供电时，对正在运行的即时回放采取的处理方式。",
+    "replayDesc": "设置电池供电时即时回放的处理方式；设为自动暂停时，离电期间不会随游戏自动开启录制。",
     "replayKeepRemind": "保持运行并弹窗提醒（默认）",
     "replayPauseRelease": "自动暂停以省电（插电自动恢复）",
     "replayKeepSilent": "保持运行且静默不提示",
@@ -770,6 +770,40 @@
     "fpsSleepTitle": "离电自动休眠帧率监控",
     "fpsSleepDesc": "离电且非全屏游戏时暂停帧率采集，并自动关闭按需启动的 RTSS 以减少耗电。",
     "animBalancedTitle": "离电限制界面动画帧率",
-    "animBalancedDesc": "离电时将主窗口曲线与浮窗动效限制在最高 60 帧，在保持流畅外观的同时节省电量。"
+    "animBalancedDesc": "离电时将主窗口曲线与浮窗动效限制在最高 60 帧，在保持流畅外观的同时节省电量。",
+    "drainAlertTitle": "离电高耗电进程提醒",
+    "drainAlertDesc": "仅在离电且非全屏状态下，发现后台非游戏进程持续高占 CPU 时弹出轻提示，可直接定位进程或忽略本次。",
+    "drainSensLabel": "提醒灵敏度",
+    "drainSensGentle": "温和（45% / 60 秒）",
+    "drainSensStandard": "标准（30% / 30 秒）",
+    "drainSensSensitive": "敏感（20% / 20 秒）"
+  },
+  "telemetryApi": {
+    "title": "本地遥测数据接口",
+    "desc": "向本机其他软件或工具开放实时硬件与帧率数据。",
+    "active": "已开放",
+    "inactive": "未开启",
+    "copyName": "复制接口名称",
+    "copied": "已复制共享内存接口名称"
+  },
+  "defaultPage": {
+    "title": "启动默认页面",
+    "desc": "每次启动应用或从托盘重新打开主窗口时默认显示的页面。"
+  },
+  "gameRules": {
+    "title": "游戏识别规则",
+    "desc": "自定义游戏白名单与黑名单，统一用于帧率监测、按游戏自动切换监控预设及按游戏自动启停即时回放。",
+    "editBtn": "编辑游戏规则",
+    "dialogTitle": "编辑游戏识别规则",
+    "dialogDesc": "以下规则统一作用于帧率监测、桌面监控自动切换预设与即时回放自动启停。",
+    "fpsModeTitle": "帧率监测范围",
+    "fpsModeDesc": "默认仅在识别到游戏时采集帧率，避免桌面壁纸或普通软件引发误报。",
+    "modeGamesOnly": "仅游戏进程",
+    "modeAll3d": "所有 3D 程序",
+    "whitelistTitle": "游戏白名单（始终视为游戏）",
+    "whitelistHint": "优先于自动识别与黑名单，适合未能自动识别的窗口化或独立游戏。",
+    "blacklistTitle": "忽略名单（始终忽略）",
+    "blacklistHint": "名单内的程序永远不会触发帧率统计、预设切换或自动录制。",
+    "placeholder": "程序名，例如 game.exe"
   }
 }

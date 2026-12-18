@@ -891,22 +891,24 @@ impl Desktop {
                         None,
                         tray,
                     ))
-                    .child(self.onboarding_row(
-                        label("onboarding.update.check"),
-                        Some(label("onboarding.quicksetup.updateHint")),
-                        self.toggle(
-                            "onboarding-check",
+                    .when(!cfg!(feature = "offline"), |d| {
+                        d.child(self.onboarding_row(
                             label("onboarding.update.check"),
-                            settings.update_check,
-                            false,
-                            |this, on, window, cx| {
-                                this.preference("updateCheck", json!(on), window, cx)
-                            },
-                            window,
-                            cx,
-                        ),
-                    ))
-                    .child(self.onboarding_note(label("onboarding.tips.reopen"), false));
+                            Some(label("onboarding.quicksetup.updateHint")),
+                            self.toggle(
+                                "onboarding-check",
+                                label("onboarding.update.check"),
+                                settings.update_check,
+                                false,
+                                |this, on, window, cx| {
+                                    this.preference("updateCheck", json!(on), window, cx)
+                                },
+                                window,
+                                cx,
+                            ),
+                        ))
+                        .child(self.onboarding_note(label("onboarding.tips.reopen"), false))
+                    });
             }
             "welcome" => {
                 let portable = self.portable().then(|| self.onboarding_portable(cx));
@@ -1554,7 +1556,9 @@ impl Desktop {
                         label("onboarding.tips.history").into_any_element(),
                         label("onboarding.tips.ai").into_any_element(),
                     ]))
-                    .child(self.onboarding_note(label("onboarding.tips.reopen"), false));
+                    .when(!cfg!(feature = "offline"), |d| {
+                        d.child(self.onboarding_note(label("onboarding.tips.reopen"), false))
+                    });
             }
         }
         let height = px(540.)

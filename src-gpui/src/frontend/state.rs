@@ -104,25 +104,6 @@ pub(in crate::frontend) struct PerformanceState {
     pub core_caption: Cell<model::CoreCaption>,
     /// Kind of reading or individual reading dragged on Components to arrange a monitor.
     pub readings_order: reorder::Reorder,
-    /// The history subpage shown, the system's or the observation's
-    /// (`HistoryState::source`).
-    pub history: pages::history::HistoryState,
-    /// Inactive history subpage (system or watch) preserved across switches.
-    pub history_parked: pages::history::HistoryState,
-    pub history_glide_queued: bool,
-    pub history_pixel_timer: Option<Task<()>>,
-    /// Where the history is about to move, while its card asks: an empty
-    /// path for the default folder.
-    pub history_move_to: Option<String>,
-    /// Whether the records move along with it.
-    pub history_move_records: bool,
-    /// Why the process watch's last status query failed.
-    pub watch_error: Option<String>,
-    /// Counts the watch actions sent, so that the answer to an earlier one
-    /// is dropped; none until the first.
-    pub watch_generation: Option<u64>,
-    /// When the watch was last asked for its status, Unix ms.
-    pub watch_query_at: Option<i64>,
     /// Where the About page left room for the hundred dots (`hundred`).
     pub hundred_place: Rc<RefCell<hundred::Place>>,
 }
@@ -254,6 +235,7 @@ pub(in crate::frontend) struct NavigationChromeState {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::frontend) enum AlcorHotkeySlot {
     DesktopToggle,
+    DeskPresetCycle,
     ReplayToggle,
     ReplaySave,
     Screenshot,
@@ -314,6 +296,9 @@ pub(in crate::frontend) struct OverlayModalState {
     pub alcor_custom_bitrate: bool,
     pub alcor_custom_desk_gap: bool,
     pub alcor_custom_font_scale: bool,
+    pub alcor_preset_renaming: bool,
+    pub alcor_preset_rename_err: Option<String>,
+    pub alcor_game_rules_mode: alcor_core::game_detect::FpsDetectMode,
     pub busy: HashSet<String>,
     /// Memory dumps being written, keyed by process instance (`pid:createTime`).
     pub dumps: HashMap<String, u64>,

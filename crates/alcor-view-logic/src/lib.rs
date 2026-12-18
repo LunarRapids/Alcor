@@ -17,7 +17,6 @@ pub mod disk_health_sheet;
 pub mod fonts;
 pub mod gpu_usage;
 pub mod heat;
-pub mod history_series;
 pub mod model;
 pub mod monitor_projection;
 pub mod page;

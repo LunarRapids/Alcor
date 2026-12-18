@@ -1614,6 +1614,37 @@ impl Desktop {
             label("processes.menu.addRule"),
             FrontendAction::Dialog("ruleScope".into(), json!({"name": primary.name})),
         ));
+        if !primary.name.trim().is_empty() {
+            let lower_exe = primary.name.trim().to_ascii_lowercase();
+            let gr = &self.held.settings.alcor.game_rules;
+            let in_white = gr.whitelist.iter().any(|x| x.eq_ignore_ascii_case(&lower_exe));
+            let in_black = gr.blacklist.iter().any(|x| x.eq_ignore_ascii_case(&lower_exe));
+            items.push(
+                MenuItem::new(
+                    label("processes.menu.gameRules"),
+                    FrontendAction::CloseOverlay,
+                )
+                .icon("FilterIcon")
+                .submenu(vec![
+                    MenuItem::new(
+                        label("processes.menu.gameWhitelist"),
+                        FrontendAction::Dialog(
+                            "gameRuleToggle".into(),
+                            json!({"name": primary.name, "kind": "whitelist"}),
+                        ),
+                    )
+                    .checked(in_white),
+                    MenuItem::new(
+                        label("processes.menu.gameBlacklist"),
+                        FrontendAction::Dialog(
+                            "gameRuleToggle".into(),
+                            json!({"name": primary.name, "kind": "blacklist"}),
+                        ),
+                    )
+                    .checked(in_black),
+                ]),
+            );
+        }
         items.push(MenuItem::separator());
         if row.expandable && self.process.view != ProcessView::Tree {
             items.push(MenuItem::new(

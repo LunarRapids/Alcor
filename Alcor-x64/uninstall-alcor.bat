@@ -27,10 +27,10 @@ if "!IS_ZH!"=="1" (
     set "M_S3=[3/6] 正在恢复系统原生任务管理器 (清除 IFEO 替换)..."
     set "M_S4=[4/6] 正在接管并清理受保护的 Alcor 服务目录..."
     set "M_DIR=      - 正在移除目录:"
-    set "M_S5=[5/6] 正在清理 Alcor 开机启动项与计划任务..."
-    set "M_S6=[6/6] 正在清理开始菜单快捷方式..."
-    set "M_DONE=  Alcor 进程、特权服务、任务管理器替换与开机启动项均已彻底清理！"
-    set "M_NOTE1=  注：程序目录内的 data 配置/缓存与录制的视频默认保留；"
+    set "M_S5=[5/6] 正在清理 Alcor 开机启动项、计划任务与注册表记录..."
+    set "M_S6=[6/6] 正在清理快捷方式与临时更新文件..."
+    set "M_DONE=  Alcor 进程、特权服务、任务管理器替换、注册表与开机启动项均已彻底清理！"
+    set "M_NOTE1=  注：程序目录内的 data（设置/预设/缓存）及录制的视频、截图默认保留；"
     set "M_NOTE2=      如需彻底重置配置，可手动删除程序所在目录中的 data 文件夹。"
 ) else (
     set "M_UAC=Requesting administrator privileges to cleanly uninstall Alcor and release system permissions..."
@@ -41,10 +41,10 @@ if "!IS_ZH!"=="1" (
     set "M_S3=[3/6] Restoring native Windows Task Manager (clearing IFEO debugger)..."
     set "M_S4=[4/6] Taking ownership and removing protected Alcor service directories..."
     set "M_DIR=      - Removing directory:"
-    set "M_S5=[5/6] Removing Alcor startup entries and scheduled tasks..."
-    set "M_S6=[6/6] Cleaning up Start menu shortcut..."
-    set "M_DONE=  All Alcor processes, services, Task Manager replacement, and startup tasks have been removed!"
-    set "M_NOTE1=  Note: Your local 'data' folder (settings/cache) and recorded videos are preserved by default."
+    set "M_S5=[5/6] Removing Alcor startup entries, scheduled tasks, and registry keys..."
+    set "M_S6=[6/6] Cleaning up shortcuts and temporary update files..."
+    set "M_DONE=  All Alcor processes, services, Task Manager replacement, registry keys, and startup tasks have been removed!"
+    set "M_NOTE1=  Note: Your local 'data' folder (settings/presets/cache), videos, and screenshots are preserved by default."
     set "M_NOTE2=        Delete the 'data' folder beside alcor.exe if you also want a complete reset."
 )
 
@@ -102,6 +102,7 @@ for %%V in (Alcor AlcorEnhanced) do (
     reg delete "HKCU\Software\Microsoft\Windows\CurrentVersion\Run" /v "%%V" /f >nul 2>&1
     reg delete "HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Run" /v "%%V" /f >nul 2>&1
 )
+reg delete "HKCU\Software\Alcor" /f >nul 2>&1
 for %%T in (Alcor-Autostart Alcor-Startup AlcorStartup Alcor-Privileged) do (
     schtasks /Delete /TN "%%T" /F >nul 2>&1
 )
@@ -114,6 +115,7 @@ set "START_LNK=%APPDATA%\Microsoft\Windows\Start Menu\Programs\Alcor.lnk"
 if exist "%START_LNK%" del /F /Q "%START_LNK%" >nul 2>&1
 set "INSTALL_EXE=%LOCALAPPDATA%\Alcor\alcor.exe"
 if exist "%INSTALL_EXE%" del /F /Q "%INSTALL_EXE%" >nul 2>&1
+for /d %%U in ("%TEMP%\alcor-update-*") do rmdir /S /Q "%%~U" >nul 2>&1
 
 echo.
 echo ================================================================

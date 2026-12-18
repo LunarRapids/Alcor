@@ -260,22 +260,6 @@ impl Desktop {
         {
             return;
         }
-        if matches!(pending.command, PendingCommand::WatchProcess { .. })
-            && pending.meta.generation.unwrap_or(0) != self.perf.watch_generation.unwrap_or(0)
-        {
-            return;
-        }
-        // The history page keeps its answers itself.
-        if self.history_complete(
-            &pending.command,
-            pending.cache.as_ref(),
-            &pending.meta,
-            &result,
-            window,
-            cx,
-        ) {
-            return;
-        }
         match result {
             Ok(AppReply::Services(list)) => {
                 let list: Vec<Arc<alcor_core::services::ServiceInfo>> =
@@ -328,7 +312,6 @@ impl Desktop {
                     self.held.keep(key, &reply);
                 }
                 if let PendingCommand::WatchProcess { .. } = &pending.command {
-                    self.perf.watch_error = None;
                     self.held.keep(&Answer::ProcessWatch, &reply);
                 }
                 if is_settings_reply {
@@ -366,7 +349,6 @@ impl Desktop {
                     pending.command,
                     PendingCommand::WatchProcess { op: "status" }
                 ) {
-                    self.perf.watch_error = Some(message);
                     cx.notify();
                     return;
                 }
@@ -429,6 +411,15 @@ impl Desktop {
                         window,
                         cx,
                     );
+                }
+                HostEvent::RevealProcessByName(name) => {
+                    changed = true;
+                    self.act(FrontendAction::Page(Page::Processes), window, cx);
+                    self.process.query = name.clone();
+                    self.process
+                        .search
+                        .update(cx, |s, cx| s.set_value(name, window, cx));
+                    self.rebuild_rows(false, cx);
                 }
                 HostEvent::ShowUpdate => self.open_dialog("update", json!({}), window, cx),
                 HostEvent::TrayPanel(anchor) => {
@@ -651,13 +642,17 @@ impl Desktop {
     ) {
         let status_only = matches!(
             self.nav.page,
-            Page::Services
-                | Page::Startup
-                | Page::Network
-                | Page::Components
-                | Page::System
-                | Page::About
-        ) || (self.nav.page == Page::Settings
+            Page::Services | Page::Startup | Page::Network | Page::Components | Page::System
+        ) || {
+            #[cfg(not(feature = "offline"))]
+            {
+                self.nav.page == Page::About
+            }
+            #[cfg(feature = "offline")]
+            {
+                false
+            }
+        } || (self.nav.page == Page::Settings
             && self.held.settings.rules.is_empty());
         let visible = self.host.get_window("main").is_some_and(|window| {
             window.is_visible().unwrap_or(false) && !window.is_minimized().unwrap_or(false)
@@ -769,7 +764,6 @@ impl Desktop {
         self.process
             .tree_expanded
             .retain(|key| self.process.first_seen.contains_key(key));
-        self.history_learn_kinds();
         // A group gains and loses members, a selected process exits.
         self.sync_extra_counters(false);
         if self.nav.page == Page::Processes {
@@ -937,6 +931,7 @@ impl Desktop {
             ),
             Page::Settings => self.poll_settings(window, cx),
             Page::System => self.poll_system(window, cx),
+            #[cfg(not(feature = "offline"))]
             Page::About => self.poll_about(window, cx),
             _ => {}
         }
@@ -1473,7 +1468,7 @@ impl Desktop {
             FrontendAction::RefreshDiskDetails(index) => {
                 self.read_disk_details(index, window, cx);
             }
-            FrontendAction::WatchProcess(value) => self.dispatch_watch_process(value, window, cx),
+            FrontendAction::WatchProcess(_) => {}
             FrontendAction::GoToService(name) => self.go_to_service(&name, window, cx),
             FrontendAction::ClearSearch => self.clear_search(window, cx),
             FrontendAction::RevealProcess(value) => self.reveal_process_payload(value, window, cx),
@@ -1494,9 +1489,6 @@ impl Desktop {
             FrontendAction::SetFilter { preference, choice } => {
                 self.set_filter(preference, &choice, cx);
             }
-            FrontendAction::HistoryPage(page) => {
-                self.set_history_page_and_load(page, window, cx);
-            }
             FrontendAction::Copy(value, what) => self.copy_text(value, label(what), cx),
             FrontendAction::CopyAs(value, what) => self.copy_text(value, what, cx),
             FrontendAction::CopyDetails(key) => match self.details_text(&key) {
@@ -1508,7 +1500,6 @@ impl Desktop {
             FrontendAction::CopyPicked(details) => self.copy_picked(details, window, cx),
             FrontendAction::SelectedDialog(kind) => self.open_selected_action(kind, window, cx),
             FrontendAction::ExportTableCsv => self.export_table_csv(window, cx),
-            FrontendAction::History(command) => self.history_command(command, window, cx),
             FrontendAction::CloseOverlay => self.close_overlay(window, cx),
             FrontendAction::Confirm => self.confirm_dialog(window, cx),
         }

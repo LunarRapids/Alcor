@@ -1,4 +1,5 @@
 //! In-app updates from GitHub Releases.
+#![cfg_attr(feature = "offline", allow(dead_code))]
 //!
 //! A background thread checks a minute after start and then daily. An update
 //! is downloaded right away but installed only when the user asks, because
@@ -180,28 +181,43 @@ pub fn run_mode() -> Option<i32> {
 /// `settings_unread`: the saved settings could not be read at start
 /// (`SettingsStore::unread`).
 pub fn init_updates(identifier: &str, settings_unread: bool) -> (Updates, bool) {
-    let portable = is_portable(identifier);
-    let key_empty = alcor_app::config::manifest()["updater"]["pubkey"]
-        .as_str()
-        .unwrap_or_default()
-        .is_empty();
-    let disabled = disabled_reason(false, key_empty, settings_unread);
-    let status = UpdateStatus {
-        state: if disabled.is_some() {
-            UpdatePhase::Disabled
-        } else {
-            UpdatePhase::Idle
-        },
-        error: disabled.clone(),
-        portable,
-        ..Default::default()
-    };
-    // Restore any previously downloaded update (installer or portable ZIP) on startup.
-    let restored = tokio::sync::watch::Sender::new(disabled.is_some());
-    (
-        Updates(Mutex::new(Inner::new(status)), restored),
-        disabled.is_none(),
-    )
+    #[cfg(feature = "offline")]
+    {
+        let _ = (identifier, settings_unread);
+        let status = UpdateStatus {
+            state: UpdatePhase::Disabled,
+            error: None,
+            portable: true,
+            ..Default::default()
+        };
+        let restored = tokio::sync::watch::Sender::new(true);
+        return (Updates(Mutex::new(Inner::new(status)), restored), false);
+    }
+    #[cfg(not(feature = "offline"))]
+    {
+        let portable = is_portable(identifier);
+        let key_empty = alcor_app::config::manifest()["updater"]["pubkey"]
+            .as_str()
+            .unwrap_or_default()
+            .is_empty();
+        let disabled = disabled_reason(false, key_empty, settings_unread);
+        let status = UpdateStatus {
+            state: if disabled.is_some() {
+                UpdatePhase::Disabled
+            } else {
+                UpdatePhase::Idle
+            },
+            error: disabled.clone(),
+            portable,
+            ..Default::default()
+        };
+        // Restore any previously downloaded update (installer or portable ZIP) on startup.
+        let restored = tokio::sync::watch::Sender::new(disabled.is_some());
+        (
+            Updates(Mutex::new(Inner::new(status)), restored),
+            disabled.is_none(),
+        )
+    }
 }
 
 /// Why this run looks for no update, as the updates card says it; None when
@@ -222,25 +238,33 @@ fn disabled_reason(dev_build: bool, key_empty: bool, settings_unread: bool) -> O
 }
 
 pub fn start(app: &Host) {
-    let host = app.clone();
-    spawn_worker(
-        std::thread::Builder::new().name("alcor-updates".into()),
-        app.updates(),
-        move || {
-            let app = host;
-            restore(&app);
-            app.updates().1.send_replace(true);
-            std::thread::sleep(FIRST_CHECK);
-            loop {
-                let due = app.settings().get().update_check
-                    && now_ms() >= app.updates().0.lock().unwrap().next_check;
-                if due {
-                    crate::async_runtime::block_on(check(&app));
+    #[cfg(feature = "offline")]
+    {
+        let _ = app;
+        return;
+    }
+    #[cfg(not(feature = "offline"))]
+    {
+        let host = app.clone();
+        spawn_worker(
+            std::thread::Builder::new().name("alcor-updates".into()),
+            app.updates(),
+            move || {
+                let app = host;
+                restore(&app);
+                app.updates().1.send_replace(true);
+                std::thread::sleep(FIRST_CHECK);
+                loop {
+                    let due = app.settings().get().update_check
+                        && now_ms() >= app.updates().0.lock().unwrap().next_check;
+                    if due {
+                        crate::async_runtime::block_on(check(&app));
+                    }
+                    std::thread::sleep(TICK);
                 }
-                std::thread::sleep(TICK);
-            }
-        },
-    );
+            },
+        );
+    }
 }
 
 /// Runs `work` on a thread from `builder`. Without that thread nothing reads
@@ -686,19 +710,27 @@ fn offers(channel: UpdateChannel, version: &str) -> bool {
 /// newer one replaces it. What it finds after a reset (another channel) is
 /// dropped, and it looks again; nothing it finds changes a starting install.
 pub async fn check(app: &Host) {
-    restored(app.updates()).await;
-    // A quiet check leaves the state as it is, so the state alone cannot keep
-    // two checks from running at once. Release builds abort on a panic, so
-    // `checking` needs no guard against unwinding.
-    let Some(mut generation) = app.updates().0.lock().unwrap().begin_check() else {
+    #[cfg(feature = "offline")]
+    {
+        let _ = app;
         return;
-    };
-    loop {
-        check_once(app, generation).await;
-        let again = app.updates().0.lock().unwrap().end_check(generation);
-        match again {
-            Some(next) => generation = next,
-            None => break,
+    }
+    #[cfg(not(feature = "offline"))]
+    {
+        restored(app.updates()).await;
+        // A quiet check leaves the state as it is, so the state alone cannot keep
+        // two checks from running at once. Release builds abort on a panic, so
+        // `checking` needs no guard against unwinding.
+        let Some(mut generation) = app.updates().0.lock().unwrap().begin_check() else {
+            return;
+        };
+        loop {
+            check_once(app, generation).await;
+            let again = app.updates().0.lock().unwrap().end_check(generation);
+            match again {
+                Some(next) => generation = next,
+                None => break,
+            }
         }
     }
 }
@@ -1292,7 +1324,14 @@ fn restore(app: &Host) {
 /// Starts the downloaded installer, which exits Alcor and relaunches it.
 /// Returns only when it did not start. Must not run on the main thread.
 pub fn install(app: &Host) -> Result<(), InstallError> {
-    let updates = app.updates();
+    #[cfg(feature = "offline")]
+    {
+        let _ = app;
+        return Err(InstallError::failed(tr!("updater.nothingReady")));
+    }
+    #[cfg(not(feature = "offline"))]
+    {
+        let updates = app.updates();
     let ready = {
         let mut inner = updates.0.lock().unwrap();
         let ready = inner
@@ -1350,6 +1389,7 @@ pub fn install(app: &Host) -> Result<(), InstallError> {
         crate::async_runtime::spawn(async move { check(&handle).await });
     }
     Err(error)
+    }
 }
 
 /// Why the installer did not start.
@@ -1879,13 +1919,21 @@ pub fn take_relaunch_hidden(app: &Host) -> bool {
 
 /// Opens the release page of `version` (the standalone exe updates by hand).
 pub fn open_release_page(version: &str) -> Result<(), String> {
-    if !version
-        .chars()
-        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+'))
+    #[cfg(feature = "offline")]
     {
-        return Err(tr!("updater.invalidVersion"));
+        let _ = version;
+        return Ok(());
     }
-    crate::shell::open_url(&format!("{REPO}/releases/tag/v{version}"))
+    #[cfg(not(feature = "offline"))]
+    {
+        if !version
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+'))
+        {
+            return Err(tr!("updater.invalidVersion"));
+        }
+        crate::shell::open_url(&format!("{REPO}/releases/tag/v{version}"))
+    }
 }
 
 #[cfg(test)]

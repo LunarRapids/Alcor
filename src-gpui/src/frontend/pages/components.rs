@@ -1712,7 +1712,6 @@ impl Desktop {
     fn desktop_cards(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<SectionCard> {
         use crate::settings::DesktopMonitorPatch;
         let monitor = self.held.settings.desktop_monitor.clone();
-        let command = "set_desktop_monitor";
         let mut toggle =
             |id: &str,
              title: &str,
@@ -1760,53 +1759,32 @@ impl Desktop {
             cx,
         );
         let p = self.nav.palette;
-        let behavior_row = |id: &'static str,
-                            title: String,
-                            desc: String,
-                            on: bool,
-                            item_disabled: bool,
-                            make: fn(bool) -> DesktopMonitorPatch,
-                            cx: &mut Context<Self>| {
-            Button::new(SharedString::from(id))
+        let locked_and_through = monitor.locked && monitor.click_through;
+        let behavior_toggle_row = |top_divider: bool,
+                                   title: String,
+                                   desc: String,
+                                   ctrl: AnyElement| {
+            div()
                 .w_full()
-                .px(px(10.))
                 .py(px(8.))
-                .rounded(px(7.))
+                .when(top_divider, |d| d.border_t_1().border_color(p.stroke))
                 .flex()
-                .items_start()
-                .justify_start()
-                .gap(px(12.))
-                .when(item_disabled, |b| b.opacity(0.55))
-                .role(Role::CheckBox)
-                .aria_toggled(if on { Toggled::True } else { Toggled::False })
-                .when(!item_disabled, |b| {
-                    b.hover(move |s| s.bg(p.hover))
-                        .active(move |s| s.bg(p.press))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.request(
-                                crate::app_command::AppCommand::SetDesktopMonitor(make(!on)),
-                                Some(Answer::Settings),
-                                crate::app_command::RequestMeta::default(),
-                                window,
-                                cx,
-                            );
-                        }))
-                })
-                .child(div().pt(px(2.)).child(self.check_box(on, item_disabled)))
+                .items_center()
+                .justify_between()
+                .gap(px(14.))
                 .child(
                     div()
                         .flex_1()
                         .min_w_0()
                         .flex()
                         .flex_col()
-                        .items_start()
                         .gap(px(4.))
                         .child(
                             div()
                                 .text_size(theme::font(13.))
                                 .line_height(px(18.))
                                 .font_weight(FontWeight::MEDIUM)
-                                .text_color(if item_disabled { p.muted } else { p.ink })
+                                .text_color(if desk_off { p.muted } else { p.ink })
                                 .child(title),
                         )
                         .child(
@@ -1817,47 +1795,72 @@ impl Desktop {
                                 .child(desc),
                         ),
                 )
+                .child(div().flex_shrink_0().child(ctrl))
                 .into_any_element()
         };
+        let topmost_title = label("components.desktop.topmost.title");
+        let topmost_toggle = self.toggle(
+            "desktopTopmost",
+            topmost_title.clone(),
+            monitor.topmost,
+            desk_off,
+            |this, v, window, cx| {
+                this.request(
+                    crate::app_command::AppCommand::SetDesktopMonitor(DesktopMonitorPatch {
+                        topmost: Some(v),
+                        ..Default::default()
+                    }),
+                    Some(Answer::Settings),
+                    crate::app_command::RequestMeta::default(),
+                    window,
+                    cx,
+                );
+            },
+            window,
+            cx,
+        );
+        let lock_title = label("components.alcor.desk.lockAndThroughTitle");
+        let lock_desc = if locked_and_through {
+            label("components.alcor.desk.lockAndThroughOnDesc")
+        } else {
+            label("components.alcor.desk.lockAndThroughOffDesc")
+        };
+        let lock_toggle = self.toggle(
+            "desktopLockAndThrough",
+            lock_title.clone(),
+            locked_and_through,
+            desk_off,
+            |this, v, window, cx| {
+                this.request(
+                    crate::app_command::AppCommand::SetDesktopMonitor(DesktopMonitorPatch {
+                        locked: Some(v),
+                        click_through: Some(v),
+                        ..Default::default()
+                    }),
+                    Some(Answer::Settings),
+                    crate::app_command::RequestMeta::default(),
+                    window,
+                    cx,
+                );
+            },
+            window,
+            cx,
+        );
         let behavior_body = div()
             .flex()
             .flex_col()
-            .gap(px(6.))
-            .child(behavior_row(
-                "desktopTopmost",
-                label("components.desktop.topmost.title"),
+            .gap(px(2.))
+            .child(behavior_toggle_row(
+                false,
+                topmost_title.clone(),
                 label("components.alcor.desk.topmostDesc"),
-                monitor.topmost,
-                desk_off,
-                |v| DesktopMonitorPatch {
-                    topmost: Some(v),
-                    ..Default::default()
-                },
-                cx,
+                topmost_toggle,
             ))
-            .child(behavior_row(
-                "desktopLocked",
-                label("components.desktop.locked.title"),
-                label("components.alcor.desk.lockedDesc"),
-                monitor.locked,
-                desk_off,
-                |v| DesktopMonitorPatch {
-                    locked: Some(v),
-                    ..Default::default()
-                },
-                cx,
-            ))
-            .child(behavior_row(
-                "desktopClickThrough",
-                label("components.desktop.clickThrough.title"),
-                label("components.desktop.clickThrough.desc"),
-                monitor.click_through,
-                desk_off,
-                |v| DesktopMonitorPatch {
-                    click_through: Some(v),
-                    ..Default::default()
-                },
-                cx,
+            .child(behavior_toggle_row(
+                true,
+                lock_title.clone(),
+                lock_desc,
+                lock_toggle,
             ))
             .into_any_element();
         let behavior_title = label("components.desktop.windowBehavior");
@@ -1871,24 +1874,9 @@ impl Desktop {
                 Vec::new(),
                 Some(behavior_body),
             ),
-            [
-                behavior_title,
-                label("components.desktop.topmost.title"),
-                label("components.desktop.locked.title"),
-                label("components.desktop.clickThrough.title"),
-            ],
+            [behavior_title, topmost_title, lock_title],
         )
         .disabled(desk_off);
-
-        let metrics_card = self.metric_card(
-            "desktopMetrics",
-            Monitor::Desktop,
-            command,
-            &monitor.metrics,
-            &monitor.order,
-            window,
-            cx,
-        );
 
         let mut cards = vec![SectionCard::new(
             self.setting(
@@ -1904,7 +1892,6 @@ impl Desktop {
         cards.extend(self.alcor_desktop_extra_cards(
             opacity,
             behavior_card,
-            metrics_card,
             window,
             cx,
         ));
@@ -2589,7 +2576,7 @@ mod tests {
             .filter(|component| component.available)
             .map(|component| component.key)
             .collect::<Vec<_>>();
-        expected.extend(["media", "lockkeys", "replay", "thresholds"]);
+        expected.extend(["media", "lockkeys", "replay", "screenshot", "thresholds"]);
         assert_eq!(expected, SECTIONS);
     }
 }

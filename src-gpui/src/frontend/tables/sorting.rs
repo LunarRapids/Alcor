@@ -90,29 +90,6 @@ sort_columns! {
         State = "state", "state";
     }
 }
-sort_columns! {
-    /// A column the history page's process table is ordered by: every
-    /// column it shows (`history::table`'s `MOMENT` and `RANGE`).
-    HistorySort in "history" {
-        Name = "name", "name";
-        Pid = "pid", "pid";
-        Cpu = "cpu", "cpu";
-        CpuMax = "cpuMax", "cpuMax";
-        Mem = "mem", "mem";
-        Disk = "disk", "disk";
-        DiskRead = "diskRead", "diskRead";
-        DiskWrite = "diskWrite", "diskWrite";
-        Io = "io", "io";
-        Net = "net", "net";
-        Gpu = "gpu", "gpu";
-        GpuMem = "gpuMem", "gpuMem";
-        Power = "power", "power";
-        Seen = "seen", "seen";
-        Threads = "threads", "threads";
-        Handles = "handles", "handles";
-    }
-}
-
 /// The column a list is ordered by: one of its own table's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(in crate::frontend) enum SortColumn {
@@ -120,7 +97,6 @@ pub(in crate::frontend) enum SortColumn {
     Service(ServiceSort),
     Startup(StartupSort),
     Connection(ConnectionSort),
-    History(HistorySort),
 }
 
 impl SortColumn {
@@ -132,11 +108,9 @@ impl SortColumn {
             Page::Services => ServiceSort::of_field(field).map(SortColumn::Service),
             Page::Startup => StartupSort::of_field(field).map(SortColumn::Startup),
             Page::Network => ConnectionSort::of_field(field).map(SortColumn::Connection),
-            Page::Performance
-            | Page::Components
-            | Page::Settings
-            | Page::System
-            | Page::About => None,
+            Page::Performance | Page::Components | Page::Settings | Page::System => None,
+            #[cfg(not(feature = "offline"))]
+            Page::About => None,
         }
     }
 
@@ -147,7 +121,6 @@ impl SortColumn {
             SortColumn::Service(_) => Page::Services,
             SortColumn::Startup(_) => Page::Startup,
             SortColumn::Connection(_) => Page::Network,
-            SortColumn::History(_) => Page::Processes,
         }
     }
 
@@ -158,7 +131,6 @@ impl SortColumn {
             SortColumn::Service(column) => column.field(),
             SortColumn::Startup(column) => column.field(),
             SortColumn::Connection(column) => column.field(),
-            SortColumn::History(column) => column.field(),
         }
     }
 
@@ -178,8 +150,6 @@ impl SortColumn {
                 column,
                 ConnectionSort::Pid | ConnectionSort::LocalPort | ConnectionSort::RemotePort
             ),
-            // Every column but the name is a figure.
-            SortColumn::History(column) => column != HistorySort::Name,
         }
     }
 }
@@ -199,11 +169,9 @@ impl Sort {
             Page::Services => (SortColumn::Service(ServiceSort::DisplayName), false),
             Page::Startup => (SortColumn::Startup(StartupSort::Enabled), true),
             Page::Network => (SortColumn::Connection(ConnectionSort::LocalPort), false),
-            Page::Performance
-            | Page::Components
-            | Page::Settings
-            | Page::System
-            | Page::About => return None,
+            Page::Performance | Page::Components | Page::Settings | Page::System => return None,
+            #[cfg(not(feature = "offline"))]
+            Page::About => return None,
         };
         Some(Sort { key, descending })
     }
@@ -234,8 +202,9 @@ impl Sort {
             | Page::Performance
             | Page::Components
             | Page::Settings
-            | Page::System
-            | Page::About => return None,
+            | Page::System => return None,
+            #[cfg(not(feature = "offline"))]
+            Page::About => return None,
         };
         Some(Sort { key, descending })
     }
@@ -259,7 +228,6 @@ impl Sort {
             SortColumn::Service(column) => (ServiceSort::TABLE, column.id()),
             SortColumn::Startup(column) => (StartupSort::TABLE, column.id()),
             SortColumn::Connection(column) => (ConnectionSort::TABLE, column.id()),
-            SortColumn::History(column) => (HistorySort::TABLE, column.id()),
         };
         (
             format!("tableSort.{table}"),
@@ -317,11 +285,11 @@ impl Sorts {
                 SortColumn::Connection(self.connections.0),
                 self.connections.1,
             ),
-            Page::Performance
-            | Page::Components
-            | Page::Settings
-            | Page::System
-            | Page::About => {
+            Page::Performance | Page::Components | Page::Settings | Page::System => {
+                return None;
+            }
+            #[cfg(not(feature = "offline"))]
+            Page::About => {
                 return None;
             }
         };
@@ -336,7 +304,6 @@ impl Sorts {
             SortColumn::Service(column) => self.services = (column, sort.descending),
             SortColumn::Startup(column) => self.startup = (column, sort.descending),
             SortColumn::Connection(column) => self.connections = (column, sort.descending),
-            SortColumn::History(_) => {}
         }
     }
 }
@@ -369,7 +336,7 @@ impl Desktop {
 mod tests {
     // Named imports keep the glob-imported GPUI `test` macro out of scope.
     use super::{
-        ConnectionSort, HistorySort, Page, ProcessColumn, ServiceSort, Sort, SortColumn, Sorts,
+        ConnectionSort, Page, ProcessColumn, ServiceSort, Sort, SortColumn, Sorts,
         StartupSort, Value, json,
     };
 

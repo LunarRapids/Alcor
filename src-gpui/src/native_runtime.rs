@@ -5,7 +5,6 @@ use crate::{
     settings::SettingsStore,
     update_state::{UpdateStatus, Updates},
 };
-use alcor_app::settings::DeskStyle;
 use std::{
     collections::VecDeque,
     path::PathBuf,
@@ -196,16 +195,6 @@ impl Paths {
         Ok(self.app_local_data_dir()?.join("logs"))
     }
 }
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum DeskMenuAction {
-    Topmost,
-    Locked,
-    Hide,
-    Settings,
-    LookStrip,
-    LookPanel(DeskStyle),
-}
-
 #[derive(Clone, Debug, Default, serde::Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct RestoredInfo {
@@ -216,8 +205,10 @@ pub struct RestoredInfo {
 
 #[derive(Clone, Debug)]
 pub enum DesktopMonitorEvent {
-    Moved([i32; 2]),
-    Menu(DeskMenuAction),
+    Moved {
+        position: [i32; 2],
+        anchor: alcor_core::monitors::DeskAnchor,
+    },
     /// The pointer rests on a group of readings (`shell::desk_hovered`), or
     /// moved on to another after resting: the card of its device opens
     /// beside the monitor, or takes the place of the one open.
@@ -245,6 +236,8 @@ pub enum HostEvent {
     Restored(RestoredInfo),
     HotkeyChanged,
     AlcorSettingsChanged,
+    /// Restores the main window to the Processes page filtered to `name` (used by DC drain alert toast).
+    RevealProcessByName(String),
     ShowUpdate,
     TrayPanel(crate::tray_anchor::Anchor),
     TrayCard {
@@ -291,6 +284,7 @@ impl HostEvent {
             Self::Restored(_) => "alcor-restored",
             Self::HotkeyChanged => "alcor-hotkey-changed",
             Self::AlcorSettingsChanged => "alcor-settings-changed",
+            Self::RevealProcessByName(_) => "alcor-reveal-process",
             Self::ShowUpdate => "alcor-show-update",
             Self::TrayPanel(_) => "alcor-tray-panel",
             Self::TrayCard { .. } => "alcor-tray-card",

@@ -135,16 +135,21 @@ impl Desktop {
 
     /// Brings the card in, whatever the day.
     pub(in crate::frontend) fn show_star(&mut self) {
-        let now = Instant::now();
-        self.overlay.star.ready = None;
-        self.overlay.star.card = Some(Card {
-            born: now,
-            drawn: Cell::new(None),
-            expires: Some(now + STAY),
-            leaving: None,
-            lit: false,
-            starred: None,
-        });
+        #[cfg(feature = "offline")]
+        return;
+        #[cfg(not(feature = "offline"))]
+        {
+            let now = Instant::now();
+            self.overlay.star.ready = None;
+            self.overlay.star.card = Some(Card {
+                born: now,
+                drawn: Cell::new(None),
+                expires: Some(now + STAY),
+                leaving: None,
+                lit: false,
+                starred: None,
+            });
+        }
     }
 
     /// Sends the card away, if it shows.

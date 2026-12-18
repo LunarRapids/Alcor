@@ -89,7 +89,6 @@ impl OnMain {
 
 pub fn execute(host: &Host, command: AppCommand) -> Result<AppReply, HostActionError> {
     let app = host.app();
-    let dir = host.history_dir();
     match command {
         command @ (AppCommand::SetLanguage { .. }
         | AppCommand::SetTheme { .. }
@@ -249,6 +248,25 @@ pub fn execute(host: &Host, command: AppCommand) -> Result<AppReply, HostActionE
         AppCommand::AlcorPickRtssExe => {
             Ok(AppReply::Settings(commands::alcor_pick_rtss_exe(host)?))
         }
+        AppCommand::AlcorOpenDir { path } => {
+            commands::alcor_open_dir(&path)?;
+            Ok(AppReply::Unit)
+        }
+        AppCommand::AlcorApplyDeskPreset { id } => Ok(AppReply::Settings(
+            commands::alcor_apply_desk_preset(host, &id)?,
+        )),
+        AppCommand::AlcorExportDeskPreset { id, default_name } => {
+            commands::alcor_export_desk_preset(host, &id, &default_name)?;
+            Ok(AppReply::Unit)
+        }
+        AppCommand::AlcorImportDeskPreset {
+            default_name,
+            fallback_name,
+        } => Ok(AppReply::Settings(commands::alcor_import_desk_preset(
+            host,
+            &default_name,
+            &fallback_name,
+        )?)),
         AppCommand::AlcorResizeDesktop {
             left_ratio_pct,
             custom_width,
@@ -275,71 +293,21 @@ pub fn execute(host: &Host, command: AppCommand) -> Result<AppReply, HostActionE
         }
         AppCommand::SetRules { rules } => Ok(AppReply::Settings(commands::set_rules(host, rules)?)),
         AppCommand::RuleStats => Ok(AppReply::RuleStats(commands::rule_stats(app))),
-        AppCommand::HistoryRange => Ok(AppReply::HistoryRange(commands::history_range(dir))),
-        AppCommand::HistoryPoints {
-            from,
-            to,
-            bucket,
-            origin,
-            keys,
-        } => Ok(AppReply::Series(commands::history_points(
-            dir, from, to, bucket, origin, keys,
-        ))),
-        AppCommand::HistoryEvents { from, to } => Ok(AppReply::HistoryEvents(
-            commands::history_events(dir, from, to)?,
-        )),
-        AppCommand::HistoryChannels { from, to } => Ok(AppReply::HistoryChannels(
-            commands::history_channels(dir, from, to),
-        )),
-        AppCommand::HistoryFrame { ts } => {
-            Ok(AppReply::HistoryFrame(commands::history_frame(dir, ts)))
-        }
-        AppCommand::HistoryTable {
-            from,
-            to,
-            trend,
-            points,
-        } => Ok(AppReply::HistoryTable(commands::history_table(
-            dir, from, to, trend, points,
-        )?)),
-        AppCommand::HistoryUsage => Ok(AppReply::HistoryUsage(commands::history_usage(host))),
-        AppCommand::WatchProcess { action } => Ok(AppReply::WatchProcess(commands::watch_process(
-            host, action,
-        )?)),
-        AppCommand::WatchPoints {
-            pid,
-            create_time,
-            from,
-            to,
-            bucket,
-            origin,
-            keys,
-        } => Ok(AppReply::Series(commands::watch_points(
-            dir,
-            pid,
-            create_time,
-            from,
-            to,
-            bucket,
-            origin,
-            keys,
-        )?)),
-        AppCommand::SetHistoryEnabled { enabled } => Ok(AppReply::Settings(
-            commands::set_history_enabled(host, enabled)?,
-        )),
-        AppCommand::SetHistoryOptions { options } => Ok(AppReply::Settings(
-            commands::set_history_options(host, options)?,
-        )),
-        AppCommand::HistoryMove { dir, move_records } => Ok(AppReply::Settings(
-            commands::history_move(host, dir, move_records)?,
-        )),
-        AppCommand::HistoryResetDir { move_records } => Ok(AppReply::Settings(
-            commands::history_reset_dir(host, move_records)?,
-        )),
-        AppCommand::HistoryOpenDir => {
-            commands::history_open_dir(host).map_err(super::history::history_error_message)?;
-            Ok(AppReply::Unit)
-        }
+        AppCommand::HistoryRange
+        | AppCommand::HistoryPoints { .. }
+        | AppCommand::HistoryEvents { .. }
+        | AppCommand::HistoryChannels { .. }
+        | AppCommand::HistoryFrame { .. }
+        | AppCommand::HistoryTable { .. }
+        | AppCommand::HistoryUsage
+        | AppCommand::WatchProcess { .. }
+        | AppCommand::WatchPoints { .. }
+        | AppCommand::SetHistoryEnabled { .. }
+        | AppCommand::SetHistoryOptions { .. }
+        | AppCommand::HistoryMove { .. }
+        | AppCommand::HistoryResetDir { .. }
+        | AppCommand::HistoryOpenDir
+        | AppCommand::ClearHistory => Ok(AppReply::Unit),
         AppCommand::SetKernelSensors { enabled, replace } => {
             match commands::set_kernel_sensors(host, enabled, replace) {
                 Ok(view) => Ok(AppReply::Settings(view)),
@@ -347,10 +315,6 @@ pub fn execute(host: &Host, command: AppCommand) -> Result<AppReply, HostActionE
                 Err(error) if error.replaceable => Ok(AppReply::SensorDriverForeign(error.message)),
                 Err(error) => Err(error.message.into()),
             }
-        }
-        AppCommand::ClearHistory => {
-            commands::clear_history(host)?;
-            Ok(AppReply::Unit)
         }
         AppCommand::Quit => {
             commands::quit(host);

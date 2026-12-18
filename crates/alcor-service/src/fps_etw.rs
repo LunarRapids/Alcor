@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use serde::{Deserialize, Serialize};
-use windows::Win32::Foundation::{CloseHandle, ERROR_SUCCESS, RECT};
+use windows::Win32::Foundation::ERROR_SUCCESS;
 use windows::Win32::System::Diagnostics::Etw::{
     CONTROLTRACE_HANDLE, CloseTrace, ControlTraceW, ENABLE_TRACE_PARAMETERS,
     EVENT_CONTROL_CODE_ENABLE_PROVIDER, EVENT_RECORD, EVENT_TRACE_CONTROL_STOP,
@@ -17,12 +17,6 @@ use windows::Win32::System::Diagnostics::Etw::{
     StartTraceW, TRACE_LEVEL_INFORMATION, WNODE_FLAG_TRACED_GUID,
 };
 use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
-use windows::Win32::System::Threading::{
-    OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
-};
-use windows::Win32::UI::WindowsAndMessaging::{
-    GetForegroundWindow, GetWindowRect, GetWindowThreadProcessId,
-};
 use windows::core::{GUID, PCWSTR, PWSTR};
 
 const SESSION_NAME: &str = if cfg!(debug_assertions) {
@@ -68,6 +62,8 @@ struct PresentBuffer {
     last_present_ts: i64,
     /// Start timestamp of the current uninterrupted 3D presentation streak.
     sustained_start_ts: i64,
+    /// Drop the very first frame delta after PID/swapchain switch or focus-resume stall.
+    skip_next_frame: bool,
     /// Rolling (qpc_timestamp, frametime_ms) over 2s for PresentMon / RTSS 1% Low + 1s Avg FPS
     samples: VecDeque<(i64, f32)>,
 }
@@ -111,6 +107,7 @@ fn shared() -> &'static Arc<EtwShared> {
                 last_mpo_ts: 0,
                 last_present_ts: 0,
                 sustained_start_ts: 0,
+                skip_next_frame: true,
                 samples: VecDeque::with_capacity(1536),
             }),
         })
@@ -162,7 +159,7 @@ impl FpsMonitor {
         let mut buf = shared().buf.lock().unwrap();
         if buf.pid != pid {
             buf.pid = pid;
-            buf.process_name = query_process_image_path(pid).0;
+            buf.process_name = alcor_core::game_detect::query_process_image_path(pid).0;
             buf.primary_swapchain = 0;
             buf.swapchains.clear();
             buf.swapchain_epoch_ts = 0;
@@ -170,6 +167,7 @@ impl FpsMonitor {
             buf.last_mpo_ts = 0;
             buf.last_present_ts = 0;
             buf.sustained_start_ts = 0;
+            buf.skip_next_frame = true;
             buf.samples.clear();
             return FpsSnapshot {
                 active: true,
@@ -220,14 +218,14 @@ impl FpsMonitor {
             .map(|&(_, ft)| ft)
             .collect();
 
-        // Sustained 3D presentation gate: require >= 0.8s of continuous presents and >= 10 frames
+        // Sustained 3D presentation gate: require >= 1.5s of continuous presents and >= 12 frames
         // in the past second so transient desktop UI animations never flicker an FPS reading.
         let sustained_sec = if buf.sustained_start_ts > 0 {
             (buf.last_present_ts - buf.sustained_start_ts) as f64 / freq
         } else {
             0.0
         };
-        if sustained_sec < 0.8 || samples_1s.len() < 10 {
+        if sustained_sec < 1.5 || samples_1s.len() < 12 {
             return FpsSnapshot {
                 active: true,
                 target_pid: pid,
@@ -518,6 +516,7 @@ unsafe extern "system" fn etw_event_record_cb(record: *mut EVENT_RECORD) {
                         g.primary_swapchain = swapchain;
                         g.last_present_ts = 0;
                         g.sustained_start_ts = 0;
+                        g.skip_next_frame = true;
                         g.samples.clear();
                     }
                 } else if swapchain != g.primary_swapchain {
@@ -536,11 +535,17 @@ unsafe extern "system" fn etw_event_record_cb(record: *mut EVENT_RECORD) {
 
         if g.last_present_ts > 0 {
             let dt_ms = ((ts - g.last_present_ts) as f64) * 1000.0 / freq;
-            // Idle gap (>350ms between presents) breaks the sustained 3D streak, preventing
-            // sporadic UI repaints from accumulating into false FPS bursts.
+            // Idle/loading/Alt+Tab gap (>350ms between presents) breaks the sustained 3D streak,
+            // preventing sporadic UI repaints or focus-resume stalls from distorting 1% Low.
             if dt_ms > 350.0 {
                 g.sustained_start_ts = ts;
+                g.skip_next_frame = true;
                 g.samples.clear();
+            } else if g.skip_next_frame {
+                g.skip_next_frame = false;
+                if g.sustained_start_ts == 0 {
+                    g.sustained_start_ts = g.last_present_ts;
+                }
             } else if dt_ms > 0.25 {
                 if g.sustained_start_ts == 0 {
                     g.sustained_start_ts = g.last_present_ts;
@@ -552,189 +557,14 @@ unsafe extern "system" fn etw_event_record_cb(record: *mut EVENT_RECORD) {
             }
         } else {
             g.sustained_start_ts = ts;
+            g.skip_next_frame = true;
         }
         g.last_present_ts = ts;
     }
 }
 
-fn is_non_game_process(exe_name: &str, full_path: &str) -> bool {
-    let name = exe_name.to_ascii_lowercase();
-    if name.is_empty() {
-        return true;
-    }
-    if matches!(
-        name.as_str(),
-        // Windows shell, overlays & system UI
-        "explorer.exe"
-            | "dwm.exe"
-            | "alcor.exe"
-            | "taskmgr.exe"
-            | "searchhost.exe"
-            | "searchapp.exe"
-            | "shellexperiencehost.exe"
-            | "startmenuexperiencehost.exe"
-            | "textinputhost.exe"
-            | "lockapp.exe"
-            | "applicationframehost.exe"
-            | "systemsettings.exe"
-            | "snippingtool.exe"
-            | "screenclippinghost.exe"
-            | "widgets.exe"
-            | "widgetservice.exe"
-            | "nvidia overlay.exe"
-            | "nvidia app.exe"
-            | "nvcontainer.exe"
-            | "gamebar.exe"
-            | "gamebarpresencewriter.exe"
-            | "rtss.exe"
-            | "msiafterburner.exe"
-            // Browsers & WebViews
-            | "chrome.exe"
-            | "msedge.exe"
-            | "firefox.exe"
-            | "opera.exe"
-            | "opera_gx.exe"
-            | "brave.exe"
-            | "vivaldi.exe"
-            | "arc.exe"
-            | "360chrome.exe"
-            | "360chromex.exe"
-            | "360se.exe"
-            | "qqbrowser.exe"
-            | "msedgewebview2.exe"
-            // Terminals, editors & IDEs
-            | "windowsterminal.exe"
-            | "wt.exe"
-            | "cmd.exe"
-            | "powershell.exe"
-            | "pwsh.exe"
-            | "code.exe"
-            | "cursor.exe"
-            | "antigravity.exe"
-            | "devenv.exe"
-            | "idea64.exe"
-            | "clion64.exe"
-            | "pycharm64.exe"
-            | "webstorm64.exe"
-            | "rustrover64.exe"
-            | "notepad.exe"
-            | "notepad++.exe"
-            | "githubdesktop.exe"
-            // Chat, office & productivity apps
-            | "wechat.exe"
-            | "weixin.exe"
-            | "wechatappex.exe"
-            | "qq.exe"
-            | "tim.exe"
-            | "dingtalk.exe"
-            | "feishu.exe"
-            | "lark.exe"
-            | "discord.exe"
-            | "telegram.exe"
-            | "slack.exe"
-            | "notion.exe"
-            | "obsidian.exe"
-            | "winword.exe"
-            | "excel.exe"
-            | "powerpnt.exe"
-            | "wps.exe"
-            | "mspaint.exe"
-            | "photos.exe"
-            | "microsoft.photos.exe"
-            // Media players & streaming clients
-            | "spotify.exe"
-            | "cloudmusic.exe"
-            | "qqmusic.exe"
-            | "kugou.exe"
-            | "potplayermini64.exe"
-            | "potplayermini.exe"
-            | "vlc.exe"
-            | "mpv.exe"
-            | "bilibili.exe"
-            // Game launchers & hardware monitors
-            | "steam.exe"
-            | "steamwebhelper.exe"
-            | "epicgameslauncher.exe"
-            | "epicwebhelper.exe"
-            | "battle.net.exe"
-            | "wegame.exe"
-            | "tgp_daemon.exe"
-            | "riotclientux.exe"
-            | "eadesktop.exe"
-            | "ubisoftconnect.exe"
-            | "xboxpcapp.exe"
-            | "aida64.exe"
-            | "hwinfo64.exe"
-            | "cpuz.exe"
-            | "gpuz.exe"
-    ) {
-        return true;
-    }
-
-    let path = full_path.to_ascii_lowercase();
-    if path.contains("\\windows\\system32\\")
-        || path.contains("\\windows\\syswow64\\")
-        || path.contains("\\windows\\systemapps\\")
-        || path.contains("\\windows\\immersivecontrolpanel\\")
-    {
-        return true;
-    }
-    false
-}
-
 pub fn resolve_foreground_game_pid() -> u32 {
-    unsafe {
-        let fg = GetForegroundWindow();
-        if fg.0.is_null() {
-            return 0;
-        }
-        let mut rect = RECT::default();
-        if GetWindowRect(fg, &mut rect).is_ok() {
-            let w = rect.right - rect.left;
-            let h = rect.bottom - rect.top;
-            if w < 320 || h < 240 {
-                return 0;
-            }
-        }
-        let mut pid = 0u32;
-        GetWindowThreadProcessId(fg, Some(&mut pid));
-        if pid == 0 {
-            return 0;
-        }
-        let (exe, full) = query_process_image_path(pid);
-        if is_non_game_process(&exe, &full) {
-            return 0;
-        }
-        pid
-    }
-}
-
-fn query_process_image_path(pid: u32) -> (String, String) {
-    if pid == 0 {
-        return (String::new(), String::new());
-    }
-    unsafe {
-        // PROCESS_QUERY_LIMITED_INFORMATION + QueryFullProcessImageNameW works on anti-cheat
-        // protected games (Vanguard/EAC/BattlEye/ACE) and elevated processes where VM_READ fails!
-        if let Ok(proc) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) {
-            let mut buf = [0u16; 520];
-            let mut len = buf.len() as u32;
-            let ok = QueryFullProcessImageNameW(
-                proc,
-                PROCESS_NAME_WIN32,
-                PWSTR(buf.as_mut_ptr()),
-                &mut len,
-            )
-            .is_ok();
-            let _ = CloseHandle(proc);
-            if ok && len > 0 {
-                let full = String::from_utf16_lossy(&buf[..len as usize]);
-                let exe = full.rsplit('\\').next().unwrap_or(&full).to_string();
-                return (exe, full);
-            }
-        }
-    }
-    (String::new(), String::new())
+    alcor_core::game_detect::resolve_fps_target_pid()
 }
 
 /// Client helper used by Alcor Desktop Monitor to toggle and poll ETW FPS.
@@ -769,7 +599,8 @@ pub fn poll_fps_snapshot(target_pid: Option<u32>) -> FpsSnapshot {
 
 #[cfg(test)]
 mod tests {
-    use super::{compute_fps_metrics, is_non_game_process};
+    use super::compute_fps_metrics;
+    use alcor_core::game_detect::is_builtin_non_game as is_non_game_process;
 
     #[test]
     fn non_game_processes_are_filtered_out() {

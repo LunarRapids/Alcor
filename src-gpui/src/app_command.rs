@@ -598,6 +598,20 @@ pub enum AppCommand {
     },
     AlcorPickScreenshotDir,
     AlcorPickRtssExe,
+    AlcorOpenDir {
+        path: String,
+    },
+    AlcorApplyDeskPreset {
+        id: String,
+    },
+    AlcorExportDeskPreset {
+        id: String,
+        default_name: String,
+    },
+    AlcorImportDeskPreset {
+        default_name: String,
+        fallback_name: String,
+    },
     AlcorResizeDesktop {
         left_ratio_pct: Option<u8>,
         custom_width: Option<f32>,
@@ -1091,6 +1105,10 @@ impl AppCommand {
             Self::AlcorPickReplayDir { .. } => "alcor_pick_replay_dir",
             Self::AlcorPickScreenshotDir => "alcor_pick_screenshot_dir",
             Self::AlcorPickRtssExe => "alcor_pick_rtss_exe",
+            Self::AlcorOpenDir { .. } => "alcor_open_dir",
+            Self::AlcorApplyDeskPreset { .. } => "alcor_apply_desk_preset",
+            Self::AlcorExportDeskPreset { .. } => "alcor_export_desk_preset",
+            Self::AlcorImportDeskPreset { .. } => "alcor_import_desk_preset",
             Self::AlcorResizeDesktop { .. } => "alcor_resize_desktop",
             Self::SetThresholds(_) => "set_thresholds",
             Self::SetBackgroundIntervals { .. } => "set_background_intervals",
@@ -1221,12 +1239,16 @@ pub enum UiCommand {
     },
     SetDesktopMonitor(DesktopMonitorPatch),
     SetTaskbarMonitor(TaskbarMonitorPatch),
+    #[cfg(feature = "offline")]
+    Quit,
 }
 
 impl UiCommand {
     pub fn into_request(self) -> (AppCommand, RequestMeta) {
         match self {
             Self::OpenServicesConsole => (AppCommand::OpenServicesConsole, RequestMeta::default()),
+            #[cfg(feature = "offline")]
+            Self::Quit => (AppCommand::Quit, RequestMeta::default()),
             Self::ControlService {
                 name,
                 action,

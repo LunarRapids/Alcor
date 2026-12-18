@@ -13,11 +13,13 @@ pub enum Page {
     Components,
     Settings,
     System,
+    #[cfg(not(feature = "offline"))]
     About,
 }
 
 impl Page {
     /// Every page, in the navigation's order (Ctrl+1 and up).
+    #[cfg(not(feature = "offline"))]
     pub const ALL: [Page; 9] = [
         Page::Processes,
         Page::Performance,
@@ -28,6 +30,19 @@ impl Page {
         Page::Settings,
         Page::System,
         Page::About,
+    ];
+
+    /// Every page, in the navigation's order (Ctrl+1 and up, offline build without About).
+    #[cfg(feature = "offline")]
+    pub const ALL: [Page; 8] = [
+        Page::Processes,
+        Page::Performance,
+        Page::Services,
+        Page::Startup,
+        Page::Network,
+        Page::Components,
+        Page::Settings,
+        Page::System,
     ];
 
     /// The name saved preferences, text keys and test controls know the page
@@ -42,6 +57,7 @@ impl Page {
             Page::Components => "components",
             Page::Settings => "settings",
             Page::System => "system",
+            #[cfg(not(feature = "offline"))]
             Page::About => "about",
         }
     }
@@ -76,10 +92,17 @@ impl Page {
     /// Whether a start can open on the page (the `startPage` preference):
     /// all but Components, Settings, System and About.
     pub const fn opens_at_start(self) -> bool {
-        !matches!(
-            self,
-            Page::Components | Page::Settings | Page::System | Page::About
-        )
+        #[cfg(not(feature = "offline"))]
+        {
+            !matches!(
+                self,
+                Page::Components | Page::Settings | Page::System | Page::About
+            )
+        }
+        #[cfg(feature = "offline")]
+        {
+            !matches!(self, Page::Components | Page::Settings | Page::System)
+        }
     }
 
     /// The page a start opens on: the saved `startPage` when it names a page
@@ -126,8 +149,16 @@ mod tests {
     #[test]
     fn the_navigation_goes_round_at_either_end() {
         assert_eq!(Page::Processes.cycle(false), Page::Performance);
-        assert_eq!(Page::About.cycle(false), Page::Processes);
-        assert_eq!(Page::Processes.cycle(true), Page::About);
+        #[cfg(not(feature = "offline"))]
+        {
+            assert_eq!(Page::About.cycle(false), Page::Processes);
+            assert_eq!(Page::Processes.cycle(true), Page::About);
+        }
+        #[cfg(feature = "offline")]
+        {
+            assert_eq!(Page::System.cycle(false), Page::Processes);
+            assert_eq!(Page::Processes.cycle(true), Page::System);
+        }
         for page in Page::ALL {
             assert_eq!(page.cycle(false).cycle(true), page);
         }

@@ -60,11 +60,17 @@
       "hotkeyBusy": "Hotkey in use: {key}",
       "desktopOn": "Desktop Monitor On",
       "desktopOff": "Desktop Monitor Off",
+      "presetSwitched": "Preset switched: {name}",
       "screenshotSaved": "Screenshot saved: {name}",
       "screenshotFailed": "Screenshot capture failed",
       "batteryReplay": "On battery · Instant Replay active",
       "stopReplayBtn": "Turn off",
       "dismissToday": "Dismiss today"
+    },
+    "drain": {
+      "toast": "High battery drain · {name} using {cpu}% CPU",
+      "viewProcess": "View process",
+      "ignoreOnce": "Ignore once"
     }
   },
   "tray": {

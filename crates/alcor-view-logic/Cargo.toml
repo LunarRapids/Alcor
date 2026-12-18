@@ -9,6 +9,10 @@ authors.workspace = true
 repository.workspace = true
 homepage.workspace = true
 
+[features]
+default = []
+offline = []
+
 [dependencies]
 alcor-core = { path = "../alcor-core" }
 serde = { version = "1", features = ["derive", "rc"] }

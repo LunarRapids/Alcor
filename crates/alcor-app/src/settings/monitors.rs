@@ -1,9 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use alcor_core::monitors::{
-    DeskGrouping, DeskLayout, DeskStyle, DesktopMonitor, Limit, MAX_AVERAGE, MONITOR_OPACITIES,
-    Metric, Reading, TaskbarMonitor, TaskbarPlace, TaskbarSize, TaskbarStyle, Thresholds,
-    ValueFormat, font_family, taskbar_names, taskbar_swapped,
+    DeskAnchor, DeskGrouping, DeskLayout, DeskStyle, DesktopMonitor, Limit, MAX_AVERAGE,
+    MONITOR_OPACITIES, Metric, Reading, TaskbarMonitor, TaskbarPlace, TaskbarSize, TaskbarStyle,
+    Thresholds, ValueFormat, font_family, taskbar_names, taskbar_swapped,
 };
 use serde::{Deserialize, Serialize};
 
@@ -33,6 +33,7 @@ pub struct DesktopMonitorPatch {
     pub click_through: Option<bool>,
     pub opacity: Option<u8>,
     pub position: Option<[i32; 2]>,
+    pub anchor: Option<DeskAnchor>,
 }
 
 impl DesktopMonitorPatch {
@@ -75,6 +76,9 @@ impl DesktopMonitorPatch {
         if newer.position.is_some() {
             self.position = newer.position;
         }
+        if newer.anchor.is_some() {
+            self.anchor = newer.anchor;
+        }
     }
 
     pub fn apply(self, monitor: &mut DesktopMonitor) {
@@ -110,6 +114,9 @@ impl DesktopMonitorPatch {
         }
         if let Some(position) = self.position {
             monitor.position = Some(position);
+        }
+        if let Some(anchor) = self.anchor {
+            monitor.anchor = Some(anchor);
         }
     }
 }

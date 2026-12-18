@@ -237,6 +237,54 @@ impl Desktop {
                     ),
                     theme_terms,
                 ));
+                let default_page_keys = [
+                    "processes",
+                    "performance",
+                    "services",
+                    "startup",
+                    "network",
+                    "components",
+                    "system",
+                ];
+                let default_page_labels = vec![
+                    label("shell.page.processes"),
+                    label("shell.page.performance"),
+                    label("shell.page.services"),
+                    label("shell.page.startup"),
+                    label("shell.page.network"),
+                    label("shell.page.components"),
+                    label("shell.page.system"),
+                ];
+                let cur_dp = self.held.settings.alcor.default_page.as_str();
+                let dp_sel = default_page_keys
+                    .iter()
+                    .position(|k| *k == cur_dp)
+                    .or(Some(0));
+                let dp_title = label("settings.defaultPage.title");
+                let dp_desc = label("settings.defaultPage.desc");
+                let dp_select = self.select(
+                    "settings-default-page",
+                    dp_title.clone(),
+                    default_page_labels,
+                    dp_sel,
+                    false,
+                    move |this, idx, window, cx| {
+                        let key = default_page_keys[idx].to_string();
+                        this.send_alcor_update(|a| a.default_page = key, window, cx);
+                    },
+                    cx,
+                );
+                cards.push(SectionCard::new(
+                    self.setting(
+                        "defaultPage",
+                        self.glyph("DashboardIcon"),
+                        dp_title.clone(),
+                        Some(dp_desc.clone().into_any_element()),
+                        None,
+                        vec![dp_select],
+                    ),
+                    [dp_title, dp_desc],
+                ));
                 let positions = [("side", "NavSideIcon"), ("top", "NavTopIcon")];
                 cards.push(self.setting_text(
                     "navigation",
@@ -323,6 +371,7 @@ impl Desktop {
                     cards.push(self.sensors_card(window, cx));
                 }
                 cards.push(self.rtss_card(window, cx));
+                cards.push(self.telemetry_shm_card(window, cx));
                 cards.push(self.task_manager_card(cx));
             }
             "data" => {
@@ -391,6 +440,13 @@ impl Desktop {
                     "settings.visibility.title",
                     "settings.visibility.desc",
                     vec![self.visibility_editor_button(cx)],
+                ));
+                cards.push(self.setting_text(
+                    "gameRules",
+                    "FilterIcon",
+                    "settings.gameRules.title",
+                    "settings.gameRules.desc",
+                    vec![self.game_rules_editor_button(cx)],
                 ));
                 let hold = self.toggle(
                     "holdOrder",

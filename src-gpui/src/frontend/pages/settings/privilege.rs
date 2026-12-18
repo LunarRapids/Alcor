@@ -734,6 +734,118 @@ impl Desktop {
         )
     }
 
+    pub(super) fn telemetry_shm_card(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> SectionCard {
+        use crate::shell::alcor_telemetry::TELEMETRY_SHM_NAME;
+        let p = self.nav.palette;
+        let enabled = self.held.settings.alcor.telemetry_shm_enabled;
+        let title = label("settings.telemetryApi.title");
+        let desc = label("settings.telemetryApi.desc");
+        let status_lbl = if enabled {
+            label("settings.telemetryApi.active")
+        } else {
+            label("settings.telemetryApi.inactive")
+        };
+        let status_dot = if enabled {
+            hsla(142. / 360., 0.72, 0.42, 1.0)
+        } else {
+            p.muted
+        };
+        let copy_btn = self
+            .btn_small(
+                "alcor-telemetry-copy-name",
+                label("settings.telemetryApi.copyName"),
+                Some("CopyIcon"),
+                Tone::Plain,
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                cx.write_to_clipboard(gpui_kit::gpui::ClipboardItem::new_string(
+                    TELEMETRY_SHM_NAME.to_string(),
+                ));
+                this.notify_toast(
+                    widgets::ToastKind::Success,
+                    label("settings.telemetryApi.copied"),
+                );
+                cx.notify();
+            }))
+            .into_any_element();
+        let switch = self.toggle(
+            "alcor-telemetry-shm-toggle",
+            title.clone(),
+            enabled,
+            false,
+            |this, v, window, cx| {
+                this.send_alcor_update(|a| a.telemetry_shm_enabled = v, window, cx);
+            },
+            window,
+            cx,
+        );
+        let desc_block = div()
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .child(div().line_height(px(18.)).child(desc.clone()))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .px(px(8.))
+                            .py(px(2.))
+                            .rounded_full()
+                            .bg(p.layer)
+                            .border_1()
+                            .border_color(p.stroke)
+                            .text_size(theme::font(11.5))
+                            .line_height(px(16.))
+                            .text_color(p.ink)
+                            .child(div().size(px(6.)).rounded_full().bg(status_dot))
+                            .child(status_lbl.clone()),
+                    )
+                    .child(
+                        div()
+                            .px(px(8.))
+                            .py(px(2.))
+                            .rounded(px(6.))
+                            .bg(p.layer)
+                            .border_1()
+                            .border_color(p.stroke)
+                            .text_size(theme::font(11.5))
+                            .font_family("Consolas")
+                            .text_color(p.muted)
+                            .child(TELEMETRY_SHM_NAME),
+                    ),
+            )
+            .into_any_element();
+
+        SectionCard::new(
+            self.setting(
+                "telemetryShmApi",
+                self.glyph("DashboardIcon"),
+                title.clone(),
+                Some(desc_block),
+                None,
+                vec![copy_btn, switch],
+            ),
+            [
+                title,
+                desc,
+                status_lbl,
+                TELEMETRY_SHM_NAME.into(),
+                "API".into(),
+            ],
+        )
+    }
+
     pub(in crate::frontend) fn set_sensors(
         &mut self,
         enabled: bool,

@@ -57,11 +57,17 @@
       "hotkeyBusy": "快捷键被占用: {key}",
       "desktopOn": "桌面监控已开启",
       "desktopOff": "桌面监控已关闭",
+      "presetSwitched": "已切换预设: {name}",
       "screenshotSaved": "已保存截图: {name}",
       "screenshotFailed": "截图失败，请稍后重试",
       "batteryReplay": "已切换电池供电 · 即时回放运行中",
       "stopReplayBtn": "关闭回放",
       "dismissToday": "今日不再提示"
+    },
+    "drain": {
+      "toast": "离电高耗电提醒 · {name} 持续占用 CPU {cpu}%",
+      "viewProcess": "查看进程",
+      "ignoreOnce": "忽略本次"
     }
   },
   "tray": {

@@ -75,10 +75,6 @@ enum Entry {
     DiskReadsHeld(bool),
     /// `skippedRequest`: the note of a command that was not carried out.
     SkippedRequest(Value),
-    /// `historyMoveTo`: the folder a move of the history is asked to.
-    HistoryMoveTo(Option<String>),
-    /// `historyMoveRecords`: whether that move takes the records along.
-    HistoryMoveRecords(bool),
     Services(Vec<ServiceInfo>),
     Startup(Vec<StartupItem>),
     Connections(Vec<Connection>),
@@ -302,12 +298,6 @@ fn entry(name: &str, given: &Value) -> Result<Entry, Refused> {
     Ok(match name {
         "diskReadsHeld" => Entry::DiskReadsHeld(switch(given)?),
         "skippedRequest" => Entry::SkippedRequest(given.clone()),
-        "historyMoveTo" => Entry::HistoryMoveTo(match given {
-            Value::Null => None,
-            Value::String(folder) => Some(folder.clone()),
-            _ => return Err(Refused::Value("neither a folder nor null".into())),
-        }),
-        "historyMoveRecords" => Entry::HistoryMoveRecords(switch(given)?),
         _ => return answer(Answer::named(name).ok_or(Refused::Name)?, given),
     })
 }
@@ -318,8 +308,6 @@ impl Desktop {
         match entry(name, given)? {
             Entry::DiskReadsHeld(held) => self.trace.disk_reads_held = held,
             Entry::SkippedRequest(note) => self.trace.skipped_request = Some(note),
-            Entry::HistoryMoveTo(folder) => self.perf.history_move_to = folder,
-            Entry::HistoryMoveRecords(records) => self.perf.history_move_records = records,
             Entry::Services(list) => {
                 self.set_services(list.into_iter().map(Arc::new).collect());
             }
@@ -571,18 +559,6 @@ mod tests {
         assert!(matches!(
             refused("diskReadsHeld", json!("yes")),
             Refused::Value(_)
-        ));
-        assert!(matches!(
-            entry("historyMoveTo", &Value::Null),
-            Ok(Entry::HistoryMoveTo(None))
-        ));
-        assert!(matches!(
-            refused("historyMoveTo", json!(1)),
-            Refused::Value(_)
-        ));
-        assert!(matches!(
-            entry("historyMoveRecords", &json!(false)),
-            Ok(Entry::HistoryMoveRecords(false))
         ));
         assert!(matches!(
             entry("skippedRequest", &json!({"command": "disk_details"})),

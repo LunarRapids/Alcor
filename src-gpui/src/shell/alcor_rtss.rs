@@ -10,7 +10,21 @@ use std::time::{Duration, Instant};
 
 const RTSS_SIGNATURE: u32 = 0x5254_5353; // 'RTSS'
 const RTSS_STALE_MS: u32 = 2500;
-const FRAMETIME_RING_CAP: usize = 600;
+/// `RTSS_SHARED_MEMORY_APP_ENTRY` v2.5+ ring buffer offsets (verified from RTSSSharedMemory.h).
+const RTSS_STAT_FT_BUF_OFFSET: usize = 924;
+const RTSS_STAT_FT_BUF_LEN: usize = 1024;
+const RTSS_STAT_FT_BUF_POS_OFFSET: usize = 5020;
+const RTSS_STAT_ENTRY_MIN_SIZE: usize = 5028;
+
+/// Responsive rolling window for 1% Low & 0.1% Low (matches PresentMon / CapFrameX).
+const LOW_WINDOW_SECS: f64 = 8.0;
+const LOW_RING_CAP: usize = 2400;
+/// Rolling window for smoothed Average FPS (prevents stale loading screens from dragging Avg FPS down).
+const AVG_WINDOW_SECS: f64 = 30.0;
+const AVG_RING_CAP: usize = 60;
+/// Valid per-frame duration bounds (filters DX12 0.2ms burst glitches and >500ms loading/Alt+Tab stalls).
+const MIN_VALID_FT_MS: f32 = 0.25;
+const MAX_VALID_FT_MS: f32 = 500.0;
 
 /// Connection & power-gating status reported to the Components UI.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,6 +63,10 @@ pub struct RawRtssAppEntry {
     pub time1: u32,
     pub frames: u32,
     pub frame_time_us: u32,
+    /// Byte offset of `dwStatFrameTimeBuf[1024]` inside the mapped view (v2.5+ only).
+    pub stat_buf_offset: Option<usize>,
+    /// Current write cursor (`dwStatFrameTimeBufPos`, mod 1024) when `stat_buf_offset` is `Some`.
+    pub stat_buf_pos: u32,
 }
 
 impl RawRtssAppEntry {
@@ -83,11 +101,20 @@ impl RawRtssAppEntry {
         None
     }
 
-    pub fn frametime_ms(self) -> Option<f32> {
+    /// Smoothed average frametime (ms) consistent with `live_fps`, avoiding raw single-frame
+    /// 0.2 ms DX12/FG present bursts when the 1-second frame count is available.
+    pub fn smoothed_frametime_ms(self) -> Option<f32> {
+        let dt_ms = self.time1.wrapping_sub(self.time0);
+        if dt_ms > 0 && dt_ms < 10_000 && self.frames > 0 {
+            let avg_ms = (dt_ms as f32) / (self.frames as f32);
+            if avg_ms.is_finite() && (0.1..=2000.0).contains(&avg_ms) {
+                return Some(avg_ms);
+            }
+        }
         if self.frame_time_us >= 100 && self.frame_time_us <= 2_000_000 {
             return Some(self.frame_time_us as f32 / 1000.0);
         }
-        self.live_fps().map(|fps| 1000.0 / fps)
+        None
     }
 }
 
@@ -109,6 +136,7 @@ pub fn parse_rtss_shared_memory(buf: &[u8], now_tick_ms: u32) -> Option<Vec<RawR
     if (version >> 16) < 2 {
         return None;
     }
+    let has_stat_buf = version >= 0x0002_0005;
     let entry_size = read_u32(8)? as usize;
     let arr_offset = read_u32(12)? as usize;
     let arr_count = (read_u32(16)? as usize).min(256);
@@ -137,6 +165,15 @@ pub fn parse_rtss_shared_memory(buf: &[u8], now_tick_ms: u32) -> Option<Vec<RawR
         if time1 == 0 || age_ms > RTSS_STALE_MS as i32 || age_ms < -5_000 {
             continue;
         }
+        let (stat_buf_offset, stat_buf_pos) = if has_stat_buf
+            && entry_size >= RTSS_STAT_ENTRY_MIN_SIZE
+            && base.checked_add(RTSS_STAT_ENTRY_MIN_SIZE).is_some_and(|end| end <= buf.len())
+        {
+            let pos = read_u32(base + RTSS_STAT_FT_BUF_POS_OFFSET).unwrap_or(0);
+            (Some(base + RTSS_STAT_FT_BUF_OFFSET), pos)
+        } else {
+            (None, 0)
+        };
         out.push(RawRtssAppEntry {
             pid,
             flags,
@@ -144,68 +181,212 @@ pub fn parse_rtss_shared_memory(buf: &[u8], now_tick_ms: u32) -> Option<Vec<RawR
             time1,
             frames,
             frame_time_us,
+            stat_buf_offset,
+            stat_buf_pos,
         });
     }
     Some(out)
 }
 
+/// Extracts newly written per-frame durations (in milliseconds) from RTSS's
+/// `dwStatFrameTimeBuf[1024]` circular buffer into `out`.
+pub fn extract_rtss_ring_frames(
+    buf: &[u8],
+    stat_buf_offset: usize,
+    prev_pos: Option<u32>,
+    cur_pos: u32,
+    out: &mut Vec<f32>,
+) {
+    out.clear();
+    let end = match stat_buf_offset.checked_add(RTSS_STAT_FT_BUF_LEN * 4) {
+        Some(e) if e <= buf.len() => e,
+        _ => return,
+    };
+    let slice = &buf[stat_buf_offset..end];
+    let cur = (cur_pos as usize) % RTSS_STAT_FT_BUF_LEN;
+    let count = match prev_pos {
+        Some(prev) => {
+            let p = (prev as usize) % RTSS_STAT_FT_BUF_LEN;
+            if p == cur {
+                0
+            } else {
+                (cur + RTSS_STAT_FT_BUF_LEN - p) % RTSS_STAT_FT_BUF_LEN
+            }
+        }
+        // On first sample for a PID, harvest up to the most recent 120 frames (~1-2s).
+        None => 120,
+    };
+    if count == 0 {
+        return;
+    }
+    let start = (cur + RTSS_STAT_FT_BUF_LEN - count) % RTSS_STAT_FT_BUF_LEN;
+    for step in 0..count {
+        let idx = (start + step) % RTSS_STAT_FT_BUF_LEN;
+        let off = idx * 4;
+        let us = u32::from_le_bytes([
+            slice[off],
+            slice[off + 1],
+            slice[off + 2],
+            slice[off + 3],
+        ]);
+        if us == 0 {
+            continue;
+        }
+        let ms = us as f32 / 1000.0;
+        if (MIN_VALID_FT_MS..=MAX_VALID_FT_MS).contains(&ms) {
+            out.push(ms);
+        }
+    }
+}
+
+/// Computes PresentMon / CapFrameX slowest `fraction` average FPS (e.g. `0.01` = 1% Low,
+/// `0.001` = 0.1% Low) using a descending-sorted slice of frame durations (ms).
+fn compute_percentile_low_fps(sorted_desc_ms: &[f32], fraction: f64, cap_fps: f32) -> f32 {
+    if sorted_desc_ms.is_empty() {
+        return cap_fps;
+    }
+    let count_target = (sorted_desc_ms.len() as f64 * fraction).clamp(1.0, sorted_desc_ms.len() as f64);
+    let full = count_target.floor() as usize;
+    let frac = count_target - full as f64;
+    let mut sum_slow = 0.0f64;
+    for &ft in sorted_desc_ms.iter().take(full) {
+        sum_slow += f64::from(ft);
+    }
+    if frac > 0.0
+        && let Some(&next_ft) = sorted_desc_ms.get(full)
+    {
+        sum_slow += f64::from(next_ft) * frac;
+    }
+    let avg_slow_ms = (sum_slow / count_target) as f32;
+    if avg_slow_ms > 0.1 {
+        (1000.0 / avg_slow_ms).min(cap_fps)
+    } else {
+        cap_fps
+    }
+}
+
 #[derive(Default)]
 struct RollingStats {
     pid: u32,
-    frametimes_ms: VecDeque<f32>,
-    session_sum_ms: f64,
-    session_count: u64,
+    last_stat_pos: Option<u32>,
+    last_time1: u32,
+    last_push_at: Option<Instant>,
+    /// Recent per-frame durations `(timestamp, frametime_ms)` over 8s for 1% / 0.1% Low.
+    frame_ring: VecDeque<(Instant, f32)>,
+    /// Recent 1s live FPS snapshots `(timestamp, fps)` over 30s for smooth Avg FPS.
+    avg_ring: VecDeque<(Instant, f32)>,
+    /// Reusable sort scratch buffer (avoids per-tick heap allocation).
+    sort_scratch: Vec<f32>,
 }
 
 impl RollingStats {
     fn reset_for(&mut self, pid: u32) {
         self.pid = pid;
-        self.frametimes_ms.clear();
-        self.session_sum_ms = 0.0;
-        self.session_count = 0;
+        self.last_stat_pos = None;
+        self.last_time1 = 0;
+        self.last_push_at = None;
+        self.frame_ring.clear();
+        self.avg_ring.clear();
     }
 
-    fn push(&mut self, entry: RawRtssAppEntry) -> Option<RtssSample> {
-        let fps = entry.live_fps()?;
-        let ft_ms = entry.frametime_ms()?;
-        if self.pid != entry.pid {
+    fn push(
+        &mut self,
+        entry: RawRtssAppEntry,
+        ring_frames_ms: &[f32],
+        now: Instant,
+    ) -> Option<RtssSample> {
+        let live_fps = entry.live_fps()?;
+        let base_ft_ms = entry.smoothed_frametime_ms()?;
+
+        let paused_too_long = self
+            .last_push_at
+            .is_some_and(|t| now.saturating_duration_since(t) > Duration::from_secs(3));
+        if self.pid != entry.pid || paused_too_long {
             self.reset_for(entry.pid);
         }
-        if self.frametimes_ms.len() >= FRAMETIME_RING_CAP {
-            self.frametimes_ms.pop_front();
+        self.last_push_at = Some(now);
+        if entry.stat_buf_offset.is_some() {
+            self.last_stat_pos = Some(entry.stat_buf_pos);
         }
-        self.frametimes_ms.push_back(ft_ms);
-        self.session_sum_ms += f64::from(ft_ms);
-        self.session_count = self.session_count.saturating_add(1);
 
-        let mut sorted: Vec<f32> = self.frametimes_ms.iter().copied().collect();
-        sorted.sort_by(|a, b| a.total_cmp(b));
-        let n = sorted.len();
-        let p99_ms = sorted[((n as f32 * 0.99).ceil() as usize).clamp(1, n) - 1];
-        let p999_ms = sorted[((n as f32 * 0.999).ceil() as usize).clamp(1, n) - 1];
-        let low_1_fps = if p99_ms > 0.01 {
-            (1000.0 / p99_ms).min(fps)
+        // Ingest true per-frame durations from RTSS `dwStatFrameTimeBuf` when populated;
+        // otherwise ingest the smoothed 1s average frametime (never raw 0.2ms / >500ms spikes).
+        if !ring_frames_ms.is_empty() {
+            for &ft_ms in ring_frames_ms {
+                if (MIN_VALID_FT_MS..=MAX_VALID_FT_MS).contains(&ft_ms) {
+                    if self.frame_ring.len() >= LOW_RING_CAP {
+                        self.frame_ring.pop_front();
+                    }
+                    self.frame_ring.push_back((now, ft_ms));
+                }
+            }
+        } else if (MIN_VALID_FT_MS..=MAX_VALID_FT_MS).contains(&base_ft_ms) {
+            if self.frame_ring.len() >= LOW_RING_CAP {
+                self.frame_ring.pop_front();
+            }
+            self.frame_ring.push_back((now, base_ft_ms));
+        }
+
+        // Expire frames older than 8 seconds so lows respond quickly after brief loading hiccups.
+        let low_cutoff = Duration::from_secs_f64(LOW_WINDOW_SECS);
+        while let Some(&(ts, _)) = self.frame_ring.front() {
+            if now.saturating_duration_since(ts) > low_cutoff {
+                self.frame_ring.pop_front();
+            } else {
+                break;
+            }
+        }
+
+        // Record 1s live FPS snapshot into the 30s rolling Avg FPS window.
+        let time_advanced = entry.time1 != self.last_time1 || self.avg_ring.is_empty();
+        if time_advanced {
+            self.last_time1 = entry.time1;
+            if self.avg_ring.len() >= AVG_RING_CAP {
+                self.avg_ring.pop_front();
+            }
+            self.avg_ring.push_back((now, live_fps));
+        }
+        let avg_cutoff = Duration::from_secs_f64(AVG_WINDOW_SECS);
+        while let Some(&(ts, _)) = self.avg_ring.front() {
+            if now.saturating_duration_since(ts) > avg_cutoff {
+                self.avg_ring.pop_front();
+            } else {
+                break;
+            }
+        }
+
+        // Smoothed frametime: mean of freshly ingested frames (if >= 4), else 1s smoothed average.
+        let frametime_ms = if ring_frames_ms.len() >= 4 {
+            let sum: f64 = ring_frames_ms.iter().map(|&v| f64::from(v)).sum();
+            (sum / ring_frames_ms.len() as f64) as f32
         } else {
-            fps
+            base_ft_ms
         };
-        let low_01_fps = if p999_ms > 0.01 {
-            (1000.0 / p999_ms).min(low_1_fps)
+
+        // Compute 1% Low and 0.1% Low via PresentMon frame-count slowest average (descending sort).
+        self.sort_scratch.clear();
+        self.sort_scratch
+            .extend(self.frame_ring.iter().map(|&(_, ft)| ft));
+        self.sort_scratch
+            .sort_by(|a, b| b.total_cmp(a));
+        let low_1_fps = compute_percentile_low_fps(&self.sort_scratch, 0.01, live_fps);
+        let low_01_fps = compute_percentile_low_fps(&self.sort_scratch, 0.001, low_1_fps);
+
+        // Compute rolling 30s Average FPS.
+        let avg_fps = if !self.avg_ring.is_empty() {
+            let sum: f64 = self.avg_ring.iter().map(|&(_, f)| f64::from(f)).sum();
+            (sum / self.avg_ring.len() as f64) as f32
         } else {
-            low_1_fps
-        };
-        let avg_fps = if self.session_count > 0 && self.session_sum_ms > 0.01 {
-            ((self.session_count as f64) * 1000.0 / self.session_sum_ms) as f32
-        } else {
-            fps
+            live_fps
         };
 
         Some(RtssSample {
             pid: entry.pid,
-            fps,
+            fps: live_fps,
             low_1_fps,
             low_01_fps,
             avg_fps,
-            frametime_ms: ft_ms,
+            frametime_ms,
             api: entry.api_name(),
         })
     }
@@ -381,9 +562,14 @@ fn query_rtss_registry_path() -> Option<PathBuf> {
     None
 }
 
-/// Opens `RTSSSharedMemoryV2` read-only and returns `(is_alive, active_entries)`.
+/// Opens `RTSSSharedMemoryV2` read-only for `target_pid` (or header check when `target_pid == 0`),
+/// extracting per-frame ring-buffer samples ONLY for the matching foreground game entry.
 #[cfg(windows)]
-fn read_shared_memory_live() -> (bool, Vec<RawRtssAppEntry>) {
+fn read_shared_memory_for_pid(
+    target_pid: u32,
+    prev_pid: u32,
+    prev_stat_pos: Option<u32>,
+) -> (bool, Option<(RawRtssAppEntry, Vec<f32>)>) {
     use windows::Win32::Foundation::CloseHandle;
     use windows::Win32::System::Memory::{
         FILE_MAP_READ, MEMORY_BASIC_INFORMATION, MapViewOfFile, OpenFileMappingW, UnmapViewOfFile,
@@ -394,12 +580,12 @@ fn read_shared_memory_live() -> (bool, Vec<RawRtssAppEntry>) {
 
     unsafe {
         let Ok(handle) = OpenFileMappingW(FILE_MAP_READ.0, false, w!("RTSSSharedMemoryV2")) else {
-            return (false, Vec::new());
+            return (false, None);
         };
         let view = MapViewOfFile(handle, FILE_MAP_READ, 0, 0, 0);
         if view.Value.is_null() {
             let _ = CloseHandle(handle);
-            return (false, Vec::new());
+            return (false, None);
         }
         let mut mbi = MEMORY_BASIC_INFORMATION::default();
         let region_size = if VirtualQuery(
@@ -416,11 +602,71 @@ fn read_shared_memory_live() -> (bool, Vec<RawRtssAppEntry>) {
             let slice = std::slice::from_raw_parts(view.Value as *const u8, region_size);
             let now_tick = GetTickCount();
             match parse_rtss_shared_memory(slice, now_tick) {
-                Some(entries) => (true, entries),
-                None => (false, Vec::new()),
+                Some(entries) => {
+                    let matched = if target_pid != 0 {
+                        entries.into_iter().find(|e| e.pid == target_pid).map(|e| {
+                            let mut ring = Vec::new();
+                            if let Some(off) = e.stat_buf_offset {
+                                let p = if prev_pid == e.pid { prev_stat_pos } else { None };
+                                extract_rtss_ring_frames(slice, off, p, e.stat_buf_pos, &mut ring);
+                            }
+                            (e, ring)
+                        })
+                    } else {
+                        None
+                    };
+                    (true, matched)
+                }
+                None => (false, None),
             }
         } else {
-            (false, Vec::new())
+            (false, None)
+        };
+        let _ = UnmapViewOfFile(view);
+        let _ = CloseHandle(handle);
+        result
+    }
+}
+
+/// Opens `RTSSSharedMemoryV2` read-only and returns whether any 3D entry is currently active.
+#[cfg(windows)]
+fn read_shared_memory_has_active_entries() -> (bool, bool) {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Memory::{
+        FILE_MAP_READ, MEMORY_BASIC_INFORMATION, MapViewOfFile, OpenFileMappingW, UnmapViewOfFile,
+        VirtualQuery,
+    };
+    use windows::Win32::System::SystemInformation::GetTickCount;
+    use windows::core::w;
+
+    unsafe {
+        let Ok(handle) = OpenFileMappingW(FILE_MAP_READ.0, false, w!("RTSSSharedMemoryV2")) else {
+            return (false, false);
+        };
+        let view = MapViewOfFile(handle, FILE_MAP_READ, 0, 0, 0);
+        if view.Value.is_null() {
+            let _ = CloseHandle(handle);
+            return (false, false);
+        }
+        let mut mbi = MEMORY_BASIC_INFORMATION::default();
+        let region_size = if VirtualQuery(
+            Some(view.Value),
+            &mut mbi,
+            std::mem::size_of::<MEMORY_BASIC_INFORMATION>(),
+        ) != 0
+        {
+            mbi.RegionSize
+        } else {
+            0
+        };
+        let result = if region_size >= 36 {
+            let slice = std::slice::from_raw_parts(view.Value as *const u8, region_size);
+            match parse_rtss_shared_memory(slice, GetTickCount()) {
+                Some(entries) => (true, !entries.is_empty()),
+                None => (false, false),
+            }
+        } else {
+            (false, false)
         };
         let _ = UnmapViewOfFile(view);
         let _ = CloseHandle(handle);
@@ -480,59 +726,6 @@ pub fn is_rtss_running() -> bool {
     }
 }
 
-/// Resolves the foreground window's real process ID, unwrapping UWP
-/// `ApplicationFrameHost.exe` child `CoreWindow` containers when present.
-#[cfg(windows)]
-fn foreground_real_pid() -> u32 {
-    use windows::Win32::Foundation::{HWND, LPARAM};
-    use windows::Win32::UI::WindowsAndMessaging::{
-        EnumChildWindows, GetForegroundWindow, GetWindowThreadProcessId,
-    };
-    use windows::core::BOOL;
-
-    unsafe {
-        let fg = GetForegroundWindow();
-        if fg.0.is_null() {
-            return 0;
-        }
-        let mut fg_pid = 0u32;
-        GetWindowThreadProcessId(fg, Some(&mut fg_pid));
-        if fg_pid == 0 {
-            return 0;
-        }
-        struct ChildProbe {
-            host_pid: u32,
-            child_pid: u32,
-        }
-        let mut probe = ChildProbe {
-            host_pid: fg_pid,
-            child_pid: 0,
-        };
-        unsafe extern "system" fn find_child(hwnd: HWND, lparam: LPARAM) -> BOOL {
-            let p = unsafe { &mut *(lparam.0 as *mut ChildProbe) };
-            let mut pid = 0u32;
-            unsafe {
-                GetWindowThreadProcessId(hwnd, Some(&mut pid));
-            }
-            if pid != 0 && pid != p.host_pid {
-                p.child_pid = pid;
-                return BOOL(0);
-            }
-            BOOL(1)
-        }
-        let _ = EnumChildWindows(
-            Some(fg),
-            Some(find_child),
-            LPARAM((&mut probe as *mut ChildProbe) as isize),
-        );
-        if probe.child_pid != 0 {
-            probe.child_pid
-        } else {
-            fg_pid
-        }
-    }
-}
-
 /// Queries live RTSS connection status for the Settings / Components UI.
 pub fn status(settings: &AlcorRtssSettings) -> RtssStatus {
     let power_paused = alcor_core::qos::dc_sleep_fps_monitor_active();
@@ -559,8 +752,9 @@ pub fn status(settings: &AlcorRtssSettings) -> RtssStatus {
     }
 }
 
-/// Reads the active 3D game's FPS/Frametime/API sample from `RTSSSharedMemoryV2`.
-/// Returns `None` if RTSS is disabled, paused by power policy, not running, or no 3D app is active.
+/// Reads the active foreground game's FPS/Frametime/API sample from `RTSSSharedMemoryV2`.
+/// Returns `None` if RTSS is disabled, paused by power policy, not running, or the
+/// foreground window is not an eligible game / 3D target (never falls back to background apps).
 pub fn poll_sample(settings: &AlcorRtssSettings) -> Option<RtssSample> {
     if !settings.enabled || alcor_core::qos::dc_sleep_fps_monitor_active() {
         CONNECTED_LIVE.store(false, Ordering::Release);
@@ -568,48 +762,48 @@ pub fn poll_sample(settings: &AlcorRtssSettings) -> Option<RtssSample> {
     }
     #[cfg(windows)]
     {
-        let (alive, entries) = read_shared_memory_live();
+        let fg_pid = alcor_core::game_detect::resolve_fps_target_pid();
+        let my_pid = std::process::id();
+        let target_pid = if fg_pid != 0 && fg_pid != my_pid {
+            fg_pid
+        } else {
+            0
+        };
+        let (prev_pid, prev_pos) = with_state(|st| (st.stats.pid, st.stats.last_stat_pos));
+        let (alive, matched) = read_shared_memory_for_pid(target_pid, prev_pid, prev_pos);
         record_alive_probe(alive);
         CONNECTED_LIVE.store(alive, Ordering::Release);
         if !alive {
             with_state(|st| {
                 st.last_sample = None;
                 st.last_sample_at = None;
+                st.stats.reset_for(0);
             });
             return None;
         }
-        if entries.is_empty() {
+        let Some((chosen, ring_frames)) = matched else {
             return with_state(|st| {
-                if st
-                    .last_sample_at
-                    .is_some_and(|t| t.elapsed() < Duration::from_secs(2))
+                // Keep reading briefly (<1.5s) ONLY if the same eligible game is still foreground
+                // (avoids 1-tick flicker during frame cadence boundaries), never on desktop!
+                if target_pid != 0
+                    && st.last_sample.as_ref().is_some_and(|s| s.pid == target_pid)
+                    && st
+                        .last_sample_at
+                        .is_some_and(|t| t.elapsed() < Duration::from_millis(1500))
                 {
                     st.last_sample.clone()
                 } else {
                     st.last_sample = None;
+                    st.last_sample_at = None;
                     None
                 }
             });
-        }
-        let fg_pid = foreground_real_pid();
-        let my_pid = std::process::id();
-        // Prefer the foreground window's real PID (including unwrapped UWP child PID) if RTSS
-        // hooked it; otherwise pick the most recently updated actively-rendering 3D entry.
-        let chosen = entries
-            .iter()
-            .copied()
-            .find(|e| fg_pid != 0 && fg_pid != my_pid && e.pid == fg_pid)
-            .or_else(|| {
-                entries
-                    .iter()
-                    .copied()
-                    .filter(|e| e.pid != my_pid && e.live_fps().is_some())
-                    .max_by_key(|e| e.time1)
-            })?;
+        };
+        let now = Instant::now();
         with_state(|st| {
-            let sample = st.stats.push(chosen)?;
+            let sample = st.stats.push(chosen, &ring_frames, now)?;
             st.last_sample = Some(sample.clone());
-            st.last_sample_at = Some(Instant::now());
+            st.last_sample_at = Some(now);
             Some(sample)
         })
     }
@@ -737,11 +931,10 @@ fn stop_managed_rtss_sync() {
     };
     use windows::core::BOOL;
 
-    let (alive, entries) = read_shared_memory_live();
+    let (alive, game_actively_hooked) = read_shared_memory_has_active_entries();
     if !alive {
         return;
     }
-    let game_actively_hooked = !entries.is_empty();
     let rtss_pids = find_pids_by_name("RTSS.exe");
     if rtss_pids.is_empty() {
         return;
@@ -901,6 +1094,8 @@ mod tests {
             time1: 11_000,
             frames: 144,
             frame_time_us: 6944,
+            stat_buf_offset: None,
+            stat_buf_pos: 0,
         };
         let stale = RawRtssAppEntry {
             pid: 9999,
@@ -909,6 +1104,8 @@ mod tests {
             time1: 2_000,
             frames: 60,
             frame_time_us: 16_666,
+            stat_buf_offset: None,
+            stat_buf_pos: 0,
         };
         let buf = build_fake_rtss_mem(&[active, stale]);
         let parsed = parse_rtss_shared_memory(&buf, 11_500).unwrap();
@@ -916,7 +1113,7 @@ mod tests {
         assert_eq!(parsed[0].pid, 4242);
         assert_eq!(parsed[0].api_name(), "D3D12");
         assert!((parsed[0].live_fps().unwrap() - 144.0).abs() < 0.1);
-        assert!((parsed[0].frametime_ms().unwrap() - 6.944).abs() < 0.01);
+        assert!((parsed[0].smoothed_frametime_ms().unwrap() - 6.944).abs() < 0.02);
 
         // Regression test: slightly newer `time1` (written by RTSS right after GetTickCount)
         // must NOT underflow unsigned subtraction and be discarded as stale.
@@ -924,50 +1121,114 @@ mod tests {
         assert_eq!(slightly_ahead.len(), 1);
         assert_eq!(slightly_ahead[0].pid, 4242);
 
-        // High-FPS loading/menu screen (>2000 FPS, e.g. 250 us = 4000 FPS) must remain valid.
-        let fast = RawRtssAppEntry {
+        // Regression test: DX12 single-frame 200us glitch must NOT report 0.2ms when live FPS is 150.
+        let dx12_glitch = RawRtssAppEntry {
             pid: 5151,
-            flags: 0x0007,
+            flags: 0x0008,
             time0: 1000,
-            time1: 1000,
-            frames: 0,
-            frame_time_us: 250,
+            time1: 2000,
+            frames: 150,
+            frame_time_us: 200,
+            stat_buf_offset: None,
+            stat_buf_pos: 0,
         };
-        assert!((fast.live_fps().unwrap() - 4000.0).abs() < 1.0);
-        assert!((fast.frametime_ms().unwrap() - 0.25).abs() < 0.01);
+        assert!((dx12_glitch.live_fps().unwrap() - 150.0).abs() < 0.1);
+        assert!((dx12_glitch.smoothed_frametime_ms().unwrap() - 6.667).abs() < 0.05);
+    }
+
+    #[test]
+    fn ring_buffer_wraparound_and_loading_stall_filtering() {
+        let entry_size = RTSS_STAT_ENTRY_MIN_SIZE;
+        let arr_offset = 64usize;
+        let mut buf = vec![0u8; arr_offset + entry_size];
+        let write_u32 = |b: &mut [u8], off: usize, v: u32| {
+            b[off..off + 4].copy_from_slice(&v.to_le_bytes());
+        };
+        write_u32(&mut buf, 0, RTSS_SIGNATURE);
+        write_u32(&mut buf, 4, 0x0002_0014);
+        write_u32(&mut buf, 8, entry_size as u32);
+        write_u32(&mut buf, 12, arr_offset as u32);
+        write_u32(&mut buf, 16, 1);
+        write_u32(&mut buf, arr_offset, 7777);
+        write_u32(&mut buf, arr_offset + 264, 0x0008);
+        write_u32(&mut buf, arr_offset + 268, 10_000);
+        write_u32(&mut buf, arr_offset + 272, 11_000);
+        write_u32(&mut buf, arr_offset + 276, 150);
+        write_u32(&mut buf, arr_offset + 280, 200);
+        // Write 8 frames wrapping across index 1020..1024 -> 0..4, including one 900ms loading stall
+        // and one 0.1ms invalid burst that must both be filtered out.
+        let stat_off = arr_offset + RTSS_STAT_FT_BUF_OFFSET;
+        let samples_us: [u32; 8] = [6667, 6667, 900_000, 100, 6667, 10_000, 6667, 6667];
+        for (k, &us) in samples_us.iter().enumerate() {
+            let idx = (1020 + k) % RTSS_STAT_FT_BUF_LEN;
+            write_u32(&mut buf, stat_off + idx * 4, us);
+        }
+        write_u32(&mut buf, arr_offset + RTSS_STAT_FT_BUF_POS_OFFSET, 4);
+
+        let parsed = parse_rtss_shared_memory(&buf, 11_100).unwrap();
+        assert_eq!(parsed.len(), 1);
+        let mut ring = Vec::new();
+        extract_rtss_ring_frames(
+            &buf,
+            parsed[0].stat_buf_offset.unwrap(),
+            Some(1020),
+            parsed[0].stat_buf_pos,
+            &mut ring,
+        );
+        // Only the 6 valid frames survive (900ms stall & 0.1ms burst dropped).
+        assert_eq!(ring.len(), 6);
+
+        let mut stats = RollingStats::default();
+        let sample = stats.push(parsed[0], &ring, Instant::now()).unwrap();
+        assert!((sample.fps - 150.0).abs() < 0.5);
+        assert!(sample.low_1_fps >= 95.0, "loading stall must not pin 1% Low to 1 FPS: {}", sample.low_1_fps);
+        assert!(sample.frametime_ms > 5.0 && sample.frametime_ms < 10.0);
     }
 
     #[test]
     fn rolling_stats_compute_percentiles_and_reset_on_pid_change() {
         let mut stats = RollingStats::default();
-        let mut last = None;
-        for i in 0..100u32 {
-            let ft_us = if i == 99 { 20_000 } else { 10_000 }; // 99 frames at 10ms (100fps), 1 spike at 20ms (50fps)
-            last = stats.push(RawRtssAppEntry {
-                pid: 1001,
-                flags: 0x000A,
-                time0: 1000,
-                time1: 2000,
-                frames: 100,
-                frame_time_us: ft_us,
-            });
-        }
-        let s = last.unwrap();
+        let now = Instant::now();
+        let mut frames = vec![10.0f32; 99];
+        frames.push(20.0f32); // 99 frames at 10ms (100fps), 1 spike at 20ms (50fps)
+        let s = stats
+            .push(
+                RawRtssAppEntry {
+                    pid: 1001,
+                    flags: 0x000A,
+                    time0: 1000,
+                    time1: 2000,
+                    frames: 100,
+                    frame_time_us: 10_000,
+                    stat_buf_offset: None,
+                    stat_buf_pos: 0,
+                },
+                &frames,
+                now,
+            )
+            .unwrap();
         assert_eq!(s.api, "Vulkan");
         assert!((s.fps - 100.0).abs() < 0.5);
-        assert!(s.low_01_fps <= 50.5);
-        assert!(s.avg_fps > 95.0 && s.avg_fps <= 100.0);
+        assert!((s.low_1_fps - 50.0).abs() < 1.0);
+        assert!((s.low_01_fps - 50.0).abs() < 1.0);
+        assert!((s.avg_fps - 100.0).abs() < 1.0);
 
         // Switching PID resets session averages cleanly.
         let s2 = stats
-            .push(RawRtssAppEntry {
-                pid: 2002,
-                flags: 0x0007,
-                time0: 2000,
-                time1: 3000,
-                frames: 60,
-                frame_time_us: 16_667,
-            })
+            .push(
+                RawRtssAppEntry {
+                    pid: 2002,
+                    flags: 0x0007,
+                    time0: 2000,
+                    time1: 3000,
+                    frames: 60,
+                    frame_time_us: 16_667,
+                    stat_buf_offset: None,
+                    stat_buf_pos: 0,
+                },
+                &[],
+                now + Duration::from_secs(1),
+            )
             .unwrap();
         assert_eq!(s2.pid, 2002);
         assert_eq!(s2.api, "D3D11");

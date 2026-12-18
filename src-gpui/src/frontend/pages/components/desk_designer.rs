@@ -1,5 +1,6 @@
 //! Dedicated interactive GPUI Bento Layout Designer panel for the Desktop Monitor.
-//! Only openable while Desktop Monitor is turned off; saves directly into `alcor.desktop_modules`.
+//! Opens anytime (temporarily pausing the floating window while open) and saves layout,
+//! per-group metric selections, and within-group ordering atomically.
 
 use super::*;
 use crate::settings::{
@@ -98,71 +99,326 @@ struct DesignerDrag {
     delta_y: f32,
 }
 
+#[derive(Clone, PartialEq)]
+struct DeskDesignerSnapshot {
+    modules: Vec<DeskModule>,
+    metrics: Vec<Reading>,
+    order: Vec<Metric>,
+    show_fps: bool,
+    show_low_fps: bool,
+    rtss_frametime: bool,
+    rtss_low_01: bool,
+    rtss_avg: bool,
+    rtss_api: bool,
+    fps_order: Vec<String>,
+}
+
+const DESIGNER_ALL_FPS: [&str; 6] = [
+    "fps",
+    "fps_low",
+    "fps_frametime",
+    "fps_low_01",
+    "fps_avg",
+    "fps_api",
+];
+
+fn normalize_fps_order(saved: &[String]) -> Vec<String> {
+    let mut out = Vec::with_capacity(DESIGNER_ALL_FPS.len());
+    for k in saved {
+        if DESIGNER_ALL_FPS.contains(&k.as_str()) && !out.contains(k) {
+            out.push(k.clone());
+        }
+    }
+    for &k in &DESIGNER_ALL_FPS {
+        if !out.iter().any(|x| x == k) {
+            out.push(k.to_owned());
+        }
+    }
+    out
+}
+
+fn fps_metric_is_rtss_only(key: &str) -> bool {
+    matches!(key, "fps_frametime" | "fps_low_01" | "fps_avg" | "fps_api")
+}
+
+fn fps_metric_label(key: &str) -> String {
+    match key {
+        "fps_low" => "1% Low".into(),
+        "fps_frametime" => label("components.metrics.fpsFrametime"),
+        "fps_low_01" => "0.1% Low".into(),
+        "fps_avg" => label("components.metrics.fpsAvg"),
+        "fps_api" => label("components.metrics.fpsApi"),
+        _ => label("components.metrics.fpsLive"),
+    }
+}
+
+fn count_group_rows(
+    cat: &str,
+    metrics: &[Reading],
+    show_fps: bool,
+    show_low_fps: bool,
+    rtss_live: bool,
+    rtss_frametime: bool,
+    rtss_low_01: bool,
+    rtss_avg: bool,
+    rtss_api: bool,
+) -> usize {
+    if cat.eq_ignore_ascii_case("fps") {
+        let mut n = 0usize;
+        if show_fps {
+            n += 1;
+        }
+        if show_low_fps {
+            n += 1;
+        }
+        if rtss_live {
+            if rtss_frametime {
+                n += 1;
+            }
+            if rtss_low_01 {
+                n += 1;
+            }
+            if rtss_avg {
+                n += 1;
+            }
+            if rtss_api {
+                n += 1;
+            }
+        }
+        return n.max(1);
+    }
+    let mut n = 0usize;
+    for r in metrics {
+        let c = match r.metric {
+            Metric::Cpu | Metric::CpuTemperature | Metric::CpuClock | Metric::CpuPower => "cpu",
+            Metric::Gpu
+            | Metric::GpuTemperature
+            | Metric::GpuMemory
+            | Metric::GpuClock
+            | Metric::GpuPower
+            | Metric::GpuFan => "gpu",
+            Metric::Memory | Metric::MemoryUsed => "memory",
+            Metric::Disk | Metric::DiskActive | Metric::DiskTemperature => "disk",
+            Metric::Network => "network",
+            Metric::Battery | Metric::Uptime => "other",
+        };
+        if c == cat {
+            n += if matches!(r.metric, Metric::Disk | Metric::Network) {
+                2
+            } else {
+                1
+            };
+        }
+    }
+    n.max(1)
+}
+
+fn move_metric_within_kind(order: &mut Vec<Metric>, kind_key: &str, metric: Metric, delta: isize) -> bool {
+    let mut kinds = arranged(order);
+    let Some(kind) = kinds.iter_mut().find(|k| k.key == kind_key) else {
+        return false;
+    };
+    let Some(pos) = kind.metrics.iter().position(|m| *m == metric) else {
+        return false;
+    };
+    let next = pos as isize + delta;
+    if next < 0 || (next as usize) >= kind.metrics.len() {
+        return false;
+    }
+    kind.metrics.swap(pos, next as usize);
+    *order = kinds.into_iter().flat_map(|k| k.metrics).collect();
+    true
+}
+
 #[derive(Clone)]
 pub(in crate::frontend) struct DeskDesignerState {
     pub modules: Vec<DeskModule>,
-    initial_modules: Vec<DeskModule>,
-    undo_stack: Vec<Vec<DeskModule>>,
+    draft_metrics: Vec<Reading>,
+    draft_order: Vec<Metric>,
+    draft_show_fps: bool,
+    draft_show_low_fps: bool,
+    draft_rtss_frametime: bool,
+    draft_rtss_low_01: bool,
+    draft_rtss_avg: bool,
+    draft_rtss_api: bool,
+    draft_fps_order: Vec<String>,
+    expanded_group: Option<&'static str>,
+    initial: DeskDesignerSnapshot,
+    undo_stack: Vec<DeskDesignerSnapshot>,
     pub palette_tab: DesignerPaletteTab,
     drag: Option<DesignerDrag>,
     next_id: usize,
     confirm_discard: bool,
     pending: Option<DesignerPending>,
+    save_as_open: bool,
+    save_as_input: Option<Entity<InputState>>,
+    save_as_error: Option<String>,
+    editing_preset_name: String,
     canvas_scroll: ScrollHandle,
     palette_scroll: ScrollHandle,
 }
 
 impl DeskDesignerState {
-    pub(in crate::frontend) fn from_modules(
-        initial: &[DeskModule],
-        count_for_cat: impl Fn(&str) -> usize,
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        initial_mods: &[DeskModule],
+        draft_metrics: Vec<Reading>,
+        draft_order: Vec<Metric>,
+        draft_show_fps: bool,
+        draft_show_low_fps: bool,
+        draft_rtss_frametime: bool,
+        draft_rtss_low_01: bool,
+        draft_rtss_avg: bool,
+        draft_rtss_api: bool,
+        draft_fps_order: Vec<String>,
+        editing_preset_name: String,
+        rtss_live: bool,
     ) -> Self {
-        let mut modules = if initial.is_empty() {
+        let mut modules = if initial_mods.is_empty() {
             desk_template_modules("classic")
         } else {
-            initial.to_vec()
+            initial_mods.to_vec()
         };
         sanitize_desk_modules(&mut modules);
-        enforce_desk_group_min_sizes(&mut modules, count_for_cat);
-        let initial_modules = modules.clone();
+        enforce_desk_group_min_sizes(&mut modules, |cat| {
+            count_group_rows(
+                cat,
+                &draft_metrics,
+                draft_show_fps,
+                draft_show_low_fps,
+                rtss_live,
+                draft_rtss_frametime,
+                draft_rtss_low_01,
+                draft_rtss_avg,
+                draft_rtss_api,
+            )
+        });
+        let draft_fps_order = normalize_fps_order(&draft_fps_order);
         let next_id = modules.len() + 10;
+        let initial = DeskDesignerSnapshot {
+            modules: modules.clone(),
+            metrics: draft_metrics.clone(),
+            order: draft_order.clone(),
+            show_fps: draft_show_fps,
+            show_low_fps: draft_show_low_fps,
+            rtss_frametime: draft_rtss_frametime,
+            rtss_low_01: draft_rtss_low_01,
+            rtss_avg: draft_rtss_avg,
+            rtss_api: draft_rtss_api,
+            fps_order: draft_fps_order.clone(),
+        };
         DESIGNER_DIRTY.store(false, Ordering::Release);
         Self {
             modules,
-            initial_modules,
+            draft_metrics,
+            draft_order,
+            draft_show_fps,
+            draft_show_low_fps,
+            draft_rtss_frametime,
+            draft_rtss_low_01,
+            draft_rtss_avg,
+            draft_rtss_api,
+            draft_fps_order,
+            expanded_group: None,
+            initial,
             undo_stack: Vec::new(),
             palette_tab: DesignerPaletteTab::Curve,
             drag: None,
             next_id,
             confirm_discard: false,
             pending: None,
+            save_as_open: false,
+            save_as_input: None,
+            save_as_error: None,
+            editing_preset_name,
             canvas_scroll: ScrollHandle::new(),
             palette_scroll: ScrollHandle::new(),
         }
     }
 
+    fn snapshot(&self) -> DeskDesignerSnapshot {
+        DeskDesignerSnapshot {
+            modules: self.modules.clone(),
+            metrics: self.draft_metrics.clone(),
+            order: self.draft_order.clone(),
+            show_fps: self.draft_show_fps,
+            show_low_fps: self.draft_show_low_fps,
+            rtss_frametime: self.draft_rtss_frametime,
+            rtss_low_01: self.draft_rtss_low_01,
+            rtss_avg: self.draft_rtss_avg,
+            rtss_api: self.draft_rtss_api,
+            fps_order: self.draft_fps_order.clone(),
+        }
+    }
+
+    fn fps_enabled(&self, key: &str) -> bool {
+        match key {
+            "fps_low" => self.draft_show_low_fps,
+            "fps_frametime" => self.draft_rtss_frametime,
+            "fps_low_01" => self.draft_rtss_low_01,
+            "fps_avg" => self.draft_rtss_avg,
+            "fps_api" => self.draft_rtss_api,
+            _ => self.draft_show_fps,
+        }
+    }
+
+    fn toggle_fps_key(&mut self, key: &str) {
+        match key {
+            "fps_low" => self.draft_show_low_fps = !self.draft_show_low_fps,
+            "fps_frametime" => self.draft_rtss_frametime = !self.draft_rtss_frametime,
+            "fps_low_01" => self.draft_rtss_low_01 = !self.draft_rtss_low_01,
+            "fps_avg" => self.draft_rtss_avg = !self.draft_rtss_avg,
+            "fps_api" => self.draft_rtss_api = !self.draft_rtss_api,
+            _ => self.draft_show_fps = !self.draft_show_fps,
+        }
+    }
+
+    fn row_count(&self, cat: &str, rtss_live: bool) -> usize {
+        count_group_rows(
+            cat,
+            &self.draft_metrics,
+            self.draft_show_fps,
+            self.draft_show_low_fps,
+            rtss_live,
+            self.draft_rtss_frametime,
+            self.draft_rtss_low_01,
+            self.draft_rtss_avg,
+            self.draft_rtss_api,
+        )
+    }
+
     fn push_undo(&mut self) {
-        if self.undo_stack.last().is_some_and(|prev| *prev == self.modules) {
+        let snap = self.snapshot();
+        if self.undo_stack.last().is_some_and(|prev| *prev == snap) {
             return;
         }
         if self.undo_stack.len() >= 30 {
             self.undo_stack.remove(0);
         }
-        self.undo_stack.push(self.modules.clone());
+        self.undo_stack.push(snap);
     }
 
     fn undo(&mut self) -> bool {
         let Some(prev) = self.undo_stack.pop() else {
             return false;
         };
-        self.modules = prev;
+        self.modules = prev.modules;
+        self.draft_metrics = prev.metrics;
+        self.draft_order = prev.order;
+        self.draft_show_fps = prev.show_fps;
+        self.draft_show_low_fps = prev.show_low_fps;
+        self.draft_rtss_frametime = prev.rtss_frametime;
+        self.draft_rtss_low_01 = prev.rtss_low_01;
+        self.draft_rtss_avg = prev.rtss_avg;
+        self.draft_rtss_api = prev.rtss_api;
+        self.draft_fps_order = prev.fps_order;
         self.drag = None;
         self.sync_dirty();
         true
     }
 
     pub(in crate::frontend) fn is_dirty(&self) -> bool {
-        self.modules != self.initial_modules
+        self.snapshot() != self.initial
     }
 
     fn sync_dirty(&self) {
@@ -438,13 +694,49 @@ fn designer_kpi_sample(key: &str, unit: &str) -> String {
 }
 
 impl Desktop {
-    /// Collects the user's currently checked desktop-monitor readings per group
-    /// category in configured order so the designer canvas & palette show real items.
+    /// Collects the currently checked desktop-monitor readings per group category
+    /// (reading from the open designer's draft state when active) so the canvas
+    /// & palette update live as checkboxes and orders change.
     fn designer_group_items(&self, rtss_live: bool) -> std::collections::HashMap<&'static str, Vec<String>> {
         let mut map: std::collections::HashMap<&'static str, Vec<String>> =
             std::collections::HashMap::with_capacity(8);
-        let chosen = &self.held.settings.desktop_monitor.metrics;
-        let kinds = arranged(&self.held.settings.desktop_monitor.order);
+        let (chosen, order, show_fps, show_low_fps, r_ft, r_01, r_avg, r_api, fps_order): (
+            &[Reading],
+            &[Metric],
+            bool,
+            bool,
+            bool,
+            bool,
+            bool,
+            bool,
+            Vec<String>,
+        ) = if let Some(ds) = self.monitors.desk_designer.as_ref() {
+            (
+                &ds.draft_metrics,
+                &ds.draft_order,
+                ds.draft_show_fps,
+                ds.draft_show_low_fps,
+                ds.draft_rtss_frametime,
+                ds.draft_rtss_low_01,
+                ds.draft_rtss_avg,
+                ds.draft_rtss_api,
+                ds.draft_fps_order.clone(),
+            )
+        } else {
+            let a = &self.held.settings.alcor;
+            (
+                &self.held.settings.desktop_monitor.metrics,
+                &self.held.settings.desktop_monitor.order,
+                a.gamebar_show_fps,
+                a.gamebar_show_low_fps,
+                a.rtss.show_frametime,
+                a.rtss.show_low_01_fps,
+                a.rtss.show_avg_fps,
+                a.rtss.show_api,
+                normalize_fps_order(&a.desktop_fps_order),
+            )
+        };
+        let kinds = arranged(order);
         for kind in kinds {
             let mut items: Vec<String> = Vec::new();
             for metric in &kind.metrics {
@@ -458,50 +750,19 @@ impl Desktop {
             map.insert(kind.key, items);
         }
 
-        // FPS & RTSS metrics in configured order
-        let a = &self.held.settings.alcor;
-        const ALL_FPS: [&str; 6] = [
-            "fps",
-            "fps_low",
-            "fps_frametime",
-            "fps_low_01",
-            "fps_avg",
-            "fps_api",
-        ];
-        let mut fps_order: Vec<&str> = Vec::with_capacity(ALL_FPS.len());
-        for k in &a.desktop_fps_order {
-            if let Some(&known) = ALL_FPS.iter().find(|&&x| x == k.as_str())
-                && !fps_order.contains(&known)
-            {
-                fps_order.push(known);
-            }
-        }
-        for k in ALL_FPS {
-            if !fps_order.contains(&k) {
-                fps_order.push(k);
-            }
-        }
         let mut fps_items: Vec<String> = Vec::new();
-        for k in fps_order {
-            let enabled = match k {
-                "fps" => a.gamebar_show_fps,
-                "fps_low" => a.gamebar_show_low_fps,
-                "fps_frametime" => rtss_live && a.rtss.show_frametime,
-                "fps_low_01" => rtss_live && a.rtss.show_low_01_fps,
-                "fps_avg" => rtss_live && a.rtss.show_avg_fps,
-                "fps_api" => rtss_live && a.rtss.show_api,
+        for k in &fps_order {
+            let enabled = match k.as_str() {
+                "fps" => show_fps,
+                "fps_low" => show_low_fps,
+                "fps_frametime" => rtss_live && r_ft,
+                "fps_low_01" => rtss_live && r_01,
+                "fps_avg" => rtss_live && r_avg,
+                "fps_api" => rtss_live && r_api,
                 _ => false,
             };
             if enabled {
-                let text = match k {
-                    "fps_low" => "1% Low".into(),
-                    "fps_frametime" => label("components.metrics.fpsFrametime"),
-                    "fps_low_01" => "0.1% Low".into(),
-                    "fps_avg" => label("components.metrics.fpsAvg"),
-                    "fps_api" => label("components.metrics.fpsApi"),
-                    _ => label("components.metrics.fpsLive"),
-                };
-                fps_items.push(text);
+                fps_items.push(fps_metric_label(k));
             }
         }
         map.insert("fps", fps_items);
@@ -510,55 +771,21 @@ impl Desktop {
 
     /// Counts actual rendered metric rows for a group category (Disk/Network count as 2 rows).
     fn designer_group_row_count(&self, cat: &str, rtss_live: bool) -> usize {
-        if cat.eq_ignore_ascii_case("fps") {
-            let a = &self.held.settings.alcor;
-            let mut n = 0usize;
-            if a.gamebar_show_fps {
-                n += 1;
-            }
-            if a.gamebar_show_low_fps {
-                n += 1;
-            }
-            if rtss_live {
-                if a.rtss.show_frametime {
-                    n += 1;
-                }
-                if a.rtss.show_low_01_fps {
-                    n += 1;
-                }
-                if a.rtss.show_avg_fps {
-                    n += 1;
-                }
-                if a.rtss.show_api {
-                    n += 1;
-                }
-            }
-            return n.max(1);
+        if let Some(ds) = self.monitors.desk_designer.as_ref() {
+            return ds.row_count(cat, rtss_live);
         }
-        let mut n = 0usize;
-        for r in &self.held.settings.desktop_monitor.metrics {
-            let c = match r.metric {
-                Metric::Cpu | Metric::CpuTemperature | Metric::CpuClock | Metric::CpuPower => "cpu",
-                Metric::Gpu
-                | Metric::GpuTemperature
-                | Metric::GpuMemory
-                | Metric::GpuClock
-                | Metric::GpuPower
-                | Metric::GpuFan => "gpu",
-                Metric::Memory | Metric::MemoryUsed => "memory",
-                Metric::Disk | Metric::DiskActive | Metric::DiskTemperature => "disk",
-                Metric::Network => "network",
-                Metric::Battery | Metric::Uptime => "other",
-            };
-            if c == cat {
-                n += if matches!(r.metric, Metric::Disk | Metric::Network) {
-                    2
-                } else {
-                    1
-                };
-            }
-        }
-        n.max(1)
+        let a = &self.held.settings.alcor;
+        count_group_rows(
+            cat,
+            &self.held.settings.desktop_monitor.metrics,
+            a.gamebar_show_fps,
+            a.gamebar_show_low_fps,
+            rtss_live,
+            a.rtss.show_frametime,
+            a.rtss.show_low_01_fps,
+            a.rtss.show_avg_fps,
+            a.rtss.show_api,
+        )
     }
 
     fn designer_rtss_live(&self) -> bool {
@@ -611,21 +838,127 @@ impl Desktop {
         }
     }
 
-    /// Opens the dedicated Bento Layout Designer panel (only allowed while Desktop Monitor is off).
+    /// Opens the dedicated Bento Layout Designer panel. Always allowed; if the
+    /// Desktop Monitor floating window is currently running, it pauses cleanly
+    /// while the designer is open and restores automatically on close/save.
     pub(in crate::frontend) fn open_desk_designer(&mut self, cx: &mut Context<Self>) {
-        if self.held.settings.desktop_monitor.enabled {
-            return;
-        }
         let rtss_live = self.designer_rtss_live();
-        let initial = self.held.settings.alcor.desktop_modules.clone();
-        let state = DeskDesignerState::from_modules(&initial, |cat| {
-            self.designer_group_row_count(cat, rtss_live)
-        });
+        let a = &self.held.settings.alcor;
+        let initial = a.desktop_modules.clone();
+        let default_name = label("components.alcor.presets.defaultName");
+        let active_id = &a.desktop_active_preset_id;
+        let preset_name = a
+            .desktop_presets
+            .iter()
+            .find(|p| p.id == *active_id)
+            .map(|p| {
+                if p.name.trim().is_empty() {
+                    default_name.clone()
+                } else {
+                    p.name.clone()
+                }
+            })
+            .unwrap_or(default_name);
+        let dm = &self.held.settings.desktop_monitor;
+        let state = DeskDesignerState::new(
+            &initial,
+            dm.metrics.clone(),
+            dm.order.clone(),
+            a.gamebar_show_fps,
+            a.gamebar_show_low_fps,
+            a.rtss.show_frametime,
+            a.rtss.show_low_01_fps,
+            a.rtss.show_avg_fps,
+            a.rtss.show_api,
+            a.desktop_fps_order.clone(),
+            preset_name,
+            rtss_live,
+        );
         self.monitors.desk_designer = Some(state);
+        self.sync_monitors(None, cx);
         cx.notify();
     }
 
-    /// Undoes the most recent layout edit (`Ctrl+Z` or Undo button).
+    fn open_designer_save_as(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let input = cx.new(|cx| InputState::new(window, cx));
+        input.update(cx, |s, cx| s.focus(window, cx));
+        if let Some(ds) = self.monitors.desk_designer.as_mut() {
+            ds.drag = None;
+            ds.confirm_discard = false;
+            ds.save_as_open = true;
+            ds.save_as_input = Some(input);
+            ds.save_as_error = None;
+        }
+        cx.notify();
+    }
+
+    fn commit_designer_save_as(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let raw_name = self
+            .monitors
+            .desk_designer
+            .as_ref()
+            .and_then(|ds| ds.save_as_input.as_ref())
+            .map(|inp| inp.read(cx).value().trim().to_string())
+            .unwrap_or_default();
+        let default_name = label("components.alcor.presets.defaultName");
+        let rtss_live = self.designer_rtss_live();
+        let mut candidate_mods = match self.monitors.desk_designer.as_ref() {
+            Some(ds) => ds.modules.clone(),
+            None => return,
+        };
+        sanitize_desk_modules(&mut candidate_mods);
+        enforce_desk_group_min_sizes(&mut candidate_mods, |cat| {
+            self.designer_group_row_count(cat, rtss_live)
+        });
+
+        let mut test_settings = self.held.settings.settings.clone();
+        test_settings.ensure_desktop_presets();
+        match test_settings.save_as_new_desktop_preset(&raw_name, &default_name, candidate_mods) {
+            Ok(_new_id) => {
+                if let Some(mut ds) = self.monitors.desk_designer.take() {
+                    DESIGNER_DIRTY.store(false, Ordering::Release);
+                    let pending = ds.pending.take();
+                    test_settings.alcor.gamebar_show_fps = ds.draft_show_fps;
+                    test_settings.alcor.gamebar_show_low_fps = ds.draft_show_low_fps;
+                    test_settings.alcor.rtss.show_frametime = ds.draft_rtss_frametime;
+                    test_settings.alcor.rtss.show_low_01_fps = ds.draft_rtss_low_01;
+                    test_settings.alcor.rtss.show_avg_fps = ds.draft_rtss_avg;
+                    test_settings.alcor.rtss.show_api = ds.draft_rtss_api;
+                    test_settings.alcor.desktop_fps_order = ds.draft_fps_order;
+                    let next_alcor = test_settings.alcor;
+                    let arranged_metrics =
+                        arrange(self.snapshot.as_deref(), &ds.draft_order, ds.draft_metrics);
+                    self.send_alcor_update(move |a| *a = next_alcor, window, cx);
+                    self.change_monitor(
+                        crate::frontend::monitors::MonitorPatch::Desktop(
+                            crate::settings::DesktopMonitorPatch {
+                                metrics: Some(arranged_metrics),
+                                order: Some(ds.draft_order),
+                                ..Default::default()
+                            },
+                        ),
+                        window,
+                        cx,
+                    );
+                    self.finish_designer_pending(pending, window, cx);
+                }
+            }
+            Err("empty") => {
+                if let Some(ds) = self.monitors.desk_designer.as_mut() {
+                    ds.save_as_error = Some(label("components.alcor.presets.errEmpty"));
+                }
+                cx.notify();
+            }
+            Err(_) => {
+                if let Some(ds) = self.monitors.desk_designer.as_mut() {
+                    ds.save_as_error = Some(label("components.alcor.presets.errDuplicate"));
+                }
+                cx.notify();
+            }
+        }
+    }
+
+    /// Undoes the most recent layout or metric edit (`Ctrl+Z` or Undo button).
     pub(in crate::frontend) fn undo_desk_designer(&mut self, cx: &mut Context<Self>) {
         if let Some(ds) = self.monitors.desk_designer.as_mut()
             && ds.undo()
@@ -634,10 +967,12 @@ impl Desktop {
         }
     }
 
-    /// Unconditionally closes the Layout Designer and clears the dirty flag.
+    /// Unconditionally closes the Layout Designer, clears the dirty flag, and
+    /// restores the floating Desktop Monitor window if it is enabled.
     pub(in crate::frontend) fn close_desk_designer(&mut self, cx: &mut Context<Self>) {
         self.monitors.desk_designer = None;
         DESIGNER_DIRTY.store(false, Ordering::Release);
+        self.sync_monitors(None, cx);
         cx.notify();
     }
 
@@ -647,6 +982,13 @@ impl Desktop {
         let Some(ds) = self.monitors.desk_designer.as_mut() else {
             return;
         };
+        if ds.save_as_open {
+            ds.save_as_open = false;
+            ds.save_as_input = None;
+            ds.save_as_error = None;
+            cx.notify();
+            return;
+        }
         if ds.confirm_discard {
             ds.confirm_discard = false;
             ds.pending = None;
@@ -737,10 +1079,54 @@ impl Desktop {
             let pending = ds.pending.take();
             sanitize_desk_modules(&mut ds.modules);
             enforce_desk_group_min_sizes(&mut ds.modules, |cat| {
-                self.designer_group_row_count(cat, rtss_live)
+                count_group_rows(
+                    cat,
+                    &ds.draft_metrics,
+                    ds.draft_show_fps,
+                    ds.draft_show_low_fps,
+                    rtss_live,
+                    ds.draft_rtss_frametime,
+                    ds.draft_rtss_low_01,
+                    ds.draft_rtss_avg,
+                    ds.draft_rtss_api,
+                )
             });
             let next_mods = ds.modules;
-            self.send_alcor_update(|a| a.desktop_modules = next_mods, window, cx);
+            let show_fps = ds.draft_show_fps;
+            let show_low_fps = ds.draft_show_low_fps;
+            let rtss_ft = ds.draft_rtss_frametime;
+            let rtss_01 = ds.draft_rtss_low_01;
+            let rtss_avg = ds.draft_rtss_avg;
+            let rtss_api = ds.draft_rtss_api;
+            let fps_order = ds.draft_fps_order;
+            let arranged_metrics =
+                arrange(self.snapshot.as_deref(), &ds.draft_order, ds.draft_metrics);
+            let next_order = ds.draft_order;
+            self.send_alcor_update(
+                move |a| {
+                    a.desktop_modules = next_mods;
+                    a.gamebar_show_fps = show_fps;
+                    a.gamebar_show_low_fps = show_low_fps;
+                    a.rtss.show_frametime = rtss_ft;
+                    a.rtss.show_low_01_fps = rtss_01;
+                    a.rtss.show_avg_fps = rtss_avg;
+                    a.rtss.show_api = rtss_api;
+                    a.desktop_fps_order = fps_order;
+                },
+                window,
+                cx,
+            );
+            self.change_monitor(
+                crate::frontend::monitors::MonitorPatch::Desktop(
+                    crate::settings::DesktopMonitorPatch {
+                        metrics: Some(arranged_metrics),
+                        order: Some(next_order),
+                        ..Default::default()
+                    },
+                ),
+                window,
+                cx,
+            );
             self.finish_designer_pending(pending, window, cx);
         }
     }
@@ -749,6 +1135,7 @@ impl Desktop {
         if let Some(mut ds) = self.monitors.desk_designer.take() {
             DESIGNER_DIRTY.store(false, Ordering::Release);
             let pending = ds.pending.take();
+            self.sync_monitors(Some(window), cx);
             cx.notify();
             self.finish_designer_pending(pending, window, cx);
         }
@@ -757,7 +1144,7 @@ impl Desktop {
     /// Renders the full-window Bento Layout Designer overlay when open.
     pub(in crate::frontend) fn desk_designer_overlay(
         &self,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let state = self.monitors.desk_designer.as_ref()?;
@@ -1410,13 +1797,27 @@ impl Desktop {
 
         let canvas_full = state.modules.len() >= DESK_MAX_MODULES;
         let palette_items: Vec<AnyElement> = match state.palette_tab {
-            DesignerPaletteTab::Group => PALETTE_GROUPS
-                .iter()
-                .map(|&(cat, name_key, desc_key)| {
+            DesignerPaletteTab::Group => {
+                let mut out: Vec<AnyElement> = Vec::with_capacity(PALETTE_GROUPS.len() + 1);
+                out.push(
+                    div()
+                        .px(px(2.))
+                        .pb(px(2.))
+                        .text_size(theme::font(11.))
+                        .line_height(px(16.))
+                        .text_color(p.muted)
+                        .child(label("components.alcor.designer.groupTabHint"))
+                        .into_any_element(),
+                );
+                let all_kinds = arranged(&state.draft_order);
+                let expand_hint = label("components.alcor.designer.expandToSelect");
+                for &(cat, name_key, desc_key) in PALETTE_GROUPS {
                     let accent = designer_cat_color(cat);
-                    let group_empty = group_items_map
+                    let group_items = group_items_map
                         .get(cat)
-                        .is_none_or(|items| items.is_empty());
+                        .map(Vec::as_slice)
+                        .unwrap_or(&[]);
+                    let group_empty = group_items.is_empty();
                     let already_added = state.modules.iter().any(|m| {
                         matches!(&m.kind, DeskModuleKind::Group { cat: c, .. } if c.eq_ignore_ascii_case(cat))
                     });
@@ -1429,135 +1830,513 @@ impl Desktop {
                     } else {
                         None
                     };
-                    let disabled = block.is_some();
-                    let configured_list = group_items_map
-                        .get(cat)
-                        .map(|items| {
-                            if items.is_empty() {
-                                empty_group_hint.clone()
-                            } else {
-                                tr!(
-                                    "components.alcor.designer.configuredSummary",
-                                    items = items.join(" · ")
-                                )
-                            }
-                        })
-                        .unwrap_or_else(|| label(desc_key));
-                    let action_badge: AnyElement = if let Some(reason) = block {
+                    let is_expanded = state.expanded_group == Some(cat);
+                    let configured_list = if group_empty {
+                        expand_hint.clone()
+                    } else {
+                        tr!(
+                            "components.alcor.designer.configuredSummary",
+                            items = group_items.join(" · ")
+                        )
+                    };
+                    let _ = desc_key;
+
+                    let add_control: AnyElement = if let Some(reason) = block {
+                        let tip = reason.hover_tip();
                         div()
+                            .id(SharedString::from(format!("designer-grp-badge-{cat}")))
                             .px(px(6.))
-                            .py(px(1.))
+                            .py(px(2.))
                             .rounded(px(4.))
                             .bg(p.stroke)
                             .text_size(theme::font(10.5))
-                            .line_height(px(15.))
+                            .line_height(px(14.))
                             .text_color(p.muted)
+                            .flex_shrink_0()
+                            .when(!tip.is_empty(), |d| {
+                                d.tooltip(move |window, cx| {
+                                    widgets::tooltip(tip.clone(), window, cx)
+                                })
+                            })
                             .child(reason.badge_text())
                             .into_any_element()
                     } else {
-                        div()
-                            .text_size(theme::font(11.5))
-                            .line_height(px(16.))
+                        Button::new(SharedString::from(format!("designer-add-grp-{cat}")))
+                            .px(px(8.))
+                            .py(px(2.))
+                            .rounded(px(5.))
+                            .border_1()
+                            .border_color(p.accent.opacity(0.45))
+                            .bg(p.accent.opacity(0.12))
+                            .hover(move |s| s.bg(p.accent.opacity(0.22)))
+                            .text_size(theme::font(11.))
+                            .line_height(px(15.))
+                            .font_weight(FontWeight::MEDIUM)
                             .text_color(p.accent)
+                            .flex_shrink_0()
+                            .cursor_pointer()
                             .child(label("components.alcor.designer.addAction"))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let rtss_now = this.designer_rtss_live();
+                                let row_cnt = this.designer_group_row_count(cat, rtss_now);
+                                let (min_w, min_h) = desk_group_min_size(row_cnt, 1);
+                                let add_w = min_w.min(DESK_GRID_MAX_W);
+                                let add_h = min_h.min(DESK_GRID_MAX_H);
+                                if let Some(ds) = this.monitors.desk_designer.as_mut() {
+                                    if ds.modules.len() >= DESK_MAX_MODULES {
+                                        return;
+                                    }
+                                    ds.push_undo();
+                                    let (fx, fy) =
+                                        find_free_desk_slot(&ds.modules, add_w, add_h);
+                                    ds.next_id += 1;
+                                    ds.modules.push(DeskModule {
+                                        id: format!("m{}", ds.next_id),
+                                        kind: DeskModuleKind::Group {
+                                            cat: cat.to_string(),
+                                            cols: 1,
+                                        },
+                                        x: fx,
+                                        y: fy,
+                                        w: add_w,
+                                        h: add_h,
+                                    });
+                                    ds.sync_dirty();
+                                    cx.notify();
+                                }
+                            }))
                             .into_any_element()
                     };
-                    Button::new(SharedString::from(format!("designer-add-grp-{cat}")))
-                        .w_full()
-                        .px(px(11.))
-                        .py(px(10.))
-                        .rounded(px(8.))
-                        .border_1()
-                        .border_color(p.stroke)
-                        .bg(p.layer)
-                        .flex()
-                        .flex_col()
-                        .items_start()
-                        .gap(px(5.))
-                        .when(disabled, |b| {
-                            let tip = block.map(DesignerItemBlock::hover_tip).unwrap_or_default();
-                            b.disabled(true)
-                                .opacity(0.48)
-                                .cursor_default()
-                                .when(!tip.is_empty(), |b| {
-                                    b.tooltip(move |window, cx| {
-                                        widgets::tooltip(tip.clone(), window, cx)
-                                    })
-                                })
-                        })
-                        .when(!disabled, |b| {
-                            b.cursor_pointer()
-                                .hover(move |s| s.border_color(p.accent).bg(p.hover))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    let rtss_now = this.designer_rtss_live();
-                                    let row_cnt = this.designer_group_row_count(cat, rtss_now);
-                                    let (min_w, min_h) = desk_group_min_size(row_cnt, 1);
-                                    let add_w = min_w.min(DESK_GRID_MAX_W);
-                                    let add_h = min_h.min(DESK_GRID_MAX_H);
-                                    if let Some(ds) = this.monitors.desk_designer.as_mut() {
-                                        if ds.modules.len() >= DESK_MAX_MODULES {
-                                            return;
-                                        }
-                                        ds.push_undo();
-                                        let (fx, fy) =
-                                            find_free_desk_slot(&ds.modules, add_w, add_h);
-                                        ds.next_id += 1;
-                                        ds.modules.push(DeskModule {
-                                            id: format!("m{}", ds.next_id),
-                                            kind: DeskModuleKind::Group {
-                                                cat: cat.to_string(),
-                                                cols: 1,
-                                            },
-                                            x: fx,
-                                            y: fy,
-                                            w: add_w,
-                                            h: add_h,
-                                        });
-                                        ds.sync_dirty();
-                                        cx.notify();
-                                    }
-                                }))
-                        })
-                        .child(
-                            div()
-                                .w_full()
+
+                    let expanded_body: Option<AnyElement> = is_expanded.then(|| {
+                        let mut rows_ui: Vec<AnyElement> = Vec::new();
+                        let move_btn = |btn_id: String,
+                                        glyph: &'static str,
+                                        enabled_mv: bool,
+                                        on_press: Box<dyn Fn(&mut Desktop, &mut Context<Desktop>)>|
+                         -> AnyElement {
+                            Button::new(SharedString::from(btn_id))
+                                .size(px(20.))
+                                .rounded(px(4.))
                                 .flex()
                                 .items_center()
-                                .justify_between()
-                                .gap(px(6.))
-                                .child(
+                                .justify_center()
+                                .text_size(theme::font(10.5))
+                                .text_color(if enabled_mv { p.muted } else { p.muted.opacity(0.3) })
+                                .when(enabled_mv, |b| {
+                                    b.cursor_pointer()
+                                        .hover(move |s| s.bg(p.hover).text_color(p.ink))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            on_press(this, cx);
+                                        }))
+                                })
+                                .when(!enabled_mv, |b| b.disabled(true).cursor_default())
+                                .child(glyph)
+                                .into_any_element()
+                        };
+
+                        if cat == "fps" {
+                            let total_fps = state.draft_fps_order.len();
+                            for (f_idx, key) in state.draft_fps_order.iter().enumerate() {
+                                let item_disabled = fps_metric_is_rtss_only(key) && !rtss_live;
+                                let on = state.fps_enabled(key) && !item_disabled;
+                                let lbl = fps_metric_label(key);
+                                let key_toggle = key.clone();
+                                let key_up = key.clone();
+                                let key_dn = key.clone();
+                                let tip = if item_disabled {
+                                    label("components.alcor.designer.tipNeedsRtss")
+                                } else {
+                                    label(&format!("components.alcor.metricTip.{key}"))
+                                };
+                                let check_row = Button::new(SharedString::from(format!(
+                                    "designer-grp-fps-chk-{key}"
+                                )))
+                                .flex_1()
+                                .min_w_0()
+                                .h(px(26.))
+                                .px(px(6.))
+                                .rounded(px(5.))
+                                .flex()
+                                .items_center()
+                                .justify_start()
+                                .gap(px(7.))
+                                .text_size(theme::font(12.))
+                                .text_color(if item_disabled {
+                                    p.muted
+                                } else if on {
+                                    p.ink
+                                } else {
+                                    p.muted
+                                })
+                                .tooltip(move |window, cx| {
+                                    widgets::tooltip(tip.clone(), window, cx)
+                                })
+                                .when(item_disabled, |b| {
+                                    b.disabled(true).opacity(0.45).cursor_default()
+                                })
+                                .when(!item_disabled, |b| {
+                                    b.cursor_pointer()
+                                        .hover(move |s| s.bg(p.hover))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            let rtss_now = this.designer_rtss_live();
+                                            if let Some(ds) = this.monitors.desk_designer.as_mut() {
+                                                ds.push_undo();
+                                                ds.toggle_fps_key(&key_toggle);
+                                                let metrics = ds.draft_metrics.clone();
+                                                let sf = ds.draft_show_fps;
+                                                let sl = ds.draft_show_low_fps;
+                                                let rft = ds.draft_rtss_frametime;
+                                                let r01 = ds.draft_rtss_low_01;
+                                                let ravg = ds.draft_rtss_avg;
+                                                let rapi = ds.draft_rtss_api;
+                                                enforce_desk_group_min_sizes(
+                                                    &mut ds.modules,
+                                                    |c| {
+                                                        count_group_rows(
+                                                            c, &metrics, sf, sl, rtss_now, rft,
+                                                            r01, ravg, rapi,
+                                                        )
+                                                    },
+                                                );
+                                                resolve_desk_collisions(&mut ds.modules, None);
+                                                ds.sync_dirty();
+                                                cx.notify();
+                                            }
+                                        }))
+                                })
+                                .child(self.check_box(on, item_disabled))
+                                .child(div().min_w_0().truncate().child(lbl));
+
+                                let up_b = move_btn(
+                                    format!("designer-grp-fps-up-{key}"),
+                                    "↑",
+                                    f_idx > 0,
+                                    Box::new(move |this, cx| {
+                                        if let Some(ds) = this.monitors.desk_designer.as_mut()
+                                            && let Some(pos) =
+                                                ds.draft_fps_order.iter().position(|k| *k == key_up)
+                                            && pos > 0
+                                        {
+                                            ds.push_undo();
+                                            ds.draft_fps_order.swap(pos, pos - 1);
+                                            ds.sync_dirty();
+                                            cx.notify();
+                                        }
+                                    }),
+                                );
+                                let dn_b = move_btn(
+                                    format!("designer-grp-fps-dn-{key}"),
+                                    "↓",
+                                    f_idx + 1 < total_fps,
+                                    Box::new(move |this, cx| {
+                                        if let Some(ds) = this.monitors.desk_designer.as_mut()
+                                            && let Some(pos) =
+                                                ds.draft_fps_order.iter().position(|k| *k == key_dn)
+                                            && pos + 1 < ds.draft_fps_order.len()
+                                        {
+                                            ds.push_undo();
+                                            ds.draft_fps_order.swap(pos, pos + 1);
+                                            ds.sync_dirty();
+                                            cx.notify();
+                                        }
+                                    }),
+                                );
+                                rows_ui.push(
                                     div()
+                                        .w_full()
                                         .flex()
                                         .items_center()
-                                        .gap(px(6.))
-                                        .child(
-                                            div()
-                                                .size(px(8.))
-                                                .rounded_full()
-                                                .bg(if disabled { p.muted } else { accent }),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_size(theme::font(12.5))
-                                                .line_height(px(18.))
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(if disabled { p.muted } else { p.ink })
-                                                .child(label(name_key)),
-                                        ),
+                                        .gap(px(2.))
+                                        .child(check_row)
+                                        .child(up_b)
+                                        .child(dn_b)
+                                        .into_any_element(),
+                                );
+                            }
+                            if !rtss_live {
+                                rows_ui.push(
+                                    div()
+                                        .mt(px(4.))
+                                        .px(px(8.))
+                                        .py(px(6.))
+                                        .rounded(px(6.))
+                                        .bg(p.background)
+                                        .border_1()
+                                        .border_color(p.stroke)
+                                        .text_size(theme::font(11.))
+                                        .line_height(px(16.))
+                                        .text_color(p.muted)
+                                        .child(label("components.alcor.designer.rtssGroupHint"))
+                                        .into_any_element(),
+                                );
+                            }
+                        } else if let Some(kind) = all_kinds.iter().find(|k| k.key == cat) {
+                            let opt_rows = self.option_rows(kind, &state.draft_metrics);
+                            let multi_dev = opt_rows.len() > 1;
+                            for (row_idx, row) in opt_rows.iter().enumerate() {
+                                if multi_dev {
+                                    rows_ui.push(
+                                        div()
+                                            .pt(px(if row_idx == 0 { 0. } else { 6. }))
+                                            .px(px(6.))
+                                            .text_size(theme::font(11.))
+                                            .line_height(px(15.))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(p.muted)
+                                            .truncate()
+                                            .child(row.title.clone())
+                                            .into_any_element(),
+                                    );
+                                }
+                                let total_m = row.metrics.len();
+                                let can_reorder = row_idx == 0 && total_m > 1;
+                                for (m_idx, &metric) in row.metrics.iter().enumerate() {
+                                    let (_, on, next_texts) = self.toggled(
+                                        &state.draft_metrics,
+                                        &state.draft_order,
+                                        row,
+                                        metric,
+                                    );
+                                    let m_key = metric_key(metric);
+                                    let opt_lbl =
+                                        label(&format!("components.metric.{m_key}.option"));
+                                    let tip = label(&format!("components.alcor.metricTip.{m_key}"));
+                                    let check_row = Button::new(SharedString::from(format!(
+                                        "designer-grp-chk-{cat}-{row_idx}-{m_key}"
+                                    )))
+                                    .flex_1()
+                                    .min_w_0()
+                                    .h(px(26.))
+                                    .px(px(6.))
+                                    .rounded(px(5.))
+                                    .flex()
+                                    .items_center()
+                                    .justify_start()
+                                    .gap(px(7.))
+                                    .text_size(theme::font(12.))
+                                    .text_color(if on { p.ink } else { p.muted })
+                                    .cursor_pointer()
+                                    .hover(move |s| s.bg(p.hover))
+                                    .tooltip(move |window, cx| {
+                                        widgets::tooltip(tip.clone(), window, cx)
+                                    })
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        let rtss_now = this.designer_rtss_live();
+                                        let next_readings: Vec<Reading> = next_texts
+                                            .iter()
+                                            .filter_map(|t| Reading::parse(t))
+                                            .collect();
+                                        if let Some(ds) = this.monitors.desk_designer.as_mut() {
+                                            ds.push_undo();
+                                            ds.draft_metrics = next_readings;
+                                            let metrics = ds.draft_metrics.clone();
+                                            let sf = ds.draft_show_fps;
+                                            let sl = ds.draft_show_low_fps;
+                                            let rft = ds.draft_rtss_frametime;
+                                            let r01 = ds.draft_rtss_low_01;
+                                            let ravg = ds.draft_rtss_avg;
+                                            let rapi = ds.draft_rtss_api;
+                                            enforce_desk_group_min_sizes(&mut ds.modules, |c| {
+                                                count_group_rows(
+                                                    c, &metrics, sf, sl, rtss_now, rft, r01, ravg,
+                                                    rapi,
+                                                )
+                                            });
+                                            resolve_desk_collisions(&mut ds.modules, None);
+                                            ds.sync_dirty();
+                                            cx.notify();
+                                        }
+                                    }))
+                                    .child(self.check_box(on, false))
+                                    .child(div().min_w_0().truncate().child(opt_lbl));
+
+                                    let mut line = div()
+                                        .w_full()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(2.))
+                                        .child(check_row);
+                                    if can_reorder {
+                                        let up_b = move_btn(
+                                            format!("designer-grp-up-{cat}-{m_key}"),
+                                            "↑",
+                                            m_idx > 0,
+                                            Box::new(move |this, cx| {
+                                                let snap = this.snapshot.clone();
+                                                if let Some(ds) =
+                                                    this.monitors.desk_designer.as_mut()
+                                                {
+                                                    ds.push_undo();
+                                                    if move_metric_within_kind(
+                                                        &mut ds.draft_order,
+                                                        cat,
+                                                        metric,
+                                                        -1,
+                                                    ) {
+                                                        ds.draft_metrics = arrange(
+                                                            snap.as_deref(),
+                                                            &ds.draft_order,
+                                                            ds.draft_metrics.clone(),
+                                                        );
+                                                        ds.sync_dirty();
+                                                        cx.notify();
+                                                    }
+                                                }
+                                            }),
+                                        );
+                                        let dn_b = move_btn(
+                                            format!("designer-grp-dn-{cat}-{m_key}"),
+                                            "↓",
+                                            m_idx + 1 < total_m,
+                                            Box::new(move |this, cx| {
+                                                let snap = this.snapshot.clone();
+                                                if let Some(ds) =
+                                                    this.monitors.desk_designer.as_mut()
+                                                {
+                                                    ds.push_undo();
+                                                    if move_metric_within_kind(
+                                                        &mut ds.draft_order,
+                                                        cat,
+                                                        metric,
+                                                        1,
+                                                    ) {
+                                                        ds.draft_metrics = arrange(
+                                                            snap.as_deref(),
+                                                            &ds.draft_order,
+                                                            ds.draft_metrics.clone(),
+                                                        );
+                                                        ds.sync_dirty();
+                                                        cx.notify();
+                                                    }
+                                                }
+                                            }),
+                                        );
+                                        line = line.child(up_b).child(dn_b);
+                                    }
+                                    rows_ui.push(line.into_any_element());
+                                }
+                            }
+                        }
+
+                        div()
+                            .w_full()
+                            .pt(px(8.))
+                            .mt(px(4.))
+                            .border_t_1()
+                            .border_color(p.stroke)
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .children(rows_ui)
+                            .into_any_element()
+                    });
+
+                    out.push(
+                        div()
+                            .w_full()
+                            .px(px(10.))
+                            .py(px(9.))
+                            .rounded(px(8.))
+                            .border_1()
+                            .border_color(if is_expanded {
+                                p.accent.opacity(0.45)
+                            } else {
+                                p.stroke
+                            })
+                            .bg(p.layer)
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.))
+                            .child(
+                                div()
+                                    .w_full()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(px(6.))
+                                    .child(
+                                        div()
+                                            .id(SharedString::from(format!(
+                                                "designer-grp-hdr-{cat}"
+                                            )))
+                                            .flex_1()
+                                            .min_w_0()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(6.))
+                                            .cursor_pointer()
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                if let Some(ds) =
+                                                    this.monitors.desk_designer.as_mut()
+                                                {
+                                                    ds.expanded_group =
+                                                        if ds.expanded_group == Some(cat) {
+                                                            None
+                                                        } else {
+                                                            Some(cat)
+                                                        };
+                                                    cx.notify();
+                                                }
+                                            }))
+                                            .child(
+                                                div()
+                                                    .w(px(12.))
+                                                    .text_size(theme::font(11.))
+                                                    .text_color(p.muted)
+                                                    .flex_shrink_0()
+                                                    .child(if is_expanded { "▾" } else { "▸" }),
+                                            )
+                                            .child(
+                                                div()
+                                                    .size(px(8.))
+                                                    .rounded_full()
+                                                    .bg(if group_empty { p.muted } else { accent })
+                                                    .flex_shrink_0(),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(theme::font(12.5))
+                                                    .line_height(px(18.))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(p.ink)
+                                                    .truncate()
+                                                    .child(label(name_key)),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(theme::font(10.5))
+                                                    .text_color(p.muted)
+                                                    .flex_shrink_0()
+                                                    .child(if group_empty {
+                                                        label("components.alcor.designer.badgeUnchecked")
+                                                    } else {
+                                                        tr!(
+                                                            "components.alcor.designer.selectedCount",
+                                                            n = group_items.len()
+                                                        )
+                                                    }),
+                                            ),
+                                    )
+                                    .child(add_control),
+                            )
+                            .when(!is_expanded, |d| {
+                                d.child(
+                                    div()
+                                        .w_full()
+                                        .pl(px(18.))
+                                        .text_size(theme::font(11.))
+                                        .line_height(px(16.))
+                                        .text_color(p.muted)
+                                        .child(configured_list),
                                 )
-                                .child(action_badge),
-                        )
-                        .child(
-                            div()
-                                .w_full()
-                                .text_size(theme::font(11.5))
-                                .line_height(px(17.5))
-                                .text_color(p.muted)
-                                .child(configured_list),
-                        )
-                        .into_any_element()
-                })
-                .collect(),
+                            })
+                            .children(expanded_body)
+                            .into_any_element(),
+                    );
+                }
+                out
+            }
             DesignerPaletteTab::Curve | DesignerPaletteTab::Kpi => {
                 let is_curve = state.palette_tab == DesignerPaletteTab::Curve;
                 PALETTE_METRICS
@@ -1712,7 +2491,7 @@ impl Desktop {
         let dialog = div()
             .id("desk-designer-dialog")
             .occlude()
-            .w(px(960.))
+            .w(px(980.))
             .max_w(relative(0.96))
             .h(px(660.))
             .max_h(relative(0.92))
@@ -1839,11 +2618,30 @@ impl Desktop {
                             .gap(px(4.))
                             .child(
                                 div()
-                                    .text_size(theme::font(15.))
-                                    .line_height(px(21.))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(p.ink)
-                                    .child(label("components.alcor.designer.title")),
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.))
+                                    .child(
+                                        div()
+                                            .text_size(theme::font(15.))
+                                            .line_height(px(21.))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(p.ink)
+                                            .child(label("components.alcor.designer.title")),
+                                    )
+                                    .child(
+                                        div()
+                                            .px(px(8.))
+                                            .py(px(2.))
+                                            .rounded(px(999.))
+                                            .border_1()
+                                            .border_color(p.accent.opacity(0.35))
+                                            .bg(p.accent.opacity(0.10))
+                                            .text_size(theme::font(11.5))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(p.accent)
+                                            .child(state.editing_preset_name.clone()),
+                                    ),
                             )
                             .child(
                                 div()
@@ -1872,8 +2670,19 @@ impl Desktop {
                             )
                             .child(
                                 self.btn_small(
+                                    "designer-save-as",
+                                    label("components.alcor.designer.saveAsPreset"),
+                                    None,
+                                    Tone::Plain,
+                                )
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.open_designer_save_as(window, cx);
+                                })),
+                            )
+                            .child(
+                                self.btn_small(
                                     "designer-save",
-                                    label("components.alcor.designer.save"),
+                                    label("components.alcor.designer.saveCurrentPreset"),
                                     None,
                                     Tone::Accent,
                                 )
@@ -2039,7 +2848,7 @@ impl Desktop {
                     .child(
                         div()
                             .rounded_br(px(13.))
-                            .w(px(304.))
+                            .w(px(336.))
                             .flex_shrink_0()
                             .border_l_1()
                             .border_color(p.stroke)
@@ -2192,6 +3001,109 @@ impl Desktop {
                 .into_any_element()
         });
 
+        let save_as_modal: Option<AnyElement> =
+            if state.save_as_open
+                && let Some(ref input) = state.save_as_input
+            {
+                Some(
+                    div()
+                        .id("designer-save-as-scrim")
+                        .occlude()
+                        .absolute()
+                        .inset_0()
+                        .rounded(px(14.))
+                        .bg(hsla(0., 0., 0., 0.45))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .child(
+                            div()
+                                .w(px(380.))
+                                .p(px(20.))
+                                .rounded(px(12.))
+                                .border_1()
+                                .border_color(p.stroke_strong)
+                                .bg(widgets::solid(p.background))
+                                .flex()
+                                .flex_col()
+                                .gap(px(12.))
+                                .child(
+                                    div()
+                                        .text_size(theme::font(15.))
+                                        .line_height(px(21.))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(p.ink)
+                                        .child(label("components.alcor.presets.saveAsTitle")),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(theme::font(12.5))
+                                        .line_height(px(18.))
+                                        .text_color(p.muted)
+                                        .child(label("components.alcor.presets.saveAsDesc")),
+                                )
+                                .child(self.text_field(
+                                    input,
+                                    widgets::input(input),
+                                    crate::frontend::widgets::Field::Boxed,
+                                    label("components.alcor.presets.namePlaceholder").into(),
+                                    true,
+                                    window,
+                                    cx,
+                                ))
+                                .when_some(state.save_as_error.clone(), |d, err| {
+                                    d.child(
+                                        div()
+                                            .text_size(theme::font(12.))
+                                            .text_color(p.danger)
+                                            .child(err),
+                                    )
+                                })
+                                .child(
+                                    div()
+                                        .pt(px(4.))
+                                        .flex()
+                                        .items_center()
+                                        .justify_end()
+                                        .gap(px(8.))
+                                        .child(
+                                            self.btn_small(
+                                                "designer-save-as-cancel",
+                                                label("common.cancel"),
+                                                None,
+                                                Tone::Plain,
+                                            )
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                if let Some(ds) =
+                                                    this.monitors.desk_designer.as_mut()
+                                                {
+                                                    ds.save_as_open = false;
+                                                    ds.save_as_input = None;
+                                                    ds.save_as_error = None;
+                                                    cx.notify();
+                                                }
+                                            })),
+                                        )
+                                        .child(
+                                            self.btn_small(
+                                                "designer-save-as-ok",
+                                                label("components.alcor.presets.saveAsConfirm"),
+                                                None,
+                                                Tone::Accent,
+                                            )
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.commit_designer_save_as(window, cx);
+                                            })),
+                                        ),
+                                ),
+                        )
+                        .into_any_element(),
+                )
+            } else {
+                None
+            };
+
         let scrim = div()
             .id("desk-designer-scrim")
             .occlude()
@@ -2210,13 +3122,13 @@ impl Desktop {
                         .monitors
                         .desk_designer
                         .as_ref()
-                        .is_some_and(|ds| ds.drag.is_none())
+                        .is_some_and(|ds| ds.drag.is_none() && !ds.save_as_open)
                     {
                         this.request_close_desk_designer(cx);
                     }
                 }),
             )
-            .child(dialog.relative().children(confirm_modal));
+            .child(dialog.relative().children(confirm_modal).children(save_as_modal));
 
         // Mount via `deferred` with high priority so Performance page charts can never paint over it.
         Some(deferred(scrim).with_priority(10).into_any_element())

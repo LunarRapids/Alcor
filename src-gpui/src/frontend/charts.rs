@@ -1978,8 +1978,6 @@ impl Desktop {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // The history page's curves glide on a tick of their own.
-        self.schedule_history_glide(window, cx);
         let active = matches!(self.nav.page, Page::Processes | Page::Performance)
             && self.overlay.modal.is_none()
             && (self.options.fixture.is_none() || self.fixture_samples)

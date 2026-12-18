@@ -102,52 +102,6 @@ impl Desktop {
                 self.overlay.busy.remove("administrator");
                 self.held.keep(&Answer::Administrator, reply);
             }
-            "clear_history" => {
-                self.overlay.busy.remove("clearHistory");
-                // What the programs seen were goes with the records.
-                self.history_forget_kinds();
-                self.perf.watch_generation = Some(self.perf.watch_generation.unwrap_or(0) + 1);
-                self.held.process_watch = crate::frontend::held::Heard::Nothing;
-                self.perf.watch_error = None;
-                self.notify_toast_for(
-                    ToastKind::Success,
-                    label("settings.data.history.cleared"),
-                    2500,
-                );
-                self.held.forget(&Answer::HistoryUsage);
-                self.request(
-                    AppCommand::HistoryUsage,
-                    Some(Answer::HistoryUsage),
-                    RequestMeta::default(),
-                    window,
-                    cx,
-                );
-            }
-            // What a day takes and what is kept follow the options.
-            "set_history_options" => {
-                self.request(
-                    AppCommand::HistoryUsage,
-                    Some(Answer::HistoryUsage),
-                    RequestMeta::default(),
-                    window,
-                    cx,
-                );
-            }
-            "history_move" | "history_reset_dir" => {
-                self.overlay.busy.remove("historyMove");
-                self.perf.history_move_to = None;
-                self.notify_toast(
-                    ToastKind::Success,
-                    label("settings.data.history.place.moved"),
-                );
-                self.request(
-                    AppCommand::HistoryUsage,
-                    Some(Answer::HistoryUsage),
-                    RequestMeta::default(),
-                    window,
-                    cx,
-                );
-            }
             "set_hotkey" => {
                 if self.overlay.hotkey.mode == HotkeyMode::Saving
                     && let AppReply::Settings(view) = reply

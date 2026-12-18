@@ -1,4 +1,5 @@
 //! Signed update transport: the manifest, the download and the check of its
+#![cfg_attr(feature = "offline", allow(dead_code))]
 //! signatures. Application lifecycle and installation stay in updater.rs.
 use crate::update_signature::{Signatures, TrustedKeys, verify_update};
 use alcor_update_signature::{Arch, Artifact};

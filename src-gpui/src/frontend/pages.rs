@@ -1,14 +1,13 @@
 //! Page composition keeps domain queries separate from native widgets.
+#[cfg(not(feature = "offline"))]
 mod about;
 pub(in crate::frontend) mod components;
 mod details;
-pub(in crate::frontend) mod history;
 pub(in crate::frontend) mod performance;
 pub(in crate::frontend) mod section_rail;
 mod settings;
 mod system;
 mod vitals;
-pub(in crate::frontend) mod watch;
 use super::*;
 use alcor_view_logic::fonts::FontRole;
 pub(super) use details::{cpu_time, date_time};
@@ -177,6 +176,7 @@ impl Desktop {
             Page::Components => self.components_view(window, cx),
             Page::Settings => self.settings_view(window, cx),
             Page::System => self.system_view(window, cx),
+            #[cfg(not(feature = "offline"))]
             Page::About => self.about_view(window, cx),
             Page::Services | Page::Startup | Page::Network => {
                 let table = self.table_view(window, cx);
@@ -324,47 +324,6 @@ impl Desktop {
         self.set_settings_section("privilege", window, cx);
     }
 
-    pub(in crate::frontend) fn set_history_page_and_load(
-        &mut self,
-        _next: history::Source,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
-    ) {
-    }
-
-    pub(in crate::frontend) fn dispatch_watch_process(
-        &mut self,
-        value: Value,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.pending.values().any(|pending| {
-            matches!(
-                &pending.command,
-                crate::app_command::PendingCommand::WatchProcess { op } if *op != "status"
-            )
-        }) {
-            return;
-        }
-        let generation = self.perf.watch_generation.unwrap_or(0) + 1;
-        self.perf.watch_generation = Some(generation);
-        if self.options.fixture.is_some() {
-            self.trace.watch_action = Some(value.clone());
-        }
-        if let Ok(action) = serde_json::from_value::<alcor_core::watch::WatchAction>(value) {
-            self.request(
-                crate::app_command::AppCommand::WatchProcess { action },
-                None,
-                crate::app_command::RequestMeta {
-                    generation: Some(generation),
-                    ..Default::default()
-                },
-                window,
-                cx,
-            );
-        }
-    }
-
     pub(in crate::frontend) fn go_to_service(
         &mut self,
         name: &str,
@@ -399,23 +358,12 @@ impl Desktop {
     ) {
         let target_pid = value["pid"].as_u64().and_then(|v| u32::try_from(v).ok());
         let target_create = value["createTime"].as_i64();
-        let history_frame = value["historyFrame"].as_i64();
         let found = target_pid.and_then(|pid| {
             self.snapshot
                 .as_ref()?
                 .processes
                 .iter()
-                .find(|p| {
-                    p.pid == pid
-                        && target_create.is_none_or(|ct| p.create_time.0 == ct)
-                        && (history_frame.is_none()
-                            || history::recorded_target(
-                                &value,
-                                history_frame,
-                                std::slice::from_ref(*p),
-                            )
-                            .is_some())
-                })
+                .find(|p| p.pid == pid && target_create.is_none_or(|ct| p.create_time.0 == ct))
                 .cloned()
         });
         if let Some(process) = found {
@@ -649,11 +597,6 @@ impl Desktop {
             "diskPage" => {
                 self.perf.disk_page = DevicePage::saved(value.as_str().unwrap_or_default());
             }
-            "historyPage" => {
-                let page = history::Source::named(value.as_str().unwrap_or_default());
-                self.set_history_page_and_load(page, window, cx);
-                return;
-            }
             DISK_RAW_HEX => self.perf.disk_raw_hex = value.as_bool().unwrap_or(false),
             star::REMIND => {
                 // Turned off while its card shows: the card leaves.
@@ -663,11 +606,6 @@ impl Desktop {
             }
             "navPosition" => self.nav.nav_top = value.as_str() != Some("side"),
             "navExpanded" => self.nav.nav_expanded = value.as_bool().unwrap_or(false),
-            "historyRange" => {
-                if let Some(id) = value.as_str() {
-                    self.history_range_preference(id, window, cx);
-                }
-            }
             "updateCheck" | "updateChannel" | "updateRoute" | "updateProxy" => {
                 use crate::frontend::backend::settings_edit::{UpdateChange, update_settings};
                 // The update settings are saved together: those held as the

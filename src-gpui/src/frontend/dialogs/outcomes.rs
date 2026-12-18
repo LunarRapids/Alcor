@@ -149,11 +149,6 @@ impl Desktop {
                     Some(ModalKind::FileLock) => {
                         self.search_lockers(vec![path.to_owned()], window, cx)
                     }
-                    // A folder for the history, from its settings card.
-                    None if self.overlay.busy.remove("pickHistory") => {
-                        self.perf.history_move_to = Some(path.to_owned());
-                        self.perf.history_move_records = true;
-                    }
                     _ => {}
                 }
             }

@@ -76,5 +76,8 @@
     "development": "Development build",
     "test": "Beta",
     "stable": "Stable"
-  }
+  },
+  "pickProgram": "Browse…",
+  "pickProgramTitle": "Select program executables",
+  "programFilter": "Programs (*.exe)"
 }

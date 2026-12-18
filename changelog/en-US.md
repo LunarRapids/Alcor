@@ -4,6 +4,25 @@
 
 User-visible changes in each Alcor release. Versions follow [Semantic Versioning](https://semver.org/). Alcor is refactored from [Argus](https://github.com/Ray-lea/Argus) (v0.8.0); earlier upstream history is maintained in the upstream repository.
 
+## [1.0.3] - 2026-12-19
+
+### Features
+
+- **Unified game recognition & rules**: FPS telemetry now defaults to active games only so wallpapers and desktop apps do not cause false readings. Added customizable game whitelist and ignore lists editable from Settings, Desktop Monitor, Instant Replay, or the Processes right-click menu, with a built-in `.exe` file picker.
+- **Unlimited monitor presets & auto-switching**: Added a dedicated Monitor Presets card supporting unlimited saved layouts, rename, duplicate, delete, JSON export/import, preset-cycle hotkey, and automatic game/desktop preset switching with four-corner edge anchoring across tall and wide layouts.
+- **All-in-one Layout Designer**: Folded Desktop Monitor reading selection, multi-device options, and within-group ordering directly into the Layout Designer's Groups tab with live preview. Opening the designer now works anytime by automatically pausing the floating monitor and restoring it on close.
+- **Game-triggered Instant Replay & navigation defaults**: Added game-based automatic start/stop for Instant Replay (honoring battery power policy and manual in-game stops), added Open Folder buttons next to Replay and Screenshot directories, and added Default Startup Page under Settings (defaults to Processes and also applies when reopening from tray).
+- **Idle FPS hiding, battery drain alerts & local telemetry API**: Added idle behavior options for FPS-only cards (Always show / Hide and shrink / Hide only, keep position), an optional high battery drain background process toast under Settings → Power & battery, and an optional Local telemetry shared memory API under Settings → Permissions & system.
+
+### Fixes
+
+- Fixed FPS, 1% / 0.1% Low, and average frame rate jitter and non-game false spikes by switching RTSS to per-frame ring-buffer percentiles with loading-stall filtering.
+- Simplified Desktop Monitor Window Behavior into two clear switches (Always on top, Lock position & click-through), aligned all popup stay durations (0.5–5.0 s, default 2.0 s), and grouped the preset-cycle hotkey into the bottom Hotkeys card.
+
+### Performance
+
+- Removed unused History and Watch UI code, unified the offline build feature flag, and switched game auto-detection to zero-wakeup idle waiting to further reduce binary size and idle power draw.
+
 ## [1.0.2](https://github.com/LunarRapids/Alcor/compare/v1.0.1...v1.0.2) - 2026-12-15
 
 ### Features

@@ -20,9 +20,9 @@ pub(in crate::frontend) fn mark_opening_components_settings() {
 }
 
 impl Desktop {
-    /// Whenever the closed/hidden window is reopened from anywhere, always land directly
-    /// on the Performance page — UNLESS the user explicitly clicked "打开组件设置" in a
-    /// bottom floating panel.
+    /// Whenever the closed/hidden window is reopened from tray, always land on the
+    /// user-configured default page — UNLESS the user explicitly clicked "打开组件设置"
+    /// in a bottom floating panel.
     pub(in crate::frontend) fn restored(
         &mut self,
         _info: &crate::native_runtime::RestoredInfo,
@@ -32,8 +32,9 @@ impl Desktop {
         // A restore and hide between two visibility polls starts a new hidden period.
         self.hidden_since = None;
         let opening_components = now_unix_ms() < SUPPRESS_PERF_UNTIL_MS.load(Ordering::Acquire);
-        if self.overlay.modal.is_none() && !opening_components && self.nav.page != Page::Performance {
-            self.act(FrontendAction::Page(Page::Performance), window, cx);
+        let target = configured_default_page(&self.held.settings.alcor.default_page);
+        if self.overlay.modal.is_none() && !opening_components && self.nav.page != target {
+            self.act(FrontendAction::Page(target), window, cx);
         }
         // Immediately repaint with the latest cached snapshot (hidden-window redraws are skipped for low power).
         cx.notify();

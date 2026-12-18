@@ -307,10 +307,15 @@ impl HundredLayer {
 impl Render for HundredLayer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let layer = div().absolute().inset_0();
+        #[cfg(feature = "offline")]
+        return layer;
+        #[cfg(not(feature = "offline"))]
         let Some(desktop) = self.desktop.upgrade() else {
             return layer;
         };
+        #[cfg(not(feature = "offline"))]
         let desktop = desktop.read(cx);
+        #[cfg(not(feature = "offline"))]
         // Only while the about page that left the room is the one shown.
         let shown = {
             let place = self.place.borrow();
@@ -324,30 +329,33 @@ impl Render for HundredLayer {
                 _ => return layer,
             }
         };
-        let frame = frame(desktop, shown, cx);
-        if frame.moving() {
-            window.request_animation_frame();
-        }
-        let (place, shift) = (self.place.clone(), self.shift.clone());
-        layer.child(
-            canvas(
-                |_, _, _| {},
-                move |_, _, window, _| {
-                    let place = place.borrow();
-                    let (Some(bounds), Some(mask)) = (place.bounds, place.mask) else {
-                        return;
-                    };
-                    // Where the page is drawn, within what of it shows.
-                    let shift = shift.get();
-                    let bounds = Bounds::new(bounds.origin + shift, bounds.size);
-                    let mask = ContentMask {
-                        bounds: Bounds::new(mask.bounds.origin + shift, mask.bounds.size),
-                    };
-                    window.with_content_mask(Some(mask), |window| frame.paint(bounds, window));
-                },
+        #[cfg(not(feature = "offline"))]
+        {
+            let frame = frame(desktop, shown, cx);
+            if frame.moving() {
+                window.request_animation_frame();
+            }
+            let (place, shift) = (self.place.clone(), self.shift.clone());
+            layer.child(
+                canvas(
+                    |_, _, _| {},
+                    move |_, _, window, _| {
+                        let place = place.borrow();
+                        let (Some(bounds), Some(mask)) = (place.bounds, place.mask) else {
+                            return;
+                        };
+                        // Where the page is drawn, within what of it shows.
+                        let shift = shift.get();
+                        let bounds = Bounds::new(bounds.origin + shift, bounds.size);
+                        let mask = ContentMask {
+                            bounds: Bounds::new(mask.bounds.origin + shift, mask.bounds.size),
+                        };
+                        window.with_content_mask(Some(mask), |window| frame.paint(bounds, window));
+                    },
+                )
+                .size_full(),
             )
-            .size_full(),
-        )
+        }
     }
 }
 

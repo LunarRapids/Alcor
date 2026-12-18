@@ -53,6 +53,7 @@ pub(super) fn destroyed(hwnd: HWND) {
 }
 
 /// Where the interface drew the groups.
+#[allow(dead_code)]
 pub(crate) fn set_spots(spots: Vec<Spot>) {
     let mut kept = SPOTS.lock().unwrap();
     if *kept != spots {

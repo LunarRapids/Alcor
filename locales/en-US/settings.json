@@ -782,7 +782,7 @@
     "modeAlwaysAcDesc": "Locked to AC mode regardless of power state; battery-saving options below are disabled.",
     "modeAlwaysDcDesc": "Locked to battery-saving mode even while plugged in to minimize power consumption.",
     "replayTitle": "Instant Replay on battery",
-    "replayDesc": "Choose how running Instant Replay behaves when switching to battery power.",
+    "replayDesc": "Choose how Instant Replay behaves on battery power. Auto-pause also suppresses game-triggered auto-start while on battery.",
     "replayKeepRemind": "Keep running and remind (default)",
     "replayPauseRelease": "Auto-pause to save power (resume on AC)",
     "replayKeepSilent": "Keep running silently",
@@ -791,6 +791,40 @@
     "fpsSleepTitle": "Sleep FPS monitoring on battery",
     "fpsSleepDesc": "Pauses FPS monitoring outside fullscreen games and stops managed RTSS while on battery.",
     "animBalancedTitle": "Cap interface animation frame rate on battery",
-    "animBalancedDesc": "Caps chart curves and overlay animations at 60 FPS on battery while preserving smooth visual styling."
+    "animBalancedDesc": "Caps chart curves and overlay animations at 60 FPS on battery while preserving smooth visual styling.",
+    "drainAlertTitle": "High battery drain process alert",
+    "drainAlertDesc": "Shows a light toast on battery (outside fullscreen) when a background non-game process sustains high CPU usage.",
+    "drainSensLabel": "Sensitivity",
+    "drainSensGentle": "Gentle (45% / 60 s)",
+    "drainSensStandard": "Standard (30% / 30 s)",
+    "drainSensSensitive": "Sensitive (20% / 20 s)"
+  },
+  "telemetryApi": {
+    "title": "Local telemetry shared memory API",
+    "desc": "Shares live hardware and FPS readings with local apps or tools.",
+    "active": "Active",
+    "inactive": "Off",
+    "copyName": "Copy name",
+    "copied": "Shared memory name copied"
+  },
+  "defaultPage": {
+    "title": "Default startup page",
+    "desc": "Page shown whenever the app starts or reopens from the system tray."
+  },
+  "gameRules": {
+    "title": "Game recognition rules",
+    "desc": "Customize game whitelist and blacklist shared by FPS monitoring, auto-switching desktop presets, and game-triggered Instant Replay.",
+    "editBtn": "Edit game rules",
+    "dialogTitle": "Edit game recognition rules",
+    "dialogDesc": "Shared by FPS monitoring, automatic desktop monitor preset switching, and game-triggered Instant Replay.",
+    "fpsModeTitle": "FPS monitoring scope",
+    "fpsModeDesc": "Defaults to recognized games only to prevent false spikes from live wallpapers or regular apps.",
+    "modeGamesOnly": "Games only",
+    "modeAll3d": "All 3D apps",
+    "whitelistTitle": "Game whitelist (always treated as game)",
+    "whitelistHint": "Takes precedence over auto-detection and blacklist, useful for windowed or indie games.",
+    "blacklistTitle": "Ignore list (always ignored)",
+    "blacklistHint": "Programs listed here never trigger FPS telemetry, preset switching, or auto-recording.",
+    "placeholder": "Executable name, e.g. game.exe"
   }
 }

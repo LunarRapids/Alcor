@@ -113,6 +113,10 @@ impl Desktop {
     ) {
         self.close_menu(window, cx);
         self.close_select();
+        #[cfg(feature = "offline")]
+        if matches!(kind, "update" | "whatsnew") {
+            return;
+        }
         if self.held.settings.unread && matches!(kind, "onboarding" | "whatsnew") {
             self.notify_toast(ToastKind::Info, label("app.settingsUnread"));
             cx.notify();
@@ -145,6 +149,48 @@ impl Desktop {
             }
             "ruleScope" => {
                 self.add_rule_for(&name, window, cx);
+                return;
+            }
+            "gameRuleToggle" => {
+                let kind = text(&args, "kind").to_owned();
+                let exe = name.trim().to_ascii_lowercase();
+                if !exe.is_empty() {
+                    let is_white = kind == "whitelist";
+                    let gr = &self.held.settings.alcor.game_rules;
+                    let already = if is_white {
+                        gr.whitelist.iter().any(|x| x.eq_ignore_ascii_case(&exe))
+                    } else {
+                        gr.blacklist.iter().any(|x| x.eq_ignore_ascii_case(&exe))
+                    };
+                    let exe_upd = exe.clone();
+                    self.send_alcor_update(
+                        move |a| {
+                            a.game_rules
+                                .whitelist
+                                .retain(|x| !x.eq_ignore_ascii_case(&exe_upd));
+                            a.game_rules
+                                .blacklist
+                                .retain(|x| !x.eq_ignore_ascii_case(&exe_upd));
+                            if !already {
+                                if is_white {
+                                    a.game_rules.whitelist.push(exe_upd);
+                                } else {
+                                    a.game_rules.blacklist.push(exe_upd);
+                                }
+                            }
+                        },
+                        window,
+                        cx,
+                    );
+                    let msg = if already {
+                        tr!("processes.menu.gameRuleRemoved", name = name)
+                    } else if is_white {
+                        tr!("processes.menu.gameWhitelistAdded", name = name)
+                    } else {
+                        tr!("processes.menu.gameBlacklistAdded", name = name)
+                    };
+                    self.notify_toast(ToastKind::Success, msg);
+                }
                 return;
             }
             // Task Manager writes a dump without asking.
@@ -341,6 +387,7 @@ impl Desktop {
             "filelock" => (label("fileLock.title"), label("fileLock.intro"), None),
             "columns" => (label("processes.columns.choose"), String::new(), None),
             "visibility" => (label("processes.visibility.edit"), String::new(), None),
+            "gameRules" => (label("settings.gameRules.dialogTitle"), String::new(), None),
             "note" => (label("common.marks.note"), name.clone(), None),
             "update" => (String::new(), String::new(), None),
             "license" => (
@@ -409,6 +456,10 @@ impl Desktop {
             match modal_kind {
                 ModalKind::Visibility => {
                     self.visibility_forms(&visibility::Rules::load(&self.prefs), window, cx);
+                }
+                ModalKind::GameRules => {
+                    let rules = self.held.settings.alcor.game_rules.clone();
+                    self.game_rules_forms(&rules, window, cx);
                 }
                 ModalKind::Columns => {
                     self.form("columnsSearch", "", window, cx);
@@ -643,7 +694,6 @@ impl Desktop {
             | ModalKind::Notices
             | ModalKind::Shortcuts
             | ModalKind::WhatsNew => self.close_overlay(window, cx),
-            ModalKind::HistoryRange => self.history_picker_apply(window, cx),
             ModalKind::Fonts => self.apply_font_pick(window, cx),
             ModalKind::FileLock | ModalKind::Update => {}
             _ => self.act(FrontendAction::Confirm, window, cx),
@@ -668,6 +718,10 @@ impl Desktop {
         match modal.kind {
             ModalKind::Visibility => {
                 self.save_visibility(window, cx);
+                return;
+            }
+            ModalKind::GameRules => {
+                self.save_game_rules(window, cx);
                 return;
             }
             ModalKind::Confirm => {

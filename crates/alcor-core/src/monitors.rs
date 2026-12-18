@@ -368,6 +368,18 @@ named! {
     }
 }
 
+/// Screen-corner anchor for the floating Desktop Monitor so resizing or switching
+/// between tall and wide presets keeps the anchored corner pinned to the screen edge
+/// without floating into mid-air or clipping off-screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct DeskAnchor {
+    pub right: bool,
+    pub bottom: bool,
+    pub margin_x: i32,
+    pub margin_y: i32,
+}
+
 /// The desktop monitor: a small window of live readings that stays on the
 /// desktop outside the main window.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -400,6 +412,9 @@ pub struct DesktopMonitor {
     /// until it was first moved (it then opens at the top right of the
     /// primary display).
     pub position: Option<[i32; 2]>,
+    /// Nearest monitor corner and edge margins captured when the user last dragged it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub anchor: Option<DeskAnchor>,
 }
 
 impl Default for DesktopMonitor {
@@ -429,6 +444,7 @@ impl Default for DesktopMonitor {
             click_through: true,
             opacity: 15,
             position: None,
+            anchor: None,
         }
     }
 }

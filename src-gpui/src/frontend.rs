@@ -83,6 +83,7 @@ const DISK_RAW_HEX: &str = "diskRawHex";
 const RELEASE_HIDDEN_MINUTES: [u64; 4] = [0, 1, 10, 30];
 const DEFAULT_RELEASE_HIDDEN_MINUTES: u64 = 1;
 /// The pages in the navigation's order (`Page::ALL`), each with its icon.
+#[cfg(not(feature = "offline"))]
 const PAGES: [(Page, &str); 9] = [
     (Page::Processes, "ProcessesIcon"),
     (Page::Performance, "PulseIcon"),
@@ -94,12 +95,38 @@ const PAGES: [(Page, &str); 9] = [
     (Page::System, "ComputerIcon"),
     (Page::About, "InfoIcon"),
 ];
+#[cfg(feature = "offline")]
+const PAGES: [(Page, &str); 8] = [
+    (Page::Processes, "ProcessesIcon"),
+    (Page::Performance, "PulseIcon"),
+    (Page::Services, "ServicesIcon"),
+    (Page::Startup, "PowerIcon"),
+    (Page::Network, "GlobeIcon"),
+    (Page::Components, "ComponentsIcon"),
+    (Page::Settings, "SettingsIcon"),
+    (Page::System, "ComputerIcon"),
+];
 /// The pages a start can open on (the `startPage` preference).
 fn start_pages() -> impl Iterator<Item = &'static (Page, &'static str)> {
     PAGES.iter().filter(|(page, _)| page.opens_at_start())
 }
+/// Resolves the user-configured default startup/tray-restore page (`alcor.default_page`),
+/// defaulting to `Page::Processes`.
+pub(in crate::frontend) fn configured_default_page(key: &str) -> Page {
+    match key.trim() {
+        "performance" => Page::Performance,
+        "services" => Page::Services,
+        "startup" => Page::Startup,
+        "network" => Page::Network,
+        "components" => Page::Components,
+        "system" => Page::System,
+        _ => Page::Processes,
+    }
+}
+
 /// The page a start opens on: the saved `startPage` when it names one of
 /// `start_pages`, the process page otherwise.
+#[cfg_attr(not(test), allow(dead_code))]
 fn start_page(saved: &Value) -> Page {
     Page::at_start(saved.as_str())
 }
@@ -192,8 +219,6 @@ pub(in crate::frontend) enum FrontendAction {
         preference: &'static str,
         choice: String,
     },
-    /// Switches between system and watch history subpages.
-    HistoryPage(pages::history::Source),
     /// Text to copy and the locale key naming it in the confirmation.
     Copy(String, &'static str),
     /// Text to copy and its name in the confirmation.
@@ -207,8 +232,6 @@ pub(in crate::frontend) enum FrontendAction {
     /// the selected row (`open_selected_action`).
     SelectedDialog(&'static str),
     ExportTableCsv,
-    /// A command of the history page.
-    History(pages::history::Command),
     CloseOverlay,
     Confirm,
 }
@@ -430,7 +453,7 @@ impl Desktop {
         } else if held.info.updated {
             Page::named(&prefs.get::<String>("page", String::new())).unwrap_or_default()
         } else {
-            start_page(&prefs.get("startPage", Value::Null))
+            configured_default_page(&held.settings.alcor.default_page)
         };
         let ui_scale = appearance::SCALE.load(&prefs);
         let font_size = appearance::FONT_SIZE.load(&prefs);
@@ -563,15 +586,6 @@ impl Desktop {
                 core_columns: Cell::new(0),
                 core_caption: Cell::new(model::CoreCaption::Full),
                 readings_order: Default::default(),
-                history: Default::default(),
-                history_parked: pages::history::HistoryState::watch(),
-                history_glide_queued: false,
-                history_pixel_timer: None,
-                history_move_to: None,
-                history_move_records: true,
-                watch_error: None,
-                watch_generation: None,
-                watch_query_at: None,
                 hundred_place: Rc::default(),
             },
             charts: state::ChartRuntime {

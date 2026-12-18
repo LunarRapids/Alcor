@@ -346,6 +346,18 @@ impl AlcorPopupsHandle {
         duration_ms: u32,
         actions: Vec<PopupAction>,
     ) {
+        self.show_status_with_actions_at(text, tone, duration_ms, PopupPosition::TopCenter, actions);
+    }
+
+    /// Always-topmost interactive Win11 Acrylic notification at a configurable screen anchor.
+    pub fn show_status_with_actions_at(
+        &self,
+        text: impl Into<String>,
+        tone: StatusTone,
+        duration_ms: u32,
+        position: PopupPosition,
+        actions: Vec<PopupAction>,
+    ) {
         *self
             .shared
             .status_payload
@@ -354,7 +366,7 @@ impl AlcorPopupsHandle {
             text: text.into(),
             tone,
             duration_ms: duration_ms.clamp(500, 15_000),
-            position: PopupPosition::TopCenter,
+            position,
             actions,
             on_body_click: None,
         });

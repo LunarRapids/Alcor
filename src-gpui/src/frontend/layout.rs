@@ -1368,6 +1368,17 @@ impl Desktop {
             )
             .icon("KeyboardIcon"),
         );
+        #[cfg(feature = "offline")]
+        {
+            items.push(MenuItem::separator());
+            items.push(
+                MenuItem::new(
+                    label("settings.about.quit"),
+                    FrontendAction::Invoke(crate::app_command::UiCommand::Quit),
+                )
+                .icon("PowerIcon"),
+            );
+        }
         self.open_anchored(items, MORE, Side::Below, window, cx);
     }
     /// A list column's filter, under its button in the column's header.
