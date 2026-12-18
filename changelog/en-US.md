@@ -4,7 +4,7 @@
 
 User-visible changes in each Alcor release. Versions follow [Semantic Versioning](https://semver.org/). Alcor is refactored from [Argus](https://github.com/Ray-lea/Argus) (v0.8.0); earlier upstream history is maintained in the upstream repository.
 
-## [1.0.3] - 2026-12-19
+## [1.0.3](https://github.com/LunarRapids/Alcor/compare/v1.0.2...v1.0.3) - 2026-12-19
 
 ### Features
 

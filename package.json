@@ -1,7 +1,7 @@
 {
   "name": "alcor",
   "private": true,
-  "version": "1.0.2",
+  "version": "1.0.3",
   "license": "AGPL-3.0-or-later",
   "type": "module",
   "packageManager": "pnpm@12.26.0",

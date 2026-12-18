@@ -215,7 +215,7 @@ dependencies = [
 
 [[package]]
 name = "alcor"
-version = "1.0.2"
+version = "1.0.3"
 dependencies = [
  "alcor-app",
  "alcor-core",
@@ -253,7 +253,7 @@ dependencies = [
 
 [[package]]
 name = "alcor-app"
-version = "1.0.2"
+version = "1.0.3"
 dependencies = [
  "alcor-core",
  "alcor-service",
@@ -269,7 +269,7 @@ dependencies = [
 
 [[package]]
 name = "alcor-core"
-version = "1.0.2"
+version = "1.0.3"
 dependencies = [
  "arc-swap",
  "log",
@@ -282,7 +282,7 @@ dependencies = [
 
 [[package]]
 name = "alcor-media"
-version = "1.0.2"
+version = "1.0.3"
 dependencies = [
  "alcor-core",
  "anyhow",
@@ -294,7 +294,7 @@ dependencies = [
 
 [[package]]
 name = "alcor-replay"
-version = "1.0.2"
+version = "1.0.3"
 dependencies = [
  "alcor-app",
  "alcor-core",
@@ -308,7 +308,7 @@ dependencies = [
 
 [[package]]
 name = "alcor-service"
-version = "1.0.2"
+version = "1.0.3"
 dependencies = [
  "alcor-core",
  "embed-resource",
@@ -321,7 +321,7 @@ dependencies = [
 
 [[package]]
 name = "alcor-update-signature"
-version = "1.0.2"
+version = "1.0.3"
 dependencies = [
  "alcor-update-signature",
  "base64 0.23.1",
@@ -333,7 +333,7 @@ dependencies = [
 
 [[package]]
 name = "alcor-update-signer"
-version = "1.0.2"
+version = "1.0.3"
 dependencies = [
  "alcor-update-signature",
  "anyhow",
@@ -346,7 +346,7 @@ dependencies = [
 
 [[package]]
 name = "alcor-view-logic"
-version = "1.0.2"
+version = "1.0.3"
 dependencies = [
  "alcor-core",
  "log",
@@ -357,7 +357,7 @@ dependencies = [
 
 [[package]]
 name = "alcor-window-probe"
-version = "1.0.2"
+version = "1.0.3"
 dependencies = [
  "anyhow",
  "half",
