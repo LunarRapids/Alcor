@@ -38,6 +38,8 @@ pub(in crate::frontend) struct XboxExtras {
     pub disk_devices: Vec<(String, String)>,
     pub nic_devices: Vec<(String, String)>,
     pub main_gpu_key: String,
+    pub has_battery: bool,
+    pub battery_state: String,
     pub ram_used_gb: Option<f64>,
     pub ram_total_gb: Option<f64>,
     pub fps: FpsSnapshot,
@@ -97,27 +99,93 @@ pub(in crate::frontend) fn desk_hidden_for_idle_fps(extras: &XboxExtras) -> bool
     !mods.is_empty() && mods.iter().all(is_fps_only_module)
 }
 
+fn parse_gpu_cat_index(cat: &str) -> Option<usize> {
+    cat.strip_prefix("gpu:").and_then(|s| s.parse::<usize>().ok())
+}
+
+fn parse_gpu_metric_index(metric: &str) -> Option<(&str, usize)> {
+    let (base, idx_str) = metric.split_once(':')?;
+    let idx = idx_str.parse::<usize>().ok()?;
+    let parsed = alcor_core::monitors::Reading::parse(base)?;
+    (device_kind(parsed.metric) == Some("gpu")).then_some((base, idx))
+}
+
+fn is_battery_module(m: &DeskModule) -> bool {
+    match &m.kind {
+        DeskModuleKind::Group { cat, .. } => cat.eq_ignore_ascii_case("battery"),
+        DeskModuleKind::Curve { metric } | DeskModuleKind::Kpi { metric } => {
+            let lower = metric.to_ascii_lowercase();
+            lower == "battery" || lower == "batterypower"
+        }
+    }
+}
+
+fn module_is_available(m: &DeskModule, extras: Option<&XboxExtras>) -> bool {
+    let Some(ex) = extras else {
+        return true;
+    };
+    if is_battery_module(m) {
+        return ex.has_battery;
+    }
+    match &m.kind {
+        DeskModuleKind::Group { cat, .. } => {
+            if let Some(idx) = parse_gpu_cat_index(cat) {
+                return ex.gpu_devices.is_empty() || idx < ex.gpu_devices.len();
+            }
+            true
+        }
+        DeskModuleKind::Curve { metric } | DeskModuleKind::Kpi { metric } => {
+            if let Some((_, idx)) = parse_gpu_metric_index(metric) {
+                return ex.gpu_devices.is_empty() || idx < ex.gpu_devices.len();
+            }
+            true
+        }
+    }
+}
+
+fn cat_gpu_index(cat: &str, extras: Option<&XboxExtras>) -> Option<usize> {
+    if let Some(idx) = parse_gpu_cat_index(cat) {
+        return Some(idx);
+    }
+    if cat == "gpu" {
+        let ex = extras?;
+        return ex
+            .gpu_devices
+            .iter()
+            .position(|(k, _)| k == &ex.main_gpu_key)
+            .or((!ex.gpu_devices.is_empty()).then_some(0));
+    }
+    None
+}
+
 /// Resolves the modules to lay out and the `(origin_x, origin_y)` cell shift for
-/// `FpsIdleMode`:
-/// - `AlwaysShow`: all modules at original coordinates.
-/// - `HideAndShrink` (when idle): non-FPS modules only, shifted so `(min_x, min_y)` maps to `(0, 0)`
-///   and the window shrinks tightly around the remaining visible modules.
-/// - `HideKeepSlot` (when idle): full grid preserved, FPS modules skipped during paint.
+/// `FpsIdleMode` while automatically skipping hardware modules absent on this device
+/// (e.g. Battery on a desktop PC, or `GPU 1` after disconnecting an eGPU).
 fn layout_modules<'a>(
     extras: Option<&'a XboxExtras>,
     all: &'a [DeskModule],
 ) -> (Vec<&'a DeskModule>, u8, u8, bool) {
+    let available: Vec<&DeskModule> = all
+        .iter()
+        .filter(|m| module_is_available(m, extras))
+        .collect();
     let mode = extras.map_or(crate::settings::FpsIdleMode::AlwaysShow, |e| e.fps_idle_mode);
     let fps_active = extras.is_some_and(|e| e.fps.active);
     if fps_active || mode == crate::settings::FpsIdleMode::AlwaysShow {
-        return (all.iter().collect(), 0, 0, false);
+        let min_x = available.iter().map(|m| m.x).min().unwrap_or(0);
+        let min_y = available.iter().map(|m| m.y).min().unwrap_or(0);
+        return (available, min_x, min_y, false);
     }
     match mode {
-        crate::settings::FpsIdleMode::AlwaysShow => (all.iter().collect(), 0, 0, false),
-        crate::settings::FpsIdleMode::HideKeepSlot => (all.iter().collect(), 0, 0, true),
+        crate::settings::FpsIdleMode::AlwaysShow => (available, 0, 0, false),
+        crate::settings::FpsIdleMode::HideKeepSlot => {
+            let min_x = available.iter().map(|m| m.x).min().unwrap_or(0);
+            let min_y = available.iter().map(|m| m.y).min().unwrap_or(0);
+            (available, min_x, min_y, true)
+        }
         crate::settings::FpsIdleMode::HideAndShrink => {
-            let visible: Vec<&DeskModule> = all
-                .iter()
+            let visible: Vec<&DeskModule> = available
+                .into_iter()
                 .filter(|m| !is_fps_only_module(m))
                 .collect();
             if visible.is_empty() {
@@ -244,7 +312,22 @@ pub(in crate::frontend) fn shorten_hw_name(raw: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-fn cat_accent(cat: &str, dark: bool) -> (Hsla, Option<Hsla>) {
+fn cat_accent(cat: &str, dark: bool, extras: Option<&XboxExtras>) -> (Hsla, Option<Hsla>) {
+    if let Some(gpu_idx) = parse_gpu_cat_index(cat) {
+        let hue = match gpu_idx % 3 {
+            0 => 160. / 360.,
+            1 => 174. / 360.,
+            _ => 145. / 360.,
+        };
+        return (
+            if dark {
+                hsla(hue, 0.74, 0.54, 1.0)
+            } else {
+                hsla(hue, 0.80, 0.34, 1.0)
+            },
+            None,
+        );
+    }
     match cat {
         "cpu" => (
             if dark {
@@ -302,6 +385,33 @@ fn cat_accent(cat: &str, dark: bool) -> (Hsla, Option<Hsla>) {
             },
             None,
         ),
+        "battery" => {
+            let state = extras.map(|e| e.battery_state.as_str()).unwrap_or("");
+            let col = match state {
+                "discharging" => {
+                    if dark {
+                        hsla(38. / 360., 0.95, 0.58, 1.0)
+                    } else {
+                        hsla(34. / 360., 0.90, 0.44, 1.0)
+                    }
+                }
+                "charging" => {
+                    if dark {
+                        hsla(152. / 360., 0.76, 0.52, 1.0)
+                    } else {
+                        hsla(156. / 360., 0.82, 0.36, 1.0)
+                    }
+                }
+                _ => {
+                    if dark {
+                        hsla(142. / 360., 0.62, 0.52, 1.0)
+                    } else {
+                        hsla(145. / 360., 0.66, 0.36, 1.0)
+                    }
+                }
+            };
+            (col, None)
+        }
         _ => (
             if dark {
                 hsla(173. / 360., 0.76, 0.54, 1.0)
@@ -325,18 +435,31 @@ fn cat_of_metric(m: Metric) -> &'static str {
         Metric::Memory | Metric::MemoryUsed => "memory",
         Metric::Disk | Metric::DiskActive | Metric::DiskTemperature => "disk",
         Metric::Network => "network",
-        Metric::Battery | Metric::Uptime => "other",
+        Metric::Battery | Metric::BatteryPower => "battery",
+        Metric::Uptime => "other",
     }
 }
 
-fn cat_title(cat: &str) -> String {
+fn cat_title(cat: &str, extras: Option<&XboxExtras>) -> String {
+    if let Some(idx) = parse_gpu_cat_index(cat) {
+        return format!("GPU {idx}");
+    }
+    if cat == "gpu" {
+        if let Some(ex) = extras
+            && ex.gpu_devices.len() > 1
+            && let Some(idx) = cat_gpu_index(cat, extras)
+        {
+            return format!("GPU {idx}");
+        }
+        return "GPU".into();
+    }
     match cat {
         "cpu" => "CPU".into(),
-        "gpu" => "GPU".into(),
         "memory" => crate::frontend::theme::label("components.alcor.desk.catMemory"),
         "disk" => crate::frontend::theme::label("components.alcor.desk.catDisk"),
         "network" => crate::frontend::theme::label("components.alcor.desk.catNetwork"),
         "fps" => crate::frontend::theme::label("components.alcor.desk.catFps"),
+        "battery" => crate::frontend::theme::label("components.metrics.group.battery"),
         _ => crate::frontend::theme::label("components.alcor.desk.catSystem"),
     }
 }
@@ -356,13 +479,26 @@ fn clean_metric_label(m: Metric) -> String {
         Metric::Disk => label("components.alcor.desk.rw"),
         Metric::DiskActive => label("components.alcor.desk.activeTime"),
         Metric::Network => label("components.alcor.desk.netIo"),
-        Metric::Battery => label("components.alcor.desk.battery"),
+        Metric::Battery => label("components.metric.battery.option"),
+        Metric::BatteryPower => label("components.metric.batteryPower.option"),
         Metric::Uptime => label("components.alcor.desk.uptime"),
     }
 }
 
-fn metric_full_title(m: Metric) -> String {
-    let cat = cat_title(cat_of_metric(m));
+fn metric_full_title(m: Metric, gpu_idx: Option<usize>, multi_gpu: bool) -> String {
+    if m == Metric::BatteryPower {
+        return crate::frontend::theme::label("components.metric.batteryPower.name");
+    }
+    if m == Metric::Battery {
+        return crate::frontend::theme::label("components.metric.battery.name");
+    }
+    let cat = if let Some(idx) = gpu_idx
+        && multi_gpu
+    {
+        format!("GPU {idx}")
+    } else {
+        cat_title(cat_of_metric(m), None)
+    };
     let sub = clean_metric_label(m);
     format!("{cat} {sub}")
 }
@@ -397,15 +533,15 @@ fn cat_hw_subtitle(cat: &str, extras: Option<&XboxExtras>) -> String {
     let Some(ex) = extras else {
         return String::new();
     };
+    if let Some(idx) = cat_gpu_index(cat, extras) {
+        return ex
+            .gpu_devices
+            .get(idx)
+            .map(|(_, n)| shorten_hw_name(n))
+            .unwrap_or_default();
+    }
     match cat {
         "cpu" => shorten_hw_name(&ex.cpu_model),
-        "gpu" => ex
-            .gpu_devices
-            .iter()
-            .find(|(k, _)| k == &ex.main_gpu_key)
-            .or_else(|| ex.gpu_devices.first())
-            .map(|(_, n)| shorten_hw_name(n))
-            .unwrap_or_default(),
         "memory" => match (ex.ram_used_gb, ex.ram_total_gb) {
             (Some(u), Some(t)) if t > 0.0 => alcor_core::tr!(
                 "components.alcor.desk.memUsedDetail",
@@ -425,6 +561,13 @@ fn cat_hw_subtitle(cat: &str, extras: Option<&XboxExtras>) -> String {
             .map(|(_, n)| shorten_hw_name(n))
             .unwrap_or_default(),
         "fps" => ex.rtss_api.clone().unwrap_or_default(),
+        "battery" => match ex.battery_state.as_str() {
+            "charging" => crate::frontend::theme::label("components.alcor.desk.batCharging"),
+            "discharging" => crate::frontend::theme::label("components.alcor.desk.batDischarging"),
+            "full" => crate::frontend::theme::label("components.alcor.desk.batFull"),
+            "idle" => crate::frontend::theme::label("components.alcor.desk.batPlugged"),
+            _ => String::new(),
+        },
         _ => String::new(),
     }
 }
@@ -659,7 +802,7 @@ fn resolve_metric(metric_key: &str, drawn: &Drawn<'_>) -> ResolvedMetric {
         }
     }
 
-    // 2. Standard hardware/system gauge + curve lookup
+    // 2. Standard hardware/system gauge + curve lookup (supports multi-GPU `gpuMetric:N`)
     let stripped = metric_key
         .strip_suffix(":read")
         .or_else(|| metric_key.strip_suffix(":write"))
@@ -667,27 +810,69 @@ fn resolve_metric(metric_key: &str, drawn: &Drawn<'_>) -> ResolvedMetric {
         .or_else(|| metric_key.strip_suffix(":tx"))
         .unwrap_or(metric_key);
 
-    let found_idx = drawn
-        .gauges
-        .iter()
-        .position(|g| g.reading.text().eq_ignore_ascii_case(stripped))
-        .or_else(|| {
-            alcor_core::monitors::Reading::parse(stripped).and_then(|parsed| {
-                drawn
-                    .gauges
-                    .iter()
-                    .position(|g| g.reading.metric == parsed.metric)
+    let gpu_indexed = parse_gpu_metric_index(stripped);
+    let multi_gpu = extras.is_some_and(|e| e.gpu_devices.len() > 1);
+    let (lookup_key, explicit_gpu_idx): (&str, Option<usize>) = match gpu_indexed {
+        Some((base, idx)) => (base, Some(idx)),
+        None => (stripped, None),
+    };
+
+    let found_idx = if let Some(gpu_idx) = explicit_gpu_idx {
+        alcor_core::monitors::Reading::parse(lookup_key).and_then(|parsed| {
+            let target_key = extras
+                .and_then(|e| e.gpu_devices.get(gpu_idx))
+                .map(|(k, _)| k.as_str());
+            let target_is_main = extras.is_some_and(|e| {
+                target_key == Some(e.main_gpu_key.as_str()) || e.gpu_devices.len() <= 1
+            });
+            drawn.gauges.iter().position(|g| {
+                g.reading.metric == parsed.metric
+                    && match (g.reading.device.as_deref(), target_key) {
+                        (Some(d), Some(tk)) => d == tk,
+                        (None, _) => target_is_main,
+                        _ => false,
+                    }
             })
-        });
+        })
+    } else {
+        drawn
+            .gauges
+            .iter()
+            .position(|g| g.reading.text().eq_ignore_ascii_case(stripped))
+            .or_else(|| {
+                alcor_core::monitors::Reading::parse(stripped).and_then(|parsed| {
+                    drawn
+                        .gauges
+                        .iter()
+                        .position(|g| g.reading.metric == parsed.metric)
+                })
+            })
+    };
 
     if let Some(idx) = found_idx {
         let g = &drawn.gauges[idx];
-        let cat = cat_of_metric(g.reading.metric);
+        let base_cat = cat_of_metric(g.reading.metric);
+        let cat = if let Some(gi) = explicit_gpu_idx {
+            match gi % 3 {
+                0 => "gpu:0",
+                1 => "gpu:1",
+                _ => "gpu:2",
+            }
+        } else {
+            base_cat
+        };
         let y_max_label = extras
             .and_then(|e| e.y_max_labels.get(idx))
             .cloned()
             .unwrap_or_default();
-        let subtitle = cat_hw_subtitle(cat, extras);
+        let subtitle = if let Some(gi) = explicit_gpu_idx {
+            extras
+                .and_then(|e| e.gpu_devices.get(gi))
+                .map(|(_, n)| shorten_hw_name(n))
+                .unwrap_or_default()
+        } else {
+            cat_hw_subtitle(base_cat, extras)
+        };
         let raw_curve = drawn.curves.get(idx);
 
         if matches!(g.reading.metric, Metric::Disk | Metric::Network) {
@@ -715,7 +900,7 @@ fn resolve_metric(metric_key: &str, drawn: &Drawn<'_>) -> ResolvedMetric {
             let v2 = format!("{l2} {}", pair_part_text(g, 1));
             return ResolvedMetric {
                 cat,
-                title: metric_full_title(g.reading.metric),
+                title: metric_full_title(g.reading.metric, explicit_gpu_idx, multi_gpu),
                 value_primary: v1.clone(),
                 value_secondary: Some((v1, v2)),
                 subtitle,
@@ -737,7 +922,7 @@ fn resolve_metric(metric_key: &str, drawn: &Drawn<'_>) -> ResolvedMetric {
             });
         return ResolvedMetric {
             cat,
-            title: metric_full_title(g.reading.metric),
+            title: metric_full_title(g.reading.metric, explicit_gpu_idx, multi_gpu),
             value_primary: single_gauge_value_text(g),
             value_secondary: None,
             subtitle,
@@ -748,17 +933,34 @@ fn resolve_metric(metric_key: &str, drawn: &Drawn<'_>) -> ResolvedMetric {
         };
     }
 
-    let parsed_metric = alcor_core::monitors::Reading::parse(stripped).map(|r| r.metric);
-    let cat = parsed_metric.map(cat_of_metric).unwrap_or("cpu");
+    let parsed_metric = alcor_core::monitors::Reading::parse(lookup_key).map(|r| r.metric);
+    let base_cat = parsed_metric.map(cat_of_metric).unwrap_or("cpu");
+    let cat = if let Some(gi) = explicit_gpu_idx {
+        match gi % 3 {
+            0 => "gpu:0",
+            1 => "gpu:1",
+            _ => "gpu:2",
+        }
+    } else {
+        base_cat
+    };
     let title = parsed_metric
-        .map(metric_full_title)
+        .map(|m| metric_full_title(m, explicit_gpu_idx, multi_gpu))
         .unwrap_or_else(|| metric_key.to_string());
+    let subtitle = if let Some(gi) = explicit_gpu_idx {
+        extras
+            .and_then(|e| e.gpu_devices.get(gi))
+            .map(|(_, n)| shorten_hw_name(n))
+            .unwrap_or_default()
+    } else {
+        cat_hw_subtitle(base_cat, extras)
+    };
     ResolvedMetric {
         cat,
         title,
         value_primary: "--".into(),
         value_secondary: None,
-        subtitle: cat_hw_subtitle(cat, extras),
+        subtitle,
         y_max_label: String::new(),
         samples1: Vec::new(),
         samples2: None,
@@ -904,10 +1106,22 @@ pub(in crate::frontend) fn panel(
         let card = match &module.kind {
             DeskModuleKind::Group { cat, cols } => {
                 let cols = (*cols).clamp(1, 4);
-                let (accent, _) = cat_accent(cat, dark);
-                let title = cat_title(cat);
+                let (accent, _) = cat_accent(cat, dark, extras);
+                let title = cat_title(cat, extras);
                 let hw = cat_hw_subtitle(cat, extras);
                 let mut rows: Vec<(String, String, Level)> = Vec::new();
+                let is_gpu_group = cat == "gpu" || parse_gpu_cat_index(cat).is_some();
+                let gpu_target_idx = if is_gpu_group {
+                    cat_gpu_index(cat, extras)
+                } else {
+                    None
+                };
+                let gpu_target_key = gpu_target_idx
+                    .and_then(|i| extras.and_then(|e| e.gpu_devices.get(i)))
+                    .map(|(k, _)| k.as_str());
+                let gpu_target_is_main = extras.is_none_or(|e| {
+                    gpu_target_key == Some(e.main_gpu_key.as_str()) || e.gpu_devices.len() <= 1
+                });
 
                 if cat.eq_ignore_ascii_case("fps") {
                     let default_fps = [
@@ -948,7 +1162,20 @@ pub(in crate::frontend) fn panel(
                     }
                 } else {
                     for g in drawn.gauges {
-                        if cat_of_metric(g.reading.metric) != cat.as_str() {
+                        let m_cat = cat_of_metric(g.reading.metric);
+                        if is_gpu_group {
+                            if m_cat != "gpu" {
+                                continue;
+                            }
+                            let matches_gpu = match (g.reading.device.as_deref(), gpu_target_key) {
+                                (Some(d), Some(tk)) => d == tk,
+                                (None, _) => gpu_target_is_main,
+                                _ => false,
+                            };
+                            if !matches_gpu {
+                                continue;
+                            }
+                        } else if m_cat != cat.as_str() {
                             continue;
                         }
                         if let Some(ex) = extras
@@ -1096,7 +1323,7 @@ pub(in crate::frontend) fn panel(
             }
             DeskModuleKind::Kpi { metric } => {
                 let res = resolve_metric(metric, drawn);
-                let (accent, _) = cat_accent(res.cat, dark);
+                let (accent, _) = cat_accent(res.cat, dark, extras);
                 let big_fs = (if module.h >= 3 { 24.0 } else { 18.5 } * scale).round();
                 let hdr_fs = (11.5 * scale).round();
                 card_shell
@@ -1139,7 +1366,7 @@ pub(in crate::frontend) fn panel(
             }
             DeskModuleKind::Curve { metric } => {
                 let res = resolve_metric(metric, drawn);
-                let (primary_stroke, secondary_stroke) = cat_accent(res.cat, dark);
+                let (primary_stroke, secondary_stroke) = cat_accent(res.cat, dark, extras);
                 let primary_fill = primary_stroke.opacity(if dark { 0.22 } else { 0.16 });
                 let is_large = module.w >= 6 && module.h >= 5;
                 let hdr_fs = (11.5 * scale).round();

@@ -413,15 +413,16 @@ impl Desktop {
                 _ => String::new(),
             };
             let mut only = row(group.into(), group_title, detail, None);
-            // The battery is offered where there is one, or once chosen.
-            if group == "other"
+            // The battery group is offered only where a physical battery exists, or once chosen.
+            if group == "battery"
                 && hardware.is_none_or(|h| h.batteries.is_empty())
                 && !chosen
                     .iter()
-                    .any(|reading| reading.metric == Metric::Battery)
+                    .any(|reading| matches!(reading.metric, Metric::Battery | Metric::BatteryPower))
             {
-                only.metrics.retain(|metric| *metric != Metric::Battery);
+                return Vec::new();
             }
+            let _ = &mut only;
             return vec![only];
         };
         let devices = devices(snapshot, kind);
@@ -440,10 +441,10 @@ impl Desktop {
                 vec![row(group.into(), group_title, detail, None)]
             }
             many if kind == "gpu" => {
-                // The main GPU's row holds the readings without a device,
-                // which follow it; the others name theirs.
+                // Keep exact Windows Task Manager GPU 0, GPU 1, ... enumeration order;
+                // the main GPU still aliases legacy device-less readings for upgrade compatibility.
                 let main = main_gpu_key(snapshot, many);
-                let mut rows = Vec::new();
+                let mut rows = Vec::with_capacity(many.len());
                 for (index, device) in many.iter().enumerate() {
                     let is_main = main.as_deref() == Some(device.key.as_str());
                     let detail = if is_main {
@@ -453,16 +454,14 @@ impl Desktop {
                     };
                     let mut gpu = row(
                         format!("gpu-{index}"),
-                        device.title.clone(),
+                        format!("GPU {index} · {}", device.name),
                         detail,
                         (!is_main).then(|| device.key.clone()),
                     );
                     if is_main {
                         gpu.alias = Some(device.key.clone());
-                        rows.insert(0, gpu);
-                    } else {
-                        rows.push(gpu);
                     }
+                    rows.push(gpu);
                 }
                 rows
             }
@@ -1480,6 +1479,9 @@ impl Desktop {
                 }
                 let kind = kind_opt?;
                 let rows = self.option_rows(kind, chosen);
+                if rows.is_empty() {
+                    return None;
+                }
                 if lifted {
                     if let Some((lift, body)) = block_lifted.zip(reorder.bounds(id, "", "")) {
                         let at = lift.origin() - body.origin;

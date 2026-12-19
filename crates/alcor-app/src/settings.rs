@@ -1153,7 +1153,8 @@ fn metric_category(m: alcor_core::monitors::Metric) -> &'static str {
         | Metric::GpuFan => "gpu",
         Metric::Disk | Metric::DiskActive | Metric::DiskTemperature => "disk",
         Metric::Network => "network",
-        Metric::Battery | Metric::Uptime => "system",
+        Metric::Battery | Metric::BatteryPower => "battery",
+        Metric::Uptime => "other",
     }
 }
 

@@ -152,6 +152,7 @@ fn fps_metric_label(key: &str) -> String {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn count_group_rows(
     cat: &str,
     metrics: &[Reading],
@@ -162,6 +163,8 @@ fn count_group_rows(
     rtss_low_01: bool,
     rtss_avg: bool,
     rtss_api: bool,
+    gpu_keys: &[String],
+    main_gpu_key: &str,
 ) -> usize {
     if cat.eq_ignore_ascii_case("fps") {
         let mut n = 0usize;
@@ -187,6 +190,34 @@ fn count_group_rows(
         }
         return n.max(1);
     }
+    if cat == "gpu" || cat.starts_with("gpu:") {
+        let target_idx: Option<usize> = if let Some(idx_str) = cat.strip_prefix("gpu:") {
+            idx_str.parse::<usize>().ok()
+        } else {
+            gpu_keys
+                .iter()
+                .position(|k| k == main_gpu_key)
+                .or((!gpu_keys.is_empty()).then_some(0))
+        };
+        let target_key = target_idx.and_then(|i| gpu_keys.get(i));
+        let target_is_main =
+            target_key.is_some_and(|k| k == main_gpu_key) || gpu_keys.len() <= 1;
+        let mut n = 0usize;
+        for r in metrics {
+            if device_kind(r.metric) != Some("gpu") {
+                continue;
+            }
+            let matches = match (&r.device, target_key) {
+                (Some(d), Some(tk)) => d == tk,
+                (None, _) => target_is_main,
+                _ => false,
+            };
+            if matches {
+                n += 1;
+            }
+        }
+        return n.max(1);
+    }
     let mut n = 0usize;
     for r in metrics {
         let c = match r.metric {
@@ -200,7 +231,8 @@ fn count_group_rows(
             Metric::Memory | Metric::MemoryUsed => "memory",
             Metric::Disk | Metric::DiskActive | Metric::DiskTemperature => "disk",
             Metric::Network => "network",
-            Metric::Battery | Metric::Uptime => "other",
+            Metric::Battery | Metric::BatteryPower => "battery",
+            Metric::Uptime => "other",
         };
         if c == cat {
             n += if matches!(r.metric, Metric::Disk | Metric::Network) {
@@ -242,7 +274,10 @@ pub(in crate::frontend) struct DeskDesignerState {
     draft_rtss_avg: bool,
     draft_rtss_api: bool,
     draft_fps_order: Vec<String>,
-    expanded_group: Option<&'static str>,
+    expanded_group: Option<String>,
+    selected_gpu_idx: usize,
+    gpu_keys: Vec<String>,
+    main_gpu_key: String,
     initial: DeskDesignerSnapshot,
     undo_stack: Vec<DeskDesignerSnapshot>,
     pub palette_tab: DesignerPaletteTab,
@@ -273,12 +308,34 @@ impl DeskDesignerState {
         draft_fps_order: Vec<String>,
         editing_preset_name: String,
         rtss_live: bool,
+        gpu_keys: Vec<String>,
+        main_gpu_key: String,
     ) -> Self {
         let mut modules = if initial_mods.is_empty() {
             desk_template_modules("classic")
         } else {
             initial_mods.to_vec()
         };
+        let main_gpu_idx = gpu_keys
+            .iter()
+            .position(|k| k == &main_gpu_key)
+            .unwrap_or(0);
+        // On multi-GPU machines, normalize legacy single `"gpu"` group modules to `"gpu:<main_idx>"`
+        // before snapshotting `initial` so every GPU occupies its own independent tile cleanly.
+        if gpu_keys.len() > 1 {
+            let target = format!("gpu:{main_gpu_idx}");
+            let already_has_target = modules.iter().any(|m| {
+                matches!(&m.kind, DeskModuleKind::Group { cat, .. } if cat == &target)
+            });
+            for m in &mut modules {
+                if let DeskModuleKind::Group { cat, .. } = &mut m.kind
+                    && cat == "gpu"
+                    && !already_has_target
+                {
+                    *cat = target.clone();
+                }
+            }
+        }
         sanitize_desk_modules(&mut modules);
         enforce_desk_group_min_sizes(&mut modules, |cat| {
             count_group_rows(
@@ -291,6 +348,8 @@ impl DeskDesignerState {
                 draft_rtss_low_01,
                 draft_rtss_avg,
                 draft_rtss_api,
+                &gpu_keys,
+                &main_gpu_key,
             )
         });
         let draft_fps_order = normalize_fps_order(&draft_fps_order);
@@ -320,6 +379,9 @@ impl DeskDesignerState {
             draft_rtss_api,
             draft_fps_order,
             expanded_group: None,
+            selected_gpu_idx: main_gpu_idx,
+            gpu_keys,
+            main_gpu_key,
             initial,
             undo_stack: Vec::new(),
             palette_tab: DesignerPaletteTab::Curve,
@@ -384,6 +446,8 @@ impl DeskDesignerState {
             self.draft_rtss_low_01,
             self.draft_rtss_avg,
             self.draft_rtss_api,
+            &self.gpu_keys,
+            &self.main_gpu_key,
         )
     }
 
@@ -584,52 +648,28 @@ const PALETTE_METRICS: &[PaletteEntry] = &[
     },
     PaletteEntry {
         key: "battery",
-        cat: "other",
+        cat: "battery",
         title_key: "components.alcor.designer.mBattery",
         unit: "%",
         tip_key: "components.alcor.metricTip.battery",
     },
-];
-
-const PALETTE_GROUPS: &[(&str, &str, &str)] = &[
-    (
-        "cpu",
-        "components.metrics.group.cpu",
-        "components.alcor.designer.grpCpuDesc",
-    ),
-    (
-        "gpu",
-        "components.metrics.group.gpu",
-        "components.alcor.designer.grpGpuDesc",
-    ),
-    (
-        "memory",
-        "components.metrics.group.memory",
-        "components.alcor.designer.grpMemDesc",
-    ),
-    (
-        "disk",
-        "components.metrics.group.disk",
-        "components.alcor.designer.grpDiskDesc",
-    ),
-    (
-        "network",
-        "components.metrics.group.network",
-        "components.alcor.designer.grpNetDesc",
-    ),
-    (
-        "fps",
-        "components.metrics.fpsGroup",
-        "components.alcor.designer.grpFpsDesc",
-    ),
-    (
-        "other",
-        "components.metrics.group.other",
-        "components.alcor.designer.grpSysDesc",
-    ),
+    PaletteEntry {
+        key: "batteryPower",
+        cat: "battery",
+        title_key: "components.alcor.designer.mBatteryPower",
+        unit: "W",
+        tip_key: "components.alcor.metricTip.batteryPower",
+    },
 ];
 
 fn designer_cat_color(cat: &str) -> Hsla {
+    if let Some(idx) = cat.strip_prefix("gpu:").and_then(|s| s.parse::<usize>().ok()) {
+        return match idx % 3 {
+            0 => hsla(160. / 360., 0.72, 0.46, 1.0),
+            1 => hsla(174. / 360., 0.76, 0.42, 1.0),
+            _ => hsla(145. / 360., 0.70, 0.44, 1.0),
+        };
+    }
     match cat {
         "cpu" => hsla(199. / 360., 0.88, 0.54, 1.0),
         "gpu" => hsla(160. / 360., 0.72, 0.46, 1.0),
@@ -637,16 +677,35 @@ fn designer_cat_color(cat: &str) -> Hsla {
         "disk" => hsla(38. / 360., 0.92, 0.50, 1.0),
         "network" => hsla(215. / 360., 0.88, 0.58, 1.0),
         "fps" => hsla(350. / 360., 0.85, 0.58, 1.0),
+        "battery" => hsla(145. / 360., 0.68, 0.44, 1.0),
         _ => hsla(175. / 360., 0.72, 0.44, 1.0),
     }
 }
 
-fn designer_metric_info(key: &str) -> (String, &'static str, &'static str) {
+fn designer_metric_info(key: &str) -> (String, String, &'static str) {
+    if let Some((base, idx_str)) = key.split_once(':')
+        && let Ok(gpu_idx) = idx_str.parse::<usize>()
+        && let Some(entry) = PALETTE_METRICS
+            .iter()
+            .find(|e| e.cat == "gpu" && e.key.eq_ignore_ascii_case(base))
+    {
+        let base_lbl = label(entry.title_key);
+        let short_sub = base_lbl
+            .strip_prefix("GPU ")
+            .or_else(|| base_lbl.strip_prefix("GPU"))
+            .unwrap_or(&base_lbl)
+            .trim();
+        return (
+            format!("GPU {gpu_idx} {short_sub}"),
+            format!("gpu:{gpu_idx}"),
+            entry.unit,
+        );
+    }
     if let Some(entry) = PALETTE_METRICS
         .iter()
         .find(|e| e.key.eq_ignore_ascii_case(key))
     {
-        return (label(entry.title_key), entry.cat, entry.unit);
+        return (label(entry.title_key), entry.cat.to_string(), entry.unit);
     }
     let cat = if key.starts_with("gpu") {
         "gpu"
@@ -658,14 +717,17 @@ fn designer_metric_info(key: &str) -> (String, &'static str, &'static str) {
         "network"
     } else if key.starts_with("fps") {
         "fps"
+    } else if key.starts_with("battery") {
+        "battery"
     } else {
         "cpu"
     };
-    (key.to_string(), cat, "")
+    (key.to_string(), cat.to_string(), "")
 }
 
 fn designer_kpi_sample(key: &str, unit: &str) -> String {
-    match key {
+    let base = key.split_once(':').map_or(key, |(b, _)| b);
+    match base {
         "cpu" => "28%".into(),
         "cpuTemperature" => "56 °C".into(),
         "cpuClock" => "4.8 GHz".into(),
@@ -688,6 +750,7 @@ fn designer_kpi_sample(key: &str, unit: &str) -> String {
         "fps_low_01" => "96 FPS".into(),
         "fps_avg" => "138 FPS".into(),
         "battery" => "86%".into(),
+        "batteryPower" => "-16.4 W".into(),
         _ if !unit.is_empty() => format!("-- {unit}"),
         _ => "--".into(),
     }
@@ -695,11 +758,11 @@ fn designer_kpi_sample(key: &str, unit: &str) -> String {
 
 impl Desktop {
     /// Collects the currently checked desktop-monitor readings per group category
-    /// (reading from the open designer's draft state when active) so the canvas
-    /// & palette update live as checkboxes and orders change.
-    fn designer_group_items(&self, rtss_live: bool) -> std::collections::HashMap<&'static str, Vec<String>> {
-        let mut map: std::collections::HashMap<&'static str, Vec<String>> =
-            std::collections::HashMap::with_capacity(8);
+    /// (including independent `gpu:0`, `gpu:1`, ... entries on multi-GPU systems
+    /// and dedicated `battery` group) so canvas & palette stay 100% in sync.
+    fn designer_group_items(&self, rtss_live: bool) -> std::collections::HashMap<String, Vec<String>> {
+        let mut map: std::collections::HashMap<String, Vec<String>> =
+            std::collections::HashMap::with_capacity(12);
         let (chosen, order, show_fps, show_low_fps, r_ft, r_01, r_avg, r_api, fps_order): (
             &[Reading],
             &[Metric],
@@ -736,8 +799,43 @@ impl Desktop {
                 normalize_fps_order(&a.desktop_fps_order),
             )
         };
+        let gpu_devs = devices(self.snapshot.as_deref(), "gpu");
+        let main_gpu = main_gpu_key(self.snapshot.as_deref(), &gpu_devs).unwrap_or_default();
         let kinds = arranged(order);
-        for kind in kinds {
+        for kind in &kinds {
+            if kind.key == "gpu" && gpu_devs.len() > 1 {
+                for (g_idx, gdev) in gpu_devs.iter().enumerate() {
+                    let is_main = gdev.key == main_gpu;
+                    let mut items: Vec<String> = Vec::new();
+                    for metric in &kind.metrics {
+                        let matched = chosen.iter().any(|r| {
+                            r.metric == *metric
+                                && match r.device.as_deref() {
+                                    Some(d) => d == gdev.key.as_str(),
+                                    None => is_main,
+                                }
+                        });
+                        if matched {
+                            items.push(label(&format!(
+                                "components.metric.{}.option",
+                                metric_key(*metric)
+                            )));
+                        }
+                    }
+                    map.insert(format!("gpu:{g_idx}"), items);
+                }
+                // Also populate legacy `"gpu"` key from main GPU for any unnormalized reference
+                let main_idx = gpu_devs
+                    .iter()
+                    .position(|d| d.key == main_gpu)
+                    .unwrap_or(0);
+                let main_items = map
+                    .get(&format!("gpu:{main_idx}"))
+                    .cloned()
+                    .unwrap_or_default();
+                map.insert("gpu".to_string(), main_items);
+                continue;
+            }
             let mut items: Vec<String> = Vec::new();
             for metric in &kind.metrics {
                 if chosen.iter().any(|r| r.metric == *metric) {
@@ -747,7 +845,7 @@ impl Desktop {
                     }
                 }
             }
-            map.insert(kind.key, items);
+            map.insert(kind.key.to_string(), items);
         }
 
         let mut fps_items: Vec<String> = Vec::new();
@@ -765,7 +863,7 @@ impl Desktop {
                 fps_items.push(fps_metric_label(k));
             }
         }
-        map.insert("fps", fps_items);
+        map.insert("fps".to_string(), fps_items);
         map
     }
 
@@ -775,6 +873,9 @@ impl Desktop {
             return ds.row_count(cat, rtss_live);
         }
         let a = &self.held.settings.alcor;
+        let gpu_devs = devices(self.snapshot.as_deref(), "gpu");
+        let main_gpu = main_gpu_key(self.snapshot.as_deref(), &gpu_devs).unwrap_or_default();
+        let gpu_keys: Vec<String> = gpu_devs.into_iter().map(|d| d.key).collect();
         count_group_rows(
             cat,
             &self.held.settings.desktop_monitor.metrics,
@@ -785,6 +886,8 @@ impl Desktop {
             a.rtss.show_low_01_fps,
             a.rtss.show_avg_fps,
             a.rtss.show_api,
+            &gpu_keys,
+            &main_gpu,
         )
     }
 
@@ -797,7 +900,8 @@ impl Desktop {
     /// RTSS-only metrics require live RTSS; CPU temperature/power and unreported disk
     /// temperature require kernel sensors; battery requires a physical battery.
     fn designer_metric_unavailable(&self, key: &str, rtss_live: bool) -> Option<DesignerItemBlock> {
-        match key {
+        let base = key.split_once(':').map_or(key, |(b, _)| b);
+        match base {
             "fps_frametime" | "fps_low_01" | "fps_avg" => {
                 (!rtss_live).then_some(DesignerItemBlock::NeedsRtss)
             }
@@ -827,7 +931,7 @@ impl Desktop {
                 (!self.held.settings.kernel_sensors && !has_live)
                     .then_some(DesignerItemBlock::NeedsKernelSensors)
             }
-            "battery" => {
+            "battery" | "batteryPower" => {
                 let has_bat = self
                     .snapshot
                     .as_deref()
@@ -859,6 +963,9 @@ impl Desktop {
                 }
             })
             .unwrap_or(default_name);
+        let gpu_devs = devices(self.snapshot.as_deref(), "gpu");
+        let main_gpu = main_gpu_key(self.snapshot.as_deref(), &gpu_devs).unwrap_or_default();
+        let gpu_keys: Vec<String> = gpu_devs.into_iter().map(|d| d.key).collect();
         let dm = &self.held.settings.desktop_monitor;
         let state = DeskDesignerState::new(
             &initial,
@@ -873,6 +980,8 @@ impl Desktop {
             a.desktop_fps_order.clone(),
             preset_name,
             rtss_live,
+            gpu_keys,
+            main_gpu,
         );
         self.monitors.desk_designer = Some(state);
         self.sync_monitors(None, cx);
@@ -1089,6 +1198,8 @@ impl Desktop {
                     ds.draft_rtss_low_01,
                     ds.draft_rtss_avg,
                     ds.draft_rtss_api,
+                    &ds.gpu_keys,
+                    &ds.main_gpu_key,
                 )
             });
             let next_mods = ds.modules;
@@ -1325,11 +1436,17 @@ impl Desktop {
 
                 let (title, cat, group_cols) = match &m.kind {
                     DeskModuleKind::Group { cat, cols } => {
-                        let t = match cat.as_str() {
-                            "fps" => label("components.metrics.fpsGroup"),
-                            other => label(&format!("components.metrics.group.{other}")),
+                        let t = if let Some(idx_str) = cat.strip_prefix("gpu:")
+                            && let Ok(idx) = idx_str.parse::<usize>()
+                        {
+                            format!("GPU {idx}")
+                        } else {
+                            match cat.as_str() {
+                                "fps" => label("components.metrics.fpsGroup"),
+                                other => label(&format!("components.metrics.group.{other}")),
+                            }
                         };
-                        (t, cat.as_str(), Some((*cols).clamp(1, 4)))
+                        (t, cat.clone(), Some((*cols).clamp(1, 4)))
                     }
                     DeskModuleKind::Curve { metric } => {
                         let (t, c, _) = designer_metric_info(metric);
@@ -1340,7 +1457,7 @@ impl Desktop {
                         (t, c, None)
                     }
                 };
-                let accent = designer_cat_color(cat);
+                let accent = designer_cat_color(&cat);
                 let card_bg = if dark_app {
                     hsla(222. / 360., 0.24, 0.16, 0.96)
                 } else {
@@ -1796,9 +1913,75 @@ impl Desktop {
         };
 
         let canvas_full = state.modules.len() >= DESK_MAX_MODULES;
+        let has_battery = self
+            .snapshot
+            .as_deref()
+            .is_some_and(|s| !s.hardware.batteries.is_empty());
+        let gpu_devs = devices(self.snapshot.as_deref(), "gpu");
+        let multi_gpu = gpu_devs.len() > 1;
         let palette_items: Vec<AnyElement> = match state.palette_tab {
             DesignerPaletteTab::Group => {
-                let mut out: Vec<AnyElement> = Vec::with_capacity(PALETTE_GROUPS.len() + 1);
+                // Dynamic group list: splits multi-GPU into independent `GPU 0`, `GPU 1`, ...
+                // cards in exact Windows Task Manager order, and hides `Battery` on desktop PCs.
+                let mut dynamic_groups: Vec<(String, String, String)> = Vec::with_capacity(10);
+                dynamic_groups.push((
+                    "cpu".to_string(),
+                    label("components.metrics.group.cpu"),
+                    String::new(),
+                ));
+                if multi_gpu {
+                    for (idx, dev) in gpu_devs.iter().enumerate() {
+                        dynamic_groups.push((
+                            format!("gpu:{idx}"),
+                            format!("GPU {idx}"),
+                            dev.name.clone(),
+                        ));
+                    }
+                } else {
+                    dynamic_groups.push((
+                        "gpu".to_string(),
+                        label("components.metrics.group.gpu"),
+                        gpu_devs.first().map(|d| d.name.clone()).unwrap_or_default(),
+                    ));
+                }
+                dynamic_groups.push((
+                    "memory".to_string(),
+                    label("components.metrics.group.memory"),
+                    String::new(),
+                ));
+                dynamic_groups.push((
+                    "disk".to_string(),
+                    label("components.metrics.group.disk"),
+                    String::new(),
+                ));
+                dynamic_groups.push((
+                    "network".to_string(),
+                    label("components.metrics.group.network"),
+                    String::new(),
+                ));
+                dynamic_groups.push((
+                    "fps".to_string(),
+                    label("components.metrics.fpsGroup"),
+                    String::new(),
+                ));
+                let has_checked_bat = state
+                    .draft_metrics
+                    .iter()
+                    .any(|r| matches!(r.metric, Metric::Battery | Metric::BatteryPower));
+                if has_battery || has_checked_bat {
+                    dynamic_groups.push((
+                        "battery".to_string(),
+                        label("components.metrics.group.battery"),
+                        String::new(),
+                    ));
+                }
+                dynamic_groups.push((
+                    "other".to_string(),
+                    label("components.metrics.group.other"),
+                    String::new(),
+                ));
+
+                let mut out: Vec<AnyElement> = Vec::with_capacity(dynamic_groups.len() + 1);
                 out.push(
                     div()
                         .px(px(2.))
@@ -1811,15 +1994,15 @@ impl Desktop {
                 );
                 let all_kinds = arranged(&state.draft_order);
                 let expand_hint = label("components.alcor.designer.expandToSelect");
-                for &(cat, name_key, desc_key) in PALETTE_GROUPS {
-                    let accent = designer_cat_color(cat);
+                for (cat_key, display_title, hw_sub) in dynamic_groups {
+                    let accent = designer_cat_color(&cat_key);
                     let group_items = group_items_map
-                        .get(cat)
+                        .get(cat_key.as_str())
                         .map(Vec::as_slice)
                         .unwrap_or(&[]);
                     let group_empty = group_items.is_empty();
                     let already_added = state.modules.iter().any(|m| {
-                        matches!(&m.kind, DeskModuleKind::Group { cat: c, .. } if c.eq_ignore_ascii_case(cat))
+                        matches!(&m.kind, DeskModuleKind::Group { cat: c, .. } if c.eq_ignore_ascii_case(&cat_key))
                     });
                     let block = if group_empty {
                         Some(DesignerItemBlock::UncheckedGroup)
@@ -1830,7 +2013,7 @@ impl Desktop {
                     } else {
                         None
                     };
-                    let is_expanded = state.expanded_group == Some(cat);
+                    let is_expanded = state.expanded_group.as_deref() == Some(cat_key.as_str());
                     let configured_list = if group_empty {
                         expand_hint.clone()
                     } else {
@@ -1839,12 +2022,12 @@ impl Desktop {
                             items = group_items.join(" · ")
                         )
                     };
-                    let _ = desc_key;
 
+                    let cat_for_add = cat_key.clone();
                     let add_control: AnyElement = if let Some(reason) = block {
                         let tip = reason.hover_tip();
                         div()
-                            .id(SharedString::from(format!("designer-grp-badge-{cat}")))
+                            .id(SharedString::from(format!("designer-grp-badge-{cat_key}")))
                             .px(px(6.))
                             .py(px(2.))
                             .rounded(px(4.))
@@ -1861,7 +2044,7 @@ impl Desktop {
                             .child(reason.badge_text())
                             .into_any_element()
                     } else {
-                        Button::new(SharedString::from(format!("designer-add-grp-{cat}")))
+                        Button::new(SharedString::from(format!("designer-add-grp-{cat_key}")))
                             .px(px(8.))
                             .py(px(2.))
                             .rounded(px(5.))
@@ -1878,7 +2061,7 @@ impl Desktop {
                             .child(label("components.alcor.designer.addAction"))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 let rtss_now = this.designer_rtss_live();
-                                let row_cnt = this.designer_group_row_count(cat, rtss_now);
+                                let row_cnt = this.designer_group_row_count(&cat_for_add, rtss_now);
                                 let (min_w, min_h) = desk_group_min_size(row_cnt, 1);
                                 let add_w = min_w.min(DESK_GRID_MAX_W);
                                 let add_h = min_h.min(DESK_GRID_MAX_H);
@@ -1893,7 +2076,7 @@ impl Desktop {
                                     ds.modules.push(DeskModule {
                                         id: format!("m{}", ds.next_id),
                                         kind: DeskModuleKind::Group {
-                                            cat: cat.to_string(),
+                                            cat: cat_for_add.clone(),
                                             cols: 1,
                                         },
                                         x: fx,
@@ -1935,7 +2118,16 @@ impl Desktop {
                                 .into_any_element()
                         };
 
-                        if cat == "fps" {
+                        let gpu_cat_idx: Option<usize> = cat_key
+                            .strip_prefix("gpu:")
+                            .and_then(|s| s.parse::<usize>().ok());
+                        let base_kind_key: &str = if gpu_cat_idx.is_some() {
+                            "gpu"
+                        } else {
+                            cat_key.as_str()
+                        };
+
+                        if cat_key == "fps" {
                             let total_fps = state.draft_fps_order.len();
                             for (f_idx, key) in state.draft_fps_order.iter().enumerate() {
                                 let item_disabled = fps_metric_is_rtss_only(key) && !rtss_live;
@@ -1990,12 +2182,14 @@ impl Desktop {
                                                 let r01 = ds.draft_rtss_low_01;
                                                 let ravg = ds.draft_rtss_avg;
                                                 let rapi = ds.draft_rtss_api;
+                                                let gkeys = ds.gpu_keys.clone();
+                                                let mgk = ds.main_gpu_key.clone();
                                                 enforce_desk_group_min_sizes(
                                                     &mut ds.modules,
                                                     |c| {
                                                         count_group_rows(
                                                             c, &metrics, sf, sl, rtss_now, rft,
-                                                            r01, ravg, rapi,
+                                                            r01, ravg, rapi, &gkeys, &mgk,
                                                         )
                                                     },
                                                 );
@@ -2071,9 +2265,17 @@ impl Desktop {
                                         .into_any_element(),
                                 );
                             }
-                        } else if let Some(kind) = all_kinds.iter().find(|k| k.key == cat) {
-                            let opt_rows = self.option_rows(kind, &state.draft_metrics);
+                        } else if let Some(kind) = all_kinds.iter().find(|k| k.key == base_kind_key)
+                        {
+                            let all_opt_rows = self.option_rows(kind, &state.draft_metrics);
+                            // For a specific GPU card (`gpu:0`, `gpu:1`), show ONLY that GPU's row!
+                            let opt_rows: Vec<&OptionRow> = if let Some(gi) = gpu_cat_idx {
+                                all_opt_rows.get(gi).into_iter().collect()
+                            } else {
+                                all_opt_rows.iter().collect()
+                            };
                             let multi_dev = opt_rows.len() > 1;
+                            let reorder_kind_key = kind.key;
                             for (row_idx, row) in opt_rows.iter().enumerate() {
                                 if multi_dev {
                                     rows_ui.push(
@@ -2103,7 +2305,7 @@ impl Desktop {
                                         label(&format!("components.metric.{m_key}.option"));
                                     let tip = label(&format!("components.alcor.metricTip.{m_key}"));
                                     let check_row = Button::new(SharedString::from(format!(
-                                        "designer-grp-chk-{cat}-{row_idx}-{m_key}"
+                                        "designer-grp-chk-{cat_key}-{row_idx}-{m_key}"
                                     )))
                                     .flex_1()
                                     .min_w_0()
@@ -2137,10 +2339,12 @@ impl Desktop {
                                             let r01 = ds.draft_rtss_low_01;
                                             let ravg = ds.draft_rtss_avg;
                                             let rapi = ds.draft_rtss_api;
+                                            let gkeys = ds.gpu_keys.clone();
+                                            let mgk = ds.main_gpu_key.clone();
                                             enforce_desk_group_min_sizes(&mut ds.modules, |c| {
                                                 count_group_rows(
                                                     c, &metrics, sf, sl, rtss_now, rft, r01, ravg,
-                                                    rapi,
+                                                    rapi, &gkeys, &mgk,
                                                 )
                                             });
                                             resolve_desk_collisions(&mut ds.modules, None);
@@ -2159,7 +2363,7 @@ impl Desktop {
                                         .child(check_row);
                                     if can_reorder {
                                         let up_b = move_btn(
-                                            format!("designer-grp-up-{cat}-{m_key}"),
+                                            format!("designer-grp-up-{cat_key}-{m_key}"),
                                             "↑",
                                             m_idx > 0,
                                             Box::new(move |this, cx| {
@@ -2170,7 +2374,7 @@ impl Desktop {
                                                     ds.push_undo();
                                                     if move_metric_within_kind(
                                                         &mut ds.draft_order,
-                                                        cat,
+                                                        reorder_kind_key,
                                                         metric,
                                                         -1,
                                                     ) {
@@ -2186,7 +2390,7 @@ impl Desktop {
                                             }),
                                         );
                                         let dn_b = move_btn(
-                                            format!("designer-grp-dn-{cat}-{m_key}"),
+                                            format!("designer-grp-dn-{cat_key}-{m_key}"),
                                             "↓",
                                             m_idx + 1 < total_m,
                                             Box::new(move |this, cx| {
@@ -2197,7 +2401,7 @@ impl Desktop {
                                                     ds.push_undo();
                                                     if move_metric_within_kind(
                                                         &mut ds.draft_order,
-                                                        cat,
+                                                        reorder_kind_key,
                                                         metric,
                                                         1,
                                                     ) {
@@ -2232,6 +2436,7 @@ impl Desktop {
                             .into_any_element()
                     });
 
+                    let cat_for_hdr = cat_key.clone();
                     out.push(
                         div()
                             .w_full()
@@ -2258,7 +2463,7 @@ impl Desktop {
                                     .child(
                                         div()
                                             .id(SharedString::from(format!(
-                                                "designer-grp-hdr-{cat}"
+                                                "designer-grp-hdr-{cat_key}"
                                             )))
                                             .flex_1()
                                             .min_w_0()
@@ -2270,12 +2475,15 @@ impl Desktop {
                                                 if let Some(ds) =
                                                     this.monitors.desk_designer.as_mut()
                                                 {
-                                                    ds.expanded_group =
-                                                        if ds.expanded_group == Some(cat) {
-                                                            None
-                                                        } else {
-                                                            Some(cat)
-                                                        };
+                                                    ds.expanded_group = if ds
+                                                        .expanded_group
+                                                        .as_deref()
+                                                        == Some(cat_for_hdr.as_str())
+                                                    {
+                                                        None
+                                                    } else {
+                                                        Some(cat_for_hdr.clone())
+                                                    };
                                                     cx.notify();
                                                 }
                                             }))
@@ -2300,9 +2508,19 @@ impl Desktop {
                                                     .line_height(px(18.))
                                                     .font_weight(FontWeight::SEMIBOLD)
                                                     .text_color(p.ink)
-                                                    .truncate()
-                                                    .child(label(name_key)),
+                                                    .flex_shrink_0()
+                                                    .child(display_title),
                                             )
+                                            .when(!hw_sub.is_empty(), |d| {
+                                                d.child(
+                                                    div()
+                                                        .min_w_0()
+                                                        .text_size(theme::font(10.5))
+                                                        .text_color(p.muted)
+                                                        .truncate()
+                                                        .child(hw_sub),
+                                                )
+                                            })
                                             .child(
                                                 div()
                                                     .text_size(theme::font(10.5))
@@ -2339,50 +2557,150 @@ impl Desktop {
             }
             DesignerPaletteTab::Curve | DesignerPaletteTab::Kpi => {
                 let is_curve = state.palette_tab == DesignerPaletteTab::Curve;
-                PALETTE_METRICS
+                let selected_gpu = state
+                    .selected_gpu_idx
+                    .min(gpu_devs.len().saturating_sub(1));
+                let main_gpu_idx = state
+                    .gpu_keys
                     .iter()
-                    .map(|entry| {
-                        let accent = designer_cat_color(entry.cat);
-                        let key_str = entry.key;
-                        let unavail = self.designer_metric_unavailable(key_str, rtss_live);
-                        let already_added = state.modules.iter().any(|m| match &m.kind {
-                            DeskModuleKind::Curve { metric } if is_curve => {
-                                metric.eq_ignore_ascii_case(key_str)
-                            }
-                            DeskModuleKind::Kpi { metric } if !is_curve => {
-                                metric.eq_ignore_ascii_case(key_str)
-                            }
-                            _ => false,
-                        });
-                        let block = unavail
-                            .or_else(|| already_added.then_some(DesignerItemBlock::AlreadyAdded))
-                            .or_else(|| canvas_full.then_some(DesignerItemBlock::CanvasFull));
-                        let disabled = block.is_some();
-                        let right_badge: AnyElement = if let Some(reason) = block {
-                            div()
-                                .px(px(6.))
-                                .py(px(1.))
-                                .rounded(px(4.))
-                                .bg(p.stroke)
-                                .text_size(theme::font(10.5))
-                                .line_height(px(15.))
-                                .text_color(p.muted)
-                                .flex_shrink_0()
-                                .child(reason.badge_text())
-                                .into_any_element()
-                        } else {
-                            div()
-                                .text_size(theme::font(11.5))
-                                .line_height(px(16.))
-                                .text_color(p.accent)
-                                .flex_shrink_0()
-                                .child(format!("{} · +", entry.unit))
-                                .into_any_element()
-                        };
+                    .position(|k| k == &state.main_gpu_key)
+                    .unwrap_or(0);
+                let mut items_out: Vec<AnyElement> = Vec::with_capacity(PALETTE_METRICS.len() + 1);
+                if multi_gpu {
+                    let pills: Vec<AnyElement> = gpu_devs
+                        .iter()
+                        .enumerate()
+                        .map(|(gi, dev)| {
+                            let active = gi == selected_gpu;
+                            let tip_name = dev.title.clone();
+                            Button::new(SharedString::from(format!(
+                                "designer-gpu-pick-{}-{gi}",
+                                if is_curve { "c" } else { "k" }
+                            )))
+                            .px(px(8.))
+                            .py(px(3.))
+                            .rounded(px(5.))
+                            .border_1()
+                            .border_color(if active { p.accent } else { p.stroke })
+                            .bg(if active {
+                                p.accent.opacity(0.14)
+                            } else {
+                                p.layer
+                            })
+                            .text_size(theme::font(11.))
+                            .font_weight(if active {
+                                FontWeight::SEMIBOLD
+                            } else {
+                                FontWeight::NORMAL
+                            })
+                            .text_color(if active { p.accent } else { p.muted })
+                            .cursor_pointer()
+                            .tooltip(move |window, cx| {
+                                widgets::tooltip(tip_name.clone(), window, cx)
+                            })
+                            .child(format!("GPU {gi}"))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if let Some(ds) = this.monitors.desk_designer.as_mut() {
+                                    ds.selected_gpu_idx = gi;
+                                    cx.notify();
+                                }
+                            }))
+                            .into_any_element()
+                        })
+                        .collect();
+                    items_out.push(
+                        div()
+                            .w_full()
+                            .px(px(2.))
+                            .pb(px(4.))
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(px(5.))
+                            .child(
+                                div()
+                                    .text_size(theme::font(11.))
+                                    .text_color(p.muted)
+                                    .child(label("components.alcor.designer.targetGpu")),
+                            )
+                            .children(pills)
+                            .into_any_element(),
+                    );
+                }
+                for entry in PALETTE_METRICS {
+                    // Strictly hide Battery / BatteryPower when no physical battery exists!
+                    if entry.cat == "battery" && !has_battery {
+                        continue;
+                    }
+                    let is_gpu_entry = entry.cat == "gpu";
+                    let effective_key = if is_gpu_entry && multi_gpu {
+                        format!("{}:{selected_gpu}", entry.key)
+                    } else {
+                        entry.key.to_string()
+                    };
+                    let display_title = if is_gpu_entry && multi_gpu {
+                        let base_lbl = label(entry.title_key);
+                        let sub = base_lbl
+                            .strip_prefix("GPU ")
+                            .or_else(|| base_lbl.strip_prefix("GPU"))
+                            .unwrap_or(&base_lbl)
+                            .trim();
+                        format!("GPU {selected_gpu} {sub}")
+                    } else {
+                        label(entry.title_key)
+                    };
+                    let accent = if is_gpu_entry && multi_gpu {
+                        designer_cat_color(&format!("gpu:{selected_gpu}"))
+                    } else {
+                        designer_cat_color(entry.cat)
+                    };
+                    let unavail = self.designer_metric_unavailable(entry.key, rtss_live);
+                    let already_added = state.modules.iter().any(|m| match &m.kind {
+                        DeskModuleKind::Curve { metric } if is_curve => {
+                            metric.eq_ignore_ascii_case(&effective_key)
+                                || (is_gpu_entry
+                                    && selected_gpu == main_gpu_idx
+                                    && metric.eq_ignore_ascii_case(entry.key))
+                        }
+                        DeskModuleKind::Kpi { metric } if !is_curve => {
+                            metric.eq_ignore_ascii_case(&effective_key)
+                                || (is_gpu_entry
+                                    && selected_gpu == main_gpu_idx
+                                    && metric.eq_ignore_ascii_case(entry.key))
+                        }
+                        _ => false,
+                    });
+                    let block = unavail
+                        .or_else(|| already_added.then_some(DesignerItemBlock::AlreadyAdded))
+                        .or_else(|| canvas_full.then_some(DesignerItemBlock::CanvasFull));
+                    let disabled = block.is_some();
+                    let right_badge: AnyElement = if let Some(reason) = block {
+                        div()
+                            .px(px(6.))
+                            .py(px(1.))
+                            .rounded(px(4.))
+                            .bg(p.stroke)
+                            .text_size(theme::font(10.5))
+                            .line_height(px(15.))
+                            .text_color(p.muted)
+                            .flex_shrink_0()
+                            .child(reason.badge_text())
+                            .into_any_element()
+                    } else {
+                        div()
+                            .text_size(theme::font(11.5))
+                            .line_height(px(16.))
+                            .text_color(p.accent)
+                            .flex_shrink_0()
+                            .child(format!("{} · +", entry.unit))
+                            .into_any_element()
+                    };
+                    let key_for_click = effective_key.clone();
+                    items_out.push(
                         Button::new(SharedString::from(format!(
                             "designer-add-{}-{}",
                             if is_curve { "curve" } else { "kpi" },
-                            key_str
+                            effective_key
                         )))
                         .w_full()
                         .px(px(11.))
@@ -2420,11 +2738,11 @@ impl Desktop {
                                         ds.next_id += 1;
                                         let kind = if is_curve {
                                             DeskModuleKind::Curve {
-                                                metric: key_str.to_string(),
+                                                metric: key_for_click.clone(),
                                             }
                                         } else {
                                             DeskModuleKind::Kpi {
-                                                metric: key_str.to_string(),
+                                                metric: key_for_click.clone(),
                                             }
                                         };
                                         ds.modules.push(DeskModule {
@@ -2467,7 +2785,7 @@ impl Desktop {
                                                 .font_weight(FontWeight::SEMIBOLD)
                                                 .text_color(if disabled { p.muted } else { p.ink })
                                                 .truncate()
-                                                .child(label(entry.title_key)),
+                                                .child(display_title),
                                         ),
                                 )
                                 .child(right_badge),
@@ -2480,9 +2798,10 @@ impl Desktop {
                                 .text_color(p.muted)
                                 .child(label(entry.tip_key)),
                         )
-                        .into_any_element()
-                    })
-                    .collect()
+                        .into_any_element(),
+                    );
+                }
+                items_out
             }
         };
 
@@ -2752,6 +3071,23 @@ impl Desktop {
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     let rtss_now = this.designer_rtss_live();
                                     let mut next = desk_template_modules("classic");
+                                    if let Some(ds) = this.monitors.desk_designer.as_ref()
+                                        && ds.gpu_keys.len() > 1
+                                    {
+                                        let main_idx = ds
+                                            .gpu_keys
+                                            .iter()
+                                            .position(|k| k == &ds.main_gpu_key)
+                                            .unwrap_or(0);
+                                        let target = format!("gpu:{main_idx}");
+                                        for m in &mut next {
+                                            if let DeskModuleKind::Group { cat, .. } = &mut m.kind
+                                                && cat == "gpu"
+                                            {
+                                                *cat = target.clone();
+                                            }
+                                        }
+                                    }
                                     enforce_desk_group_min_sizes(&mut next, |cat| {
                                         this.designer_group_row_count(cat, rtss_now)
                                     });

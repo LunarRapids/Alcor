@@ -47,6 +47,7 @@
       "gpu": "GPU",
       "disk": "Disk",
       "network": "Network",
+      "battery": "Battery",
       "other": "Other"
     },
     "all": {
@@ -158,6 +159,12 @@
       "name": "Battery",
       "short": "Batt",
       "option": "Charge level"
+    },
+    "batteryPower": {
+      "name": "Battery power",
+      "short": "Power",
+      "option": "Power",
+      "tag": "Power"
     },
     "uptime": {
       "name": "Up time",
@@ -502,7 +509,11 @@
       "lockedDesc": "Prevents accidental dragging while keeping clicks active.",
       "lockAndThroughTitle": "Lock position & click-through",
       "lockAndThroughOnDesc": "Locked with click-through enabled so desktop and game clicks pass straight through. Turn off to drag and reposition.",
-      "lockAndThroughOffDesc": "Unlocked for dragging and repositioning. Turn back on once positioned."
+      "lockAndThroughOffDesc": "Unlocked for dragging and repositioning. Turn back on once positioned.",
+      "batCharging": "Charging",
+      "batDischarging": "Discharging",
+      "batFull": "Full",
+      "batPlugged": "Plugged in"
     },
     "presets": {
       "title": "Monitor presets",
@@ -608,7 +619,9 @@
       "mFrametime": "RTSS frametime",
       "mFps01": "0.1% Low FPS",
       "mFpsAvg": "RTSS avg FPS",
-      "mBattery": "Battery level"
+      "mBattery": "Battery level",
+      "mBatteryPower": "Battery power",
+      "targetGpu": "Target GPU"
     },
     "metricTip": {
       "cpu": "Overall processor utilization (0–100%).",
@@ -627,7 +640,8 @@
       "diskActive": "Percentage of time the disk is actively serving I/O.",
       "diskTemperature": "Live SSD or HDD temperature.",
       "network": "Live download and upload bandwidth (dual-line curve).",
-      "battery": "Remaining laptop battery charge percentage.",
+      "battery": "Remaining battery charge percentage.",
+      "batteryPower": "Live battery charge (+) or discharge (-) power in Watts.",
       "uptime": "Time elapsed since the last system boot.",
       "fps": "Live frames rendered per second in the foreground 3D app.",
       "fps_low": "Average of the slowest 1% frames; closer to live FPS means smoother pacing.",

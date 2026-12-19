@@ -47,6 +47,7 @@
       "gpu": "GPU",
       "disk": "磁盘",
       "network": "网络",
+      "battery": "电池",
       "other": "其他"
     },
     "all": {
@@ -158,6 +159,12 @@
       "name": "电池",
       "short": "电池",
       "option": "电量"
+    },
+    "batteryPower": {
+      "name": "电池功率",
+      "short": "功率",
+      "option": "功率",
+      "tag": "功率"
     },
     "uptime": {
       "name": "正常运行时间",
@@ -493,7 +500,11 @@
       "lockedDesc": "防止平时鼠标误拖移动浮窗（不影响鼠标单击交互）。",
       "lockAndThroughTitle": "锁定位置与鼠标穿透",
       "lockAndThroughOnDesc": "浮窗已锁定并允许鼠标直接穿透，不影响桌面与游戏点击；关闭后可拖动调整位置。",
-      "lockAndThroughOffDesc": "已解锁浮窗，可直接拖动调整位置；调整完成后请重新开启。"
+      "lockAndThroughOffDesc": "已解锁浮窗，可直接拖动调整位置；调整完成后请重新开启。",
+      "batCharging": "充电中",
+      "batDischarging": "放电中",
+      "batFull": "已充满",
+      "batPlugged": "已接通"
     },
     "presets": {
       "title": "监控预设",
@@ -599,7 +610,9 @@
       "mFrametime": "RTSS 帧时间",
       "mFps01": "0.1% Low 最低帧",
       "mFpsAvg": "RTSS 平均帧率",
-      "mBattery": "电池电量"
+      "mBattery": "电池电量",
+      "mBatteryPower": "电池功率",
+      "targetGpu": "目标显卡"
     },
     "metricTip": {
       "cpu": "处理器当前总体利用率（0%–100%）。",
@@ -618,7 +631,8 @@
       "diskActive": "硬盘处于读写忙碌状态的时间比例。",
       "diskTemperature": "固态或机械硬盘实时温度。",
       "network": "网卡实时下载与上传速度（曲线为收发双轨）。",
-      "battery": "笔记本电池当前剩余电量百分比。",
+      "battery": "电池当前剩余电量百分比。",
+      "batteryPower": "电池当前充电或放电功率，正值为充电、负值为放电。",
       "uptime": "电脑自本次开机以来的持续运行时间。",
       "fps": "当前前台游戏或 3D 程序的每秒画面帧数。",
       "fps_low": "最慢 1% 帧的平均帧率，越接近实时帧率画面越稳定。",

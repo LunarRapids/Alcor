@@ -54,6 +54,8 @@ struct DeskLayoutCache {
     raw_modules: Vec<crate::settings::DeskModule>,
     checked_metrics: Vec<Reading>,
     fps_flags_mask: u8,
+    gpu_keys: Vec<String>,
+    main_gpu_key: String,
     effective_modules: Vec<crate::settings::DeskModule>,
     checked_reading_keys: std::collections::BTreeSet<String>,
 }
@@ -126,7 +128,7 @@ pub(in crate::frontend) fn metric_color(metric: Metric, p: Palette) -> Hsla {
         | Metric::GpuFan => p.gpu,
         Metric::Disk | Metric::DiskActive | Metric::DiskTemperature => p.io,
         Metric::Network => p.network,
-        Metric::Battery => p.battery,
+        Metric::Battery | Metric::BatteryPower => p.battery,
         Metric::Uptime => p.muted,
     }
 }
@@ -885,7 +887,7 @@ impl Desktop {
             }
             Metric::Disk | Metric::DiskActive | Metric::DiskTemperature => mask |= HW_DISKS,
             Metric::Network => mask |= HW_NICS,
-            Metric::Battery => mask |= HW_BATTERIES,
+            Metric::Battery | Metric::BatteryPower => mask |= HW_BATTERIES,
         };
         let desk = &self.held.settings.desktop_monitor;
         if desk.enabled && !desk.metrics.is_empty() {
@@ -1012,6 +1014,8 @@ impl Desktop {
             .and_then(|id| alcor.desktop_presets.iter().find(|p| p.id == id))
             .map(|p| p.modules.as_slice())
             .unwrap_or(alcor.desktop_modules.as_slice());
+        let gpu_devs = devices(self.snapshot.as_deref(), "gpu");
+        let main_gpu = main_gpu_key(self.snapshot.as_deref(), &gpu_devs);
         for module in mods {
             let raw = match &module.kind {
                 crate::settings::DeskModuleKind::Curve { metric }
@@ -1028,7 +1032,22 @@ impl Desktop {
                 .or_else(|| raw.strip_suffix(":rx"))
                 .or_else(|| raw.strip_suffix(":tx"))
                 .unwrap_or(raw);
-            if let Some(reading) = Reading::parse(stripped) {
+            // Support multi-GPU indexed curve/KPI keys like `gpu:0`, `gpuTemperature:1`.
+            let parsed = if let Some((base, idx_str)) = stripped.split_once(':')
+                && let Ok(gpu_idx) = idx_str.parse::<usize>()
+                && let Some(base_reading) = Reading::parse(base)
+                && device_kind(base_reading.metric) == Some("gpu")
+            {
+                let dev_key = gpu_devs.get(gpu_idx).map(|d| d.key.clone());
+                let is_main = dev_key.is_some() && dev_key == main_gpu;
+                Some(Reading {
+                    metric: base_reading.metric,
+                    device: if is_main { None } else { dev_key },
+                })
+            } else {
+                Reading::parse(stripped)
+            };
+            if let Some(reading) = parsed {
                 let key = reading.text();
                 if seen.insert(key) {
                     out.push(reading);
@@ -1153,6 +1172,15 @@ impl Desktop {
                         alcor_core::tr!(
                             "components.alcor.desk.peakVal",
                             val = format!("{w:.0} W")
+                        )
+                    })
+                    .unwrap_or_default(),
+                Metric::BatteryPower => raw_peak
+                    .filter(|mw| *mw > 50.0)
+                    .map(|mw| {
+                        alcor_core::tr!(
+                            "components.alcor.desk.peakVal",
+                            val = format!("{:.1} W", mw / 1000.0)
                         )
                     })
                     .unwrap_or_default(),
@@ -1591,12 +1619,21 @@ impl Desktop {
             | (u8::from(alcor.rtss.show_avg_fps) << 5)
             | (u8::from(alcor.rtss.show_api) << 6);
 
+        let (has_battery, battery_state) = self
+            .snapshot
+            .as_deref()
+            .and_then(|s| s.hardware.batteries.first())
+            .map(|b| (true, b.state.to_owned()))
+            .unwrap_or((false, String::new()));
+        let gpu_keys: Vec<String> = gpu_devices.iter().map(|(k, _)| k.clone()).collect();
         let (effective_modules, checked_reading_keys) = {
             let mut cache = DESK_LAYOUT_CACHE.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(ref c) = *cache
                 && c.fps_flags_mask == fps_flags_mask
                 && c.raw_modules.as_slice() == active_raw_modules
                 && c.checked_metrics == *checked_metrics
+                && c.gpu_keys == gpu_keys
+                && c.main_gpu_key == main_gpu_key
             {
                 (c.effective_modules.clone(), c.checked_reading_keys.clone())
             } else {
@@ -1626,6 +1663,33 @@ impl Desktop {
                                 }
                             }
                             n.max(1)
+                        } else if cat == "gpu" || cat.starts_with("gpu:") {
+                            let target_idx: Option<usize> = if let Some(idx_str) = cat.strip_prefix("gpu:") {
+                                idx_str.parse::<usize>().ok()
+                            } else {
+                                gpu_keys
+                                    .iter()
+                                    .position(|k| k == &main_gpu_key)
+                                    .or((!gpu_keys.is_empty()).then_some(0))
+                            };
+                            let target_key = target_idx.and_then(|i| gpu_keys.get(i));
+                            let target_is_main = target_key.is_some_and(|k| k == &main_gpu_key)
+                                || gpu_keys.len() <= 1;
+                            let mut n = 0usize;
+                            for r in checked_metrics {
+                                if device_kind(r.metric) != Some("gpu") {
+                                    continue;
+                                }
+                                let matches = match (&r.device, target_key) {
+                                    (Some(d), Some(tk)) => d == tk,
+                                    (None, _) => target_is_main,
+                                    _ => false,
+                                };
+                                if matches {
+                                    n += 1;
+                                }
+                            }
+                            n.max(1)
                         } else {
                             let mut n = 0usize;
                             for r in checked_metrics {
@@ -1645,7 +1709,8 @@ impl Desktop {
                                         "disk"
                                     }
                                     Metric::Network => "network",
-                                    Metric::Battery | Metric::Uptime => "other",
+                                    Metric::Battery | Metric::BatteryPower => "battery",
+                                    Metric::Uptime => "other",
                                 };
                                 if c == cat {
                                     n += if matches!(r.metric, Metric::Disk | Metric::Network) {
@@ -1666,6 +1731,8 @@ impl Desktop {
                     raw_modules: active_raw_modules.to_vec(),
                     checked_metrics: checked_metrics.clone(),
                     fps_flags_mask,
+                    gpu_keys,
+                    main_gpu_key: main_gpu_key.clone(),
                     effective_modules: eff.clone(),
                     checked_reading_keys: keys.clone(),
                 });
@@ -1678,6 +1745,8 @@ impl Desktop {
             disk_devices,
             nic_devices,
             main_gpu_key,
+            has_battery,
+            battery_state,
             ram_used_gb: ram_u,
             ram_total_gb: ram_t,
             fps,
