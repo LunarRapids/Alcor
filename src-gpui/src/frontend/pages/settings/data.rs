@@ -111,7 +111,9 @@ impl Desktop {
             "settings.data.releaseHidden.desc",
             vec![release],
         ));
+    }
 
+    pub(super) fn config_backup_card(&mut self, cx: &mut Context<Self>) -> SectionCard {
         let export_btn = self
             .btn_small(
                 "settings-backup-export",
@@ -156,13 +158,13 @@ impl Desktop {
                 );
             }))
             .into_any_element();
-        cards.push(self.setting_text(
+        self.setting_text(
             "configBackup",
             "FolderIcon",
             "settings.data.backup.title",
             "settings.data.backup.desc",
             vec![export_btn, import_btn],
-        ));
+        )
     }
 
     pub(super) fn net_unit_card(&self, cx: &mut Context<Self>) -> SectionCard {

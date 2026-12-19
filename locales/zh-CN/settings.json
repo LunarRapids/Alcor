@@ -490,12 +490,12 @@
     },
     "affinity": {
       "label": "{name} 的 CPU 核心亲和性",
-      "keep": "不更改核心",
-      "pCore": "仅性能核 (P-Core)",
-      "eCore": "仅能效核 (E-Core)",
-      "lpeCore": "仅低功耗核 (LP-E)",
+      "keep": "不改变核心",
+      "pCore": "仅性能核",
+      "eCore": "仅能效核",
+      "lpeCore": "仅低功耗核",
       "noLpe": "性能核 + 能效核",
-      "noP": "能效与低功耗核",
+      "noP": "能效核 + 低功耗核",
       "custom": "自定义核心",
       "applyRunning": "立即应用到已运行的进程",
       "coreCount": "已选 {count} 个逻辑核心",
@@ -597,7 +597,7 @@
     "openRepo": "打开仓库",
     "credits": {
       "title": "开源致谢与许可",
-      "desc": "Alcor 基于 Argus 重构，融合 FluentFlyout 组件设计与原生浮窗交互，采用 GPUI Kit、windows-rs 与 PawnIO 构建。"
+      "desc": "感谢 Argus、FluentFlyout 及所有上游开源项目的贡献。Alcor 依据 AGPL-3.0-or-later 许可证开源，可于右侧查看完整许可与第三方声明。"
     },
     "quit": "退出 Alcor",
     "support": "项目与支持",

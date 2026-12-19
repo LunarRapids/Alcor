@@ -113,7 +113,9 @@ impl Colors {
             Tone::Gpu => [0xff7aa8, 0xd6336c],
             Tone::Disk => [0xf4b446, 0xc27a00],
             Tone::Network => [0x4fd18b, 0x1f9d55],
-            Tone::Battery => [0xa3d65c, 0x4f8a10],
+            Tone::Battery => [0x48c774, 0x208f54],
+            Tone::BatteryCharging => [0x2cd488, 0x10985c],
+            Tone::BatteryDischarging => [0xf5a623, 0xd67e0a],
         };
         hex(if self.light { light } else { dark })
     }

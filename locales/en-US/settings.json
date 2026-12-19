@@ -500,11 +500,11 @@
     "affinity": {
       "label": "CPU affinity for {name}",
       "keep": "Keep cores",
-      "pCore": "P-Cores only",
-      "eCore": "E-Cores only",
-      "lpeCore": "LP-E Cores only",
-      "noLpe": "P + E Cores",
-      "noP": "E + LP-E Cores",
+      "pCore": "Performance cores only",
+      "eCore": "Efficiency cores only",
+      "lpeCore": "Low-power cores only",
+      "noLpe": "Performance + Efficiency",
+      "noP": "Efficiency + Low-power",
       "custom": "Custom cores",
       "applyRunning": "Apply immediately to running instances",
       "coreCount": "{count} logical cores",
@@ -615,7 +615,7 @@
     "openRepo": "Open repository",
     "credits": {
       "title": "Acknowledgments & license",
-      "desc": "Alcor is refactored on Argus, integrating FluentFlyout widget design and native overlays, built with GPUI Kit, windows-rs, and PawnIO."
+      "desc": "Thanks to Argus, FluentFlyout, and all upstream open-source projects. Alcor is licensed under AGPL-3.0-or-later; view the full license and third-party notices on the right."
     },
     "quit": "Exit Alcor",
     "support": "Project and support",

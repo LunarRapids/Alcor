@@ -584,6 +584,8 @@ pub struct Gauge {
     pub trend: Option<Trend>,
     /// A pair's two rates kept apart, for the desktop monitor's two curves.
     pub pair: Option<[Trend; 2]>,
+    /// Optional dynamic taskbar tone override (e.g. battery charging vs discharging).
+    pub tone_override: Option<TaskbarTone>,
 }
 
 /// The graphics card the GPU readings without a device follow: the one
@@ -996,14 +998,14 @@ pub fn gauges(
                     let power_w = (!rates.is_empty()).then(|| rates.into_iter().sum::<f64>());
                     let text = power_w.map(|w| {
                         if w > 0.05 {
-                            format!("+{w:.1} W")
+                            format!("+{} W", watts(w))
                         } else if w < -0.05 {
-                            format!("-{:.1} W", w.abs())
+                            format!("-{} W", watts(w.abs()))
                         } else {
-                            "0.0 W".to_owned()
+                            "0 W".to_owned()
                         }
                     });
-                    single(text, "+88.8 W".to_owned(), None, false, None, None)
+                    single(text, "-88 W".to_owned(), None, false, None, None)
                 }
                 Metric::BatteryRemaining => {
                     let format_hm = |secs: u32| -> String {
@@ -1242,6 +1244,20 @@ pub fn gauges(
                 ]),
                 _ => None,
             };
+            let tone_override = if matches!(
+                metric,
+                Metric::Battery | Metric::BatteryPower | Metric::BatteryRemaining
+            ) {
+                hardware
+                    .and_then(|h| h.batteries.first())
+                    .map(|b| match b.state {
+                        "charging" => TaskbarTone::BatteryCharging,
+                        "discharging" => TaskbarTone::BatteryDischarging,
+                        _ => TaskbarTone::Battery,
+                    })
+            } else {
+                None
+            };
             Gauge {
                 reading: reading.clone(),
                 name,
@@ -1254,6 +1270,7 @@ pub fn gauges(
                 bounds,
                 trend,
                 pair,
+                tone_override,
             }
         })
         .collect()
@@ -1522,7 +1539,7 @@ pub fn taskbar_groups(gauges: &[Gauge], timeline: Option<&model::Timeline>) -> V
         .iter()
         .enumerate()
         .map(|(index, gauge)| {
-            let t = tone(gauge.reading.metric);
+            let t = gauge.tone_override.unwrap_or_else(|| tone(gauge.reading.metric));
             let follows = matches!(t, TaskbarTone::Cpu | TaskbarTone::Gpu)
                 && index > 0
                 && gauges[index - 1].reading.device == gauge.reading.device
@@ -2727,19 +2744,24 @@ mod tests {
             ..Default::default()
         };
         let dis = bat_snap(1000, Some(-16_400));
+        let dis_small = bat_snap(1500, Some(-6_400));
         let chg = bat_snap(2000, Some(64_800));
         let full = bat_snap(3000, Some(0));
         assert_eq!(
             texts(&gauges(Some(&dis), &plain(&[Metric::BatteryPower]), false)[0]),
-            ["-16.4 W"]
+            ["-16 W"]
+        );
+        assert_eq!(
+            texts(&gauges(Some(&dis_small), &plain(&[Metric::BatteryPower]), false)[0]),
+            ["-6.4 W"]
         );
         assert_eq!(
             texts(&gauges(Some(&chg), &plain(&[Metric::BatteryPower]), false)[0]),
-            ["+64.8 W"]
+            ["+65 W"]
         );
         assert_eq!(
             texts(&gauges(Some(&full), &plain(&[Metric::BatteryPower]), false)[0]),
-            ["0.0 W"]
+            ["0 W"]
         );
         let mut timeline = model::Timeline::new();
         timeline.push(&bat_snap(1000, Some(-10_000)), 1000.);
@@ -2796,5 +2818,15 @@ mod tests {
         assert!(!chg_txt[0].is_empty());
         // No sparkline trend on BatteryRemaining
         assert!(gauges(Some(&s1), &plain(&[Metric::BatteryRemaining]), false)[0].trend.is_none());
+
+        // Dynamic taskbar tone stays consistent across Battery, BatteryPower, and BatteryRemaining
+        let all_bat = plain(&[Metric::Battery, Metric::BatteryPower, Metric::BatteryRemaining]);
+        let dis_groups = taskbar_groups(&gauges(Some(&s1), &all_bat, false), None);
+        assert!(dis_groups.iter().all(|g| g.tone == TaskbarTone::BatteryDischarging));
+        let chg_groups = taskbar_groups(&gauges(Some(&s3), &all_bat, false), None);
+        assert!(chg_groups.iter().all(|g| g.tone == TaskbarTone::BatteryCharging));
+        let s_full = make_bat("full", None, Some(60_000), Some(60_000), Some(0));
+        let full_groups = taskbar_groups(&gauges(Some(&s_full), &all_bat, false), None);
+        assert!(full_groups.iter().all(|g| g.tone == TaskbarTone::Battery));
     }
 }

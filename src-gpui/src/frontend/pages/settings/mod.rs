@@ -363,6 +363,7 @@ impl Desktop {
                 ));
                 cards.push(self.net_unit_card(cx));
                 cards.push(self.hotkey_card(window, cx));
+                cards.push(self.config_backup_card(cx));
             }
             "privilege" => {
                 cards.push(self.administrator_card(false, window, cx));

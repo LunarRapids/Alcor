@@ -758,7 +758,7 @@ fn designer_kpi_sample(key: &str, unit: &str) -> String {
         "fps_low_01" => "96 FPS".into(),
         "fps_avg" => "138 FPS".into(),
         "battery" => "86%".into(),
-        "batteryPower" => "-16.4 W".into(),
+        "batteryPower" => "-16 W".into(),
         "batteryRemaining" => "4h 20m".into(),
         _ if !unit.is_empty() => format!("-- {unit}"),
         _ => "--".into(),

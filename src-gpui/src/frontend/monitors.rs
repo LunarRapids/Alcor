@@ -2763,6 +2763,7 @@ mod tests {
             bounds: None,
             trend: None,
             pair: None,
+            tone_override: None,
         }
     }
 
