@@ -22,7 +22,8 @@ mod native {
             },
             Display::DEVPKEY_Device_AdapterLuid,
             Properties::{
-                DEVPKEY_Device_DriverDate, DEVPKEY_Device_DriverVersion,
+                DEVPKEY_Device_DeviceDesc, DEVPKEY_Device_DriverDate,
+                DEVPKEY_Device_DriverVersion, DEVPKEY_Device_FriendlyName,
                 DEVPKEY_Device_LocationInfo, DEVPROP_TYPE_BINARY, DEVPROP_TYPE_FILETIME,
                 DEVPROP_TYPE_INT64, DEVPROP_TYPE_STRING, DEVPROP_TYPE_UINT64, DEVPROPTYPE,
             },
@@ -55,6 +56,8 @@ mod native {
 
     #[derive(Default)]
     pub(crate) struct Driver {
+        /// PnP display adapter name (`DEVPKEY_Device_FriendlyName` / `DeviceDesc`), matching Task Manager.
+        pub name: Option<String>,
         pub version: Option<String>,
         pub date: Option<String>,
         /// Whether PnP exposes `DEVPKEY_Device_LocationInfo` on this display node.
@@ -92,6 +95,16 @@ mod native {
 
         pub fn driver(&mut self, luid: LUID) -> Driver {
             self.drivers.remove(&luid_bits(luid)).unwrap_or_default()
+        }
+
+        /// DXGI adapter description matched by LUID, used as a fallback if PnP lacks a display name.
+        pub fn adapter_description(&self, luid: LUID) -> Option<String> {
+            let adapter: IDXGIAdapter =
+                unsafe { self.factory.as_ref()?.EnumAdapterByLuid(luid) }.ok()?;
+            let desc = unsafe { adapter.GetDesc() }.ok()?;
+            let name = crate::util::from_wide(&desc.Description);
+            let trimmed = name.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_owned())
         }
 
         pub fn direct_x(&self, luid: LUID) -> Option<DirectXInfo> {
@@ -200,6 +213,14 @@ mod native {
             let Some(luid) = luid else {
                 continue;
             };
+            let name = property(device.DevInst, &DEVPKEY_Device_FriendlyName)
+                .filter(|(kind, _)| *kind == DEVPROP_TYPE_STRING)
+                .and_then(|(_, data)| string(&data))
+                .or_else(|| {
+                    property(device.DevInst, &DEVPKEY_Device_DeviceDesc)
+                        .filter(|(kind, _)| *kind == DEVPROP_TYPE_STRING)
+                        .and_then(|(_, data)| string(&data))
+                });
             let version = property(device.DevInst, &DEVPKEY_Device_DriverVersion)
                 .filter(|(kind, _)| *kind == DEVPROP_TYPE_STRING)
                 .and_then(|(_, data)| string(&data));
@@ -211,6 +232,7 @@ mod native {
                 .and_then(|(_, data)| string(&data))
                 .is_some();
             drivers.entry(luid).or_insert_with(|| Driver {
+                name,
                 version,
                 date,
                 has_location,

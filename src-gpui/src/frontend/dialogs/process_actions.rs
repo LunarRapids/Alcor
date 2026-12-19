@@ -480,6 +480,8 @@ impl Desktop {
                 } else {
                     None
                 },
+                affinity: None,
+                affinity_apply_running: false,
             };
             // Shown once saved; a rule the program has by then is shown
             // instead.

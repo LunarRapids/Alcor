@@ -140,7 +140,9 @@ pub fn metric_key(metric: Metric) -> &'static str {
         Metric::Network => "network",
         Metric::Battery => "battery",
         Metric::BatteryPower => "batteryPower",
+        Metric::BatteryRemaining => "batteryRemaining",
         Metric::Uptime => "uptime",
+        Metric::Frametime => "frametime",
     }
 }
 
@@ -395,7 +397,7 @@ pub const KINDS: [(&str, &[Metric]); 7] = [
         &[Metric::Disk, Metric::DiskActive, Metric::DiskTemperature],
     ),
     ("network", &[Metric::Network]),
-    ("battery", &[Metric::Battery, Metric::BatteryPower]),
+    ("battery", &[Metric::Battery, Metric::BatteryPower, Metric::BatteryRemaining]),
     ("other", &[Metric::Uptime]),
 ];
 
@@ -1003,6 +1005,74 @@ pub fn gauges(
                     });
                     single(text, "+88.8 W".to_owned(), None, false, None, None)
                 }
+                Metric::BatteryRemaining => {
+                    let format_hm = |secs: u32| -> String {
+                        let mins = (secs / 60).max(1);
+                        let h = mins / 60;
+                        let m = mins % 60;
+                        if h > 0 {
+                            format!("{h}h {m:02}m")
+                        } else {
+                            format!("{m}m")
+                        }
+                    };
+                    let text = hardware
+                        .and_then(|h| h.batteries.first())
+                        .and_then(|b| match b.state {
+                            "discharging" => {
+                                let est_secs = b
+                                    .remaining
+                                    .filter(|&s| s > 0 && s < 86_400 * 7)
+                                    .or_else(|| {
+                                        let cap = b.capacity?;
+                                        let rate = b.rate.filter(|&r| r < -100)?;
+                                        let secs = (f64::from(cap) / f64::from(-rate) * 3600.0)
+                                            .round();
+                                        (secs > 0.0 && secs < 86_400.0 * 7.0)
+                                            .then_some(secs as u32)
+                                    });
+                                est_secs.map(format_hm)
+                            }
+                            "charging" => {
+                                let est_secs = b
+                                    .info
+                                    .full_capacity
+                                    .zip(b.capacity)
+                                    .and_then(|(full, cap)| full.checked_sub(cap))
+                                    .filter(|&need| need > 0)
+                                    .zip(b.rate.filter(|&r| r > 100))
+                                    .and_then(|(need, rate)| {
+                                        let secs = (f64::from(need) / f64::from(rate) * 3600.0)
+                                            .round();
+                                        (secs > 0.0 && secs < 86_400.0 * 3.0)
+                                            .then_some(secs as u32)
+                                    });
+                                Some(match est_secs {
+                                    Some(secs) => tr!(
+                                        "components.metric.batteryRemaining.charging",
+                                        time = format_hm(secs)
+                                    ),
+                                    None => alcor_core::i18n::text(
+                                        "components.metric.batteryRemaining.chargingShort",
+                                    ),
+                                })
+                            }
+                            "full" => Some(alcor_core::i18n::text(
+                                "components.metric.batteryRemaining.full",
+                            )),
+                            "idle" => Some(alcor_core::i18n::text(
+                                "components.metric.batteryRemaining.plugged",
+                            )),
+                            _ if b.plugged_in => Some(alcor_core::i18n::text(
+                                "components.metric.batteryRemaining.plugged",
+                            )),
+                            _ => None,
+                        });
+                    single(text, "12h 30m".to_owned(), None, false, None, None)
+                }
+                Metric::Frametime => {
+                    single(None, "33.3 ms".to_owned(), None, false, None, None)
+                }
                 Metric::Uptime => single(
                     system
                         .map(|s| s.uptime_ms as f64)
@@ -1131,7 +1201,7 @@ pub fn gauges(
                         (!keys.is_empty())
                             .then(|| Trend::new(keys, Combine::AbsSum, Scale::Peak(1000.0)))
                     }
-                    Metric::Uptime => None,
+                    Metric::BatteryRemaining | Metric::Uptime | Metric::Frametime => None,
                 };
             let pair = match metric {
                 Metric::Disk => Some([
@@ -1440,8 +1510,8 @@ pub fn tone(metric: Metric) -> TaskbarTone {
         | Metric::GpuFan => TaskbarTone::Gpu,
         Metric::Disk | Metric::DiskActive | Metric::DiskTemperature => TaskbarTone::Disk,
         Metric::Network => TaskbarTone::Network,
-        Metric::Battery | Metric::BatteryPower => TaskbarTone::Battery,
-        Metric::Uptime => TaskbarTone::Plain,
+        Metric::Battery | Metric::BatteryPower | Metric::BatteryRemaining => TaskbarTone::Battery,
+        Metric::Uptime | Metric::Frametime => TaskbarTone::Plain,
     }
 }
 
@@ -1598,8 +1668,8 @@ fn family(metric: Metric) -> u8 {
     match metric {
         Metric::Cpu | Metric::CpuTemperature | Metric::CpuClock | Metric::CpuPower => 0,
         Metric::Memory | Metric::MemoryUsed => 1,
-        Metric::Battery | Metric::BatteryPower => 5,
-        Metric::Uptime => 6,
+        Metric::Battery | Metric::BatteryPower | Metric::BatteryRemaining => 5,
+        Metric::Uptime | Metric::Frametime => 6,
         metric => match device_kind(metric) {
             Some("gpu") => 2,
             Some("disk") => 3,
@@ -2554,7 +2624,7 @@ mod tests {
         let bat = with_metrics(&order, &[Metric::BatteryPower, Metric::Battery]);
         assert_eq!(
             arranged(&bat).iter().find(|k| k.key == "battery").unwrap().metrics,
-            [Metric::BatteryPower, Metric::Battery]
+            [Metric::BatteryPower, Metric::Battery, Metric::BatteryRemaining]
         );
     }
 
@@ -2678,5 +2748,53 @@ mod tests {
         let shown = gauges(Some(&latest), &plain(&[Metric::BatteryPower]), false);
         let curve = history(&timeline, shown[0].trend.as_ref().unwrap());
         assert_eq!(curve, [0.5, 1.0]);
+    }
+
+    #[test]
+    fn battery_remaining_formats_discharging_fallback_and_charging_eta() {
+        use alcor_core::hardware::{BatteryInfo, BatteryStats, Hardware};
+        use std::sync::Arc;
+        let make_bat = |state: &'static str,
+                        remaining: Option<u32>,
+                        cap: Option<u32>,
+                        full: Option<u32>,
+                        rate: Option<i32>| Snapshot {
+            hardware: Hardware {
+                batteries: vec![BatteryStats {
+                    info: Arc::new(BatteryInfo {
+                        id: "b0".into(),
+                        full_capacity: full,
+                        ..Default::default()
+                    }),
+                    percent: 60.0,
+                    capacity: cap,
+                    rate,
+                    remaining,
+                    state,
+                    plugged_in: state != "discharging",
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        // Discharging with OS remaining seconds: 4h 20m = 15600 s
+        let s1 = make_bat("discharging", Some(15_600), Some(40_000), Some(60_000), Some(-10_000));
+        assert_eq!(
+            texts(&gauges(Some(&s1), &plain(&[Metric::BatteryRemaining]), false)[0]),
+            ["4h 20m"]
+        );
+        // Discharging fallback when OS remaining is None: 20,000 mWh / 10,000 mW = 2h 00m
+        let s2 = make_bat("discharging", None, Some(20_000), Some(60_000), Some(-10_000));
+        assert_eq!(
+            texts(&gauges(Some(&s2), &plain(&[Metric::BatteryRemaining]), false)[0]),
+            ["2h 00m"]
+        );
+        // Charging with ETA: returns non-empty formatted charging string (i18n not loaded in unit tests)
+        let s3 = make_bat("charging", None, Some(30_000), Some(60_000), Some(30_000));
+        let chg_txt = texts(&gauges(Some(&s3), &plain(&[Metric::BatteryRemaining]), false)[0]);
+        assert!(!chg_txt[0].is_empty());
+        // No sparkline trend on BatteryRemaining
+        assert!(gauges(Some(&s1), &plain(&[Metric::BatteryRemaining]), false)[0].trend.is_none());
     }
 }

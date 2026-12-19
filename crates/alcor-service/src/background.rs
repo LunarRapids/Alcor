@@ -83,7 +83,14 @@ impl Executor for ServiceExecutor {
             },
             TIMEOUT,
         ) {
-            Ok(result) => result,
+            Ok(result) => {
+                if result.is_ok()
+                    && let Some(aff) = rule.affinity
+                {
+                    return rules::apply_affinity(aff, pid, created);
+                }
+                result
+            }
             // Nothing ran. The next refresh reports a local executor, so the
             // engine checks every process again.
             Err(crate::util::INCOMPATIBLE) => {
@@ -450,6 +457,8 @@ mod tests {
             enabled: true,
             priority: Some(Priority::Idle),
             efficiency: None,
+            affinity: None,
+            affinity_apply_running: false,
         }
     }
 

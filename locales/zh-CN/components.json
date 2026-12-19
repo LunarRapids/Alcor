@@ -166,6 +166,22 @@
       "option": "功率",
       "tag": "功率"
     },
+    "batteryRemaining": {
+      "name": "电池续航",
+      "short": "续航",
+      "option": "续航",
+      "tag": "续航",
+      "charging": "充 {time}",
+      "chargingShort": "充电中",
+      "full": "已充满",
+      "plugged": "已插电"
+    },
+    "frametime": {
+      "name": "帧时间",
+      "short": "帧时间",
+      "option": "帧时间",
+      "tag": "帧时间"
+    },
     "uptime": {
       "name": "正常运行时间",
       "short": "运行",
@@ -612,7 +628,7 @@
       "mFpsAvg": "RTSS 平均帧率",
       "mBattery": "电池电量",
       "mBatteryPower": "电池功率",
-      "targetGpu": "目标显卡"
+      "mBatteryRemaining": "电池续航"
     },
     "metricTip": {
       "cpu": "处理器当前总体利用率（0%–100%）。",
@@ -633,6 +649,7 @@
       "network": "网卡实时下载与上传速度（曲线为收发双轨）。",
       "battery": "电池当前剩余电量百分比。",
       "batteryPower": "电池当前充电或放电功率，正值为充电、负值为放电。",
+      "batteryRemaining": "根据当前电量与实时功率估算的剩余使用或充满时间。",
       "uptime": "电脑自本次开机以来的持续运行时间。",
       "fps": "当前前台游戏或 3D 程序的每秒画面帧数。",
       "fps_low": "最慢 1% 帧的平均帧率，越接近实时帧率画面越稳定。",

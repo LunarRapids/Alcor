@@ -404,6 +404,12 @@ impl Desktop {
                 HostEvent::HotkeyChanged => self.hotkey_changed(window, cx),
                 HostEvent::AlcorSettingsChanged => {
                     changed = true;
+                    if crate::commands::take_prefs_reloaded_from_import()
+                        && let Ok(dir) = self.host.path().app_config_dir()
+                    {
+                        use crate::frontend::prefs::PrefsFileExt;
+                        self.prefs = crate::frontend::prefs::Prefs::load(dir.join("preferences.json"));
+                    }
                     self.request(
                         AppCommand::GetSettings,
                         Some(Answer::Settings),

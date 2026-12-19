@@ -128,7 +128,8 @@ pub(in crate::frontend) fn metric_color(metric: Metric, p: Palette) -> Hsla {
         | Metric::GpuFan => p.gpu,
         Metric::Disk | Metric::DiskActive | Metric::DiskTemperature => p.io,
         Metric::Network => p.network,
-        Metric::Battery | Metric::BatteryPower => p.battery,
+        Metric::Battery | Metric::BatteryPower | Metric::BatteryRemaining => p.battery,
+        Metric::Frametime => hsla(350. / 360., 0.85, 0.58, 1.0),
         Metric::Uptime => p.muted,
     }
 }
@@ -878,7 +879,11 @@ impl Desktop {
         };
         let mut mask = 0u8;
         let mut add = |metric: Metric| match metric {
-            Metric::Cpu | Metric::Memory | Metric::MemoryUsed | Metric::Uptime => {}
+            Metric::Cpu
+            | Metric::Memory
+            | Metric::MemoryUsed
+            | Metric::Uptime
+            | Metric::Frametime => {}
             Metric::CpuTemperature => mask |= HW_KERNEL_SENSORS,
             Metric::CpuClock | Metric::CpuPower => mask |= HW_CPU_COUNTERS | HW_KERNEL_SENSORS,
             Metric::Gpu | Metric::GpuMemory => mask |= HW_GPUS,
@@ -887,7 +892,9 @@ impl Desktop {
             }
             Metric::Disk | Metric::DiskActive | Metric::DiskTemperature => mask |= HW_DISKS,
             Metric::Network => mask |= HW_NICS,
-            Metric::Battery | Metric::BatteryPower => mask |= HW_BATTERIES,
+            Metric::Battery | Metric::BatteryPower | Metric::BatteryRemaining => {
+                mask |= HW_BATTERIES
+            }
         };
         let desk = &self.held.settings.desktop_monitor;
         if desk.enabled && !desk.metrics.is_empty() {
@@ -1190,7 +1197,7 @@ impl Desktop {
                         alcor_core::tr!("components.alcor.desk.peakVal", val = fmt_rate(bps))
                     })
                     .unwrap_or_default(),
-                Metric::Uptime => String::new(),
+                Metric::BatteryRemaining | Metric::Uptime | Metric::Frametime => String::new(),
             };
             curves.push(curve);
             labels.push(lbl);
@@ -1514,7 +1521,9 @@ impl Desktop {
                         )
                     } else {
                         let cpu_model = hw.cpu.name.trim().to_string();
-                        let gpu_devices: Vec<(String, String)> = devices(Some(snap), "gpu")
+                        let gpu_list = devices(Some(snap), "gpu");
+                        let main_gpu_key = main_gpu_key(Some(snap), &gpu_list).unwrap_or_default();
+                        let gpu_devices: Vec<(String, String)> = gpu_list
                             .into_iter()
                             .map(|d| (d.key, d.title))
                             .collect();
@@ -1542,9 +1551,6 @@ impl Desktop {
                                 (d.key, model)
                             })
                             .collect();
-                        let main_gpu_key = alcor_view_logic::monitor_projection::main_gpu(hw)
-                            .map(|g| g.info.id.clone())
-                            .unwrap_or_default();
                         *guard = Some((
                             sig,
                             cpu_model.clone(),
@@ -1709,8 +1715,11 @@ impl Desktop {
                                         "disk"
                                     }
                                     Metric::Network => "network",
-                                    Metric::Battery | Metric::BatteryPower => "battery",
+                                    Metric::Battery
+                                    | Metric::BatteryPower
+                                    | Metric::BatteryRemaining => "battery",
                                     Metric::Uptime => "other",
+                                    Metric::Frametime => "fps",
                                 };
                                 if c == cat {
                                     n += if matches!(r.metric, Metric::Disk | Metric::Network) {
@@ -1777,6 +1786,26 @@ impl Desktop {
             font_scale_pct: active_font_scale_pct,
             fps_order: alcor.desktop_fps_order.clone(),
             fps_idle_mode: alcor.desktop_fps_idle_mode,
+            frametime_high_ms: if alcor.thresholds_enabled {
+                alcor_view_logic::heat::Bounds::of(
+                    Metric::Frametime,
+                    &self.held.settings.thresholds,
+                    None,
+                )
+                .and_then(|b| b.high.map(|v| v as f32))
+            } else {
+                None
+            },
+            frametime_critical_ms: if alcor.thresholds_enabled {
+                alcor_view_logic::heat::Bounds::of(
+                    Metric::Frametime,
+                    &self.held.settings.thresholds,
+                    None,
+                )
+                .and_then(|b| b.critical.map(|v| v as f32))
+            } else {
+                None
+            },
         }
     }
 

@@ -231,8 +231,9 @@ fn count_group_rows(
             Metric::Memory | Metric::MemoryUsed => "memory",
             Metric::Disk | Metric::DiskActive | Metric::DiskTemperature => "disk",
             Metric::Network => "network",
-            Metric::Battery | Metric::BatteryPower => "battery",
+            Metric::Battery | Metric::BatteryPower | Metric::BatteryRemaining => "battery",
             Metric::Uptime => "other",
+            Metric::Frametime => "fps",
         };
         if c == cat {
             n += if matches!(r.metric, Metric::Disk | Metric::Network) {
@@ -275,7 +276,7 @@ pub(in crate::frontend) struct DeskDesignerState {
     draft_rtss_api: bool,
     draft_fps_order: Vec<String>,
     expanded_group: Option<String>,
-    selected_gpu_idx: usize,
+    collapsed_palette_cats: std::collections::HashSet<String>,
     gpu_keys: Vec<String>,
     main_gpu_key: String,
     initial: DeskDesignerSnapshot,
@@ -379,7 +380,7 @@ impl DeskDesignerState {
             draft_rtss_api,
             draft_fps_order,
             expanded_group: None,
-            selected_gpu_idx: main_gpu_idx,
+            collapsed_palette_cats: std::collections::HashSet::new(),
             gpu_keys,
             main_gpu_key,
             initial,
@@ -660,6 +661,13 @@ const PALETTE_METRICS: &[PaletteEntry] = &[
         unit: "W",
         tip_key: "components.alcor.metricTip.batteryPower",
     },
+    PaletteEntry {
+        key: "batteryRemaining",
+        cat: "battery",
+        title_key: "components.alcor.designer.mBatteryRemaining",
+        unit: "h/m",
+        tip_key: "components.alcor.metricTip.batteryRemaining",
+    },
 ];
 
 fn designer_cat_color(cat: &str) -> Hsla {
@@ -751,6 +759,7 @@ fn designer_kpi_sample(key: &str, unit: &str) -> String {
         "fps_avg" => "138 FPS".into(),
         "battery" => "86%".into(),
         "batteryPower" => "-16.4 W".into(),
+        "batteryRemaining" => "4h 20m".into(),
         _ if !unit.is_empty() => format!("-- {unit}"),
         _ => "--".into(),
     }
@@ -931,7 +940,7 @@ impl Desktop {
                 (!self.held.settings.kernel_sensors && !has_live)
                     .then_some(DesignerItemBlock::NeedsKernelSensors)
             }
-            "battery" | "batteryPower" => {
+            "battery" | "batteryPower" | "batteryRemaining" => {
                 let has_bat = self
                     .snapshot
                     .as_deref()
@@ -1934,14 +1943,14 @@ impl Desktop {
                         dynamic_groups.push((
                             format!("gpu:{idx}"),
                             format!("GPU {idx}"),
-                            dev.name.clone(),
+                            dev.title.clone(),
                         ));
                     }
                 } else {
                     dynamic_groups.push((
                         "gpu".to_string(),
                         label("components.metrics.group.gpu"),
-                        gpu_devs.first().map(|d| d.name.clone()).unwrap_or_default(),
+                        gpu_devs.first().map(|d| d.title.clone()).unwrap_or_default(),
                     ));
                 }
                 dynamic_groups.push((
@@ -1964,10 +1973,12 @@ impl Desktop {
                     label("components.metrics.fpsGroup"),
                     String::new(),
                 ));
-                let has_checked_bat = state
-                    .draft_metrics
-                    .iter()
-                    .any(|r| matches!(r.metric, Metric::Battery | Metric::BatteryPower));
+                let has_checked_bat = state.draft_metrics.iter().any(|r| {
+                    matches!(
+                        r.metric,
+                        Metric::Battery | Metric::BatteryPower | Metric::BatteryRemaining
+                    )
+                });
                 if has_battery || has_checked_bat {
                     dynamic_groups.push((
                         "battery".to_string(),
@@ -2557,249 +2568,311 @@ impl Desktop {
             }
             DesignerPaletteTab::Curve | DesignerPaletteTab::Kpi => {
                 let is_curve = state.palette_tab == DesignerPaletteTab::Curve;
-                let selected_gpu = state
-                    .selected_gpu_idx
-                    .min(gpu_devs.len().saturating_sub(1));
                 let main_gpu_idx = state
                     .gpu_keys
                     .iter()
                     .position(|k| k == &state.main_gpu_key)
                     .unwrap_or(0);
-                let mut items_out: Vec<AnyElement> = Vec::with_capacity(PALETTE_METRICS.len() + 1);
+                // Unified hardware category sections across Curve & KPI tabs, matching Group tab:
+                // on multi-GPU systems each GPU (`GPU 0 · <full name>`, `GPU 1 · <full name>`)
+                // appears directly as its own section with no separate target-GPU switcher.
+                let mut sections: Vec<(String, String, String, Option<usize>)> =
+                    Vec::with_capacity(10);
+                sections.push((
+                    "cpu".to_string(),
+                    "cpu".to_string(),
+                    label("components.metrics.group.cpu"),
+                    None,
+                ));
                 if multi_gpu {
-                    let pills: Vec<AnyElement> = gpu_devs
+                    for (gi, dev) in gpu_devs.iter().enumerate() {
+                        let hdr = if dev.title.is_empty() {
+                            format!("GPU {gi}")
+                        } else {
+                            format!("GPU {gi} · {}", dev.title)
+                        };
+                        sections.push((format!("gpu:{gi}"), "gpu".to_string(), hdr, Some(gi)));
+                    }
+                } else {
+                    let hdr = gpu_devs
+                        .first()
+                        .filter(|d| !d.title.is_empty())
+                        .map(|d| format!("{} · {}", label("components.metrics.group.gpu"), d.title))
+                        .unwrap_or_else(|| label("components.metrics.group.gpu"));
+                    sections.push(("gpu".to_string(), "gpu".to_string(), hdr, None));
+                }
+                sections.push((
+                    "memory".to_string(),
+                    "memory".to_string(),
+                    label("components.metrics.group.memory"),
+                    None,
+                ));
+                sections.push((
+                    "disk".to_string(),
+                    "disk".to_string(),
+                    label("components.metrics.group.disk"),
+                    None,
+                ));
+                sections.push((
+                    "network".to_string(),
+                    "network".to_string(),
+                    label("components.metrics.group.network"),
+                    None,
+                ));
+                sections.push((
+                    "fps".to_string(),
+                    "fps".to_string(),
+                    label("components.metrics.fpsGroup"),
+                    None,
+                ));
+                if has_battery {
+                    sections.push((
+                        "battery".to_string(),
+                        "battery".to_string(),
+                        label("components.metrics.group.battery"),
+                        None,
+                    ));
+                }
+
+                let mut items_out: Vec<AnyElement> =
+                    Vec::with_capacity(PALETTE_METRICS.len() + sections.len() + 6);
+                for (sec_key, base_cat, sec_title, gpu_idx_opt) in sections {
+                    let sec_entries: Vec<&PaletteEntry> = PALETTE_METRICS
                         .iter()
-                        .enumerate()
-                        .map(|(gi, dev)| {
-                            let active = gi == selected_gpu;
-                            let tip_name = dev.title.clone();
-                            Button::new(SharedString::from(format!(
-                                "designer-gpu-pick-{}-{gi}",
+                        .filter(|e| {
+                            e.cat == base_cat.as_str()
+                                && !(is_curve && e.key == "batteryRemaining")
+                        })
+                        .collect();
+                    if sec_entries.is_empty() {
+                        continue;
+                    }
+                    let sec_accent = designer_cat_color(&sec_key);
+                    let collapsed = state.collapsed_palette_cats.contains(&sec_key);
+                    let sec_key_toggle = sec_key.clone();
+                    items_out.push(
+                        div()
+                            .id(SharedString::from(format!(
+                                "designer-pal-sec-{}-{sec_key}",
                                 if is_curve { "c" } else { "k" }
                             )))
-                            .px(px(8.))
-                            .py(px(3.))
+                            .w_full()
+                            .pt(px(if items_out.is_empty() { 0. } else { 6. }))
+                            .pb(px(2.))
+                            .px(px(4.))
                             .rounded(px(5.))
-                            .border_1()
-                            .border_color(if active { p.accent } else { p.stroke })
-                            .bg(if active {
-                                p.accent.opacity(0.14)
-                            } else {
-                                p.layer
-                            })
-                            .text_size(theme::font(11.))
-                            .font_weight(if active {
-                                FontWeight::SEMIBOLD
-                            } else {
-                                FontWeight::NORMAL
-                            })
-                            .text_color(if active { p.accent } else { p.muted })
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
                             .cursor_pointer()
-                            .tooltip(move |window, cx| {
-                                widgets::tooltip(tip_name.clone(), window, cx)
-                            })
-                            .child(format!("GPU {gi}"))
+                            .hover(move |s| s.bg(p.hover))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if let Some(ds) = this.monitors.desk_designer.as_mut() {
-                                    ds.selected_gpu_idx = gi;
+                                    if !ds.collapsed_palette_cats.remove(&sec_key_toggle) {
+                                        ds.collapsed_palette_cats.insert(sec_key_toggle.clone());
+                                    }
                                     cx.notify();
                                 }
                             }))
-                            .into_any_element()
-                        })
-                        .collect();
-                    items_out.push(
-                        div()
-                            .w_full()
-                            .px(px(2.))
-                            .pb(px(4.))
-                            .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .gap(px(5.))
                             .child(
                                 div()
-                                    .text_size(theme::font(11.))
+                                    .w(px(10.))
+                                    .text_size(theme::font(10.5))
                                     .text_color(p.muted)
-                                    .child(label("components.alcor.designer.targetGpu")),
+                                    .flex_shrink_0()
+                                    .child(if collapsed { "▸" } else { "▾" }),
                             )
-                            .children(pills)
+                            .child(
+                                div()
+                                    .size(px(7.))
+                                    .rounded_full()
+                                    .bg(sec_accent)
+                                    .flex_shrink_0(),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_size(theme::font(11.5))
+                                    .line_height(px(16.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(p.muted)
+                                    .truncate()
+                                    .child(sec_title),
+                            )
                             .into_any_element(),
                     );
-                }
-                for entry in PALETTE_METRICS {
-                    // Strictly hide Battery / BatteryPower when no physical battery exists!
-                    if entry.cat == "battery" && !has_battery {
+                    if collapsed {
                         continue;
                     }
-                    let is_gpu_entry = entry.cat == "gpu";
-                    let effective_key = if is_gpu_entry && multi_gpu {
-                        format!("{}:{selected_gpu}", entry.key)
-                    } else {
-                        entry.key.to_string()
-                    };
-                    let display_title = if is_gpu_entry && multi_gpu {
-                        let base_lbl = label(entry.title_key);
-                        let sub = base_lbl
-                            .strip_prefix("GPU ")
-                            .or_else(|| base_lbl.strip_prefix("GPU"))
-                            .unwrap_or(&base_lbl)
-                            .trim();
-                        format!("GPU {selected_gpu} {sub}")
-                    } else {
-                        label(entry.title_key)
-                    };
-                    let accent = if is_gpu_entry && multi_gpu {
-                        designer_cat_color(&format!("gpu:{selected_gpu}"))
-                    } else {
-                        designer_cat_color(entry.cat)
-                    };
-                    let unavail = self.designer_metric_unavailable(entry.key, rtss_live);
-                    let already_added = state.modules.iter().any(|m| match &m.kind {
-                        DeskModuleKind::Curve { metric } if is_curve => {
-                            metric.eq_ignore_ascii_case(&effective_key)
-                                || (is_gpu_entry
-                                    && selected_gpu == main_gpu_idx
-                                    && metric.eq_ignore_ascii_case(entry.key))
-                        }
-                        DeskModuleKind::Kpi { metric } if !is_curve => {
-                            metric.eq_ignore_ascii_case(&effective_key)
-                                || (is_gpu_entry
-                                    && selected_gpu == main_gpu_idx
-                                    && metric.eq_ignore_ascii_case(entry.key))
-                        }
-                        _ => false,
-                    });
-                    let block = unavail
-                        .or_else(|| already_added.then_some(DesignerItemBlock::AlreadyAdded))
-                        .or_else(|| canvas_full.then_some(DesignerItemBlock::CanvasFull));
-                    let disabled = block.is_some();
-                    let right_badge: AnyElement = if let Some(reason) = block {
-                        div()
-                            .px(px(6.))
-                            .py(px(1.))
-                            .rounded(px(4.))
-                            .bg(p.stroke)
-                            .text_size(theme::font(10.5))
-                            .line_height(px(15.))
-                            .text_color(p.muted)
-                            .flex_shrink_0()
-                            .child(reason.badge_text())
-                            .into_any_element()
-                    } else {
-                        div()
-                            .text_size(theme::font(11.5))
-                            .line_height(px(16.))
-                            .text_color(p.accent)
-                            .flex_shrink_0()
-                            .child(format!("{} · +", entry.unit))
-                            .into_any_element()
-                    };
-                    let key_for_click = effective_key.clone();
-                    items_out.push(
-                        Button::new(SharedString::from(format!(
-                            "designer-add-{}-{}",
-                            if is_curve { "curve" } else { "kpi" },
-                            effective_key
-                        )))
-                        .w_full()
-                        .px(px(11.))
-                        .py(px(10.))
-                        .rounded(px(8.))
-                        .border_1()
-                        .border_color(p.stroke)
-                        .bg(p.layer)
-                        .flex()
-                        .flex_col()
-                        .items_start()
-                        .gap(px(5.))
-                        .when(disabled, |b| {
-                            let tip = block.map(DesignerItemBlock::hover_tip).unwrap_or_default();
-                            b.disabled(true)
-                                .opacity(0.48)
-                                .cursor_default()
-                                .when(!tip.is_empty(), |b| {
-                                    b.tooltip(move |window, cx| {
-                                        widgets::tooltip(tip.clone(), window, cx)
-                                    })
-                                })
-                        })
-                        .when(!disabled, |b| {
-                            b.cursor_pointer()
-                                .hover(move |s| s.border_color(p.accent).bg(p.hover))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    if let Some(ds) = this.monitors.desk_designer.as_mut() {
-                                        if ds.modules.len() >= DESK_MAX_MODULES {
-                                            return;
-                                        }
-                                        ds.push_undo();
-                                        let (w, h) = if is_curve { (5, 5) } else { (3, 3) };
-                                        let (fx, fy) = find_free_desk_slot(&ds.modules, w, h);
-                                        ds.next_id += 1;
-                                        let kind = if is_curve {
-                                            DeskModuleKind::Curve {
-                                                metric: key_for_click.clone(),
-                                            }
-                                        } else {
-                                            DeskModuleKind::Kpi {
-                                                metric: key_for_click.clone(),
-                                            }
-                                        };
-                                        ds.modules.push(DeskModule {
-                                            id: format!("m{}", ds.next_id),
-                                            kind,
-                                            x: fx,
-                                            y: fy,
-                                            w,
-                                            h,
-                                        });
-                                        ds.sync_dirty();
-                                        cx.notify();
-                                    }
-                                }))
-                        })
-                        .child(
+                    for entry in sec_entries {
+                        let effective_key = if let Some(gi) = gpu_idx_opt {
+                            format!("{}:{gi}", entry.key)
+                        } else {
+                            entry.key.to_string()
+                        };
+                        let display_title = if let Some(gi) = gpu_idx_opt {
+                            let base_lbl = label(entry.title_key);
+                            let sub = base_lbl
+                                .strip_prefix("GPU ")
+                                .or_else(|| base_lbl.strip_prefix("GPU"))
+                                .unwrap_or(&base_lbl)
+                                .trim();
+                            format!("GPU {gi} {sub}")
+                        } else {
+                            label(entry.title_key)
+                        };
+                        let accent = sec_accent;
+                        let unavail = self.designer_metric_unavailable(entry.key, rtss_live);
+                        let already_added = state.modules.iter().any(|m| match &m.kind {
+                            DeskModuleKind::Curve { metric } if is_curve => {
+                                metric.eq_ignore_ascii_case(&effective_key)
+                                    || (gpu_idx_opt == Some(main_gpu_idx)
+                                        && metric.eq_ignore_ascii_case(entry.key))
+                            }
+                            DeskModuleKind::Kpi { metric } if !is_curve => {
+                                metric.eq_ignore_ascii_case(&effective_key)
+                                    || (gpu_idx_opt == Some(main_gpu_idx)
+                                        && metric.eq_ignore_ascii_case(entry.key))
+                            }
+                            _ => false,
+                        });
+                        let block = unavail
+                            .or_else(|| already_added.then_some(DesignerItemBlock::AlreadyAdded))
+                            .or_else(|| canvas_full.then_some(DesignerItemBlock::CanvasFull));
+                        let disabled = block.is_some();
+                        let right_badge: AnyElement = if let Some(reason) = block {
                             div()
-                                .w_full()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .gap(px(6.))
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(6.))
-                                        .min_w_0()
-                                        .child(
-                                            div()
-                                                .size(px(8.))
-                                                .rounded_full()
-                                                .bg(if disabled { p.muted } else { accent })
-                                                .flex_shrink_0(),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_size(theme::font(12.5))
-                                                .line_height(px(18.))
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(if disabled { p.muted } else { p.ink })
-                                                .truncate()
-                                                .child(display_title),
-                                        ),
-                                )
-                                .child(right_badge),
-                        )
-                        .child(
-                            div()
-                                .w_full()
-                                .text_size(theme::font(11.5))
-                                .line_height(px(17.5))
+                                .px(px(6.))
+                                .py(px(1.))
+                                .rounded(px(4.))
+                                .bg(p.stroke)
+                                .text_size(theme::font(10.5))
+                                .line_height(px(15.))
                                 .text_color(p.muted)
-                                .child(label(entry.tip_key)),
-                        )
-                        .into_any_element(),
-                    );
+                                .flex_shrink_0()
+                                .child(reason.badge_text())
+                                .into_any_element()
+                        } else {
+                            div()
+                                .text_size(theme::font(11.5))
+                                .line_height(px(16.))
+                                .text_color(p.accent)
+                                .flex_shrink_0()
+                                .child(format!("{} · +", entry.unit))
+                                .into_any_element()
+                        };
+                        let key_for_click = effective_key.clone();
+                        items_out.push(
+                            Button::new(SharedString::from(format!(
+                                "designer-add-{}-{}",
+                                if is_curve { "curve" } else { "kpi" },
+                                effective_key
+                            )))
+                            .w_full()
+                            .px(px(11.))
+                            .py(px(10.))
+                            .rounded(px(8.))
+                            .border_1()
+                            .border_color(p.stroke)
+                            .bg(p.layer)
+                            .flex()
+                            .flex_col()
+                            .items_start()
+                            .gap(px(5.))
+                            .when(disabled, |b| {
+                                let tip =
+                                    block.map(DesignerItemBlock::hover_tip).unwrap_or_default();
+                                b.disabled(true)
+                                    .opacity(0.48)
+                                    .cursor_default()
+                                    .when(!tip.is_empty(), |b| {
+                                        b.tooltip(move |window, cx| {
+                                            widgets::tooltip(tip.clone(), window, cx)
+                                        })
+                                    })
+                            })
+                            .when(!disabled, |b| {
+                                b.cursor_pointer()
+                                    .hover(move |s| s.border_color(p.accent).bg(p.hover))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if let Some(ds) = this.monitors.desk_designer.as_mut() {
+                                            if ds.modules.len() >= DESK_MAX_MODULES {
+                                                return;
+                                            }
+                                            ds.push_undo();
+                                            let (w, h) = if is_curve { (5, 5) } else { (3, 3) };
+                                            let (fx, fy) = find_free_desk_slot(&ds.modules, w, h);
+                                            ds.next_id += 1;
+                                            let kind = if is_curve {
+                                                DeskModuleKind::Curve {
+                                                    metric: key_for_click.clone(),
+                                                }
+                                            } else {
+                                                DeskModuleKind::Kpi {
+                                                    metric: key_for_click.clone(),
+                                                }
+                                            };
+                                            ds.modules.push(DeskModule {
+                                                id: format!("m{}", ds.next_id),
+                                                kind,
+                                                x: fx,
+                                                y: fy,
+                                                w,
+                                                h,
+                                            });
+                                            ds.sync_dirty();
+                                            cx.notify();
+                                        }
+                                    }))
+                            })
+                            .child(
+                                div()
+                                    .w_full()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(px(6.))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(6.))
+                                            .min_w_0()
+                                            .child(
+                                                div()
+                                                    .size(px(8.))
+                                                    .rounded_full()
+                                                    .bg(if disabled { p.muted } else { accent })
+                                                    .flex_shrink_0(),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(theme::font(12.5))
+                                                    .line_height(px(18.))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(if disabled {
+                                                        p.muted
+                                                    } else {
+                                                        p.ink
+                                                    })
+                                                    .truncate()
+                                                    .child(display_title),
+                                            ),
+                                    )
+                                    .child(right_badge),
+                            )
+                            .child(
+                                div()
+                                    .w_full()
+                                    .text_size(theme::font(11.5))
+                                    .line_height(px(17.5))
+                                    .text_color(p.muted)
+                                    .child(label(entry.tip_key)),
+                            )
+                            .into_any_element(),
+                        );
+                    }
                 }
                 items_out
             }

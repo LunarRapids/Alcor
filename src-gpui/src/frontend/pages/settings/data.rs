@@ -111,6 +111,58 @@ impl Desktop {
             "settings.data.releaseHidden.desc",
             vec![release],
         ));
+
+        let export_btn = self
+            .btn_small(
+                "settings-backup-export",
+                label("settings.data.backup.export"),
+                Some("DumpIcon"),
+                crate::frontend::widgets::Tone::Plain,
+            )
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.request(
+                    crate::app_command::AppCommand::AlcorExportFullConfig,
+                    None,
+                    crate::app_command::RequestMeta::default(),
+                    window,
+                    cx,
+                );
+            }))
+            .into_any_element();
+        let import_btn = self
+            .btn_small(
+                "settings-backup-import",
+                label("settings.data.backup.import"),
+                Some("FolderIcon"),
+                crate::frontend::widgets::Tone::Plain,
+            )
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.ask(
+                    label("settings.data.backup.confirmTitle"),
+                    label("settings.data.backup.confirmBody"),
+                    label("settings.data.backup.import"),
+                    false,
+                    |this, window, cx| {
+                        this.request(
+                            crate::app_command::AppCommand::AlcorImportFullConfig,
+                            Some(Answer::Settings),
+                            crate::app_command::RequestMeta::default(),
+                            window,
+                            cx,
+                        );
+                    },
+                    window,
+                    cx,
+                );
+            }))
+            .into_any_element();
+        cards.push(self.setting_text(
+            "configBackup",
+            "FolderIcon",
+            "settings.data.backup.title",
+            "settings.data.backup.desc",
+            vec![export_btn, import_btn],
+        ));
     }
 
     pub(super) fn net_unit_card(&self, cx: &mut Context<Self>) -> SectionCard {

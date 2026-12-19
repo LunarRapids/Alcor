@@ -565,3 +565,101 @@ pub fn alcor_import_desk_preset(
     app.emit(crate::native_runtime::HostEvent::AlcorSettingsChanged);
     Ok(settings_view(app))
 }
+
+/// Exports all Alcor settings and UI preferences as a single JSON backup bundle.
+pub fn alcor_export_full_config(app: &Host) -> Result<(), String> {
+    let settings = app.settings().get();
+    let prefs_path = app
+        .path()
+        .app_config_dir()
+        .map_err(|e| e.to_string())?
+        .join("preferences.json");
+    let prefs = alcor_app::preferences::load(&prefs_path).unwrap_or_default();
+    let version = env!("CARGO_PKG_VERSION");
+    let json = settings
+        .export_full_backup_json(&prefs, version)
+        .map_err(|e| e.to_string())?;
+    let title = alcor_core::tr!("settings.data.backup.exportDialogTitle");
+    if let Some(dest) = rfd::FileDialog::new()
+        .set_title(&title)
+        .add_filter("JSON", &["json"])
+        .set_file_name("alcor-config-backup.json")
+        .save_file()
+    {
+        std::fs::write(&dest, json).map_err(|e| alcor_core::os_message::io_error(&e))?;
+        crate::shell::alcor_runtime::show_status_toast(
+            app,
+            crate::shell::alcor_popups::StatusTone::Success,
+            &alcor_core::tr!("settings.data.backup.exportedTitle"),
+            &alcor_core::tr!("settings.data.backup.exportedBody"),
+        );
+    }
+    Ok(())
+}
+
+static PREFS_RELOADED_FROM_IMPORT: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+pub fn take_prefs_reloaded_from_import() -> bool {
+    PREFS_RELOADED_FROM_IMPORT.swap(false, std::sync::atomic::Ordering::AcqRel)
+}
+
+/// Imports a full Alcor configuration backup bundle: validates before mutating,
+/// writes a local safety backup (`settings.before-import.json`), applies settings
+/// and preferences atomically, and re-syncs runtime services & process rules.
+pub fn alcor_import_full_config(app: &Host, state: &AppState) -> Result<SettingsView, String> {
+    let title = alcor_core::tr!("settings.data.backup.importDialogTitle");
+    let Some(src) = rfd::FileDialog::new()
+        .set_title(&title)
+        .add_filter("JSON", &["json"])
+        .pick_file()
+    else {
+        return Ok(settings_view(app));
+    };
+    let raw = std::fs::read_to_string(&src).map_err(|e| alcor_core::os_message::io_error(&e))?;
+    let (next_settings, next_prefs, fallback_paths) =
+        crate::settings::Settings::parse_full_backup_json(&raw).map_err(|code| match code {
+            "unsupported_version" => alcor_core::tr!("settings.data.backup.errVersion"),
+            _ => alcor_core::tr!("settings.data.backup.errInvalid"),
+        })?;
+
+    // Save a local safety snapshot before overwriting so mistakes are always recoverable.
+    let config_dir = app.path().app_config_dir().map_err(|e| e.to_string())?;
+    let prefs_path = config_dir.join("preferences.json");
+    let current_settings = app.settings().get();
+    let current_prefs = alcor_app::preferences::load(&prefs_path).unwrap_or_default();
+    if let Ok(snapshot_json) =
+        current_settings.export_full_backup_json(&current_prefs, env!("CARGO_PKG_VERSION"))
+    {
+        let _ = std::fs::write(config_dir.join("settings.before-import.json"), snapshot_json);
+    }
+
+    let next_rules = next_settings.rules.clone();
+    let next_alcor = next_settings.alcor.clone();
+    let unsaved = app.settings().change(move |s| {
+        *s = next_settings.clone();
+    });
+    app.settings()
+        .save(&unsaved)
+        .map_err(|e| alcor_core::os_message::io_error(&e))?;
+    let _ = alcor_app::preferences::replace_all(&prefs_path, next_prefs);
+    PREFS_RELOADED_FROM_IMPORT.store(true, std::sync::atomic::Ordering::Release);
+
+    state.rules.set_rules(next_rules);
+    crate::shell::alcor_runtime::clear_runtime_desk_preset_override();
+    crate::shell::alcor_runtime::apply_settings(app, &next_alcor);
+    app.emit(crate::native_runtime::HostEvent::AlcorSettingsChanged);
+
+    let body = if fallback_paths > 0 {
+        alcor_core::tr!("settings.data.backup.importedFallback", count = fallback_paths)
+    } else {
+        alcor_core::tr!("settings.data.backup.importedBody")
+    };
+    crate::shell::alcor_runtime::show_status_toast(
+        app,
+        crate::shell::alcor_popups::StatusTone::Success,
+        &alcor_core::tr!("settings.data.backup.importedTitle"),
+        &body,
+    );
+    Ok(settings_view(app))
+}

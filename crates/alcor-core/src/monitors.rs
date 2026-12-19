@@ -38,14 +38,18 @@ pub enum Metric {
     Battery,
     /// The battery's charge or discharge power in Watts (signed).
     BatteryPower,
+    /// Estimated remaining battery runtime or time to full charge.
+    BatteryRemaining,
     /// Time since Windows started.
     Uptime,
+    /// Frame render time in milliseconds (used by thresholds & desktop FPS curves).
+    Frametime,
 }
 
 impl Metric {
     /// Every metric, in the order the components page offers them and the
     /// monitors show them: by device.
-    pub const ALL: [Metric; 19] = [
+    pub const ALL: [Metric; 20] = [
         Metric::Cpu,
         Metric::CpuTemperature,
         Metric::CpuClock,
@@ -64,6 +68,7 @@ impl Metric {
         Metric::Network,
         Metric::Battery,
         Metric::BatteryPower,
+        Metric::BatteryRemaining,
         Metric::Uptime,
     ];
 
@@ -101,7 +106,7 @@ impl Metric {
 
     /// The metrics with limits of their own, in the order the thresholds
     /// list them.
-    pub const LIMITED: [Metric; 10] = [
+    pub const LIMITED: [Metric; 11] = [
         Metric::Cpu,
         Metric::CpuTemperature,
         Metric::Memory,
@@ -112,6 +117,7 @@ impl Metric {
         Metric::DiskTemperature,
         Metric::Battery,
         Metric::Network,
+        Metric::Frametime,
     ];
 
     /// The metric whose limits colour it: memory in use (bytes) follows the

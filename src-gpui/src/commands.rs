@@ -36,7 +36,8 @@ pub use services::{
 };
 pub use settings::{
     administrator_status, ai_access_status, alcor_apply_desk_preset, alcor_export_desk_preset,
-    alcor_import_desk_preset, alcor_open_dir, alcor_pick_replay_dir, alcor_pick_rtss_exe,
+    alcor_export_full_config, alcor_import_desk_preset, alcor_import_full_config, alcor_open_dir,
+    take_prefs_reloaded_from_import, alcor_pick_replay_dir, alcor_pick_rtss_exe,
     alcor_pick_screenshot_dir, alcor_resize_desktop, alcor_save_replay, alcor_toggle_replay, apply_administrator_mode, complete_onboarding, finish_hotkey,
     get_settings, manage_privileged_service, note_version_seen, privileged_service_status,
     resume_hotkey, rule_stats, save_change, set_administrator_mode, set_ai_access,

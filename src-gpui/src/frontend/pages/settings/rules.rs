@@ -1,7 +1,9 @@
 //! Rules: the priority and efficiency mode given to processes by name, and
 //! how often each rule was applied, denied or failed.
 use alcor_core::actions::Priority;
-use alcor_core::rules::{ProcessRule, RuleStats};
+use alcor_core::rules::{
+    CpuAffinityRule, CpuAffinityTopology, ProcessRule, RuleStats, host_affinity_topology,
+};
 
 use super::super::section_rail::SectionCard;
 use super::*;
@@ -52,6 +54,8 @@ impl Desktop {
             enabled: true,
             priority: None,
             efficiency: Some(true),
+            affinity: None,
+            affinity_apply_running: false,
         };
         // Shown once saved; a rule the program has already is shown instead.
         self.nav.focus_rule = Some((id, Instant::now()));
@@ -128,6 +132,56 @@ impl Desktop {
             ],
         ));
         let stats = self.held.rule_stats.get();
+        let topo: CpuAffinityTopology = self
+            .snapshot
+            .as_ref()
+            .map(|s| CpuAffinityTopology::from_cpu_info(&s.hardware.cpu))
+            .filter(|t| t.logical_count > 0)
+            .unwrap_or_else(host_affinity_topology);
+        // Build dynamic CPU affinity choices tailored to this CPU's actual topology (including LP-E).
+        let mut affinity_choices: Vec<(Option<CpuAffinityRule>, String)> =
+            vec![(None, label("settings.rules.affinity.keep"))];
+        if topo.is_hybrid() {
+            if topo.p_mask != 0 {
+                affinity_choices.push((
+                    Some(CpuAffinityRule::Performance),
+                    label("settings.rules.affinity.pCore"),
+                ));
+            }
+            if topo.e_mask != 0 {
+                affinity_choices.push((
+                    Some(CpuAffinityRule::Efficiency),
+                    label("settings.rules.affinity.eCore"),
+                ));
+            }
+            if topo.has_lpe() {
+                affinity_choices.push((
+                    Some(CpuAffinityRule::LowPower),
+                    label("settings.rules.affinity.lpeCore"),
+                ));
+                if topo.p_mask != 0 && topo.e_mask != 0 {
+                    affinity_choices.push((
+                        Some(CpuAffinityRule::NoLowPower),
+                        label("settings.rules.affinity.noLpe"),
+                    ));
+                }
+                if topo.e_mask != 0 {
+                    affinity_choices.push((
+                        Some(CpuAffinityRule::NoPerformance),
+                        label("settings.rules.affinity.noP"),
+                    ));
+                }
+            }
+        }
+        if topo.logical_count > 1 {
+            affinity_choices.push((
+                Some(CpuAffinityRule::Custom {
+                    mask: topo.all_mask,
+                }),
+                label("settings.rules.affinity.custom"),
+            ));
+        }
+
         for rule in &self.held.settings.rules {
             let id = rule.id.clone();
             let name = rule.name.as_str();
@@ -137,11 +191,12 @@ impl Desktop {
                     .iter()
                     .find(|q| model::same_executable_name(&q.name, name))
             });
-            let summary = if rule.priority.is_none() && rule.efficiency.is_none() {
-                label("settings.rules.summary.noAction")
-            } else if !enabled {
-                label("settings.rules.summary.disabled")
-            } else {
+            let summary =
+                if rule.priority.is_none() && rule.efficiency.is_none() && rule.affinity.is_none() {
+                    label("settings.rules.summary.noAction")
+                } else if !enabled {
+                    label("settings.rules.summary.disabled")
+                } else {
                 let RuleStats {
                     applied,
                     denied,
@@ -225,6 +280,197 @@ impl Desktop {
                     cx,
                 )
             };
+            let affinity = {
+                let id = id.clone();
+                let choices = affinity_choices.clone();
+                let labels: Vec<String> = choices.iter().map(|(_, l)| l.clone()).collect();
+                let current = match rule.affinity {
+                    None => Some(0),
+                    Some(CpuAffinityRule::Custom { .. }) => choices
+                        .iter()
+                        .position(|(opt, _)| matches!(opt, Some(CpuAffinityRule::Custom { .. }))),
+                    Some(mode) => choices.iter().position(|(opt, _)| *opt == Some(mode)),
+                };
+                let default_custom_mask = topo.all_mask.max(1);
+                self.select(
+                    format!("rule-affinity-{id}"),
+                    tr!("settings.rules.affinity.label", name = name),
+                    labels,
+                    current,
+                    false,
+                    move |this, index, window, cx| {
+                        let next = choices.get(index).and_then(|(opt, _)| *opt);
+                        this.update_rule(
+                            &id,
+                            move |rule| {
+                                rule.affinity = match next {
+                                    Some(CpuAffinityRule::Custom { .. }) => match rule.affinity {
+                                        Some(CpuAffinityRule::Custom { mask }) if mask != 0 => {
+                                            Some(CpuAffinityRule::Custom { mask })
+                                        }
+                                        _ => Some(CpuAffinityRule::Custom {
+                                            mask: default_custom_mask,
+                                        }),
+                                    },
+                                    other => other,
+                                };
+                                if rule.affinity.is_none() {
+                                    rule.affinity_apply_running = false;
+                                }
+                            },
+                            window,
+                            cx,
+                        );
+                    },
+                    cx,
+                )
+            };
+            let affinity_body: Option<AnyElement> = rule.affinity.map(|aff| {
+                let resolved_mask = topo.resolve(aff).unwrap_or(0);
+                let core_count = resolved_mask.count_ones();
+                let apply_now = rule.affinity_apply_running;
+                let id_running = id.clone();
+                let apply_running_btn = Button::new(SharedString::from(format!(
+                    "rule-aff-running-{id}"
+                )))
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .px(px(6.))
+                .py(px(3.))
+                .rounded(px(5.))
+                .cursor_pointer()
+                .hover(move |s| s.bg(p.hover))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.update_rule(
+                        &id_running,
+                        move |r| r.affinity_apply_running = !apply_now,
+                        window,
+                        cx,
+                    );
+                }))
+                .child(self.check_box(apply_now, false))
+                .child(
+                    div()
+                        .text_size(theme::font(12.))
+                        .text_color(p.ink)
+                        .child(label("settings.rules.affinity.applyRunning")),
+                );
+
+                let count_badge = div()
+                    .text_size(theme::font(11.5))
+                    .text_color(if core_count <= 2 { p.heat } else { p.muted })
+                    .child(if core_count == 0 {
+                        label("settings.rules.affinity.noMatchingCores")
+                    } else if core_count <= 2 {
+                        tr!("settings.rules.affinity.fewCoresWarn", count = core_count)
+                    } else {
+                        tr!("settings.rules.affinity.coreCount", count = core_count)
+                    });
+
+                let custom_grid: Option<AnyElement> =
+                    if let CpuAffinityRule::Custom { mask } = aff {
+                        let threads = self
+                            .snapshot
+                            .as_ref()
+                            .map(|s| s.hardware.cpu.threads.as_slice())
+                            .unwrap_or(&[]);
+                        let count = topo.logical_count.min(64);
+                        let pills: Vec<AnyElement> = (0..count)
+                            .map(|cpu_idx| {
+                                let bit = 1u64 << cpu_idx;
+                                let on = (mask & bit) != 0;
+                                let is_last_on = on && (mask & !bit) == 0;
+                                let kind_tag = threads
+                                    .iter()
+                                    .find(|t| t.group == 0 && u32::from(t.processor) == cpu_idx)
+                                    .map(|t| {
+                                        if !topo.is_hybrid() {
+                                            ""
+                                        } else if t.low_power {
+                                            " L"
+                                        } else if t.efficient {
+                                            " E"
+                                        } else {
+                                            " P"
+                                        }
+                                    })
+                                    .unwrap_or("");
+                                let id_bit = id.clone();
+                                Button::new(SharedString::from(format!(
+                                    "rule-aff-bit-{id}-{cpu_idx}"
+                                )))
+                                .px(px(6.))
+                                .py(px(2.))
+                                .rounded(px(4.))
+                                .border_1()
+                                .border_color(if on { p.accent } else { p.stroke })
+                                .bg(if on { p.accent.opacity(0.14) } else { p.layer })
+                                .text_size(theme::font(11.))
+                                .text_color(if on { p.ink } else { p.muted })
+                                .when(is_last_on, |b| b.cursor_default())
+                                .when(!is_last_on, |b| {
+                                    b.cursor_pointer().on_click(cx.listener(
+                                        move |this, _, window, cx| {
+                                            this.update_rule(
+                                                &id_bit,
+                                                move |r| {
+                                                    if let Some(CpuAffinityRule::Custom {
+                                                        mask: cur,
+                                                    }) = r.affinity
+                                                    {
+                                                        let next_mask = cur ^ bit;
+                                                        if next_mask != 0 {
+                                                            r.affinity =
+                                                                Some(CpuAffinityRule::Custom {
+                                                                    mask: next_mask,
+                                                                });
+                                                        }
+                                                    }
+                                                },
+                                                window,
+                                                cx,
+                                            );
+                                        },
+                                    ))
+                                })
+                                .child(format!("{cpu_idx}{kind_tag}"))
+                                .into_any_element()
+                            })
+                            .collect();
+                        Some(
+                            div()
+                                .pt(px(6.))
+                                .flex()
+                                .flex_wrap()
+                                .gap(px(4.))
+                                .children(pills)
+                                .into_any_element(),
+                        )
+                    } else {
+                        None
+                    };
+
+                div()
+                    .w_full()
+                    .pt(px(6.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(8.))
+                            .child(apply_running_btn)
+                            .child(count_badge),
+                    )
+                    .children(custom_grid)
+                    .into_any_element()
+            });
             let toggle = {
                 let id = id.clone();
                 self.toggle(
@@ -262,7 +508,7 @@ impl Desktop {
                 .focus_rule
                 .as_ref()
                 .is_some_and(|(rule, _)| *rule == id);
-            let card = self.setting(
+            let card = self.setting_card(
                 &format!("rule-{id}"),
                 self.process_icon(process, 20., cx),
                 div()
@@ -270,7 +516,8 @@ impl Desktop {
                     .child(name.to_owned()),
                 Some(summary.clone().into_any_element()),
                 None,
-                vec![priority, efficiency, toggle, delete],
+                vec![priority, efficiency, affinity, toggle, delete],
+                affinity_body,
             );
             let element = if focused {
                 div()

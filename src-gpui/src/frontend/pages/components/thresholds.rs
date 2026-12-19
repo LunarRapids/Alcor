@@ -8,7 +8,7 @@ use crate::frontend::monitors::{Gauge, Level, MonitorPatch, metric_key, pair_lev
 use crate::frontend::pages::settings::BODY_INDENT;
 use crate::frontend::widgets::{ButtonExt, Field};
 use crate::settings::{LIMIT_HOLDS, Limit, ThresholdsPatch};
-use alcor_view_logic::heat::{HIGH, LOW_BATTERY};
+use alcor_view_logic::heat::{Bounds, FRAMETIME_CRITICAL, HIGH, LOW_BATTERY};
 use alcor_view_logic::units::{ByteUnit, MEGA};
 use gpui_kit::base::ElementExt;
 
@@ -62,9 +62,14 @@ fn reading_names(metric: Metric) -> (String, String) {
         }
         Metric::DiskActive | Metric::DiskTemperature => label("components.metrics.group.disk"),
         Metric::Network => label("components.metrics.group.network"),
+        Metric::Frametime => label("components.metrics.fpsGroup"),
         _ => label("components.metric.battery.name"),
     };
-    let option = label(&format!("components.metric.{}.option", metric_key(metric)));
+    let option = if metric == Metric::Frametime {
+        label("components.metrics.fpsFrametime")
+    } else {
+        label(&format!("components.metric.{}.option", metric_key(metric)))
+    };
     (device, option)
 }
 
@@ -130,6 +135,8 @@ enum Unit {
     Celsius,
     /// Bytes a second, shown in megabytes or megabits a second.
     Rate,
+    /// Milliseconds (frame render time).
+    Millis,
 }
 
 impl Unit {
@@ -139,6 +146,7 @@ impl Unit {
                 Unit::Celsius
             }
             Metric::Network => Unit::Rate,
+            Metric::Frametime => Unit::Millis,
             _ => Unit::Percent,
         }
     }
@@ -149,6 +157,7 @@ impl Unit {
             Unit::Percent => 100.,
             Unit::Celsius => 150.,
             Unit::Rate => 1_000_000.,
+            Unit::Millis => 1_000.,
         }
     }
 }
@@ -174,8 +183,15 @@ fn box_key(metric: Metric, edge: Edge) -> String {
 fn built_in(metric: Metric) -> Option<f64> {
     match metric {
         Metric::Battery => Some(LOW_BATTERY),
-        Metric::DiskTemperature | Metric::Network => None,
+        Metric::DiskTemperature | Metric::Network | Metric::Frametime => None,
         _ => Some(HIGH),
+    }
+}
+
+fn built_in_critical(metric: Metric) -> Option<f64> {
+    match metric {
+        Metric::Frametime => Some(FRAMETIME_CRITICAL),
+        _ => None,
     }
 }
 
@@ -319,6 +335,7 @@ impl Desktop {
     fn offered_critical(&self, metric: Metric) -> f64 {
         match metric {
             Metric::Battery => 10.,
+            Metric::Frametime => FRAMETIME_CRITICAL,
             Metric::Network => {
                 self.set_limit(metric)
                     .high
@@ -327,6 +344,30 @@ impl Desktop {
             }
             _ => 95.,
         }
+    }
+
+    fn offered_high(&self, metric: Metric) -> f64 {
+        match metric {
+            Metric::Frametime => 20.,
+            _ => self.offered_rate(),
+        }
+    }
+
+    fn live_frametime_ms(&self) -> Option<f64> {
+        let (fps, rtss) = crate::frontend::monitors::latest_fps_for_telemetry();
+        if self.held.settings.alcor.rtss.enabled
+            && let Some(r) = rtss
+            && r.frametime_ms > 0.05
+        {
+            return Some(f64::from(r.frametime_ms));
+        }
+        if let Some(f) = fps
+            && f.active
+            && f.frametime_ms > 0.05
+        {
+            return Some(f64::from(f.frametime_ms));
+        }
+        None
     }
 
     /// The rate limit offered as it is turned on: 5 in the box's unit.
@@ -427,7 +468,10 @@ impl Desktop {
                     Edge::High => {
                         limit.high = value.filter(|value| Some(*value) != built_in(metric))
                     }
-                    Edge::Critical => limit.critical = value,
+                    Edge::Critical => {
+                        limit.critical =
+                            value.filter(|value| Some(*value) != built_in_critical(metric))
+                    }
                 }
                 true
             }
@@ -497,7 +541,7 @@ impl Desktop {
             Edge::High => {
                 limit.high = match limit.high {
                     Some(_) => None,
-                    None => Some(self.offered_rate()),
+                    None => Some(self.offered_high(metric)),
                 };
                 limit.high
             }
@@ -689,6 +733,7 @@ impl Desktop {
             Unit::Percent => "%".to_owned(),
             Unit::Celsius => "°C".to_owned(),
             Unit::Rate => rate_scale(self.bits()).1,
+            Unit::Millis => "ms".to_owned(),
         };
         // A battery is low (high) going down.
         let below = metric == Metric::Battery;
@@ -716,7 +761,17 @@ impl Desktop {
             )
             .child(div().flex_none().child(device))
             .child(div().min_w_0().truncate().text_color(p.muted).child(option));
-        let (text, level) = now_text(gauge);
+        let (text, level) = if metric == Metric::Frametime {
+            if let Some(ft) = self.live_frametime_ms() {
+                let lvl = Bounds::of(Metric::Frametime, &self.held.settings.thresholds, None)
+                    .map_or(Level::Normal, |b| b.level(ft));
+                (format!("{ft:.1} ms"), lvl)
+            } else {
+                ("--".to_owned(), Level::Normal)
+            }
+        } else {
+            now_text(gauge)
+        };
         let now = div()
             .w(px(NOW))
             .flex_none()
@@ -732,11 +787,12 @@ impl Desktop {
         let high = self.limit_cell(
             metric,
             Edge::High,
-            // Only a rate's high limit can be off.
-            (metric == Metric::Network).then_some(set.high.is_some()),
+            // Only network rate and frame time have an optional high limit.
+            matches!(metric, Metric::Network | Metric::Frametime).then_some(set.high.is_some()),
             match metric {
                 Metric::DiskTemperature => label("components.thresholds.reported"),
                 Metric::Network => self.limit_text(metric, Some(self.offered_rate())),
+                Metric::Frametime => self.limit_text(metric, Some(self.offered_high(metric))),
                 _ => self.limit_text(metric, built_in(metric)),
             },
             below,
@@ -747,7 +803,8 @@ impl Desktop {
         let critical = self.limit_cell(
             metric,
             Edge::Critical,
-            Some(set.critical.is_some()),
+            // Frame time uses a built-in critical limit (33 ms) editable directly; others toggle on/off.
+            (metric != Metric::Frametime).then_some(set.critical.is_some()),
             self.limit_text(metric, Some(self.offered_critical(metric))),
             below,
             &unit,

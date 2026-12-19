@@ -612,6 +612,8 @@ pub enum AppCommand {
         default_name: String,
         fallback_name: String,
     },
+    AlcorExportFullConfig,
+    AlcorImportFullConfig,
     AlcorResizeDesktop {
         left_ratio_pct: Option<u8>,
         custom_width: Option<f32>,
@@ -1109,6 +1111,8 @@ impl AppCommand {
             Self::AlcorApplyDeskPreset { .. } => "alcor_apply_desk_preset",
             Self::AlcorExportDeskPreset { .. } => "alcor_export_desk_preset",
             Self::AlcorImportDeskPreset { .. } => "alcor_import_desk_preset",
+            Self::AlcorExportFullConfig => "alcor_export_full_config",
+            Self::AlcorImportFullConfig => "alcor_import_full_config",
             Self::AlcorResizeDesktop { .. } => "alcor_resize_desktop",
             Self::SetThresholds(_) => "set_thresholds",
             Self::SetBackgroundIntervals { .. } => "set_background_intervals",

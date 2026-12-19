@@ -123,6 +123,17 @@ pub fn apply(path: &Path, entries: Vec<(String, Option<Value>)>) -> io::Result<(
         }
     })
 }
+
+/// Replaces all stored preference values atomically while preserving top-level
+/// metadata such as saved window placement.
+pub fn replace_all(path: &Path, next_values: Preferences) -> io::Result<()> {
+    if next_values.keys().any(|key| !valid_key(key)) {
+        return Err(io::Error::other("invalid preference key"));
+    }
+    update(path, |values, _| {
+        *values = next_values;
+    })
+}
 /// File-backed store for `preferences.json` on desktop hosts.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FilePreferenceStore {

@@ -566,6 +566,12 @@ pub struct AlcorPowerSettings {
     pub drain_alert_sensitivity: DrainAlertSensitivity,
     pub drain_alert_position: PopupPosition,
     pub drain_alert_duration_ms: u32,
+    /// Optional game-triggered Windows power plan auto-switch (default OFF).
+    pub game_power_plan_enabled: bool,
+    /// Target Windows power scheme GUID to activate while a recognized game runs.
+    pub game_power_plan_guid: String,
+    /// When true (default), only switch power plans while plugged into AC power.
+    pub game_power_plan_ac_only: bool,
 }
 
 impl Default for AlcorPowerSettings {
@@ -580,6 +586,9 @@ impl Default for AlcorPowerSettings {
             drain_alert_sensitivity: DrainAlertSensitivity::Standard,
             drain_alert_position: PopupPosition::TopCenter,
             drain_alert_duration_ms: 2000,
+            game_power_plan_enabled: false,
+            game_power_plan_guid: String::new(),
+            game_power_plan_ac_only: true,
         }
     }
 }
@@ -1153,8 +1162,9 @@ fn metric_category(m: alcor_core::monitors::Metric) -> &'static str {
         | Metric::GpuFan => "gpu",
         Metric::Disk | Metric::DiskActive | Metric::DiskTemperature => "disk",
         Metric::Network => "network",
-        Metric::Battery | Metric::BatteryPower => "battery",
+        Metric::Battery | Metric::BatteryPower | Metric::BatteryRemaining => "battery",
         Metric::Uptime => "other",
+        Metric::Frametime => "fps",
     }
 }
 
@@ -2180,6 +2190,88 @@ impl Settings {
         Ok(new_id)
     }
 
+    /// Exports all Alcor settings (thresholds, rules, game lists, presets, hotkeys, etc.)
+    /// together with interface preferences as a single validated JSON backup bundle.
+    pub fn export_full_backup_json(
+        &self,
+        preferences: &std::collections::BTreeMap<String, serde_json::Value>,
+        app_version: &str,
+    ) -> Result<String, serde_json::Error> {
+        let bundle = ConfigBackupBundle {
+            format: CONFIG_BACKUP_FORMAT.to_owned(),
+            version: CONFIG_BACKUP_VERSION,
+            app_version: app_version.to_owned(),
+            settings: self.clone(),
+            preferences: preferences.clone(),
+        };
+        serde_json::to_string_pretty(&bundle)
+    }
+
+    /// Parses and validates a full configuration backup bundle, migrating settings,
+    /// sanitizing thresholds/presets, validating preference keys, and resetting
+    /// machine-specific paths that do not exist on this PC.
+    ///
+    /// Returns `(settings, preferences, fallback_path_count)`.
+    pub fn parse_full_backup_json(
+        raw: &str,
+    ) -> Result<(Settings, std::collections::BTreeMap<String, serde_json::Value>, u32), &'static str>
+    {
+        let bundle: ConfigBackupBundle = serde_json::from_str(raw).map_err(|_| "invalid")?;
+        if bundle.format != CONFIG_BACKUP_FORMAT {
+            return Err("invalid");
+        }
+        if bundle.version == 0 || bundle.version > CONFIG_BACKUP_VERSION {
+            return Err("unsupported_version");
+        }
+        let mut settings = bundle.settings;
+
+        // Cross-machine safety: detect and reset custom paths that do not exist on this PC
+        // BEFORE `migrate()` fills default local paths (`Videos\Alcor`, `Pictures\Alcor`, etc.).
+        let mut fallback_paths = 0u32;
+        if !settings.alcor.replay.export_dir.trim().is_empty()
+            && !std::path::Path::new(&settings.alcor.replay.export_dir).exists()
+        {
+            settings.alcor.replay.export_dir.clear();
+            fallback_paths += 1;
+        }
+        if !settings.alcor.replay.temp_dir.trim().is_empty()
+            && !std::path::Path::new(&settings.alcor.replay.temp_dir).exists()
+        {
+            settings.alcor.replay.temp_dir.clear();
+            fallback_paths += 1;
+        }
+        if !settings.alcor.screenshot.save_dir.trim().is_empty()
+            && !std::path::Path::new(&settings.alcor.screenshot.save_dir).exists()
+        {
+            settings.alcor.screenshot.save_dir.clear();
+            fallback_paths += 1;
+        }
+        if !settings.alcor.rtss.exe_path.trim().is_empty()
+            && !std::path::Path::new(&settings.alcor.rtss.exe_path).exists()
+        {
+            settings.alcor.rtss.exe_path.clear();
+            fallback_paths += 1;
+        }
+        if let Some(ref dir) = settings.history_dir
+            && !dir.as_os_str().is_empty()
+            && !dir.exists()
+        {
+            settings.history_dir = None;
+            fallback_paths += 1;
+        }
+
+        settings.migrate();
+        settings.ensure_desktop_presets();
+        settings.thresholds = settings.thresholds.sanitized();
+
+        let prefs = bundle
+            .preferences
+            .into_iter()
+            .filter(|(k, _)| crate::preferences::valid_key(k))
+            .collect();
+        Ok((settings, prefs, fallback_paths))
+    }
+
     /// The sampler's cadences while minimized and while in the tray.
     pub fn background_intervals(&self) -> crate::sampler::Control {
         crate::sampler::Control::SetBackgroundIntervals {
@@ -2187,6 +2279,22 @@ impl Settings {
             tray: Duration::from_millis(self.tray_interval),
         }
     }
+}
+
+pub const CONFIG_BACKUP_FORMAT: &str = "alcor-config-backup";
+pub const CONFIG_BACKUP_VERSION: u32 = 1;
+
+/// Full portable configuration archive (`settings.json` + UI `preferences.json`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConfigBackupBundle {
+    pub format: String,
+    pub version: u32,
+    #[serde(default)]
+    pub app_version: String,
+    pub settings: Settings,
+    #[serde(default)]
+    pub preferences: std::collections::BTreeMap<String, serde_json::Value>,
 }
 
 /// A hotkey that is not text (a hand edit) reads as the default instead of
@@ -3370,5 +3478,48 @@ mod tests {
                 .name
                 .contains("(2)")
         );
+    }
+
+    #[test]
+    fn full_config_backup_roundtrips_and_falls_back_missing_paths() {
+        let mut s = Settings::default();
+        s.alcor.power.game_power_plan_enabled = true;
+        s.alcor.power.game_power_plan_guid = "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c".into();
+        s.alcor.replay.export_dir = r"Z:\NonExistentDriveForBackupTest\Alcor".into();
+        s.alcor.screenshot.save_dir = r"Z:\NonExistentDriveForBackupTest\Shots".into();
+        s.rules.push(alcor_core::rules::ProcessRule {
+            id: "r1".into(),
+            name: "demo.exe".into(),
+            enabled: true,
+            priority: Some(alcor_core::actions::Priority::High),
+            efficiency: None,
+            affinity: Some(alcor_core::rules::CpuAffinityRule::NoLowPower),
+            affinity_apply_running: false,
+        });
+        let mut prefs = std::collections::BTreeMap::new();
+        prefs.insert("netUnit".into(), serde_json::json!("bits"));
+
+        let json = s.export_full_backup_json(&prefs, "1.0.3").unwrap();
+        let (parsed, parsed_prefs, fallbacks) = Settings::parse_full_backup_json(&json).unwrap();
+        assert!(fallbacks >= 2);
+        assert_eq!(
+            parsed.alcor.replay.export_dir,
+            default_replay_export_dir().to_string_lossy()
+        );
+        assert_eq!(
+            parsed.alcor.screenshot.save_dir,
+            default_screenshot_save_dir().to_string_lossy()
+        );
+        assert!(parsed.alcor.power.game_power_plan_enabled);
+        assert_eq!(
+            parsed.alcor.power.game_power_plan_guid,
+            "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c"
+        );
+        assert_eq!(
+            parsed.rules[0].affinity,
+            Some(alcor_core::rules::CpuAffinityRule::NoLowPower)
+        );
+        assert_eq!(parsed_prefs.get("netUnit"), Some(&serde_json::json!("bits")));
+        assert_eq!(Settings::parse_full_backup_json("{}").unwrap_err(), "invalid");
     }
 }

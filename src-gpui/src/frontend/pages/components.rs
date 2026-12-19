@@ -416,9 +416,12 @@ impl Desktop {
             // The battery group is offered only where a physical battery exists, or once chosen.
             if group == "battery"
                 && hardware.is_none_or(|h| h.batteries.is_empty())
-                && !chosen
-                    .iter()
-                    .any(|reading| matches!(reading.metric, Metric::Battery | Metric::BatteryPower))
+                && !chosen.iter().any(|reading| {
+                    matches!(
+                        reading.metric,
+                        Metric::Battery | Metric::BatteryPower | Metric::BatteryRemaining
+                    )
+                })
             {
                 return Vec::new();
             }
@@ -442,20 +445,15 @@ impl Desktop {
             }
             many if kind == "gpu" => {
                 // Keep exact Windows Task Manager GPU 0, GPU 1, ... enumeration order;
-                // the main GPU still aliases legacy device-less readings for upgrade compatibility.
+                // no primary/secondary labels — each GPU is identified by its simplified name.
                 let main = main_gpu_key(snapshot, many);
                 let mut rows = Vec::with_capacity(many.len());
                 for (index, device) in many.iter().enumerate() {
                     let is_main = main.as_deref() == Some(device.key.as_str());
-                    let detail = if is_main {
-                        tr!("components.metrics.gpuMain", memory = device.detail.clone())
-                    } else {
-                        device.detail.clone()
-                    };
                     let mut gpu = row(
                         format!("gpu-{index}"),
                         format!("GPU {index} · {}", device.name),
-                        detail,
+                        device.detail.clone(),
                         (!is_main).then(|| device.key.clone()),
                     );
                     if is_main {

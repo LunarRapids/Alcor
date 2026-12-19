@@ -276,4 +276,183 @@ mod tests {
         assert_eq!(tracker.trends.len(), 64);
         assert!(tracker.trends.capacity() <= 256);
     }
+
+    #[test]
+    fn power_plan_guid_roundtrip_and_rejection() {
+        let g = super::parse_guid_parts("8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c").unwrap();
+        assert_eq!(
+            super::format_guid_parts(g),
+            "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c"
+        );
+        assert!(super::parse_guid_parts("{8C5E7FDA-E8BF-4A96-9A85-A6E23A8C635C}").is_some());
+        assert!(super::parse_guid_parts("not-a-guid").is_none());
+        assert!(super::parse_guid_parts("").is_none());
+    }
+}
+
+/// A Windows power scheme exposed to the user for game-triggered switching.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PowerPlan {
+    pub guid: String,
+    pub name: String,
+}
+
+fn parse_guid_parts(text: &str) -> Option<(u32, u16, u16, [u8; 8])> {
+    let s = text.trim().trim_start_matches('{').trim_end_matches('}');
+    let mut parts = s.split('-');
+    let d1 = u32::from_str_radix(parts.next()?, 16).ok()?;
+    let d2 = u16::from_str_radix(parts.next()?, 16).ok()?;
+    let d3 = u16::from_str_radix(parts.next()?, 16).ok()?;
+    let p4 = parts.next()?;
+    let p5 = parts.next()?;
+    if parts.next().is_some() || p4.len() != 4 || p5.len() != 12 {
+        return None;
+    }
+    let mut d4 = [0u8; 8];
+    d4[0] = u8::from_str_radix(&p4[0..2], 16).ok()?;
+    d4[1] = u8::from_str_radix(&p4[2..4], 16).ok()?;
+    for i in 0..6 {
+        d4[2 + i] = u8::from_str_radix(&p5[i * 2..i * 2 + 2], 16).ok()?;
+    }
+    Some((d1, d2, d3, d4))
+}
+
+fn format_guid_parts((d1, d2, d3, d4): (u32, u16, u16, [u8; 8])) -> String {
+    format!(
+        "{d1:08x}-{d2:04x}-{d3:04x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+        d4[0], d4[1], d4[2], d4[3], d4[4], d4[5], d4[6], d4[7]
+    )
+}
+
+#[cfg(windows)]
+fn to_win_guid(text: &str) -> Option<windows::core::GUID> {
+    let (data1, data2, data3, data4) = parse_guid_parts(text)?;
+    Some(windows::core::GUID {
+        data1,
+        data2,
+        data3,
+        data4,
+    })
+}
+
+#[cfg(windows)]
+fn from_win_guid(g: windows::core::GUID) -> String {
+    format_guid_parts((g.data1, g.data2, g.data3, g.data4))
+}
+
+/// Lists all power schemes currently registered in Windows (standard user rights).
+#[cfg(windows)]
+pub fn list_power_plans() -> Vec<PowerPlan> {
+    use windows::Win32::Foundation::ERROR_SUCCESS;
+    use windows::Win32::System::Power::{ACCESS_SCHEME, PowerEnumerate, PowerReadFriendlyName};
+
+    let mut out = Vec::new();
+    for index in 0u32..64 {
+        let mut guid = windows::core::GUID::zeroed();
+        let mut size = std::mem::size_of::<windows::core::GUID>() as u32;
+        let status = unsafe {
+            PowerEnumerate(
+                None,
+                None,
+                None,
+                ACCESS_SCHEME,
+                index,
+                Some((&raw mut guid).cast()),
+                &mut size,
+            )
+        };
+        if status != ERROR_SUCCESS {
+            break;
+        }
+        let mut name_bytes = 0u32;
+        let _ = unsafe {
+            PowerReadFriendlyName(None, Some(&guid), None, None, None, &mut name_bytes)
+        };
+        let name = if name_bytes >= 2 && name_bytes <= 4096 {
+            let mut buf = vec![0u8; name_bytes as usize];
+            let status2 = unsafe {
+                PowerReadFriendlyName(
+                    None,
+                    Some(&guid),
+                    None,
+                    None,
+                    Some(buf.as_mut_ptr()),
+                    &mut name_bytes,
+                )
+            };
+            if status2 == ERROR_SUCCESS {
+                let words: Vec<u16> = buf
+                    .chunks_exact(2)
+                    .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                    .collect();
+                let end = words.iter().position(|&w| w == 0).unwrap_or(words.len());
+                String::from_utf16_lossy(&words[..end]).trim().to_owned()
+            } else {
+                String::new()
+            }
+        } else {
+            String::new()
+        };
+        let guid_str = from_win_guid(guid);
+        let label = if name.is_empty() {
+            guid_str.clone()
+        } else {
+            name
+        };
+        out.push(PowerPlan {
+            guid: guid_str,
+            name: label,
+        });
+    }
+    out
+}
+
+#[cfg(not(windows))]
+pub fn list_power_plans() -> Vec<PowerPlan> {
+    Vec::new()
+}
+
+/// Returns the GUID string of the currently active Windows power scheme.
+#[cfg(windows)]
+pub fn active_power_plan_guid() -> Option<String> {
+    use windows::Win32::Foundation::{ERROR_SUCCESS, HLOCAL, LocalFree};
+    use windows::Win32::System::Power::PowerGetActiveScheme;
+
+    let mut ptr: *mut windows::core::GUID = std::ptr::null_mut();
+    let status = unsafe { PowerGetActiveScheme(None, &mut ptr) };
+    if status != ERROR_SUCCESS || ptr.is_null() {
+        return None;
+    }
+    let guid = unsafe { *ptr };
+    unsafe {
+        let _ = LocalFree(Some(HLOCAL(ptr.cast())));
+    }
+    Some(from_win_guid(guid))
+}
+
+#[cfg(not(windows))]
+pub fn active_power_plan_guid() -> Option<String> {
+    None
+}
+
+/// Activates the Windows power scheme identified by `guid` (standard user rights).
+#[cfg(windows)]
+pub fn set_active_power_plan(guid: &str) -> Result<(), u32> {
+    use windows::Win32::Foundation::ERROR_SUCCESS;
+    use windows::Win32::System::Power::PowerSetActiveScheme;
+
+    let Some(g) = to_win_guid(guid) else {
+        return Err(87); // ERROR_INVALID_PARAMETER
+    };
+    let status = unsafe { PowerSetActiveScheme(None, Some(&g)) };
+    if status == ERROR_SUCCESS {
+        Ok(())
+    } else {
+        Err(status.0)
+    }
+}
+
+#[cfg(not(windows))]
+pub fn set_active_power_plan(_guid: &str) -> Result<(), u32> {
+    Ok(())
 }

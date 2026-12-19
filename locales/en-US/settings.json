@@ -338,6 +338,23 @@
       "option": "After {minutes} min",
       "never": "Never"
     },
+    "backup": {
+      "title": "Full configuration backup & migration",
+      "desc": "Export or restore all settings, thresholds, process rules, game lists, desktop presets, and UI preferences as a single file.",
+      "export": "Export all…",
+      "import": "Import all…",
+      "exportDialogTitle": "Export Alcor configuration",
+      "importDialogTitle": "Import Alcor configuration",
+      "confirmTitle": "Import full configuration?",
+      "confirmBody": "This replaces all current settings, rules, and presets with the chosen backup file. A local snapshot of the current configuration is saved automatically first.",
+      "exportedTitle": "Configuration exported",
+      "exportedBody": "All settings and presets were saved.",
+      "importedTitle": "Configuration imported",
+      "importedBody": "All settings, rules, and presets are now active.",
+      "importedFallback": "Applied; {count} missing path(s) fell back to defaults.",
+      "errInvalid": "The chosen file is not a valid Alcor configuration backup.",
+      "errVersion": "This backup was created by a newer version of Alcor."
+    },
     "byteUnit": {
       "title": "Byte units",
       "desc": "The units for memory, storage capacity, transfer rates and other amounts in bytes. Bit rates always count in multiples of 1000.",
@@ -480,11 +497,25 @@
       "on": "Efficiency mode on",
       "off": "Efficiency mode off"
     },
+    "affinity": {
+      "label": "CPU affinity for {name}",
+      "keep": "Keep cores",
+      "pCore": "P-Cores only",
+      "eCore": "E-Cores only",
+      "lpeCore": "LP-E Cores only",
+      "noLpe": "P + E Cores",
+      "noP": "E + LP-E Cores",
+      "custom": "Custom cores",
+      "applyRunning": "Apply immediately to running instances",
+      "coreCount": "{count} logical cores",
+      "fewCoresWarn": "Only {count} cores; heavy apps may stutter",
+      "noMatchingCores": "No matching cores on this CPU"
+    },
     "toggle": "Enable the rule for {name}",
     "delete": "Delete rule",
     "deleteLabel": "Delete the rule for {name}",
     "summary": {
-      "noAction": "Choose a priority or efficiency mode to apply.",
+      "noAction": "Choose a priority, efficiency mode, or core affinity to apply.",
       "disabled": "Disabled.",
       "notSeen": "The program hasn't been detected yet.",
       "applied": {
@@ -797,7 +828,12 @@
     "drainSensLabel": "Sensitivity",
     "drainSensGentle": "Gentle (45% / 60 s)",
     "drainSensStandard": "Standard (30% / 30 s)",
-    "drainSensSensitive": "Sensitive (20% / 20 s)"
+    "drainSensSensitive": "Sensitive (20% / 20 s)",
+    "gamePlanTitle": "Auto-switch power plan for games",
+    "gamePlanDesc": "Automatically switch Windows power plan while a recognized game is running and restore it afterward.",
+    "gamePlanTarget": "Game power plan",
+    "gamePlanAcOnly": "Only while plugged in",
+    "gamePlanNone": "No power plans found"
   },
   "telemetryApi": {
     "title": "Local telemetry shared memory API",

@@ -339,6 +339,168 @@ impl Desktop {
         )
         .disabled(dc_disabled);
 
-        vec![mode_card, replay_card, hw_card, fps_card, anim_card, drain_card]
+        // 6. Optional game-triggered Windows power plan auto-switch (default OFF)
+        static CACHED_PLANS: std::sync::LazyLock<
+            std::sync::Mutex<(std::time::Instant, Vec<alcor_core::power::PowerPlan>)>,
+        > = std::sync::LazyLock::new(|| {
+            std::sync::Mutex::new((
+                std::time::Instant::now() - std::time::Duration::from_secs(60),
+                Vec::new(),
+            ))
+        });
+        let plans: Vec<alcor_core::power::PowerPlan> = {
+            let mut guard = CACHED_PLANS.lock().unwrap();
+            if guard.1.is_empty() || guard.0.elapsed() > std::time::Duration::from_secs(10) {
+                guard.1 = alcor_core::power::list_power_plans();
+                guard.0 = std::time::Instant::now();
+            }
+            guard.1.clone()
+        };
+        let gp_on = power.game_power_plan_enabled;
+        let gp_title = label("settings.power.gamePlanTitle");
+        let gp_desc = label("settings.power.gamePlanDesc");
+        let gp_rules_btn = self
+            .btn_small(
+                "alcor-power-game-rules",
+                label("settings.gameRules.editBtn"),
+                Some("FilterIcon"),
+                crate::frontend::widgets::Tone::Plain,
+            )
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.open_dialog("gameRules", json!({}), window, cx);
+            }))
+            .into_any_element();
+        let default_plan_guid = plans
+            .iter()
+            .find(|pl| {
+                pl.guid.eq_ignore_ascii_case("8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c")
+                    || pl.guid.eq_ignore_ascii_case("e9a42b02-d5df-448d-aa00-03f14749eb61")
+            })
+            .or_else(|| plans.first())
+            .map(|pl| pl.guid.clone())
+            .unwrap_or_default();
+        let gp_toggle = self.toggle(
+            "alcor-power-game-plan-on",
+            gp_title.clone(),
+            gp_on,
+            plans.is_empty(),
+            move |this, v, window, cx| {
+                let fallback = default_plan_guid.clone();
+                this.send_alcor_update(
+                    move |a| {
+                        a.power.game_power_plan_enabled = v;
+                        if v && a.power.game_power_plan_guid.trim().is_empty() {
+                            a.power.game_power_plan_guid = fallback.clone();
+                        }
+                    },
+                    window,
+                    cx,
+                );
+            },
+            window,
+            cx,
+        );
+        let plan_guids: Vec<String> = plans.iter().map(|pl| pl.guid.clone()).collect();
+        let plan_names: Vec<String> = plans.iter().map(|pl| pl.name.clone()).collect();
+        let plan_sel = plan_guids
+            .iter()
+            .position(|g| g.eq_ignore_ascii_case(&power.game_power_plan_guid))
+            .or_else(|| (!plan_guids.is_empty()).then_some(0));
+        let gp_select = self.select(
+            "alcor-power-game-plan-select",
+            label("settings.power.gamePlanTarget"),
+            if plan_names.is_empty() {
+                vec![label("settings.power.gamePlanNone")]
+            } else {
+                plan_names.clone()
+            },
+            plan_sel,
+            !gp_on || plans.is_empty(),
+            move |this, idx, window, cx| {
+                if let Some(guid) = plan_guids.get(idx).cloned() {
+                    this.send_alcor_update(
+                        move |a| a.power.game_power_plan_guid = guid.clone(),
+                        window,
+                        cx,
+                    );
+                }
+            },
+            cx,
+        );
+        let gp_ac_only = self.toggle(
+            "alcor-power-game-plan-ac",
+            label("settings.power.gamePlanAcOnly"),
+            power.game_power_plan_ac_only,
+            !gp_on,
+            |this, v, window, cx| {
+                this.send_alcor_update(|a| a.power.game_power_plan_ac_only = v, window, cx);
+            },
+            window,
+            cx,
+        );
+        let gp_body = div()
+            .pt(px(8.))
+            .border_t_1()
+            .border_color(p.stroke)
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .gap(px(14.))
+            .when(!gp_on, |d| d.opacity(0.55))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .text_size(theme::font(12.))
+                            .text_color(p.muted)
+                            .child(label("settings.power.gamePlanTarget")),
+                    )
+                    .child(gp_select),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .text_size(theme::font(12.))
+                            .text_color(p.muted)
+                            .child(label("settings.power.gamePlanAcOnly")),
+                    )
+                    .child(gp_ac_only),
+            )
+            .into_any_element();
+        let gp_card = SectionCard::new(
+            self.setting_card(
+                "alcor-power-game-plan",
+                self.glyph("BoltIcon"),
+                gp_title.clone(),
+                Some(gp_desc.clone().into_any_element()),
+                None,
+                vec![gp_rules_btn, gp_toggle],
+                Some(gp_body),
+            ),
+            [
+                gp_title,
+                gp_desc,
+                label("settings.power.gamePlanTarget"),
+                label("settings.power.gamePlanAcOnly"),
+            ],
+        );
+
+        vec![
+            mode_card,
+            gp_card,
+            replay_card,
+            hw_card,
+            fps_card,
+            anim_card,
+            drain_card,
+        ]
     }
 }

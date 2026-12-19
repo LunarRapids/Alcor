@@ -13,14 +13,14 @@ use windows::Win32::Foundation::{FILETIME, HANDLE, STATUS_ACCESS_DENIED};
 #[cfg(windows)]
 use windows::Win32::System::Threading::{
     ABOVE_NORMAL_PRIORITY_CLASS, BELOW_NORMAL_PRIORITY_CLASS, GetCurrentProcessId,
-    GetPriorityClass, GetProcessTimes, HIGH_PRIORITY_CLASS, IDLE_PRIORITY_CLASS, IsProcessCritical,
-    MEMORY_PRIORITY, MEMORY_PRIORITY_INFORMATION, NORMAL_PRIORITY_CLASS, OpenProcess,
-    PROCESS_ACCESS_RIGHTS, PROCESS_CREATION_FLAGS, PROCESS_POWER_THROTTLING_CURRENT_VERSION,
-    PROCESS_POWER_THROTTLING_EXECUTION_SPEED, PROCESS_POWER_THROTTLING_STATE,
-    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_INFORMATION, PROCESS_SUSPEND_RESUME,
-    PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, ProcessMemoryPriority, ProcessPowerThrottling,
-    REALTIME_PRIORITY_CLASS, SetPriorityClass, SetProcessInformation, TerminateProcess,
-    WaitForSingleObject,
+    GetPriorityClass, GetProcessAffinityMask, GetProcessTimes, HIGH_PRIORITY_CLASS,
+    IDLE_PRIORITY_CLASS, IsProcessCritical, MEMORY_PRIORITY, MEMORY_PRIORITY_INFORMATION,
+    NORMAL_PRIORITY_CLASS, OpenProcess, PROCESS_ACCESS_RIGHTS, PROCESS_CREATION_FLAGS,
+    PROCESS_POWER_THROTTLING_CURRENT_VERSION, PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
+    PROCESS_POWER_THROTTLING_STATE, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_INFORMATION,
+    PROCESS_SUSPEND_RESUME, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, ProcessMemoryPriority,
+    ProcessPowerThrottling, REALTIME_PRIORITY_CLASS, SetPriorityClass, SetProcessAffinityMask,
+    SetProcessInformation, TerminateProcess, WaitForSingleObject,
 };
 
 #[cfg(windows)]
@@ -224,6 +224,61 @@ pub fn set_priority(
     let handle = open_with_policy(pid, policy, PROCESS_SET_INFORMATION)?;
     unsafe { SetPriorityClass(handle.0, priority.class()) }?;
     Ok(Priority::from_class(unsafe { GetPriorityClass(handle.0) }).unwrap_or(priority))
+}
+
+/// Sets the CPU core affinity bitmask of a process instance, intersected with
+/// the system's active processor mask. Refuses self and critical/essential OS
+/// processes to prevent desktop or system freezes.
+#[cfg(windows)]
+pub fn set_affinity(
+    pid: u32,
+    create_time: ProcessBirthMs,
+    mask: u64,
+) -> Result<(), ActionError> {
+    if pid == unsafe { GetCurrentProcessId() } {
+        return Err(ActionError::Refused);
+    }
+    let policy = InstancePolicy::from_birth(create_time)?;
+    let handle = open_with_policy(
+        pid,
+        policy,
+        PROCESS_SET_INFORMATION | PROCESS_QUERY_LIMITED_INFORMATION,
+    )?;
+    require_suspendable(handle.0)?;
+    let mut proc_mask: usize = 0;
+    let mut sys_mask: usize = 0;
+    unsafe { GetProcessAffinityMask(handle.0, &mut proc_mask, &mut sys_mask) }?;
+    let effective = (mask as usize) & sys_mask;
+    if effective == 0 || effective == proc_mask {
+        return Ok(());
+    }
+    unsafe { SetProcessAffinityMask(handle.0, effective) }?;
+    Ok(())
+}
+
+/// Restores a process instance's CPU affinity back to the full system processor mask.
+#[cfg(windows)]
+pub fn restore_default_affinity(
+    pid: u32,
+    create_time: ProcessBirthMs,
+) -> Result<(), ActionError> {
+    if pid == unsafe { GetCurrentProcessId() } {
+        return Err(ActionError::Refused);
+    }
+    let policy = InstancePolicy::from_birth(create_time)?;
+    let handle = open_with_policy(
+        pid,
+        policy,
+        PROCESS_SET_INFORMATION | PROCESS_QUERY_LIMITED_INFORMATION,
+    )?;
+    let mut proc_mask: usize = 0;
+    let mut sys_mask: usize = 0;
+    unsafe { GetProcessAffinityMask(handle.0, &mut proc_mask, &mut sys_mask) }?;
+    if sys_mask == 0 || proc_mask == sys_mask {
+        return Ok(());
+    }
+    unsafe { SetProcessAffinityMask(handle.0, sys_mask) }?;
+    Ok(())
 }
 
 /// Sets the I/O priority of a process instance and returns the one it ended

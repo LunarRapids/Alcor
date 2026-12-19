@@ -75,6 +75,18 @@ static GAME_AUTO_STOP: AtomicBool = AtomicBool::new(false);
 static GAME_AUTO_WAKE: OnceLock<(Mutex<u64>, Condvar)> = OnceLock::new();
 /// Runtime-only Desktop Monitor preset override set by game auto-switching (never dirties `settings.json`).
 static RUNTIME_DESK_PRESET_OVERRIDE: Mutex<Option<String>> = Mutex::new(None);
+/// Original Windows power scheme GUID saved before game auto-switching, restored on leave/shutdown.
+static SAVED_ORIGINAL_POWER_PLAN: Mutex<Option<String>> = Mutex::new(None);
+
+fn restore_saved_power_plan() {
+    let orig = SAVED_ORIGINAL_POWER_PLAN
+        .lock()
+        .ok()
+        .and_then(|mut g| g.take());
+    if let Some(guid) = orig {
+        let _ = alcor_core::power::set_active_power_plan(&guid);
+    }
+}
 
 fn game_auto_signal() -> &'static (Mutex<u64>, Condvar) {
     GAME_AUTO_WAKE.get_or_init(|| (Mutex::new(0), Condvar::new()))
@@ -664,6 +676,7 @@ pub fn shutdown() {
     GAME_AUTO_STOP.store(true, Ordering::Release);
     notify_game_auto();
     clear_runtime_desk_preset_override();
+    restore_saved_power_plan();
     super::alcor_telemetry::shutdown();
     alcor_rtss::shutdown();
     if let Some(st) = STATE.get() {
@@ -1051,6 +1064,17 @@ pub fn save_replay(app: &Host) {
     if let Ok(rep) = st.replay.lock() {
         rep.save_replay_with_archive(&replay_cfg.export_dir, replay_cfg.organize_by_app);
     }
+}
+
+/// Displays a concise floating status toast using the user's configured popup style.
+pub fn show_status_toast(_app: &Host, tone: StatusTone, title: &str, body: &str) {
+    let Some(st) = STATE.get() else { return };
+    let msg = if body.is_empty() {
+        title.to_owned()
+    } else {
+        format!("{title} · {body}")
+    };
+    st.popups.show_status(msg, tone, 2800);
 }
 
 /// Shows the Alcor floating light toast for a sustained DC high-drain background process,
@@ -1623,6 +1647,8 @@ fn spawn_game_automation_worker(app: &Host) {
             alcor_core::qos::apply_background_eco_qos();
             let mut preset_in_game = false;
             let mut non_game_ticks: u8 = 0;
+            let mut plan_in_game = false;
+            let mut plan_non_game_ticks: u8 = 0;
 
             while !GAME_AUTO_STOP.load(Ordering::Acquire) {
                 let snap = app_c.settings().get();
@@ -1631,8 +1657,10 @@ fn spawn_game_automation_worker(app: &Host) {
                     && (!snap.alcor.desktop_game_preset_id.is_empty()
                         || !snap.alcor.desktop_idle_preset_id.is_empty());
                 let want_replay = snap.alcor.replay.auto_with_game;
+                let want_power_plan = snap.alcor.power.game_power_plan_enabled
+                    && !snap.alcor.power.game_power_plan_guid.trim().is_empty();
 
-                if (!want_preset && !want_replay)
+                if (!want_preset && !want_replay && !want_power_plan)
                     || !alcor_core::qos::is_display_on()
                     || LID_CLOSED.load(Ordering::Acquire)
                 {
@@ -1640,6 +1668,11 @@ fn spawn_game_automation_worker(app: &Host) {
                         preset_in_game = false;
                         non_game_ticks = 0;
                         clear_runtime_desk_preset_override();
+                    }
+                    if !want_power_plan {
+                        plan_in_game = false;
+                        plan_non_game_ticks = 0;
+                        restore_saved_power_plan();
                     }
                     let (lock, cvar) = game_auto_signal();
                     if let Ok(guard) = lock.lock() {
@@ -1757,6 +1790,40 @@ fn spawn_game_automation_worker(app: &Host) {
                         }
                     }
                     GameReplayAction::None => {}
+                }
+
+                // 3. Game-triggered Windows Power Plan switcher (3-tick leave debounce, AC-only protection, auto-restore)
+                let power_plan_allowed = want_power_plan
+                    && (!snap.alcor.power.game_power_plan_ac_only
+                        || alcor_core::qos::is_on_ac_power());
+                if power_plan_allowed {
+                    if fg_pid.is_some() {
+                        plan_non_game_ticks = 0;
+                        if !plan_in_game {
+                            let target = snap.alcor.power.game_power_plan_guid.trim();
+                            let current = alcor_core::power::active_power_plan_guid();
+                            if current.as_deref() != Some(target) {
+                                if let Ok(mut saved) = SAVED_ORIGINAL_POWER_PLAN.lock()
+                                    && saved.is_none()
+                                {
+                                    *saved = current;
+                                }
+                                let _ = alcor_core::power::set_active_power_plan(target);
+                            }
+                            plan_in_game = true;
+                        }
+                    } else if plan_in_game {
+                        plan_non_game_ticks = plan_non_game_ticks.saturating_add(1);
+                        if plan_non_game_ticks >= 3 {
+                            plan_in_game = false;
+                            plan_non_game_ticks = 0;
+                            restore_saved_power_plan();
+                        }
+                    }
+                } else if plan_in_game {
+                    plan_in_game = false;
+                    plan_non_game_ticks = 0;
+                    restore_saved_power_plan();
                 }
 
                 // Adaptive sleep: 1.5 s on AC, 2.5 s on DC; wakes immediately on settings/shutdown via Condvar.

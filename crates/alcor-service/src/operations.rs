@@ -113,6 +113,8 @@ pub fn execute(operation: Operation, context: &Context, client_pid: u32) -> Repl
                 enabled: true,
                 priority,
                 efficiency,
+                affinity: None,
+                affinity_apply_running: false,
             },
             pid,
             create_time,

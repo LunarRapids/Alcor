@@ -166,6 +166,22 @@
       "option": "Power",
       "tag": "Power"
     },
+    "batteryRemaining": {
+      "name": "Battery remaining",
+      "short": "Left",
+      "option": "Remaining",
+      "tag": "Left",
+      "charging": "Chg {time}",
+      "chargingShort": "Charging",
+      "full": "Full",
+      "plugged": "AC"
+    },
+    "frametime": {
+      "name": "Frame time",
+      "short": "Frame time",
+      "option": "Frame time",
+      "tag": "Frame time"
+    },
     "uptime": {
       "name": "Up time",
       "short": "Up",
@@ -621,7 +637,7 @@
       "mFpsAvg": "RTSS avg FPS",
       "mBattery": "Battery level",
       "mBatteryPower": "Battery power",
-      "targetGpu": "Target GPU"
+      "mBatteryRemaining": "Battery remaining"
     },
     "metricTip": {
       "cpu": "Overall processor utilization (0–100%).",
@@ -642,6 +658,7 @@
       "network": "Live download and upload bandwidth (dual-line curve).",
       "battery": "Remaining battery charge percentage.",
       "batteryPower": "Live battery charge (+) or discharge (-) power in Watts.",
+      "batteryRemaining": "Estimated remaining runtime or time to full charge.",
       "uptime": "Time elapsed since the last system boot.",
       "fps": "Live frames rendered per second in the foreground 3D app.",
       "fps_low": "Average of the slowest 1% frames; closer to live FPS means smoother pacing.",

@@ -812,6 +812,12 @@ fn describe(a: &D3DKMT_ADAPTERINFO, metadata: &mut metadata::Metadata) -> Option
     let vendor = query_info(a.hAdapter, KMTQAITYPE_PHYSICALADAPTERDEVICEIDS, &mut ids)
         .then_some(ids.DeviceIds.VendorID);
     let driver = metadata.driver(luid);
+    let display_name = driver
+        .name
+        .or_else(|| metadata.adapter_description(luid))
+        .filter(|s| !s.is_empty())
+        .or_else(|| (!name.is_empty()).then_some(name))
+        .unwrap_or_else(|| "GPU".into());
     let has_location = driver.has_location;
     let powers_down = power::powers_down(adapter_type);
     // Answers "why are there no sensor readings" for a GPU that was asleep.
@@ -832,7 +838,7 @@ fn describe(a: &D3DKMT_ADAPTERINFO, metadata: &mut metadata::Metadata) -> Option
                     .map(|device| device.instance_id())
                     .or_else(|| pci.map(|(bus, dev, func)| format!("pci-{bus}-{dev}-{func}"))),
                 id: (((luid.HighPart as u32 as u64) << 32) | luid.LowPart as u64).to_string(),
-                name: if name.is_empty() { "GPU".into() } else { name },
+                name: display_name,
                 dedicated_total: sizes.DedicatedVideoMemorySize,
                 shared_total: sizes.SharedSystemMemorySize,
                 engines,

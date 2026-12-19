@@ -24,6 +24,8 @@ pub const HIGH: f64 = 80.;
 pub const DISK_WARNING: f64 = 70.;
 /// The built-in limit a battery on its own power is low (high) at, percent.
 pub const LOW_BATTERY: f64 = 20.;
+/// The built-in critical stutter limit for frame time, milliseconds (~30 FPS).
+pub const FRAMETIME_CRITICAL: f64 = 33.;
 /// How far inside a limit a held level gives way: degrees or percentage
 /// points, and a share of a rate's limit.
 const MARGIN: f64 = 3.;
@@ -51,9 +53,14 @@ impl Bounds {
     pub fn of(metric: Metric, thresholds: &Thresholds, built_in: Option<f64>) -> Option<Self> {
         let limited = metric.limited_by()?;
         let limit = thresholds.limit(metric);
+        let (high, critical) = if limited == Metric::Frametime {
+            (limit.high, limit.critical.or(Some(FRAMETIME_CRITICAL)))
+        } else {
+            (limit.high.or(built_in), limit.critical)
+        };
         Some(Self {
-            high: limit.high.or(built_in),
-            critical: limit.critical,
+            high,
+            critical,
             hold: limit.hold,
             falling: limited == Metric::Battery,
             rate: limited == Metric::Network,
@@ -329,5 +336,29 @@ mod tests {
         assert_eq!(heat.held.len(), 1);
         heat.sweep(at(70));
         assert!(heat.held.is_empty());
+    }
+
+    #[test]
+    fn frametime_uses_33ms_built_in_critical_and_accepts_custom_limits() {
+        let none = Thresholds::default();
+        let def = Bounds::of(Metric::Frametime, &none, None).unwrap();
+        assert_eq!(def.high, None);
+        assert_eq!(def.critical, Some(super::FRAMETIME_CRITICAL));
+        assert_eq!(def.level(16.6), Level::Normal);
+        assert_eq!(def.level(32.9), Level::Normal);
+        assert_eq!(def.level(33.0), Level::Critical);
+
+        let custom = thresholds(
+            Metric::Frametime,
+            Limit {
+                high: Some(16.7),
+                critical: Some(40.0),
+                hold: 0,
+            },
+        );
+        let bounds = Bounds::of(Metric::Frametime, &custom, None).unwrap();
+        assert_eq!(bounds.level(16.0), Level::Normal);
+        assert_eq!(bounds.level(20.0), Level::High);
+        assert_eq!(bounds.level(40.0), Level::Critical);
     }
 }

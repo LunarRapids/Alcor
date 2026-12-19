@@ -76,6 +76,10 @@ pub(in crate::frontend) struct XboxExtras {
     pub font_scale_pct: u8,
     pub fps_order: Vec<String>,
     pub fps_idle_mode: crate::settings::FpsIdleMode,
+    /// Optional frame time warning threshold (amber), ms.
+    pub frametime_high_ms: Option<f32>,
+    /// Optional frame time critical stutter threshold (red), ms.
+    pub frametime_critical_ms: Option<f32>,
 }
 
 /// Returns true if a Bento module displays exclusively FPS/frametime/RTSS game telemetry.
@@ -115,7 +119,7 @@ fn is_battery_module(m: &DeskModule) -> bool {
         DeskModuleKind::Group { cat, .. } => cat.eq_ignore_ascii_case("battery"),
         DeskModuleKind::Curve { metric } | DeskModuleKind::Kpi { metric } => {
             let lower = metric.to_ascii_lowercase();
-            lower == "battery" || lower == "batterypower"
+            lower == "battery" || lower == "batterypower" || lower == "batteryremaining"
         }
     }
 }
@@ -435,8 +439,9 @@ fn cat_of_metric(m: Metric) -> &'static str {
         Metric::Memory | Metric::MemoryUsed => "memory",
         Metric::Disk | Metric::DiskActive | Metric::DiskTemperature => "disk",
         Metric::Network => "network",
-        Metric::Battery | Metric::BatteryPower => "battery",
+        Metric::Battery | Metric::BatteryPower | Metric::BatteryRemaining => "battery",
         Metric::Uptime => "other",
+        Metric::Frametime => "fps",
     }
 }
 
@@ -481,13 +486,18 @@ fn clean_metric_label(m: Metric) -> String {
         Metric::Network => label("components.alcor.desk.netIo"),
         Metric::Battery => label("components.metric.battery.option"),
         Metric::BatteryPower => label("components.metric.batteryPower.option"),
+        Metric::BatteryRemaining => label("components.metric.batteryRemaining.option"),
         Metric::Uptime => label("components.alcor.desk.uptime"),
+        Metric::Frametime => label("components.metrics.fpsFrametime"),
     }
 }
 
 fn metric_full_title(m: Metric, gpu_idx: Option<usize>, multi_gpu: bool) -> String {
     if m == Metric::BatteryPower {
         return crate::frontend::theme::label("components.metric.batteryPower.name");
+    }
+    if m == Metric::BatteryRemaining {
+        return crate::frontend::theme::label("components.metric.batteryRemaining.name");
     }
     if m == Metric::Battery {
         return crate::frontend::theme::label("components.metric.battery.name");
@@ -585,6 +595,9 @@ struct ResolvedMetric {
     /// Optional secondary normalized `0.0..=1.0` series (Disk Write / Network Upload).
     samples2: Option<Vec<f32>>,
     level: Level,
+    /// Optional normalized `0.0..=1.0` spike thresholds for frametime curves (amber / red).
+    spike_high_frac: Option<f32>,
+    spike_crit_frac: Option<f32>,
 }
 
 fn normalize_dynamic(raw: &[f32], live: f32) -> (Vec<f32>, f32) {
@@ -643,6 +656,8 @@ fn resolve_metric(metric_key: &str, drawn: &Drawn<'_>) -> ResolvedMetric {
                     samples1: curve,
                     samples2: None,
                     level: Level::Normal,
+                    spike_high_frac: None,
+                    spike_crit_frac: None,
                 };
             }
             "fps_low" => {
@@ -675,6 +690,8 @@ fn resolve_metric(metric_key: &str, drawn: &Drawn<'_>) -> ResolvedMetric {
                     samples1: curve,
                     samples2: None,
                     level: Level::Normal,
+                    spike_high_frac: None,
+                    spike_crit_frac: None,
                 };
             }
             "fps_frametime" => {
@@ -691,21 +708,55 @@ fn resolve_metric(metric_key: &str, drawn: &Drawn<'_>) -> ResolvedMetric {
                         None
                     }
                 });
-                let (val, sub, curve, peak_lbl) = if let Some((ft, hist)) = live_ft {
-                    let (s, peak) = normalize_dynamic(hist, ft);
-                    let pl = alcor_core::tr!(
-                        "components.alcor.desk.peakVal",
-                        val = format!("{peak:.1} ms")
-                    );
-                    (
-                        format!("{ft:.1} ms"),
-                        crate::frontend::theme::label("components.alcor.desk.frametimeSub"),
-                        s,
-                        pl,
-                    )
-                } else {
-                    ("-- ms".into(), waiting, Vec::new(), String::new())
-                };
+                let high_ms = extras.and_then(|e| e.frametime_high_ms);
+                let crit_ms = extras.and_then(|e| e.frametime_critical_ms);
+                let (val, sub, curve, peak_lbl, level, spike_high_frac, spike_crit_frac) =
+                    if let Some((ft, hist)) = live_ft {
+                        let observed_peak = hist
+                            .iter()
+                            .copied()
+                            .fold(0.0f32, f32::max)
+                            .max(ft.max(0.0));
+                        // Keep Y-ceiling above observed spikes while ensuring reasonable visual headroom.
+                        let ceiling = (observed_peak * 1.15).max(1.0);
+                        let s = if hist.len() >= 2 {
+                            hist.iter().map(|&v| (v / ceiling).clamp(0.0, 1.0)).collect()
+                        } else {
+                            vec![(ft / ceiling).clamp(0.0, 1.0); 2]
+                        };
+                        let pl = alcor_core::tr!(
+                            "components.alcor.desk.peakVal",
+                            val = format!("{observed_peak:.1} ms")
+                        );
+                        let lvl = if crit_ms.is_some_and(|c| ft >= c) {
+                            Level::Critical
+                        } else if high_ms.is_some_and(|h| ft >= h) {
+                            Level::High
+                        } else {
+                            Level::Normal
+                        };
+                        let sh = high_ms.filter(|&h| h > 0.0 && h <= ceiling).map(|h| h / ceiling);
+                        let sc = crit_ms.filter(|&c| c > 0.0 && c <= ceiling).map(|c| c / ceiling);
+                        (
+                            format!("{ft:.1} ms"),
+                            crate::frontend::theme::label("components.alcor.desk.frametimeSub"),
+                            s,
+                            pl,
+                            lvl,
+                            sh,
+                            sc,
+                        )
+                    } else {
+                        (
+                            "-- ms".into(),
+                            waiting,
+                            Vec::new(),
+                            String::new(),
+                            Level::Normal,
+                            None,
+                            None,
+                        )
+                    };
                 return ResolvedMetric {
                     cat: "fps",
                     title: crate::frontend::theme::label("components.alcor.desk.frametime"),
@@ -715,7 +766,9 @@ fn resolve_metric(metric_key: &str, drawn: &Drawn<'_>) -> ResolvedMetric {
                     y_max_label: peak_lbl,
                     samples1: curve,
                     samples2: None,
-                    level: Level::Normal,
+                    level,
+                    spike_high_frac,
+                    spike_crit_frac,
                 };
             }
             "fps_low_01" => {
@@ -748,6 +801,8 @@ fn resolve_metric(metric_key: &str, drawn: &Drawn<'_>) -> ResolvedMetric {
                     samples1: curve,
                     samples2: None,
                     level: Level::Normal,
+                    spike_high_frac: None,
+                    spike_crit_frac: None,
                 };
             }
             "fps_avg" => {
@@ -780,6 +835,8 @@ fn resolve_metric(metric_key: &str, drawn: &Drawn<'_>) -> ResolvedMetric {
                     samples1: curve,
                     samples2: None,
                     level: Level::Normal,
+                    spike_high_frac: None,
+                    spike_crit_frac: None,
                 };
             }
             _ => {
@@ -797,6 +854,8 @@ fn resolve_metric(metric_key: &str, drawn: &Drawn<'_>) -> ResolvedMetric {
                     samples1: Vec::new(),
                     samples2: None,
                     level: Level::Normal,
+                    spike_high_frac: None,
+                    spike_crit_frac: None,
                 };
             }
         }
@@ -908,6 +967,8 @@ fn resolve_metric(metric_key: &str, drawn: &Drawn<'_>) -> ResolvedMetric {
                 samples1: s1,
                 samples2: s2,
                 level: g.level,
+                spike_high_frac: None,
+                spike_crit_frac: None,
             };
         }
 
@@ -930,6 +991,8 @@ fn resolve_metric(metric_key: &str, drawn: &Drawn<'_>) -> ResolvedMetric {
             samples1: s1,
             samples2: None,
             level: g.level,
+            spike_high_frac: None,
+            spike_crit_frac: None,
         };
     }
 
@@ -965,6 +1028,8 @@ fn resolve_metric(metric_key: &str, drawn: &Drawn<'_>) -> ResolvedMetric {
         samples1: Vec::new(),
         samples2: None,
         level: Level::Normal,
+        spike_high_frac: None,
+        spike_crit_frac: None,
     }
 }
 
@@ -1373,6 +1438,8 @@ pub(in crate::frontend) fn panel(
                 let val_fs = (if is_large { 21.0 } else { 14.5 } * scale).round();
                 let s1 = res.samples1;
                 let s2 = res.samples2;
+                let spike_high_frac = res.spike_high_frac;
+                let spike_crit_frac = res.spike_crit_frac;
                 let stroke2 = secondary_stroke.unwrap_or(primary_stroke);
 
                 let chart_canvas = canvas(
@@ -1402,15 +1469,17 @@ pub(in crate::frontend) fn panel(
                         // Skip GPU path tessellation & ugly flat bottom bar when no live samples exist.
                         if s1.len() >= 2 && s1.iter().any(|&v| v > 0.0005) {
                             let n = s1.len();
+                            let stroke_w = if is_large { 2.2 } else { 1.8 };
                             let mut fill_path = PathBuilder::fill();
                             fill_path.move_to(point(px(x0), px(y0 + h)));
-                            let mut stroke_path =
-                                PathBuilder::stroke(px(if is_large { 2.2 } else { 1.8 }));
+                            let mut stroke_path = PathBuilder::stroke(px(stroke_w));
+                            let mut pts: Vec<(Point<Pixels>, f32)> = Vec::with_capacity(n);
                             for (i, &frac_y) in s1.iter().enumerate() {
                                 let fx = i as f32 / (n - 1) as f32;
                                 let px_x = x0 + fx * w;
                                 let px_y = y0 + h - frac_y.clamp(0.0, 1.0) * (h - 4.0) - 2.0;
                                 let pt = point(px(px_x), px(px_y));
+                                pts.push((pt, frac_y));
                                 fill_path.line_to(pt);
                                 if i == 0 {
                                     stroke_path.move_to(pt);
@@ -1425,6 +1494,55 @@ pub(in crate::frontend) fn panel(
                             }
                             if let Ok(built) = stroke_path.build() {
                                 window.paint_path(built, primary_stroke);
+                            }
+
+                            // Highlight frametime stutter spikes over warning (amber) / critical (red) thresholds
+                            if spike_high_frac.is_some() || spike_crit_frac.is_some() {
+                                let amber = hsla(38. / 360., 0.92, 0.52, 1.0);
+                                let red = hsla(0., 0.86, 0.58, 1.0);
+                                let mut hi_path = PathBuilder::stroke(px(stroke_w + 0.5));
+                                let mut cr_path = PathBuilder::stroke(px(stroke_w + 0.8));
+                                let mut has_hi = false;
+                                let mut has_cr = false;
+                                for seg in pts.windows(2) {
+                                    let ((p0, v0), (p1, v1)) = (seg[0], seg[1]);
+                                    let peak_v = v0.max(v1);
+                                    if spike_crit_frac.is_some_and(|c| peak_v >= c) {
+                                        cr_path.move_to(p0);
+                                        cr_path.line_to(p1);
+                                        has_cr = true;
+                                    } else if spike_high_frac.is_some_and(|hi| peak_v >= hi) {
+                                        hi_path.move_to(p0);
+                                        hi_path.line_to(p1);
+                                        has_hi = true;
+                                    }
+                                }
+                                if has_hi && let Ok(built) = hi_path.build() {
+                                    window.paint_path(built, amber);
+                                }
+                                if has_cr && let Ok(built) = cr_path.build() {
+                                    window.paint_path(built, red);
+                                }
+                                // Crisp spike peak dots at points crossing thresholds
+                                for &(pt, v) in &pts {
+                                    let dot_col = if spike_crit_frac.is_some_and(|c| v >= c) {
+                                        Some(red)
+                                    } else if spike_high_frac.is_some_and(|hi| v >= hi) {
+                                        Some(amber)
+                                    } else {
+                                        None
+                                    };
+                                    if let Some(col) = dot_col {
+                                        let r = if is_large { 2.5 } else { 2.0 };
+                                        window.paint_quad(fill(
+                                            Bounds::new(
+                                                point(pt.x - px(r), pt.y - px(r)),
+                                                size(px(r * 2.0), px(r * 2.0)),
+                                            ),
+                                            col,
+                                        ));
+                                    }
+                                }
                             }
                         }
 

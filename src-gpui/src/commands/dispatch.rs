@@ -267,6 +267,13 @@ pub fn execute(host: &Host, command: AppCommand) -> Result<AppReply, HostActionE
             &default_name,
             &fallback_name,
         )?)),
+        AppCommand::AlcorExportFullConfig => {
+            commands::alcor_export_full_config(host)?;
+            Ok(AppReply::Unit)
+        }
+        AppCommand::AlcorImportFullConfig => Ok(AppReply::Settings(
+            commands::alcor_import_full_config(host, app)?,
+        )),
         AppCommand::AlcorResizeDesktop {
             left_ratio_pct,
             custom_width,

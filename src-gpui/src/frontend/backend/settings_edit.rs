@@ -309,6 +309,8 @@ mod tests {
             enabled: true,
             priority: None,
             efficiency: Some(true),
+            affinity: None,
+            affinity_apply_running: false,
         }
     }
 
