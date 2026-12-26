@@ -17,20 +17,6 @@
 
 Built upon the open-source [Argus](https://github.com/Ray-lea/Argus) project, Alcor packs everyday Windows desktop utilities into one lightweight native app: freely arrange desktop and taskbar hardware monitors, control taskbar music playback and per-app audio, capture hardware-accelerated screen recordings, Instant Replay clips, and HDR screenshots, see crisp lock-key notifications, pin any window with adjustable opacity, assign CPU cores and priorities automatically, preserve full crash or game-stutter diagnostics, and optionally connect local AI assistants via MCP.
 
-<p align="center">
-  <a href="#desktop-monitors">Desktop Monitors</a> |
-  <a href="#visual-canvas-designer">Canvas Designer</a> |
-  <a href="#taskbar-hardware-monitor">Taskbar Monitor</a> |
-  <a href="#taskbar-media-player">Media Player</a> |
-  <a href="#hardware-recording-and-instant-replay">Recording &amp; Replay</a> |
-  <a href="#hdr-quick-screenshot">HDR Screenshot</a> |
-  <a href="#window-pinning-and-opacity">Window Control</a> |
-  <a href="#process-rules-and-core-affinity">Core Affinity</a> |
-  <a href="#fault-and-stutter-diagnostics">Diagnostics</a> |
-  <a href="#ai-assistant-access-mcp">AI MCP</a> |
-  <a href="#notifications-and-lock-keys">Notifications</a>
-</p>
-
 ---
 
 <a id="desktop-monitors"></a>
