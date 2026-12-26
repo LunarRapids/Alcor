@@ -9,8 +9,9 @@
 /Alcor-x64-offline/
 /release/
 
-# Local design notes containing machine-specific hardware specs
+# Local design notes & AI agent instructions (kept locally only)
 alcor-design-spec.md
+AGENTS.md
 
 # Development tools
 node_modules/
