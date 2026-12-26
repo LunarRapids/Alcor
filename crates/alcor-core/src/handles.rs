@@ -270,6 +270,9 @@ mod native {
             .strip_prefix(r"\\?\")
             .unwrap_or(path)
             .replace('/', "\\");
+        if path.len() < 2 || !path.is_char_boundary(2) {
+            return Err(ActionError::HandleScan(HandleScanIssue::LocalDisksOnly));
+        }
         let mut device = [0u16; 1024];
         let drive = wide(&path[..2]);
         if unsafe { QueryDosDeviceW(PCWSTR(drive.as_ptr()), Some(&mut device)) } == 0 {

@@ -466,6 +466,16 @@ pub fn detect_rtss_exe(custom_path: &str) -> Option<PathBuf> {
             }
         }
     }
+    for env_key in ["ProgramFiles(x86)", "ProgramFiles"] {
+        if let Some(root) = std::env::var_os(env_key) {
+            let p = PathBuf::from(root)
+                .join("RivaTuner Statistics Server")
+                .join("RTSS.exe");
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+    }
     for candidate in [
         r"C:\Program Files (x86)\RivaTuner Statistics Server\RTSS.exe",
         r"C:\Program Files\RivaTuner Statistics Server\RTSS.exe",
@@ -481,8 +491,8 @@ pub fn detect_rtss_exe(custom_path: &str) -> Option<PathBuf> {
 #[cfg(windows)]
 fn query_rtss_registry_path() -> Option<PathBuf> {
     use windows::Win32::System::Registry::{
-        HKEY, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_32KEY, REG_SZ, RegCloseKey, RegOpenKeyExW,
-        RegQueryValueExW,
+        HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_32KEY, KEY_WOW64_64KEY,
+        REG_SZ, RegCloseKey, RegOpenKeyExW, RegQueryValueExW,
     };
     use windows::core::PCWSTR;
 
@@ -497,65 +507,65 @@ fn query_rtss_registry_path() -> Option<PathBuf> {
             "DisplayIcon",
         ),
     ];
-    for (subkey, value_name) in subkeys {
-        let mut hkey = HKEY::default();
-        let sub_w: Vec<u16> = subkey.encode_utf16().chain(Some(0)).collect();
-        let ok = unsafe {
-            RegOpenKeyExW(
-                HKEY_LOCAL_MACHINE,
-                PCWSTR(sub_w.as_ptr()),
-                Some(0),
-                KEY_READ | KEY_WOW64_32KEY,
-                &mut hkey,
-            )
-            .is_ok()
-        };
-        if !ok {
-            continue;
-        }
-        let val_w: Vec<u16> = value_name.encode_utf16().chain(Some(0)).collect();
-        let mut reg_type = REG_SZ;
-        let mut buf = vec![0u16; 520];
-        let mut bytes = (buf.len() * 2) as u32;
-        let qok = unsafe {
-            RegQueryValueExW(
-                hkey,
-                PCWSTR(val_w.as_ptr()),
-                None,
-                Some(&mut reg_type),
-                Some(buf.as_mut_ptr().cast()),
-                Some(&mut bytes),
-            )
-            .is_ok()
-        };
-        unsafe {
-            let _ = RegCloseKey(hkey);
-        }
-        if qok && bytes >= 2 {
-            let chars = (bytes as usize / 2).min(buf.len());
-            let raw = String::from_utf16_lossy(&buf[..chars]);
-            let cleaned = raw
-                .trim_matches('\0')
-                .trim()
-                .trim_matches('"')
-                .split(',')
-                .next()
-                .unwrap_or("")
-                .trim();
-            if cleaned.is_empty() {
+    let probes = [
+        (HKEY_LOCAL_MACHINE, KEY_READ | KEY_WOW64_32KEY),
+        (HKEY_LOCAL_MACHINE, KEY_READ | KEY_WOW64_64KEY),
+        (HKEY_CURRENT_USER, KEY_READ),
+    ];
+    for (hive, flags) in probes {
+        for (subkey, value_name) in subkeys {
+            let mut hkey = HKEY::default();
+            let sub_w: Vec<u16> = subkey.encode_utf16().chain(Some(0)).collect();
+            let ok = unsafe {
+                RegOpenKeyExW(hive, PCWSTR(sub_w.as_ptr()), Some(0), flags, &mut hkey).is_ok()
+            };
+            if !ok {
                 continue;
             }
-            let p = PathBuf::from(cleaned);
-            if p.is_file()
-                && p.file_name()
-                    .and_then(|n| n.to_str())
-                    .is_some_and(|n| n.eq_ignore_ascii_case("RTSS.exe"))
-            {
-                return Some(p);
+            let val_w: Vec<u16> = value_name.encode_utf16().chain(Some(0)).collect();
+            let mut reg_type = REG_SZ;
+            let mut buf = vec![0u16; 520];
+            let mut bytes = (buf.len() * 2) as u32;
+            let qok = unsafe {
+                RegQueryValueExW(
+                    hkey,
+                    PCWSTR(val_w.as_ptr()),
+                    None,
+                    Some(&mut reg_type),
+                    Some(buf.as_mut_ptr().cast()),
+                    Some(&mut bytes),
+                )
+                .is_ok()
+            };
+            unsafe {
+                let _ = RegCloseKey(hkey);
             }
-            let candidate = p.join("RTSS.exe");
-            if candidate.is_file() {
-                return Some(candidate);
+            if qok && bytes >= 2 {
+                let chars = (bytes as usize / 2).min(buf.len());
+                let raw = String::from_utf16_lossy(&buf[..chars]);
+                let cleaned = raw
+                    .trim_matches('\0')
+                    .trim()
+                    .trim_matches('"')
+                    .split(',')
+                    .next()
+                    .unwrap_or("")
+                    .trim();
+                if cleaned.is_empty() {
+                    continue;
+                }
+                let p = PathBuf::from(cleaned);
+                if p.is_file()
+                    && p.file_name()
+                        .and_then(|n| n.to_str())
+                        .is_some_and(|n| n.eq_ignore_ascii_case("RTSS.exe"))
+                {
+                    return Some(p);
+                }
+                let candidate = p.join("RTSS.exe");
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
             }
         }
     }

@@ -1093,15 +1093,20 @@ impl Desktop {
             auto_sw_lbl.clone(),
             auto_sw_on,
             false,
-            |this, v, window, cx| {
+            move |this, v, window, cx| {
                 this.send_alcor_update(
-                    |a| {
+                    move |a| {
                         a.desktop_auto_switch_preset = v;
+                        let cur_id = if is_minimal {
+                            a.desktop_minimal_active_preset_id.clone()
+                        } else {
+                            a.desktop_active_preset_id.clone()
+                        };
                         if v && a.desktop_game_preset_id.is_empty() {
-                            a.desktop_game_preset_id = a.desktop_active_preset_id.clone();
+                            a.desktop_game_preset_id = cur_id.clone();
                         }
                         if v && a.desktop_idle_preset_id.is_empty() {
-                            a.desktop_idle_preset_id = a.desktop_active_preset_id.clone();
+                            a.desktop_idle_preset_id = cur_id;
                         }
                     },
                     window,

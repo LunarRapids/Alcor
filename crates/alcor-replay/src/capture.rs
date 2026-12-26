@@ -1013,7 +1013,13 @@ impl DxgiDuplicator {
                         return Ok(CaptureStep::StaticIdle);
                     }
 
-                    let src_tex: ID3D11Texture2D = res.cast()?;
+                    let src_tex: ID3D11Texture2D = match res.cast() {
+                        Ok(t) => t,
+                        Err(e) => {
+                            let _ = dupl.ReleaseFrame();
+                            return Err(e.into());
+                        }
+                    };
                     let copied = self.stage_desktop_copy(desktop_changed.then_some(&src_tex));
                     // Release DXGI surface immediately after GPU CopyResource (before cursor draw & VP Blt)
                     // so DWM / games never contend with our encoder pipeline!

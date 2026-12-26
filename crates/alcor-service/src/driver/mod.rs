@@ -37,6 +37,44 @@ pub(crate) use probe::{device_version, running_device_version};
 static DRIVER_INSTALLED_CACHE: std::sync::Mutex<Option<(Instant, bool)>> =
     std::sync::Mutex::new(None);
 
+fn probe_driver_installed_readonly() -> bool {
+    // Only open the admin-only PawnIO device handle when already elevated so
+    // unprivileged GUI repaints never spam ERROR_ACCESS_DENIED into diagnostics logs.
+    if alcor_core::privilege::is_elevated() && device_version().is_some() {
+        return true;
+    }
+    match open(SERVICE_QUERY_STATUS) {
+        Ok(Some(_)) => return true,
+        // ERROR_ACCESS_DENIED (5) proves the PawnIO service entry exists in SCM
+        // (missing services return ERROR_SERVICE_DOES_NOT_EXIST -> Ok(None)).
+        Err(5) => return true,
+        _ => {}
+    }
+    // Pure read-only registry fallback for restricted SCM environments.
+    use windows::Win32::System::Registry::{
+        HKEY, HKEY_LOCAL_MACHINE, KEY_READ, RegCloseKey, RegOpenKeyExW,
+    };
+    use windows::core::w;
+    let mut hkey = HKEY::default();
+    let ok = unsafe {
+        RegOpenKeyExW(
+            HKEY_LOCAL_MACHINE,
+            w!(r"SYSTEM\CurrentControlSet\Services\PawnIO"),
+            Some(0),
+            KEY_READ,
+            &mut hkey,
+        )
+        .is_ok()
+    };
+    if ok {
+        unsafe {
+            let _ = RegCloseKey(hkey);
+        }
+        return true;
+    }
+    false
+}
+
 /// Fast, read-only, 5-second cached check for whether the PawnIO kernel driver
 /// is currently installed on this machine (never triggers UAC or downloads).
 pub fn is_driver_installed() -> bool {
@@ -48,16 +86,14 @@ pub fn is_driver_installed() -> bool {
     {
         return installed;
     }
-    let installed = device_version().is_some()
-        || open(SERVICE_QUERY_STATUS).ok().flatten().is_some();
+    let installed = probe_driver_installed_readonly();
     *cache = Some((Instant::now(), installed));
     installed
 }
 
 /// Immediately refreshes the cached PawnIO installation check (e.g. on user Re-detect click).
 pub fn refresh_driver_installed() -> bool {
-    let installed = device_version().is_some()
-        || open(SERVICE_QUERY_STATUS).ok().flatten().is_some();
+    let installed = probe_driver_installed_readonly();
     *DRIVER_INSTALLED_CACHE
         .lock()
         .unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), installed));

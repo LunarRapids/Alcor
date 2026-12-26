@@ -197,7 +197,12 @@ fn tray_menu(app: &Host, hwnd: HWND) {
         }
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
         let _ = AppendMenuW(menu, MF_STRING, 4, PCWSTR(gamebar_label.as_ptr()));
-        if settings.alcor.desktop_presets.len() > 1 {
+        let has_multiple_presets = if settings.alcor.desktop_minimal_mode {
+            settings.alcor.desktop_minimal_presets.len() > 1
+        } else {
+            settings.alcor.desktop_presets.len() > 1
+        };
+        if has_multiple_presets {
             let _ = AppendMenuW(menu, MF_STRING, 10, PCWSTR(preset_cycle_label.as_ptr()));
         }
         let mod_win_count = super::alcor_window_ctrl::modified_window_count();
@@ -656,9 +661,21 @@ pub(super) unsafe extern "system" fn procedure(
                 };
             }
         }
-        if message == WM_ENDSESSION && w.0 != 0 {
-            let ft = app.settings().get().alcor.fault_trace;
-            alcor_app::fault_trace::mark_clean_shutdown(&ft);
+        if message == WM_WTSSESSION_CHANGE {
+            match w.0 as u32 {
+                WTS_SESSION_LOCK => {
+                    super::alcor_runtime::cancel_record_countdown(None);
+                }
+                WTS_SESSION_UNLOCK => {
+                    // Wake sampler (from 600s lock-screen sleep) and game automation immediately.
+                    app.app().sampler.send(Control::Refresh);
+                    super::alcor_runtime::notify_game_auto();
+                    if let Some(monitor) = RUNTIME.taskbar.lock().unwrap().as_ref() {
+                        monitor.power_changed();
+                    }
+                }
+                _ => {}
+            }
         }
         if message == WM_SETTINGCHANGE || message == 0x0320
         /* WM_DWMCOLORIZATIONCOLORCHANGED */
@@ -676,9 +693,9 @@ pub(super) unsafe extern "system" fn procedure(
         if message == WM_POWERBROADCAST {
             super::alcor_runtime::handle_power_broadcast_event(app, w.0 as u32, l.0);
         }
-        // Cleanly release DXGI/WASAPI & temp replay segments on Windows shutdown/logoff
+        // Cleanly release DXGI/WASAPI & temp replay segments and mark clean shutdown on logoff/shutdown
         // without clearing the persisted `alcor.replay.enabled` state.
-        if message == 0x0016 /* WM_ENDSESSION */ && w.0 != 0 {
+        if message == WM_ENDSESSION && w.0 != 0 {
             super::alcor_runtime::shutdown();
         }
     }

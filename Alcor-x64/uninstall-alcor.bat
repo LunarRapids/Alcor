@@ -52,7 +52,10 @@ if "!IS_ZH!"=="1" (
 net session >nul 2>&1
 if %errorlevel% neq 0 (
     echo !M_UAC!
-    mshta "vbscript:CreateObject(""Shell.Application"").ShellExecute(""%~f0"","""","""",""runas"",1)(window.close)"
+    powershell -NoProfile -Command "Start-Process -FilePath '%~f0' -Verb RunAs" >nul 2>&1
+    if !errorlevel! neq 0 (
+        mshta "vbscript:CreateObject(""Shell.Application"").ShellExecute(""%~f0"","""","""",""runas"",1)(window.close)"
+    )
     exit /b
 )
 
@@ -64,6 +67,7 @@ echo.
 
 echo !M_S1!
 logman stop AlcorStutterDeepTrace -ets >nul 2>&1
+logman stop AlcorPresentFps -ets >nul 2>&1
 for %%P in (alcor.exe alcor-service.exe alcor-taskmgr-launcher.exe alcor-taskmgr-ui.exe alcor-admin.exe alcor-launcher.exe) do (
     taskkill /F /T /IM %%P >nul 2>&1
 )
@@ -93,7 +97,7 @@ for %%D in (
     if exist %%D (
         echo !M_DIR! %%~D
         takeown /F %%D /R /D Y >nul 2>&1
-        icacls %%D /grant Administrators:F /T /C /Q >nul 2>&1
+        icacls %%D /grant *S-1-5-32-544:F /T /C /Q >nul 2>&1
         rmdir /S /Q %%D >nul 2>&1
     )
 )
@@ -101,6 +105,7 @@ for %%D in (
 echo !M_S5!
 for %%V in (Alcor AlcorEnhanced) do (
     reg delete "HKCU\Software\Microsoft\Windows\CurrentVersion\Run" /v "%%V" /f >nul 2>&1
+    reg delete "HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run" /v "%%V" /f >nul 2>&1
     reg delete "HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Run" /v "%%V" /f >nul 2>&1
 )
 reg delete "HKCU\Software\Alcor" /f >nul 2>&1

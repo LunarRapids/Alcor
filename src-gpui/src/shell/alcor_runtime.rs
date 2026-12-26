@@ -2596,8 +2596,13 @@ fn spawn_game_automation_worker(app: &Host) {
                         if !preset_in_game {
                             preset_in_game = true;
                             let target = snap.alcor.desktop_game_preset_id.clone();
+                            let active_base = if snap.alcor.desktop_minimal_mode {
+                                &snap.alcor.desktop_minimal_active_preset_id
+                            } else {
+                                &snap.alcor.desktop_active_preset_id
+                            };
                             let effective_cur = runtime_desk_preset_override()
-                                .unwrap_or_else(|| snap.alcor.desktop_active_preset_id.clone());
+                                .unwrap_or_else(|| active_base.clone());
                             if !target.is_empty() && effective_cur != target {
                                 if let Ok(mut ov) = RUNTIME_DESK_PRESET_OVERRIDE.lock() {
                                     *ov = Some(target);

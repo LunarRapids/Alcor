@@ -781,7 +781,8 @@ impl Desktop {
                         let rtss_installed = crate::shell::alcor_rtss::detect_rtss_exe(
                             &settings.alcor.rtss.exe_path,
                         )
-                        .is_some();
+                        .is_some()
+                            || crate::shell::alcor_rtss::is_rtss_running();
                         if rtss_installed {
                             self.onboarding_row(
                                 label("onboarding.features.rtssTitle"),

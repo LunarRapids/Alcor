@@ -1550,12 +1550,17 @@ fn extract_portable_zip(zip_path: &Path, stage_dir: &Path) -> Result<PathBuf, st
             "alcor.exe missing from update archive",
         )
     })?;
-    let head = fs::read(&candidate)?;
-    if head.len() < 64 || &head[..2] != b"MZ" {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            "extracted alcor.exe is not a valid Windows executable",
-        ));
+    let mut head = [0u8; 64];
+    {
+        use std::io::Read;
+        let mut f = fs::File::open(&candidate)?;
+        let n = f.read(&mut head)?;
+        if n < 64 || &head[..2] != b"MZ" {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "extracted alcor.exe is not a valid Windows executable",
+            ));
+        }
     }
     Ok(candidate)
 }
@@ -1597,23 +1602,26 @@ fn wait_for_pid_exit(pid: u32, timeout: Duration) {
     }
 }
 
-/// Replaces `target_exe` with `staged_exe`, retrying briefly in case Windows or
-/// antivirus holds a transient handle, and falling back to renaming `target_exe`
-/// to `*.exe.old` before copying when direct overwrite is blocked.
+/// Replaces `target_exe` with `staged_exe` atomically on the same volume:
+/// copies into `*.exe.new` first so power loss or AV interruption never leaves
+/// a half-written `alcor.exe`, then swaps via `*.exe.old` with automatic rollback.
 fn replace_portable_binary(staged_exe: &Path, target_exe: &Path) -> Result<(), std::io::Error> {
     let backup = target_exe.with_extension("exe.old");
+    let staging_new = target_exe.with_extension("exe.new");
+    let _ = fs::remove_file(&staging_new);
+    fs::copy(staged_exe, &staging_new)?;
+
     let mut last_err = None;
     for attempt in 0..40 {
-        if fs::copy(staged_exe, target_exe).is_ok() {
-            let _ = fs::remove_file(&backup);
-            return Ok(());
-        }
-        // Fallback: Windows allows renaming a read-locked executable image as
-        // long as no delete-deny share lock is held.
         let _ = fs::remove_file(&backup);
-        if fs::rename(target_exe, &backup).is_ok() {
-            match fs::copy(staged_exe, target_exe) {
-                Ok(_) => {
+        if !target_exe.exists() {
+            match fs::rename(&staging_new, target_exe) {
+                Ok(()) => return Ok(()),
+                Err(e) => last_err = Some(e),
+            }
+        } else if fs::rename(target_exe, &backup).is_ok() {
+            match fs::rename(&staging_new, target_exe) {
+                Ok(()) => {
                     let _ = fs::remove_file(&backup);
                     return Ok(());
                 }
@@ -1622,13 +1630,18 @@ fn replace_portable_binary(staged_exe: &Path, target_exe: &Path) -> Result<(), s
                     last_err = Some(e);
                 }
             }
+        } else if let Err(e) = fs::copy(&staging_new, target_exe) {
+            last_err = Some(e);
         } else {
-            last_err = fs::copy(staged_exe, target_exe).err();
+            let _ = fs::remove_file(&staging_new);
+            let _ = fs::remove_file(&backup);
+            return Ok(());
         }
         if attempt + 1 < 40 {
             std::thread::sleep(Duration::from_millis(200));
         }
     }
+    let _ = fs::remove_file(&staging_new);
     Err(last_err.unwrap_or_else(|| std::io::Error::other("could not replace target executable")))
 }
 
@@ -1711,13 +1724,19 @@ fn run_portable_apply(args: &[std::ffi::OsString]) -> i32 {
 /// in native `--alcor-apply-update` mode so it waits on our PID via Win32,
 /// replaces the target executable without `cmd.exe`/`findstr`, and relaunches.
 fn launch_portable_zip(app: &Host, ready: &Ready) -> Failure {
-    let Ok(bytes) = fs::read(&ready.path) else {
-        return Failure::Changed;
-    };
-    if bytes.len() < 1024 || !bytes.starts_with(b"PK\x03\x04") {
-        return Failure::Changed;
+    {
+        use std::io::Read;
+        let Ok(mut f) = fs::File::open(&ready.path) else {
+            return Failure::Changed;
+        };
+        let Ok(meta) = f.metadata() else {
+            return Failure::Changed;
+        };
+        let mut magic = [0u8; 4];
+        if meta.len() < 1024 || f.read_exact(&mut magic).is_err() || &magic != b"PK\x03\x04" {
+            return Failure::Changed;
+        }
     }
-    drop(bytes);
 
     let id = &app.config().identifier;
     // If running as a protected copy inside Program Files\Alcor Privileged

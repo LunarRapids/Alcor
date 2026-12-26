@@ -896,8 +896,13 @@ impl LiveMp4Recorder {
                             }
                             LiveRecMsg::Resume(qpc) => {
                                 if let Some(ps) = paused_since_qpc.take() {
-                                    total_paused_us =
-                                        total_paused_us.saturating_add(qpc.saturating_sub(ps));
+                                    // Only accumulate paused duration once recording has anchored
+                                    // its first keyframe; pausing before the first frame must not
+                                    // shift future PTS negative / jam frames to 1ms intervals.
+                                    if origin_qpc_us.is_some() {
+                                        total_paused_us =
+                                            total_paused_us.saturating_add(qpc.saturating_sub(ps));
+                                    }
                                     awaiting_keyframe = true;
                                 }
                             }
@@ -1031,7 +1036,12 @@ impl LiveMp4Recorder {
                         }
                     }
 
-                    let fin_res: anyhow::Result<PathBuf> = if wrote_any_video {
+                    let fin_res: anyhow::Result<PathBuf> = if fail_c.load(Ordering::Acquire) {
+                        drop(writer);
+                        let _ = MFShutdown();
+                        let _ = std::fs::remove_file(&part_c);
+                        Err(anyhow::anyhow!("write_failed"))
+                    } else if wrote_any_video {
                         let fin = writer.Finalize();
                         drop(writer);
                         let _ = MFShutdown();

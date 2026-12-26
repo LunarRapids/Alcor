@@ -167,13 +167,22 @@ where
     if CAPTURING.swap(true, Ordering::AcqRel) {
         return;
     }
-    let _ = std::thread::Builder::new()
+    let spawned = std::thread::Builder::new()
         .name("alcor-screenshot".into())
         .spawn(move || {
+            struct Guard;
+            impl Drop for Guard {
+                fn drop(&mut self) {
+                    CAPTURING.store(false, Ordering::Release);
+                }
+            }
+            let _guard = Guard;
             let res = capture_once(&settings);
-            CAPTURING.store(false, Ordering::Release);
             on_done(res);
         });
+    if spawned.is_err() {
+        CAPTURING.store(false, Ordering::Release);
+    }
 }
 
 fn capture_once(settings: &AlcorScreenshotSettings) -> Result<ScreenshotSuccess, ScreenshotFailure> {
@@ -874,68 +883,77 @@ fn capture_dxgi_oneshot(
             out1.DuplicateOutput(&device).map_err(|e| e.to_string())?
         };
 
-        // Acquire a real desktop frame without discarding valid static-desktop initial frames.
-        // On a static HDR desktop, DXGI delivers the full current frame on attempt 0 with
-        // LastPresentTime == 0; subsequent attempts time out. Keep a texture copy immediately so
-        // static HDR desktops never stall 1s and fall back to washed-out GDI BitBlt!
-        let mut acquired_tex: Option<ID3D11Texture2D> = None;
-        let mut held_frame = false;
-        for attempt in 0..4 {
+        // Acquire a real desktop frame while guarding against BOTH DXGI quirks:
+        // 1. On fresh DuplicateOutput1, attempt 0 with LastPresentTime == 0 may be an empty
+        //    metadata-only frame while DWM presents on attempt 1 (~16-50ms later).
+        // 2. On a truly static HDR desktop, attempt 0 already holds the valid frame and
+        //    subsequent attempts time out.
+        // Solution: if attempt 0 has LastPresentTime == 0 && AccumulatedFrames == 0, copy it
+        // into a staging texture as a fallback, release the DXGI frame, and probe once more
+        // (60ms) for a fresh present. If a fresh frame arrives, copy and use it; otherwise
+        // fall back to the already-captured staging copy (never stalling into washed-out GDI).
+        let mut staging_out: Option<(ID3D11Texture2D, D3D11_TEXTURE2D_DESC)> = None;
+        for attempt in 0..3 {
             let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
             let mut res = None;
-            let wait_ms = if attempt == 0 { 80 } else { 40 };
+            let wait_ms = if attempt == 0 {
+                80
+            } else if staging_out.is_some() {
+                60
+            } else {
+                40
+            };
             match dupl.AcquireNextFrame(wait_ms, &mut info, &mut res) {
                 Ok(()) => {
-                    if let Some(r) = res {
-                        if let Ok(tex) = r.cast::<ID3D11Texture2D>() {
-                            acquired_tex = Some(tex);
-                            held_frame = true;
-                            if info.LastPresentTime != 0 || info.AccumulatedFrames > 0 || attempt >= 1 {
-                                break;
-                            }
-                            // Attempt 0 delivered a valid static desktop frame; copy it into staging
-                            // or accept it immediately instead of discarding into a timeout.
-                            break;
+                    let mut copied_this = false;
+                    if let Some(r) = res
+                        && let Ok(tex) = r.cast::<ID3D11Texture2D>()
+                    {
+                        let mut desc = D3D11_TEXTURE2D_DESC::default();
+                        tex.GetDesc(&mut desc);
+                        let staging_desc = D3D11_TEXTURE2D_DESC {
+                            Width: desc.Width,
+                            Height: desc.Height,
+                            MipLevels: 1,
+                            ArraySize: 1,
+                            Format: desc.Format,
+                            SampleDesc: DXGI_SAMPLE_DESC {
+                                Count: 1,
+                                Quality: 0,
+                            },
+                            Usage: D3D11_USAGE_STAGING,
+                            BindFlags: 0,
+                            CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
+                            MiscFlags: 0,
+                        };
+                        let mut stg: Option<ID3D11Texture2D> = None;
+                        if device
+                            .CreateTexture2D(&staging_desc, None, Some(&mut stg))
+                            .is_ok()
+                            && let Some(stg_tex) = stg
+                        {
+                            ctx.CopyResource(&stg_tex, &tex);
+                            staging_out = Some((stg_tex, desc));
+                            copied_this = true;
                         }
                     }
                     let _ = dupl.ReleaseFrame();
+                    if copied_this
+                        && (info.LastPresentTime != 0 || info.AccumulatedFrames > 0 || attempt >= 1)
+                    {
+                        break;
+                    }
                 }
                 Err(_) => {
-                    if acquired_tex.is_some() {
+                    if staging_out.is_some() {
                         break;
                     }
                     std::thread::sleep(std::time::Duration::from_millis(20));
                 }
             }
         }
-        let _ = held_frame;
-        let tex =
-            acquired_tex.ok_or_else(|| "DXGI AcquireNextFrame returned no frame".to_string())?;
-        let mut desc = D3D11_TEXTURE2D_DESC::default();
-        tex.GetDesc(&mut desc);
-
-        let staging_desc = D3D11_TEXTURE2D_DESC {
-            Width: desc.Width,
-            Height: desc.Height,
-            MipLevels: 1,
-            ArraySize: 1,
-            Format: desc.Format,
-            SampleDesc: DXGI_SAMPLE_DESC {
-                Count: 1,
-                Quality: 0,
-            },
-            Usage: D3D11_USAGE_STAGING,
-            BindFlags: 0,
-            CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
-            MiscFlags: 0,
-        };
-        let mut staging: Option<ID3D11Texture2D> = None;
-        device
-            .CreateTexture2D(&staging_desc, None, Some(&mut staging))
-            .map_err(|e| e.to_string())?;
-        let staging = staging.ok_or_else(|| "staging texture creation failed".to_string())?;
-        ctx.CopyResource(&staging, &tex);
-        let _ = dupl.ReleaseFrame();
+        let (staging, desc) =
+            staging_out.ok_or_else(|| "DXGI AcquireNextFrame returned no frame".to_string())?;
 
         let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
         ctx.Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))

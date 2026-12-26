@@ -153,6 +153,7 @@ pub(crate) fn message(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> Option<bool
                 return None;
             }
             LOCK.store(UNLOCKED, Relaxed);
+            alcor_core::qos::set_session_locked(false);
         }
         (WM_NCDESTROY, _) => {
             if SESSION_EVENTS.swap(false, Relaxed) {
@@ -160,6 +161,7 @@ pub(crate) fn message(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> Option<bool
             }
             SESSION.store(0, Relaxed);
             LOCK.store(0, Relaxed);
+            alcor_core::qos::set_session_locked(false);
             DISPLAY.store(0, Relaxed);
             POWER.store(0, Relaxed);
             gpui_windows::set_desktop_unseen(false);

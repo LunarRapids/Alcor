@@ -561,7 +561,7 @@ impl Desktop {
         let p = self.nav.palette;
         let rtss = self.held.settings.alcor.rtss.clone();
         let detected = alcor_rtss::detect_rtss_exe(&rtss.exe_path);
-        let installed = detected.is_some();
+        let installed = detected.is_some() || alcor_rtss::is_rtss_running();
         let status = alcor_rtss::status(&rtss);
 
         let (status_line, status_tone) = if !installed {

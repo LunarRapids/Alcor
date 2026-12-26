@@ -248,6 +248,9 @@ pub(crate) fn set_window_topmost(hwnd_raw: isize, topmost: bool) -> Result<(), &
     if is_protected_window(hwnd) {
         return Err("protected");
     }
+    if is_uipi_blocked(hwnd) {
+        return Err("access_denied");
+    }
     ensure_tracked(hwnd);
     let insert_after = if topmost {
         HWND_TOPMOST
