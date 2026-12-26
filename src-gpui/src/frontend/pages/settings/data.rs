@@ -539,6 +539,10 @@ impl Desktop {
                                             widgets::ToastKind::Info,
                                             label("settings.data.storage.busyCapture"),
                                         ),
+                                        Err("locked") => this.notify_toast(
+                                            widgets::ToastKind::Info,
+                                            label("settings.data.storage.lockedNotice"),
+                                        ),
                                         Err(_) => {}
                                     }
                                     cx.notify();

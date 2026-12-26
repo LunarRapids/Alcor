@@ -177,10 +177,13 @@ impl BatteryTracker {
         {
             return self.cached_stats.clone();
         }
-        if self.scanned_at.elapsed() > RESCAN_EVERY {
+        let no_system_battery = system && (power.BatteryFlag & 128) != 0;
+        if self.scanned_at.elapsed() > RESCAN_EVERY && !no_system_battery && self.batteries.is_empty()
+        {
             self.rescan();
         }
         let mut out = Vec::with_capacity(self.batteries.len());
+        let mut any_status_failed = false;
         for b in &mut self.batteries {
             if b.info_at.elapsed() > INFO_EVERY
                 && let Some((info, relative)) = describe(&b.handle, b.tag, &b.info.id)
@@ -190,6 +193,7 @@ impl BatteryTracker {
                 b.info_at = Instant::now();
             }
             let Some(status) = status(&b.handle, b.tag) else {
+                any_status_failed = true;
                 continue;
             };
             let known = |v: u32| (v != BATTERY_UNKNOWN_CAPACITY).then_some(v);
@@ -236,6 +240,9 @@ impl BatteryTracker {
                     .then_some(power.BatteryLifeTime),
                 temperature,
             });
+        }
+        if any_status_failed || (no_system_battery && !self.batteries.is_empty()) {
+            self.rescan();
         }
         self.cached_at = Some(Instant::now());
         self.cached_ac_line = ac_line;

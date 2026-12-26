@@ -187,10 +187,12 @@ impl RuleRunner {
                         engine.reset_executor();
                         version = current;
                     }
-                    if rules
-                        .iter()
-                        .any(|r| r.enabled && (r.priority.is_some() || r.efficiency.is_some()))
-                    {
+                    if rules.iter().any(|r| {
+                        r.enabled
+                            && (r.priority.is_some()
+                                || r.efficiency.is_some()
+                                || r.affinity.is_some())
+                    }) {
                         let identity = executor.refresh();
                         if previous_executor != Some(identity) {
                             engine.reset_executor();
@@ -228,15 +230,20 @@ impl RuleRunner {
     }
 
     pub fn set_rules(&self, rules: Vec<ProcessRule>) {
-        let has_active = rules
+        let has_active = rules.iter().any(|r| {
+            r.enabled
+                && (r.priority.is_some() || r.efficiency.is_some() || r.affinity.is_some())
+        });
+        let mut control = self.shared.0.lock().unwrap_or_else(|e| e.into_inner());
+        let had_affinity = control
+            .rules
             .iter()
-            .any(|r| r.enabled && (r.priority.is_some() || r.efficiency.is_some()));
-        let mut control = self.shared.0.lock().unwrap();
+            .any(|r| r.enabled && r.affinity.is_some());
         self.shared.2.store(has_active, Ordering::Release);
         control.rules = Arc::new(rules);
         control.version += 1;
         control.stats.clear();
-        if !has_active {
+        if !has_active && !had_affinity {
             control.pending = None;
         }
         self.shared.1.notify_one();

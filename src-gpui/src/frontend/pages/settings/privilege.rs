@@ -440,8 +440,10 @@ impl Desktop {
     }
 
     pub(super) fn sensors_card(&self, window: &mut Window, cx: &mut Context<Self>) -> SectionCard {
+        let p = self.nav.palette;
         let enabled = self.held.settings.kernel_sensors;
         let busy = self.overlay.busy.contains("sensors");
+        let installed = alcor_service::driver::is_driver_installed();
         let raw_state = self
             .snapshot
             .as_ref()
@@ -449,12 +451,22 @@ impl Desktop {
             .unwrap_or("pending");
         let (status, tone) = if busy {
             (label("settings.sensors.preparing"), "busy")
+        } else if !installed && !enabled {
+            (label("settings.sensors.notInstalled"), "warn")
         } else if enabled {
-            let text = alcor_core::i18n::text(&format!("performance.cpu.sensorState.{raw_state}"));
-            let t = match raw_state {
-                "ready" => "ok",
-                "pending" => "busy",
-                _ => "warn",
+            let text = if !installed {
+                label("settings.sensors.notInstalled")
+            } else {
+                alcor_core::i18n::text(&format!("performance.cpu.sensorState.{raw_state}"))
+            };
+            let t = if !installed {
+                "warn"
+            } else {
+                match raw_state {
+                    "ready" => "ok",
+                    "pending" => "busy",
+                    _ => "warn",
+                }
             };
             (text, t)
         } else {
@@ -478,22 +490,56 @@ impl Desktop {
                 );
             }))
             .into_any_element();
+        let redetect = (!installed).then(|| {
+            self.btn_small(
+                "sensor-driver-redetect",
+                label("settings.sensors.redetect"),
+                Some("RefreshIcon"),
+                Tone::Plain,
+            )
+            .inert(busy)
+            .on_click(cx.listener(|_, _, _, cx| {
+                alcor_service::driver::refresh_driver_installed();
+                cx.notify();
+            }))
+            .into_any_element()
+        });
         let switch = self.toggle(
             "kernel-sensors",
             label("settings.sensors.title"),
             enabled,
-            busy,
+            busy || (!installed && !enabled),
             |this, on, window, cx| this.set_sensors(on, window, cx),
             window,
             cx,
         );
-        let element = self.setting(
+        let install_prompt = (!installed).then(|| {
+            div()
+                .px(px(10.))
+                .py(px(8.))
+                .rounded(px(8.))
+                .border_1()
+                .border_color(p.io.opacity(0.35))
+                .bg(p.io.opacity(0.08))
+                .text_size(theme::font(12.))
+                .line_height(px(18.))
+                .text_color(p.ink)
+                .child(label("settings.sensors.installPrompt"))
+                .into_any_element()
+        });
+        let mut ctrls = vec![self.state_pill(status.clone(), tone), driver];
+        if let Some(btn) = redetect {
+            ctrls.push(btn);
+        }
+        ctrls.push(switch);
+        let element = self.setting_card(
             "kernelSensors",
             self.glyph("BoltIcon"),
             label("settings.sensors.title"),
             Some(label("settings.sensors.desc").into_any_element()),
             self.overlay.errors.get("sensors").cloned(),
-            vec![self.state_pill(status.clone(), tone), driver, switch],
+            ctrls,
+            install_prompt,
         );
         SectionCard::new(
             element,
@@ -562,7 +608,7 @@ impl Desktop {
             "settings-rtss-enabled",
             title.clone(),
             installed && rtss.enabled,
-            !installed,
+            !installed && !rtss.enabled,
             |this, v, window, cx| {
                 if v {
                     alcor_rtss::reset_uac_cancelled();
@@ -658,10 +704,42 @@ impl Desktop {
             .child(div().flex().items_center().gap(px(6.)).children(path_btns));
 
         let tip_txt = label("components.alcor.rtss.tip");
+        let rtss_redetect = (!installed).then(|| {
+            self.btn_small(
+                "settings-rtss-redetect",
+                label("components.alcor.rtss.redetect"),
+                Some("RefreshIcon"),
+                Tone::Plain,
+            )
+            .on_click(cx.listener(|_, _, _, cx| {
+                cx.notify();
+            }))
+            .into_any_element()
+        });
+        let mut rtss_ctrls = vec![self.state_pill(status_line.clone(), status_tone), site_btn];
+        if let Some(btn) = rtss_redetect {
+            rtss_ctrls.push(btn);
+        }
+        rtss_ctrls.push(switch);
         let body = div()
             .flex()
             .flex_col()
             .gap(px(10.))
+            .when(!installed, |d| {
+                d.child(
+                    div()
+                        .px(px(10.))
+                        .py(px(8.))
+                        .rounded(px(8.))
+                        .border_1()
+                        .border_color(p.io.opacity(0.35))
+                        .bg(p.io.opacity(0.08))
+                        .text_size(theme::font(12.))
+                        .line_height(px(18.))
+                        .text_color(p.ink)
+                        .child(label("components.alcor.rtss.installPrompt")),
+                )
+            })
             .child(
                 div()
                     .flex()
@@ -688,11 +766,7 @@ impl Desktop {
                 title.clone(),
                 Some(desc.clone().into_any_element()),
                 None,
-                vec![
-                    self.state_pill(status_line.clone(), status_tone),
-                    site_btn,
-                    switch,
-                ],
+                rtss_ctrls,
                 Some(body),
             ),
             [title, desc, status_line, path_lbl, tip_txt, "RTSS".into()],

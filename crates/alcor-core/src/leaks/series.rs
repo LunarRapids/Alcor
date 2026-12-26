@@ -15,11 +15,19 @@ struct Point {
 
 impl Series {
     pub fn record(&mut self, now: i64, count: u32) {
+        // Guard against clock rollbacks or massive forward jumps (> u32::MAX ms) that would
+        // invert or truncate `ms` offsets and panic in downstream span/trend math.
+        if let Some(last) = self.points.back() {
+            let last_ts = self.origin.saturating_add(i64::from(last.ms));
+            if now < last_ts || now.saturating_sub(last_ts) > RETAIN_MS {
+                self.points.clear();
+            }
+        }
         let cutoff = now.saturating_sub(RETAIN_MS);
         while self
             .points
             .front()
-            .is_some_and(|p| self.origin + i64::from(p.ms) < cutoff)
+            .is_some_and(|p| self.origin.saturating_add(i64::from(p.ms)) < cutoff)
         {
             self.points.pop_front();
         }
@@ -29,20 +37,23 @@ impl Series {
         }
         if let Some(first) = self.points.front() {
             // Rebase long-lived series before their millisecond offsets overflow.
-            if now.abs_diff(self.origin) > u64::from(u32::MAX) {
+            if now.saturating_sub(self.origin) > i64::from(u32::MAX) - RETAIN_MS {
                 let shift = first.ms;
-                self.origin += i64::from(shift);
+                self.origin = self.origin.saturating_add(i64::from(shift));
                 for p in &mut self.points {
-                    p.ms -= shift;
+                    p.ms = p.ms.saturating_sub(shift);
                 }
             }
         } else {
             self.origin = now;
         }
-        self.points.push_back(Point {
-            ms: (now - self.origin) as u32,
-            count,
-        });
+        let delta = now.saturating_sub(self.origin);
+        if delta < 0 || delta > i64::from(u32::MAX) {
+            self.points.clear();
+            self.origin = now;
+        }
+        let ms = now.saturating_sub(self.origin).clamp(0, i64::from(u32::MAX)) as u32;
+        self.points.push_back(Point { ms, count });
     }
 
     pub fn is_empty(&self) -> bool {
@@ -59,7 +70,13 @@ impl Series {
     }
 
     pub fn span(&self) -> i64 {
-        i64::from(self.points.back().unwrap().ms - self.points[0].ms)
+        let Some(first) = self.points.front() else {
+            return 0;
+        };
+        let Some(last) = self.points.back() else {
+            return 0;
+        };
+        i64::from(last.ms.saturating_sub(first.ms))
     }
 
     pub fn growing(&self, required_rise: impl FnOnce(u32) -> u32) -> Option<u32> {
@@ -79,9 +96,11 @@ impl Series {
             return None;
         }
         let first = &self.points[0];
+        let span_u64 = span as u64;
         let boundary = |segment: u32| {
-            self.points
-                .partition_point(|p| (p.ms - first.ms) * 5 < span as u32 * segment)
+            self.points.partition_point(|p| {
+                u64::from(p.ms.saturating_sub(first.ms)) * 5 < span_u64 * u64::from(segment)
+            })
         };
         let floor = |start, end| self.points.range(start..end).map(|p| p.count).min();
         let mut start = boundary(1);

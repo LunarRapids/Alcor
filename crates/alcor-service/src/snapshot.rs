@@ -64,12 +64,12 @@ impl<T: Send + Sync + 'static> Reader<T> {
                 let mut source = make();
                 let mut next = Instant::now();
                 loop {
-                    let mut state = worker.0.lock().unwrap();
+                    let mut state = worker.0.lock().unwrap_or_else(|e| e.into_inner());
                     if state.stop {
                         break;
                     }
                     let Some(last) = state.last_request else {
-                        drop(worker.1.wait(state).unwrap());
+                        drop(worker.1.wait(state).unwrap_or_else(|e| e.into_inner()));
                         next = Instant::now();
                         continue;
                     };
@@ -96,14 +96,14 @@ impl<T: Send + Sync + 'static> Reader<T> {
                             worker
                                 .1
                                 .wait_timeout(state, wake.saturating_duration_since(now))
-                                .unwrap(),
+                                .unwrap_or_else(|e| e.into_inner()),
                         );
                         continue;
                     }
                     drop(state);
                     let frame = source.read();
                     let completed = Instant::now();
-                    let mut state = worker.0.lock().unwrap();
+                    let mut state = worker.0.lock().unwrap_or_else(|e| e.into_inner());
                     if state.stop {
                         break;
                     }
@@ -143,7 +143,7 @@ impl<T: Send + Sync + 'static> Reader<T> {
     /// Only the report thread waits, never holding the PCI bus or the mutex.
     pub fn near(&self, at: Instant, tolerance: Duration) -> Option<(Instant, Arc<T>)> {
         let deadline = at + tolerance;
-        let mut state = self.shared.0.lock().unwrap();
+        let mut state = self.shared.0.lock().unwrap_or_else(|e| e.into_inner());
         if state.stop
             || self
                 .thread
@@ -170,13 +170,18 @@ impl<T: Send + Sync + 'static> Reader<T> {
                 state.requested = true;
                 self.shared.1.notify_all();
             }
-            state = self.shared.1.wait_timeout(state, deadline - now).unwrap().0;
+            state = self
+                .shared
+                .1
+                .wait_timeout(state, deadline - now)
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
         }
     }
 
     fn request(&self, wait: bool) -> Option<Arc<T>> {
         let now = Instant::now();
-        let mut state = self.shared.0.lock().unwrap();
+        let mut state = self.shared.0.lock().unwrap_or_else(|e| e.into_inner());
         if state.stop
             || self
                 .thread

@@ -122,6 +122,13 @@
     "noEvents": "暂无卡顿记录；开启后进入游戏即可自动监测，遇到卡顿可一键导出诊断包。",
     "badgeManual": "手动",
     "causeUnknown": "待进一步排查",
+    "causeDriverDpc": "底层驱动延迟",
+    "causeBackgroundProcess": "后台进程争抢",
+    "causeDiskLatency": "磁盘高负载",
+    "causeVramPressure": "显存压力过高",
+    "causeGpuThrottle": "显卡降频或过热",
+    "causeCpuSaturation": "处理器满载",
+    "causeSep": "、",
     "patternLine": "发现规律：{game} 常在运行第 {mins} 分钟附近卡顿，累计 {count} 次。"
   },
   "export": {

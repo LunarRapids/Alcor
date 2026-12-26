@@ -139,7 +139,6 @@ pub(crate) fn resolve_portable_exe(id: &str) -> Option<PathBuf> {
         if candidate.is_file() {
             return Some(candidate);
         }
-        return Some(candidate);
     }
     if let Some(inst) = installed_exe_from_registry(alcor_app::config::product_name()) {
         return Some(inst);
@@ -224,7 +223,20 @@ impl Paths {
         let base_exe = resolve_portable_exe(&self.id)?;
         let dir = base_exe.parent()?.join("data");
         std::fs::create_dir_all(&dir).ok()?;
-        Some(dir)
+        // Verify actual write access (an existing read-only `Program Files\Alcor\data`
+        // passes `create_dir_all`, which would otherwise abort startup on log/settings save).
+        let probe = dir.join(format!(".alcor-write-probe-{}", std::process::id()));
+        if std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&probe)
+            .is_ok()
+        {
+            let _ = std::fs::remove_file(&probe);
+            Some(dir)
+        } else {
+            None
+        }
     }
     fn directory(&self, base: &str) -> Result<PathBuf> {
         if let Some(portable) = self.portable_data_dir() {

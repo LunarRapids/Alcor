@@ -2205,11 +2205,12 @@ unsafe extern "system" fn popups_wndproc(
         match msg {
             WM_ERASEBKGND => Some(LRESULT(1)),
             WM_MOUSEACTIVATE => {
+                let fullscreen = alcor_core::qos::is_fullscreen_active();
                 let interactive = ctx.slot_index_for_hwnd(hwnd).is_some_and(|i| {
                     ctx.slots[i]
                         .active
                         .as_ref()
-                        .is_some_and(StatusPayload::has_buttons)
+                        .is_some_and(|p| p.is_interactive(fullscreen))
                 });
                 Some(LRESULT(if interactive {
                     MA_NOACTIVATE as isize

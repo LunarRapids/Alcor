@@ -1920,6 +1920,7 @@ pub(in crate::frontend) struct ActiveSliderDrag {
     pub step: f32,
     pub bounds: Bounds<Pixels>,
     pub value: f32,
+    pub last_preview_at: std::time::Instant,
     pub on_preview: Rc<dyn Fn(&mut Desktop, f32, &mut Window, &mut Context<Desktop>)>,
     pub on_commit: Rc<dyn Fn(&mut Desktop, f32, &mut Window, &mut Context<Desktop>)>,
 }
@@ -2219,6 +2220,7 @@ impl Desktop {
                     step,
                     bounds,
                     value: next,
+                    last_preview_at: std::time::Instant::now(),
                     on_preview: preview_rc.clone(),
                     on_commit: commit_rc.clone(),
                 });
@@ -2400,10 +2402,19 @@ impl Desktop {
         let next = snap_slider_value(x, drag.bounds, drag.min, drag.max, drag.step);
         let changed = (next - drag.value).abs() > f32::EPSILON;
         drag.value = next;
+        let now = std::time::Instant::now();
+        let should_preview =
+            changed && now.saturating_duration_since(drag.last_preview_at) >= std::time::Duration::from_millis(24);
+        if should_preview {
+            drag.last_preview_at = now;
+        }
         let cb = drag.on_preview.clone();
         self.overlay.slider_drag = Some(drag);
-        if changed {
+        if should_preview {
             cb(self, next, window, cx);
+            cx.notify();
+        } else if changed {
+            // Still repaint the slider thumb smoothly even while throttling heavy live previews.
             cx.notify();
         }
     }
@@ -2419,6 +2430,20 @@ impl Desktop {
         };
         let final_val = snap_slider_value(x, drag.bounds, drag.min, drag.max, drag.step);
         (drag.on_commit)(self, final_val, window, cx);
+        cx.notify();
+    }
+
+    /// Commits the last dragged value when mouse-up occurred outside the window,
+    /// avoiding jumping the slider to the new cursor re-entry coordinate.
+    pub(in crate::frontend) fn handle_slider_release_outside(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(drag) = self.overlay.slider_drag.take() else {
+            return;
+        };
+        (drag.on_commit)(self, drag.value, window, cx);
         cx.notify();
     }
 }

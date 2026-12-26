@@ -2222,7 +2222,7 @@ impl Desktop {
         // within one frame); a move without the button means it came.
         if self.overlay.slider_drag.is_some() {
             if event.pressed_button != Some(MouseButton::Left) {
-                self.handle_slider_mouse_up(event.position.x, window, cx);
+                self.handle_slider_release_outside(window, cx);
             } else {
                 self.handle_slider_mouse_move(event.position.x, window, cx);
             }

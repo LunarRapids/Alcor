@@ -348,6 +348,19 @@ impl DeskDesignerState {
                     *cat = target.clone();
                 }
             }
+        } else {
+            // On single-GPU machines, normalize `"gpu:0"` -> `"gpu"` so palette doesn't offer duplicate "+ GPU".
+            let already_has_gpu = modules.iter().any(|m| {
+                matches!(&m.kind, DeskModuleKind::Group { cat, .. } if cat.eq_ignore_ascii_case("gpu"))
+            });
+            for m in &mut modules {
+                if let DeskModuleKind::Group { cat, .. } = &mut m.kind
+                    && cat.eq_ignore_ascii_case("gpu:0")
+                    && !already_has_gpu
+                {
+                    *cat = "gpu".into();
+                }
+            }
         }
         sanitize_desk_modules(&mut modules);
         enforce_desk_group_min_sizes(&mut modules, |cat| {
@@ -1087,6 +1100,16 @@ impl Desktop {
     fn open_designer_save_as(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let input = cx.new(|cx| InputState::new(window, cx));
         input.update(cx, |s, cx| s.focus(window, cx));
+        cx.subscribe_in(
+            &input,
+            window,
+            |this, _, event: &gpui_kit::component::input::InputEvent, window, cx| {
+                if matches!(event, gpui_kit::component::input::InputEvent::PressEnter { .. }) {
+                    this.commit_designer_save_as(window, cx);
+                }
+            },
+        )
+        .detach();
         if let Some(ds) = self.monitors.desk_designer.as_mut() {
             ds.drag = None;
             ds.confirm_discard = false;
@@ -3016,6 +3039,28 @@ impl Desktop {
                 if ds.drag.is_none() {
                     return;
                 }
+                // If left button was released outside the dialog, finish drag immediately instead of sticking!
+                if ev.pressed_button != Some(MouseButton::Left) {
+                    if let Some(drag) = ds.drag.take() {
+                        let moved = drag.target_x != drag.orig_x
+                            || drag.target_y != drag.orig_y
+                            || drag.target_w != drag.orig_w
+                            || drag.target_h != drag.orig_h;
+                        if moved {
+                            ds.push_undo();
+                            if let Some(m) = ds.modules.iter_mut().find(|m| m.id == drag.mod_id) {
+                                m.x = drag.target_x;
+                                m.y = drag.target_y;
+                                m.w = drag.target_w;
+                                m.h = drag.target_h;
+                            }
+                            resolve_desk_collisions(&mut ds.modules, Some(&drag.mod_id));
+                            ds.sync_dirty();
+                        }
+                        cx.notify();
+                    }
+                    return;
+                }
                 // Auto-scroll canvas when dragging near any of the 4 viewport edges.
                 let vp = ds.canvas_scroll.bounds();
                 if vp.size.width > px(0.) && vp.size.height > px(0.) {
@@ -3467,8 +3512,17 @@ impl Desktop {
                                         }
                                         return;
                                     }
+                                    let is_min_grid = this
+                                        .monitors
+                                        .desk_designer
+                                        .as_ref()
+                                        .is_some_and(|ds| ds.minimal_mode);
                                     let rtss_now = this.designer_rtss_live();
-                                    let mut next = desk_template_modules("classic");
+                                    let mut next = if is_min_grid {
+                                        crate::settings::default_minimal_grid_modules()
+                                    } else {
+                                        desk_template_modules("classic")
+                                    };
                                     if let Some(ds) = this.monitors.desk_designer.as_ref()
                                         && ds.gpu_keys.len() > 1
                                     {
@@ -3866,6 +3920,31 @@ impl Desktop {
             .items_center()
             .justify_center()
             .p(px(16.))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                    if let Some(ds) = this.monitors.desk_designer.as_mut()
+                        && let Some(drag) = ds.drag.take()
+                    {
+                        let moved = drag.target_x != drag.orig_x
+                            || drag.target_y != drag.orig_y
+                            || drag.target_w != drag.orig_w
+                            || drag.target_h != drag.orig_h;
+                        if moved {
+                            ds.push_undo();
+                            if let Some(m) = ds.modules.iter_mut().find(|m| m.id == drag.mod_id) {
+                                m.x = drag.target_x;
+                                m.y = drag.target_y;
+                                m.w = drag.target_w;
+                                m.h = drag.target_h;
+                            }
+                            resolve_desk_collisions(&mut ds.modules, Some(&drag.mod_id));
+                            ds.sync_dirty();
+                        }
+                        cx.notify();
+                    }
+                }),
+            )
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
@@ -4310,10 +4389,12 @@ impl Desktop {
         let add_pills: Vec<AnyElement> = all_cats
             .into_iter()
             .filter(|(c, _)| {
-                !state
-                    .strip_groups
-                    .iter()
-                    .any(|g| g.cat.eq_ignore_ascii_case(c))
+                !state.strip_groups.iter().any(|g| {
+                    g.cat.eq_ignore_ascii_case(c)
+                        || (!multi_gpu
+                            && c.eq_ignore_ascii_case("gpu")
+                            && g.cat.eq_ignore_ascii_case("gpu:0"))
+                })
             })
             .map(|(cat_k, default_ms)| {
                 let accent = designer_cat_color(&cat_k);
@@ -4441,6 +4522,9 @@ impl Desktop {
                             )
                             .into_any_element()
                     });
+                    let unavailable_tip = self.designer_metric_unavailable(mk, rtss_live);
+                    let is_unavailable = !on && unavailable_tip.is_some();
+                    let is_last_checked = on && active_count <= 1;
                     Button::new(SharedString::from(format!(
                         "strip-metric-chk-{selected_idx}-{mk}"
                     )))
@@ -4451,21 +4535,31 @@ impl Desktop {
                     .border_1()
                     .border_color(if on { p.accent.opacity(0.45) } else { p.stroke })
                     .bg(if on { p.accent.opacity(0.08) } else { p.layer })
-                    .hover(move |s| s.bg(p.hover))
+                    .when(is_unavailable, |d| d.opacity(0.48))
+                    .when(!is_unavailable && !is_last_checked, |d| {
+                        d.hover(move |s| s.bg(p.hover)).cursor_pointer()
+                    })
                     .flex()
                     .items_center()
                     .justify_between()
-                    .cursor_pointer()
                     .on_click(cx.listener(move |this, _, _, cx| {
+                        if is_unavailable {
+                            return;
+                        }
                         if let Some(ds) = this.monitors.desk_designer.as_mut()
                             && selected_idx < ds.strip_groups.len()
                         {
-                            ds.push_undo();
-                            let g = &mut ds.strip_groups[selected_idx];
+                            let g = &ds.strip_groups[selected_idx];
                             if let Some(pos) = g.metrics.iter().position(|x| x == &mk_owned) {
-                                g.metrics.remove(pos);
+                                // Prevent removing the last metric in a group (avoids ghost empty groups).
+                                if g.metrics.len() <= 1 {
+                                    return;
+                                }
+                                ds.push_undo();
+                                ds.strip_groups[selected_idx].metrics.remove(pos);
                             } else {
-                                g.metrics.push(mk_owned.clone());
+                                ds.push_undo();
+                                ds.strip_groups[selected_idx].metrics.push(mk_owned.clone());
                             }
                             ds.sync_dirty();
                             cx.notify();
@@ -4682,6 +4776,10 @@ impl Desktop {
                     )
                     .child(
                         div()
+                            .id("strip-right-metrics-scroll")
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scroll()
                             .flex()
                             .flex_col()
                             .gap(px(6.))

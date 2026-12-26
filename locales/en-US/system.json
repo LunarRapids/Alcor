@@ -122,6 +122,13 @@
     "noEvents": "No stutter records yet. Turn on and launch a game to monitor automatically and export diagnostic packs in one click.",
     "badgeManual": "Manual",
     "causeUnknown": "Needs further analysis",
+    "causeDriverDpc": "Driver DPC latency",
+    "causeBackgroundProcess": "Background process spike",
+    "causeDiskLatency": "Disk busy / latency",
+    "causeVramPressure": "VRAM pressure",
+    "causeGpuThrottle": "GPU thermal / throttle",
+    "causeCpuSaturation": "CPU saturation",
+    "causeSep": ", ",
     "patternLine": "Pattern detected: {game} frequently stutters around minute {mins}, {count} occurrences."
   },
   "export": {

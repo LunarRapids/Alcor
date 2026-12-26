@@ -425,7 +425,9 @@ impl ReplayController {
         self.record_bytes.store(0, Ordering::Release);
         self.record_paused.store(false, Ordering::Release);
 
-        if self.pipeline_running.load(Ordering::Acquire) {
+        if self.pipeline_running.load(Ordering::Acquire)
+            && !self.stop_signal.load(Ordering::Acquire)
+        {
             // Attach LiveMp4Recorder onto the existing running encoder stream immediately!
             let meta_opt = self.active_meta.lock().clone();
             if let Some(meta) = meta_opt {
@@ -493,7 +495,7 @@ impl ReplayController {
     pub fn stop_recording(&mut self, reason: RecordStopReason) {
         let was_rec = self.record_active.swap(false, Ordering::AcqRel);
         self.record_paused.store(false, Ordering::Release);
-        *self.pending_record.lock() = None;
+        let had_pending = self.pending_record.lock().take().is_some();
         let rec_opt = self.recorder.lock().take();
         if !self.active.load(Ordering::Acquire) {
             self.stop_signal.store(true, Ordering::Release);
@@ -506,7 +508,7 @@ impl ReplayController {
                 self.on_notice.clone(),
                 self.record_saving.clone(),
             );
-        } else if was_rec {
+        } else if was_rec && !had_pending {
             (self.on_notice)(ReplayNotice::RecordError("no_frames".into()));
         }
     }
@@ -801,6 +803,10 @@ impl ReplayController {
                     cfg.capture_system_audio,
                     cfg.capture_mic,
                     move |chunk| {
+                        // Never push audio during Windows Lock Screen (prevents A/V desync).
+                        if alcor_core::qos::is_session_locked() {
+                            return;
+                        }
                         let need_replay = active_audio.load(Ordering::Relaxed);
                         let need_rec = rec_active_audio.load(Ordering::Relaxed)
                             && !rec_paused_audio.load(Ordering::Relaxed);
@@ -834,7 +840,9 @@ impl ReplayController {
                 let target_fps = cfg.fps.clamp(15, 120) as u64;
                 let frame_interval_us = 1_000_000u64 / target_fps;
                 let active_wait_ms = ((frame_interval_us / 2) / 1_000).clamp(3, 8) as u32;
-                let static_idle_threshold = (target_fps / 2).max(15) as u32;
+                // Drop into zero-GPU static idle quickly (~4 frames) to avoid burning iGPU
+                // media engine utilization encoding duplicate static desktop frames.
+                let static_idle_threshold: u32 = 4;
                 let keyframe_interval_us = (cfg.disk_segment_secs.clamp(2, 5) as u64) * 1_000_000;
                 let mut cadence_origin_us = qpc_now_us();
                 let mut cadence_frame_idx: u64 = 0;
@@ -843,6 +851,8 @@ impl ReplayController {
                 let mut seq_header_captured = encoder.sequence_header().is_some();
                 let mut idle_slots: u32 = 0;
                 let mut consecutive_active_frames: u32 = 0;
+                let mut consecutive_capture_errors: u32 = 0;
+                let mut lock_paused_recorder = false;
                 let mut in_static_idle = false;
 
                 let push_packets = |ring_arc: &Arc<Mutex<Option<DualModeRingBuffer>>>,
@@ -971,6 +981,66 @@ impl ReplayController {
 
                 let pace_timer = PaceTimer::new();
                 while !stop_flag.load(Ordering::Acquire) {
+                    // Close any startup TOCTOU window if start_recording queued a pending_record
+                    // right as the worker was publishing active_meta.
+                    if record_flag.load(Ordering::Acquire) && recorder_arc.lock().is_none()
+                        && let Some(pending) = pending_rec_arc.lock().take()
+                        && let Some(meta) = meta_arc.lock().clone()
+                    {
+                        match LiveMp4Recorder::start(
+                            pending.out_path,
+                            meta.codec,
+                            meta.width,
+                            meta.height,
+                            meta.fps,
+                            meta.bitrate_mbps,
+                            meta.is_10bit_hdr,
+                            meta.sequence_header,
+                            meta.with_audio,
+                        ) {
+                            Ok(rec) => {
+                                *recorder_arc.lock() = Some(rec);
+                                encoder.force_keyframe();
+                                notice_cb(ReplayNotice::RecordStarted);
+                            }
+                            Err(e) => {
+                                log::warn!("LiveMp4Recorder late attach failed: {e}");
+                                record_flag.store(false, Ordering::Release);
+                                let key = if e.to_string().contains("disk_low") {
+                                    "disk_low"
+                                } else {
+                                    "dir_unwritable"
+                                };
+                                notice_cb(ReplayNotice::RecordError(key.into()));
+                            }
+                        }
+                    }
+
+                    // Pause cleanly during Windows Lock Screen (Win+L) without 10 Hz DXGI spin
+                    // or audio/video PTS desync on unlock.
+                    if alcor_core::qos::is_session_locked() {
+                        if !lock_paused_recorder {
+                            lock_paused_recorder = true;
+                            if let Some(ref rec) = *recorder_arc.lock()
+                                && !record_paused_flag.load(Ordering::Acquire)
+                            {
+                                rec.pause(qpc_now_us());
+                            }
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(200));
+                        cadence_origin_us = qpc_now_us();
+                        cadence_frame_idx = 0;
+                        continue;
+                    } else if lock_paused_recorder {
+                        lock_paused_recorder = false;
+                        if let Some(ref rec) = *recorder_arc.lock()
+                            && !record_paused_flag.load(Ordering::Acquire)
+                        {
+                            rec.resume(qpc_now_us());
+                            force_kf.store(true, Ordering::Release);
+                        }
+                    }
+
                     // Check disk-space / write-error guardrail on active manual recorder.
                     let rec_abort = {
                         let guard = recorder_arc.lock();
@@ -990,16 +1060,26 @@ impl ReplayController {
                         record_flag.store(false, Ordering::Release);
                         record_paused_flag.store(false, Ordering::Release);
                         if let Some(rec) = recorder_arc.lock().take() {
-                            finish_recorder_async(
-                                rec,
-                                if is_disk_low {
-                                    RecordStopReason::DiskLow
-                                } else {
-                                    RecordStopReason::Manual
-                                },
-                                notice_cb.clone(),
-                                record_saving_flag.clone(),
-                            );
+                            if is_disk_low {
+                                finish_recorder_async(
+                                    rec,
+                                    RecordStopReason::DiskLow,
+                                    notice_cb.clone(),
+                                    record_saving_flag.clone(),
+                                );
+                            } else {
+                                // Explicitly surface write failure instead of a false green saved toast.
+                                let cb = notice_cb.clone();
+                                let rs = record_saving_flag.clone();
+                                rs.store(true, Ordering::Release);
+                                let _ = std::thread::Builder::new()
+                                    .name("alcor-rec-abort".into())
+                                    .spawn(move || {
+                                        let _ = rec.finish();
+                                        rs.store(false, Ordering::Release);
+                                        cb(ReplayNotice::RecordError("write_failed".into()));
+                                    });
+                            }
                         }
                         if !active_flag.load(Ordering::Acquire) {
                             break;
@@ -1043,6 +1123,7 @@ impl ReplayController {
                         };
                         match duplicator.acquire_next_frame(idle_wait_ms) {
                             Ok(CaptureStep::Frame { texture, .. }) => {
+                            consecutive_capture_errors = 0;
                                 let now = qpc_now_us().max(last_encoded_qpc.saturating_add(1_000));
                                 in_static_idle = false;
                                 idle_slots = 0;
@@ -1153,6 +1234,7 @@ impl ReplayController {
 
                     match step {
                         Ok(CaptureStep::Frame { texture, .. }) => {
+                            consecutive_capture_errors = 0;
                             let arrived = qpc_now_us();
                             if waited_for_vblank && arrived > target_slot_us {
                                 let nudge =
@@ -1244,8 +1326,19 @@ impl ReplayController {
                             }
                         }
                         Err(e) => {
-                            log::warn!("Capture error: {e}");
-                            std::thread::sleep(std::time::Duration::from_millis(100));
+                            consecutive_capture_errors = consecutive_capture_errors.saturating_add(1);
+                            if consecutive_capture_errors == 1
+                                || consecutive_capture_errors % 20 == 0
+                            {
+                                log::warn!("Capture error (#{consecutive_capture_errors}): {e}");
+                            }
+                            let backoff_ms = match consecutive_capture_errors {
+                                1..=2 => 100,
+                                3..=5 => 250,
+                                6..=10 => 500,
+                                _ => 1000,
+                            };
+                            std::thread::sleep(std::time::Duration::from_millis(backoff_ms));
                         }
                     }
                 }
@@ -1351,6 +1444,31 @@ impl ReplayController {
             (self.on_notice)(ReplayNotice::SaveError("no_frames".to_string()));
             return;
         };
+        let out_path = build_timestamped_mp4_path(export_dir, organize_by_app, "Alcor_Replay");
+        // Validate output directory writability & minimum free disk space BEFORE draining
+        // the replay ring buffer so an export failure never destroys the user's buffered footage.
+        if let Some(parent) = out_path.parent() {
+            if std::fs::create_dir_all(parent).is_err() {
+                self.exporting.store(false, Ordering::Release);
+                (self.on_notice)(ReplayNotice::SaveError("dir_unwritable".to_string()));
+                return;
+            }
+            if let Some(free) = crate::muxer::available_disk_bytes(parent)
+                && free < 64 * 1024 * 1024
+            {
+                self.exporting.store(false, Ordering::Release);
+                (self.on_notice)(ReplayNotice::SaveError("disk_low".to_string()));
+                return;
+            }
+            let probe = parent.join(format!(".alcor_probe_{}.tmp", std::process::id()));
+            if std::fs::write(&probe, b"").is_err() {
+                self.exporting.store(false, Ordering::Release);
+                (self.on_notice)(ReplayNotice::SaveError("dir_unwritable".to_string()));
+                return;
+            }
+            let _ = std::fs::remove_file(&probe);
+        }
+
         let sources = {
             let mut guard = self.ring.lock();
             let Some(ref mut r) = *guard else {
@@ -1373,7 +1491,6 @@ impl ReplayController {
         // Immediate feedback (<50ms) so the user knows save was triggered and won't mash the hotkey.
         (self.on_notice)(ReplayNotice::SavingReplay);
 
-        let out_path = build_timestamped_mp4_path(export_dir, organize_by_app, "Alcor_Replay");
         let notice_cb = self.on_notice.clone();
         let exporting_flag = self.exporting.clone();
 

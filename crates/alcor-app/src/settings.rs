@@ -2291,8 +2291,11 @@ impl Settings {
             for (idx, preset) in self.alcor.desktop_presets.iter_mut().enumerate() {
                 preset.sanitized();
                 if !seen.insert(preset.id.clone()) {
-                    preset.id = format!("preset-{}", idx + 1);
-                    seen.insert(preset.id.clone());
+                    let mut n = idx + 1;
+                    while !seen.insert(format!("preset-{n}")) {
+                        n += 1;
+                    }
+                    preset.id = format!("preset-{n}");
                 }
             }
             // Upgrade bridge: if only the untouched default preset exists while live settings

@@ -188,26 +188,40 @@ impl ShmMapping {
         let next_even = self.seq.wrapping_add(2);
         let next_even = if next_even == 0 { 2 } else { next_even };
         let odd = next_even - 1;
-        let len = json_bytes.len().min(TELEMETRY_MAX_JSON_LEN);
+        let payload: &[u8] = if json_bytes.len() <= TELEMETRY_MAX_JSON_LEN {
+            json_bytes
+        } else {
+            // Never slice mid-UTF-8 / mid-JSON; publish a tiny valid JSON sentinel instead.
+            br#"{"truncated":true}"#
+        };
+        let len = payload.len();
         header.json_offset = TELEMETRY_JSON_OFFSET as u32;
         header.json_len = len as u32;
         header.seq = odd;
 
         unsafe {
-            let seq_ptr = base.add(std::mem::offset_of!(AlcorTelemetryHeaderV1, seq)) as *const AtomicU32;
+            let seq_off = std::mem::offset_of!(AlcorTelemetryHeaderV1, seq);
+            let seq_ptr = base.add(seq_off) as *const AtomicU32;
             // 1. Begin SeqLock write (odd sequence number).
             (*seq_ptr).store(odd, Ordering::Release);
             fence(Ordering::SeqCst);
 
-            // 2. Write header (keeping `seq == odd`) + JSON payload.
-            std::ptr::copy_nonoverlapping(
-                (&header as *const AlcorTelemetryHeaderV1).cast::<u8>(),
-                base,
-                TELEMETRY_JSON_OFFSET,
-            );
+            // 2. Write header bytes around `seq` (without non-atomic overwrite of `seq`) + JSON payload.
+            let hdr_bytes = (&header as *const AlcorTelemetryHeaderV1).cast::<u8>();
+            if seq_off > 0 {
+                std::ptr::copy_nonoverlapping(hdr_bytes, base, seq_off);
+            }
+            let after_seq = seq_off + std::mem::size_of::<u32>();
+            if TELEMETRY_JSON_OFFSET > after_seq {
+                std::ptr::copy_nonoverlapping(
+                    hdr_bytes.add(after_seq),
+                    base.add(after_seq),
+                    TELEMETRY_JSON_OFFSET - after_seq,
+                );
+            }
             if len > 0 {
                 std::ptr::copy_nonoverlapping(
-                    json_bytes.as_ptr(),
+                    payload.as_ptr(),
                     base.add(TELEMETRY_JSON_OFFSET),
                     len,
                 );

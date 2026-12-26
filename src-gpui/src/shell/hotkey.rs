@@ -102,6 +102,9 @@ unsafe extern "system" fn hotkey_proc(
         && (wparam.0 as isize) > 0
         && let Some(app) = APP.get()
     {
+        if app.hotkey().0.lock().unwrap().suspended() {
+            return LRESULT(0);
+        }
         if super::alcor_runtime::handle_hotkey(app, wparam.0 as i32) {
             return LRESULT(0);
         }
@@ -286,6 +289,7 @@ pub fn suspend(app: &Host) {
         hotkey.suspend(&mut System(app));
         hotkey.generation()
     };
+    super::alcor_runtime::apply_settings(app, &app.settings().get().alcor);
     let app = app.clone();
     std::thread::spawn(move || {
         std::thread::sleep(SUSPEND_LIMIT);

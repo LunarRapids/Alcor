@@ -125,7 +125,7 @@ impl Desktop {
     /// what sits there keeps its own room and indent, so that it can fold away
     /// with them.
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn setting_frame(
+    pub(in crate::frontend) fn setting_frame(
         &self,
         id: &str,
         glyph: AnyElement,

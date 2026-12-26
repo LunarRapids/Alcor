@@ -4,8 +4,9 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::mem::size_of;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, Ordering};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use windows::Win32::Foundation::ERROR_SUCCESS;
@@ -70,6 +71,7 @@ struct PresentBuffer {
 
 struct EtwShared {
     target_pid: AtomicU32,
+    last_client_qpc: AtomicI64,
     buf: Mutex<PresentBuffer>,
 }
 
@@ -97,6 +99,7 @@ fn shared() -> &'static Arc<EtwShared> {
     SHARED.get_or_init(|| {
         Arc::new(EtwShared {
             target_pid: AtomicU32::new(0),
+            last_client_qpc: AtomicI64::new(0),
             buf: Mutex::new(PresentBuffer {
                 pid: 0,
                 process_name: String::new(),
@@ -121,6 +124,8 @@ pub(crate) struct FpsMonitor {
 struct FpsMonitorInner {
     active: Arc<AtomicBool>,
     worker: Option<std::thread::JoinHandle<()>>,
+    lease_signal: Arc<(Mutex<bool>, Condvar)>,
+    watchdog: Option<std::thread::JoinHandle<()>>,
 }
 
 impl FpsMonitor {
@@ -129,13 +134,16 @@ impl FpsMonitor {
             inner: Mutex::new(FpsMonitorInner {
                 active: Arc::new(AtomicBool::new(false)),
                 worker: None,
+                lease_signal: Arc::new((Mutex::new(false), Condvar::new())),
+                watchdog: None,
             }),
         }
     }
 
     pub fn set_enabled(&self, enabled: bool, target_pid: Option<u32>) -> bool {
-        let mut g = self.inner.lock().unwrap();
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         if enabled {
+            shared().last_client_qpc.store(qpc_now(), Ordering::Release);
             if let Some(pid) = target_pid {
                 shared().target_pid.store(pid, Ordering::Release);
             }
@@ -149,14 +157,20 @@ impl FpsMonitor {
     }
 
     pub fn snapshot(&self, target_pid: Option<u32>) -> FpsSnapshot {
-        let active = self.inner.lock().unwrap().active.load(Ordering::Acquire);
+        let active = self
+            .inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .active
+            .load(Ordering::Acquire);
         if !active {
             return FpsSnapshot::default();
         }
+        shared().last_client_qpc.store(qpc_now(), Ordering::Release);
         let pid = target_pid.unwrap_or_else(resolve_foreground_game_pid);
         shared().target_pid.store(pid, Ordering::Release);
 
-        let mut buf = shared().buf.lock().unwrap();
+        let mut buf = shared().buf.lock().unwrap_or_else(|e| e.into_inner());
         if buf.pid != pid {
             buf.pid = pid;
             buf.process_name = alcor_core::game_detect::query_process_image_path(pid).0;
@@ -364,6 +378,8 @@ impl FpsMonitorInner {
             );
 
             self.active.store(true, Ordering::Release);
+            *self.lease_signal.0.lock().unwrap_or_else(|e| e.into_inner()) = false;
+            shared().last_client_qpc.store(qpc_now(), Ordering::Release);
             let active_c = self.active.clone();
             self.worker = std::thread::Builder::new()
                 .name("alcor-etw-fps".into())
@@ -372,16 +388,55 @@ impl FpsMonitorInner {
                     run_etw_consumer(active_c);
                 })
                 .ok();
+            // Auto-stop lease watchdog: if no client polls or refreshes for 25s (e.g. GUI crash),
+            // stop the kernel ETW session so system-wide DXGI Present tracing never leaks.
+            let active_w = self.active.clone();
+            let sig_w = self.lease_signal.clone();
+            self.watchdog = std::thread::Builder::new()
+                .name("alcor-etw-fps-lease".into())
+                .spawn(move || {
+                    alcor_core::qos::apply_background_eco_qos();
+                    const LEASE_SECS: f64 = 25.0;
+                    const CHECK_EVERY: Duration = Duration::from_secs(10);
+                    let freq = qpc_freq_hz();
+                    let mut stop = sig_w.0.lock().unwrap_or_else(|e| e.into_inner());
+                    while !*stop && active_w.load(Ordering::Acquire) {
+                        let (next, _) = sig_w
+                            .1
+                            .wait_timeout(stop, CHECK_EVERY)
+                            .unwrap_or_else(|e| e.into_inner());
+                        stop = next;
+                        if *stop || !active_w.load(Ordering::Acquire) {
+                            break;
+                        }
+                        let last = shared().last_client_qpc.load(Ordering::Acquire);
+                        let elapsed = (qpc_now().saturating_sub(last)) as f64 / freq;
+                        if elapsed >= LEASE_SECS {
+                            active_w.store(false, Ordering::Release);
+                            stop_existing_session();
+                            break;
+                        }
+                    }
+                })
+                .ok();
         }
     }
 
     fn stop_session(&mut self) {
         self.active.store(false, Ordering::Release);
+        {
+            let mut stop = self.lease_signal.0.lock().unwrap_or_else(|e| e.into_inner());
+            *stop = true;
+            self.lease_signal.1.notify_all();
+        }
         stop_existing_session();
         if let Some(h) = self.worker.take() {
             let _ = h.join();
         }
-        let mut g = shared().buf.lock().unwrap();
+        if let Some(h) = self.watchdog.take() {
+            let _ = h.join();
+        }
+        let mut g = shared().buf.lock().unwrap_or_else(|e| e.into_inner());
         g.primary_swapchain = 0;
         g.swapchains.clear();
         g.swapchain_epoch_ts = 0;

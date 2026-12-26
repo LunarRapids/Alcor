@@ -369,6 +369,7 @@
       "cleanableHint": "{size} cleanable",
       "cleaned": "Cache cleared.",
       "cleanedSkipBusy": "Cleared other caches; skipped capture cache while active.",
+      "lockedNotice": "Active log files are currently in use and could not be removed.",
       "protected": "Protected",
       "busyCapture": "Capture active",
       "item": {
@@ -738,6 +739,9 @@
     "title": "Kernel sensors",
     "desc": "Requires the privileged service. Enabling or updating the sensor driver asks for administrator approval; turning this off stops kernel temperature and power readings while keeping the driver.",
     "off": "Off; built-in Windows sensors remain available.",
+    "notInstalled": "PawnIO not installed",
+    "installPrompt": "PawnIO driver not detected. Install PawnIO first to enable kernel temperature and power readings.",
+    "redetect": "Re-detect",
     "driver": "PawnIO website",
     "preparing": "Preparing the driver. Complete the administrator prompt if shown; the first installation downloads a package."
   },
@@ -816,12 +820,12 @@
     },
     "tier": {
       "components": {
-        "title": "Allow component layout & media control",
-        "desc": "Configure Desktop and Taskbar widgets, start or stop recording and replay, capture screenshots, or control media playback."
+        "title": "Allow component layout & capture control",
+        "desc": "Configure Desktop and Taskbar widgets, and control screen recording, Instant Replay, or quick screenshots."
       },
       "processes": {
-        "title": "Allow process rules & game lists",
-        "desc": "Adjust non-critical process priority, core affinity, efficiency mode, and game recognition lists."
+        "title": "Allow process scheduling & game lists",
+        "desc": "Adjust non-critical process priority, efficiency mode, and game recognition lists."
       }
     }
   },

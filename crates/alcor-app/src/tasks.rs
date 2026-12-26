@@ -186,7 +186,7 @@ mod native {
     use windows::Win32::System::Threading::{
         CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, CreateProcessAsUserW, CreateProcessW,
         EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess, GetCurrentProcessId, GetExitCodeProcess,
-        INFINITE, OpenProcess, OpenProcessToken, PROCESS_CREATE_PROCESS, PROCESS_INFORMATION,
+        OpenProcess, OpenProcessToken, PROCESS_CREATE_PROCESS, PROCESS_INFORMATION,
         PROCESS_QUERY_LIMITED_INFORMATION, STARTUPINFOEXW, STARTUPINFOW, WaitForSingleObject,
     };
     use windows::Win32::UI::Shell::{
@@ -483,7 +483,11 @@ mod native {
     pub(super) fn helper_result(process: PROCESS_INFORMATION) -> Result<u32, TaskError> {
         let handle = Handle(process.hProcess);
         drop(Handle(process.hThread));
-        unsafe { WaitForSingleObject(handle.0, INFINITE) };
+        // Bound wait so a hung shell extension or blocked UNC share cannot stall the launcher thread forever.
+        let wait = unsafe { WaitForSingleObject(handle.0, 30_000) };
+        if wait == windows::Win32::Foundation::WAIT_TIMEOUT {
+            return Err(TaskError::code("launch helper timeout", 1460));
+        }
         let mut code = 0;
         unsafe { GetExitCodeProcess(handle.0, &mut code) }
             .map_err(|e| TaskError::win("launch helper result", e))?;

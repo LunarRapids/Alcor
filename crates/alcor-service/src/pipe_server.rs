@@ -244,11 +244,18 @@ fn spawn_workers<T: Send + 'static>(
                 .spawn(move || {
                     let _exit = WorkerExit(remaining);
                     loop {
-                        let work = rx.lock().unwrap().recv();
+                        let work = rx.lock().unwrap_or_else(|e| e.into_inner()).recv();
                         let Ok(work) = work else {
                             break;
                         };
-                        run(work);
+                        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(work)))
+                            .is_err()
+                        {
+                            alcor_core::diagnostics::warn(
+                                "service ipc worker",
+                                "recovered from panic inside IPC request handler",
+                            );
+                        }
                     }
                 })
                 .map_err(crate::util::io)

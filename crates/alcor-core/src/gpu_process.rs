@@ -200,7 +200,9 @@ mod native {
                             Some(n) => n.clone(),
                             None => {
                                 let n: Arc<str> = pretty_engine(i.engine).into();
-                                names.insert(i.engine.to_owned(), n.clone());
+                                if names.len() < 512 {
+                                    names.insert(i.engine.to_owned(), n.clone());
+                                }
                                 n
                             }
                         };

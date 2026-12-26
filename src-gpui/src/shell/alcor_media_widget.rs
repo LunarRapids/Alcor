@@ -1365,6 +1365,19 @@ impl MediaUiCtx {
         }
         let tray_w = tray_rect.right - tray_rect.left;
         let tray_h = tray_rect.bottom - tray_rect.top;
+        // Vertical taskbars are unsupported for horizontal media strips: hide cleanly with 0 timer wakeups.
+        if tray_h > tray_w {
+            self.stop_boot_attach_timer();
+            self.hide_flyout();
+            if self.widget_visible && !self.widget_hwnd.0.is_null() {
+                unsafe {
+                    let _ = ShowWindow(self.widget_hwnd, SW_HIDE);
+                }
+                self.widget_visible = false;
+                set_occupied_rect(self.tray_hwnd, None);
+            }
+            return;
+        }
         if tray_w < 200 || tray_h < 24 {
             self.arm_boot_attach_timer(BOOT_ATTACH_FAST_MS);
             return;
@@ -2059,22 +2072,35 @@ impl FlyoutCtx {
             let h = HWND(self.tray_hwnd_raw as *mut _);
             MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST)
         };
-        let work = unsafe {
+        let (mon, work) = unsafe {
             if GetMonitorInfoW(tray_hmon, &mut mi).as_bool() {
-                mi.rcWork
+                (mi.rcMonitor, mi.rcWork)
             } else {
-                RECT {
+                let r = RECT {
                     left: 0,
                     top: 0,
                     right: 1920,
-                    bottom: 1040,
-                }
+                    bottom: 1080,
+                };
+                (r, RECT { bottom: 1040, ..r })
             }
         };
         let center_x = (self.widget_screen_rect.left + self.widget_screen_rect.right) / 2;
         let gap = (10.0 * s).round() as i32;
-        let x = (center_x - w / 2).clamp(work.left + gap, (work.right - w - gap).max(work.left));
-        let y = (work.bottom - h - gap).max(work.top + gap);
+        let x = (center_x - w / 2).clamp(mon.left + gap, (mon.right - w - gap).max(mon.left));
+        // Anchor directly adjacent to the live widget rect so BOTH Auto-Hide taskbars
+        // (where rcWork == rcMonitor) and top-docked taskbars never overlap or misplace the flyout.
+        let mon_mid_y = (mon.top + mon.bottom) / 2;
+        let widget_valid_y = self.widget_screen_rect.bottom > self.widget_screen_rect.top;
+        let y = if widget_valid_y && self.widget_screen_rect.top < mon_mid_y {
+            // Top-docked taskbar: place flyout below the widget.
+            (self.widget_screen_rect.bottom + gap).min((mon.bottom - h - gap).max(mon.top + gap))
+        } else if widget_valid_y {
+            // Bottom-docked taskbar (standard or Auto-Hide): place directly above widget top edge.
+            (self.widget_screen_rect.top - h - gap).max(mon.top + gap)
+        } else {
+            (work.bottom - h - gap).max(work.top + gap)
+        };
         let slide = (12.0 * s).round() as i32;
 
         // Ensure DirectComposition surface is bound to the exact GPU driving the taskbar monitor.
@@ -2880,16 +2906,30 @@ unsafe extern "system" fn control_wndproc(
         }
         match msg {
             WM_DISPLAYCHANGE | WM_SETTINGCHANGE | MSG_DISPLAY_CHANGE => {
+                if msg == WM_DISPLAYCHANGE || msg == MSG_DISPLAY_CHANGE {
+                    super::displays::forget();
+                }
                 ctx.taskbar_centered = None;
                 ctx.taskbar_widgets = None;
+                ctx.hide_flyout();
                 if ctx.cfg.enabled {
+                    let tray_hmon = if !ctx.tray_hwnd.0.is_null() {
+                        unsafe { MonitorFromWindow(ctx.tray_hwnd, MONITOR_DEFAULTTONEAREST) }.0
+                            as isize
+                    } else {
+                        0
+                    };
                     if !alcor_core::qos::is_display_on()
-                        || alcor_core::qos::is_fullscreen_active()
+                        || alcor_core::qos::is_fullscreen_on_monitor(tray_hmon)
                     {
                         ctx.arm_fullscreen_watch();
                     } else {
                         ctx.widget_visible = false;
                         set_occupied_rect(ctx.tray_hwnd, None);
+                        if msg == WM_DISPLAYCHANGE || msg == MSG_DISPLAY_CHANGE {
+                            // Force re-attachment so primary/secondary monitor swaps migrate cleanly.
+                            ctx.tray_hwnd = HWND::default();
+                        }
                         // Explorer finishes relocating Start/TrayNotifyWnd/XAML icons 300-2500ms
                         // after display/fullscreen mode changes; briefly settle so we snap cleanly.
                         ctx.boot_settle_until = Some(Instant::now() + Duration::from_millis(3500));
@@ -2927,8 +2967,14 @@ unsafe extern "system" fn control_wndproc(
                 if !ctx.cfg.enabled {
                     return Some(LRESULT(0));
                 }
-                let taskbar_hidden =
-                    !alcor_core::qos::is_display_on() || alcor_core::qos::is_fullscreen_active();
+                let tray_hmon = if !ctx.tray_hwnd.0.is_null() {
+                    unsafe { MonitorFromWindow(ctx.tray_hwnd, MONITOR_DEFAULTTONEAREST) }.0 as isize
+                } else {
+                    0
+                };
+                let taskbar_hidden = !alcor_core::qos::is_display_on()
+                    || alcor_core::qos::is_session_locked()
+                    || alcor_core::qos::is_fullscreen_on_monitor(tray_hmon);
                 if taskbar_hidden {
                     if widget_dirty {
                         ctx.deferred_paint = true;
@@ -3276,7 +3322,15 @@ unsafe extern "system" fn widget_wndproc(
                         unsafe {
                             let _ = KillTimer(Some(hwnd), TIMER_HOVER_OPEN);
                         }
-                        if ctx.widget_hovered && !ctx.cfg.disable_hover_flyout {
+                        let tray_hmon = if !ctx.tray_hwnd.0.is_null() {
+                            unsafe { MonitorFromWindow(ctx.tray_hwnd, MONITOR_DEFAULTTONEAREST) }.0
+                                as isize
+                        } else {
+                            0
+                        };
+                        let fs_blocking = alcor_core::qos::is_fullscreen_on_monitor(tray_hmon)
+                            || alcor_core::qos::is_session_locked();
+                        if ctx.widget_hovered && !ctx.cfg.disable_hover_flyout && !fs_blocking {
                             ctx.open_flyout();
                         }
                     }
@@ -3516,18 +3570,48 @@ unsafe extern "system" fn flyout_wndproc(
                 Some(LRESULT(0))
             }
             WM_CAPTURECHANGED => {
+                let mut ended_drag = false;
                 if ctx.vol_dragging {
                     ctx.vol_dragging = false;
+                    ended_drag = true;
                     ctx.paint_flyout(None);
                 }
                 if ctx.seek_dragging {
                     ctx.seek_dragging = false;
+                    ended_drag = true;
                     if let Some(ms) = ctx.seek_preview_ms.take() {
                         if ctx.media.is_active_unblocked() && ctx.media.can_seek {
                             ctx.smtc.send(MediaCommand::SeekToMs(ms));
                         }
                     }
                     ctx.paint_flyout(None);
+                }
+                if ended_drag {
+                    let cursor_inside = unsafe {
+                        let mut pt = POINT::default();
+                        let mut rc = RECT::default();
+                        GetCursorPos(&mut pt).is_ok()
+                            && GetWindowRect(hwnd, &mut rc).is_ok()
+                            && pt.x >= rc.left
+                            && pt.x <= rc.right
+                            && pt.y >= rc.top
+                            && pt.y <= rc.bottom
+                    };
+                    if !cursor_inside {
+                        ctx.flyout_hovered = false;
+                        ctx.flyout_hit_hover = FlyoutHit::None;
+                        ctx.schedule_leave_close();
+                    } else {
+                        unsafe {
+                            let mut tme = TRACKMOUSEEVENT {
+                                cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                                dwFlags: TME_LEAVE,
+                                hwndTrack: hwnd,
+                                dwHoverTime: 0,
+                            };
+                            let _ = TrackMouseEvent(&mut tme);
+                        }
+                    }
                 }
                 Some(LRESULT(0))
             }
@@ -3540,6 +3624,31 @@ unsafe extern "system" fn flyout_wndproc(
                         let _ = ReleaseCapture();
                     }
                     ctx.paint_flyout(None);
+                    let cursor_inside = unsafe {
+                        let mut pt = POINT::default();
+                        let mut rc = RECT::default();
+                        GetCursorPos(&mut pt).is_ok()
+                            && GetWindowRect(hwnd, &mut rc).is_ok()
+                            && pt.x >= rc.left
+                            && pt.x <= rc.right
+                            && pt.y >= rc.top
+                            && pt.y <= rc.bottom
+                    };
+                    if !cursor_inside {
+                        ctx.flyout_hovered = false;
+                        ctx.flyout_hit_hover = FlyoutHit::None;
+                        ctx.schedule_leave_close();
+                    } else {
+                        unsafe {
+                            let mut tme = TRACKMOUSEEVENT {
+                                cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                                dwFlags: TME_LEAVE,
+                                hwndTrack: hwnd,
+                                dwHoverTime: 0,
+                            };
+                            let _ = TrackMouseEvent(&mut tme);
+                        }
+                    }
                     return Some(LRESULT(0));
                 }
                 if ctx.seek_dragging {
@@ -3566,6 +3675,31 @@ unsafe extern "system" fn flyout_wndproc(
                         ctx.smtc.send(MediaCommand::SeekToMs(ms));
                     }
                     ctx.paint_flyout(None);
+                    let cursor_inside = unsafe {
+                        let mut pt = POINT::default();
+                        let mut rc = RECT::default();
+                        GetCursorPos(&mut pt).is_ok()
+                            && GetWindowRect(hwnd, &mut rc).is_ok()
+                            && pt.x >= rc.left
+                            && pt.x <= rc.right
+                            && pt.y >= rc.top
+                            && pt.y <= rc.bottom
+                    };
+                    if !cursor_inside {
+                        ctx.flyout_hovered = false;
+                        ctx.flyout_hit_hover = FlyoutHit::None;
+                        ctx.schedule_leave_close();
+                    } else {
+                        unsafe {
+                            let mut tme = TRACKMOUSEEVENT {
+                                cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                                dwFlags: TME_LEAVE,
+                                hwndTrack: hwnd,
+                                dwHoverTime: 0,
+                            };
+                            let _ = TrackMouseEvent(&mut tme);
+                        }
+                    }
                     return Some(LRESULT(0));
                 }
                 let hit = ctx.hit_test_flyout(x, y);

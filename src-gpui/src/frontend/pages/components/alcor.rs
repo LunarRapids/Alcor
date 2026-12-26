@@ -725,6 +725,10 @@ impl Desktop {
             cx,
         );
         let mode_inner = div()
+            .pt(px(10.))
+            .pl(px(crate::frontend::pages::settings::BODY_INDENT))
+            .text_size(theme::font(13.))
+            .text_color(p.ink)
             .flex()
             .flex_col()
             .child(labeled_row(
@@ -748,7 +752,7 @@ impl Desktop {
         let mode_title = label("components.alcor.minimal.modeTitle");
         let mode_desc = label("components.alcor.minimal.modeDesc");
         let mode_card = SectionCard::new(
-            self.setting_card(
+            self.setting_frame(
                 "alcor-desk-mode-card",
                 self.glyph("DashboardIcon"),
                 mode_title.clone(),
@@ -2587,7 +2591,8 @@ impl Desktop {
                 Some(rec_sub_row),
             ),
             [rec_title, rec_desc, countdown_lbl, indicator_lbl],
-        );
+        )
+        .disabled(replay_off);
 
         // ── Card 2: Instant Replay ───────────────────────────────────────────
         let (pill_text, pill_tone) = if !hw_supported {
@@ -2800,7 +2805,7 @@ impl Desktop {
                 this.send_alcor_update(|a| a.replay.bitrate_mbps = 0, window, cx);
             }))
             .into_any_element();
-        let apply_lbl = label("components.alcor.replay.apply");
+        let _apply_lbl = label("components.alcor.replay.apply");
         let quality_ctrls = vec![res_ctrl, fps_ctrl];
 
         // Target display (Primary default + connected physical monitors; NO foregroundWindow).
@@ -2956,41 +2961,29 @@ impl Desktop {
 
         let est_mb = estimate_buffer_mb(rep.duration_secs, eff_mbps);
         let est_str = format!("{:.2} GB", est_mb as f64 / 1024.0);
-        let dur_input = self.inline_input(
+        let dur_cur = rep.duration_secs.clamp(15, 600);
+        let dur_box = self.slider_ex(
             "alcor-replay-duration",
-            &rep.duration_secs.to_string(),
-            Self::commit_alcor_duration,
-            window,
+            dur_cur as f32,
+            15.0,
+            600.0,
+            5.0,
+            165.0,
+            62.0,
+            crate::frontend::widgets::SliderInputMode::Standard,
+            format!("{dur_cur} s"),
+            params_locked,
+            |this, val, _, cx| {
+                this.held.settings.settings.alcor.replay.duration_secs =
+                    val.round().clamp(15.0, 600.0) as u32;
+                cx.notify();
+            },
+            |this, val, window, cx| {
+                let secs = val.round().clamp(15.0, 600.0) as u32;
+                this.send_alcor_update(|a| a.replay.duration_secs = secs, window, cx);
+            },
             cx,
         );
-        let dur_apply_btn = self
-            .btn_small("alcor-replay-dur-apply", apply_lbl, None, Tone::Plain)
-            .inert_dimmed(replay_off)
-            .on_click(cx.listener(|this, _, window, cx| {
-                this.commit_alcor_duration(window, cx);
-            }))
-            .into_any_element();
-        let dur_box = div()
-            .flex()
-            .items_center()
-            .gap(px(6.))
-            .child(div().w(px(92.)).child(self.text_field(
-                &dur_input,
-                widgets::input(&dur_input),
-                Field::Boxed,
-                "300".into(),
-                hw_supported,
-                window,
-                cx,
-            )))
-            .child(
-                div()
-                    .text_size(theme::font(13.))
-                    .text_color(self.nav.palette.muted)
-                    .child(label("components.alcor.replay.secondsUnit")),
-            )
-            .child(dur_apply_btn)
-            .into_any_element();
         let dur_desc = tr!("components.alcor.replay.durationDesc", size = est_str);
         let dur_title = label("components.alcor.replay.duration");
         let dur_card = SectionCard::new(
@@ -3004,7 +2997,7 @@ impl Desktop {
             ),
             [dur_title, dur_desc],
         )
-        .disabled(replay_off);
+        .disabled(params_locked);
 
         let auto_decision = resolve_effective_buffer_mode(
             BufferMode::Auto,

@@ -419,15 +419,16 @@ impl HardwareVideoEncoder {
         let vbv_bytes =
             (((bitrate_bps as u64) * 3) / 16).clamp(512 * 1024, 48 * 1024 * 1024) as u32;
         set_prop(&CODECAPI_AVEncCommonBufferSize, VARIANT::from(vbv_bytes));
-        // 5. Prioritize visual quality (70/100 for standard loads; 55/100 for extreme 4K120 pixel rates)
-        //    while staying comfortably real-time on dedicated HW video silicon.
+        // 5. Real-time hardware speed preset (35/100 standard; 25/100 for 4K90+):
+        //    maps Intel QSV / AMF / NVENC to fast fixed-function silicon (TU5/TU6) instead of
+        //    EU-assisted slow presets that spike iGPU utilization while encoding.
         let pixels_per_sec = (width as u64)
             .saturating_mul(height as u64)
             .saturating_mul(fps as u64);
         let quality_vs_speed: u32 = if pixels_per_sec >= 3840 * 2160 * 90 {
-            55
+            25
         } else {
-            70
+            35
         };
         set_prop(
             &CODECAPI_AVEncCommonQualityVsSpeed,

@@ -106,17 +106,22 @@ pub(in crate::frontend) fn is_fps_only_module(m: &DeskModule) -> bool {
 /// `FpsIdleMode::HideAndShrink` is active, no game/FPS is running, and every
 /// configured module in the preset is FPS-only.
 pub(in crate::frontend) fn desk_hidden_for_idle_fps(extras: &XboxExtras) -> bool {
-    if extras.fps_idle_mode != crate::settings::FpsIdleMode::HideAndShrink || extras.fps.active {
+    if extras.fps_idle_mode == crate::settings::FpsIdleMode::AlwaysShow || extras.fps.active {
         return false;
     }
     if extras.minimal_mode
         && extras.minimal_form == crate::settings::MinimalLayoutForm::Strip
     {
+        // Hide the whole strip window if every configured group is FPS-only so neither
+        // HideAndShrink nor HideKeepSlot leaves an empty pill floating on the desktop.
         return !extras.minimal_strip_groups.is_empty()
             && extras
                 .minimal_strip_groups
                 .iter()
                 .all(|g| g.cat.eq_ignore_ascii_case("fps"));
+    }
+    if extras.fps_idle_mode != crate::settings::FpsIdleMode::HideAndShrink {
+        return false;
     }
     let mods = active_modules(Some(extras));
     !mods.is_empty() && mods.iter().all(is_fps_only_module)
@@ -1181,16 +1186,18 @@ fn minimal_strip_slot_widths(mk: &str, val_fs: f32, unit_fs: f32) -> (f32, f32) 
     let base = mk.split(':').next().unwrap_or(mk);
     match base {
         "cpu" | "gpu" | "memory" | "battery" => ((val_fs * 1.65).round(), (unit_fs * 0.85).round()),
-        "cpuTemp" | "gpuTemp" | "pchTemp" | "dimmTemp" | "gpuHotspot" | "gpuVramTemp"
-        | "gpuVrTemp" => ((val_fs * 1.65).round(), (unit_fs * 1.15).round()),
+        "cpuTemperature"
+        | "gpuTemperature"
+        | "gpuHotspot"
+        | "gpuMemoryTemperature"
+        | "memoryTemperature"
+        | "diskTemperature" => ((val_fs * 1.65).round(), (unit_fs * 1.15).round()),
         "cpuPower" | "gpuPower" | "batteryPower" => {
             ((val_fs * 2.35).round(), (unit_fs * 0.90).round())
         }
-        "gpuMemory" | "memoryUsed" | "memoryAvailable" => {
-            ((val_fs * 2.05).round(), (unit_fs * 1.30).round())
-        }
-        "cpuFreq" | "gpuFreq" => ((val_fs * 2.05).round(), (unit_fs * 1.75).round()),
-        "gpuFan" => ((val_fs * 2.15).round(), (unit_fs * 1.80).round()),
+        "gpuMemory" | "memoryUsed" => ((val_fs * 2.05).round(), (unit_fs * 1.30).round()),
+        "cpuClock" | "gpuClock" => ((val_fs * 2.25).round(), (unit_fs * 1.75).round()),
+        "gpuFan" | "boardFan" => ((val_fs * 2.25).round(), (unit_fs * 1.85).round()),
         "fps" | "fps_low" | "fps_low_01" | "fps_avg" => {
             ((val_fs * 1.75).round(), (unit_fs * 1.60).round())
         }
@@ -1309,9 +1316,9 @@ fn minimal_strip_panel(
         hsla(218. / 360., 0.25, 0.24, 0.68)
     };
     let sep_col = if dark {
-        hsla(0., 0., 1., 0.18)
+        hsla(0., 0., 1., if pure { 0.56 } else { 0.38 })
     } else {
-        hsla(222. / 360., 0.25, 0.20, 0.18)
+        hsla(222. / 360., 0.25, 0.16, if pure { 0.52 } else { 0.36 })
     };
     let card_bg = if pure {
         hsla(0., 0., 0., 0.)
@@ -1337,15 +1344,19 @@ fn minimal_strip_panel(
 
     let multi_gpu = extras.is_some_and(|e| e.gpu_devices.len() > 1);
     let has_battery = extras.is_some_and(|e| e.has_battery);
-    let hide_idle_fps = extras.is_some_and(|e| {
-        !e.fps.active && e.fps_idle_mode != crate::settings::FpsIdleMode::AlwaysShow
+    let hide_idle_fps_shrink = extras.is_some_and(|e| {
+        !e.fps.active && e.fps_idle_mode == crate::settings::FpsIdleMode::HideAndShrink
+    });
+    let hide_idle_fps_keep = extras.is_some_and(|e| {
+        !e.fps.active && e.fps_idle_mode == crate::settings::FpsIdleMode::HideKeepSlot
     });
     let show_sep = extras.is_some_and(|e| e.minimal_strip_separator);
     let val_fs = (12.5 * scale).round();
     let unit_fs = (val_fs * 0.78).max(9.0).round();
     let icon_sz = (14.0 * scale).round();
     let item_gap = (5.5 * scale).round();
-    let grp_gap = (extras.map_or(10, |e| e.section_gap.clamp(4, 24)) as f32 * scale).round();
+    // Respect full 0..=24 px spacing slider down to 0px (no 4px floor clamp).
+    let grp_gap = (extras.map_or(10, |e| e.section_gap.min(24)) as f32 * scale).round();
     let strip_h = (val_fs * 1.32 + 12.0 * scale).round();
 
     let groups = extras
@@ -1360,9 +1371,10 @@ fn minimal_strip_panel(
         if grp.cat.eq_ignore_ascii_case("battery") && !has_battery {
             continue;
         }
-        if grp.cat.eq_ignore_ascii_case("fps") && hide_idle_fps {
+        if grp.cat.eq_ignore_ascii_case("fps") && hide_idle_fps_shrink {
             continue;
         }
+        let invisible_fps_slot = grp.cat.eq_ignore_ascii_case("fps") && hide_idle_fps_keep;
         if let Some(gi) = parse_gpu_cat_index(&grp.cat)
             && extras.is_some_and(|e| !e.gpu_devices.is_empty() && gi >= e.gpu_devices.len())
         {
@@ -1375,7 +1387,7 @@ fn minimal_strip_panel(
 
         for mk in &grp.metrics {
             if grp.cat.eq_ignore_ascii_case("fps") {
-                if matches!(mk.as_str(), "fps_frametime" | "fps_low_01" | "fps_avg" | "fps_api")
+                if matches!(mk.as_str(), "fps_low_01" | "fps_avg" | "fps_api")
                     && !extras.is_some_and(|e| e.rtss_connected)
                 {
                     continue;
@@ -1441,13 +1453,13 @@ fn minimal_strip_panel(
                 } else {
                     Metric::Network
                 };
+                let (p0, p1) = if mk == "disk" {
+                    ("R", "W")
+                } else {
+                    ("↓", "↑")
+                };
+                let slot = Some(minimal_strip_slot_widths(mk, val_fs, unit_fs));
                 if let Some(g) = drawn.gauges.iter().find(|g| g.reading.metric == target_metric) {
-                    let (p0, p1) = if mk == "disk" {
-                        ("R", "W")
-                    } else {
-                        ("↓", "↑")
-                    };
-                    let slot = Some(minimal_strip_slot_widths(mk, val_fs, unit_fs));
                     items.push(minimal_value_el_sized(
                         Some(p0),
                         &pair_part_text(g, 0),
@@ -1461,6 +1473,25 @@ fn minimal_strip_panel(
                         Some(p1),
                         &pair_part_text(g, 1),
                         value_color(g.level, ink_hi),
+                        unit_col,
+                        val_fs,
+                        shadow_col,
+                        slot,
+                    ));
+                } else {
+                    items.push(minimal_value_el_sized(
+                        Some(p0),
+                        "--",
+                        ink_hi,
+                        unit_col,
+                        val_fs,
+                        shadow_col,
+                        slot,
+                    ));
+                    items.push(minimal_value_el_sized(
+                        Some(p1),
+                        "--",
+                        ink_hi,
                         unit_col,
                         val_fs,
                         shadow_col,
@@ -1489,26 +1520,45 @@ fn minimal_strip_panel(
         if items.is_empty() {
             continue;
         }
-        if !children.is_empty() && show_sep {
-            children.push(
-                div()
-                    .w(px(1.))
-                    .h(px((13.0 * scale).round()))
+        let is_first = children.is_empty();
+        if !is_first {
+            if show_sep {
+                let half_gap = (grp_gap * 0.5).max(3.0).round();
+                let mut sep = div()
+                    .w(px(1.5))
+                    .h(px((14.0 * scale).round()))
+                    .rounded(px(1.))
+                    .mx(px(half_gap))
                     .bg(sep_col)
-                    .flex_shrink_0()
-                    .into_any_element(),
-            );
+                    .flex_shrink_0();
+                if pure && shadow_col.is_some() {
+                    sep = sep.shadow(vec![gpui::BoxShadow {
+                        color: hsla(0., 0., 0., if dark { 0.55 } else { 0.22 }),
+                        offset: point(px(0.), px(1.)),
+                        blur_radius: px(2.),
+                        spread_radius: px(0.),
+                        inset: false,
+                    }]);
+                }
+                if invisible_fps_slot {
+                    sep = sep.opacity(0.0);
+                }
+                children.push(sep.into_any_element());
+            } else if grp_gap > 0.0 {
+                children.push(div().w(px(grp_gap)).flex_shrink_0().into_any_element());
+            }
         }
-        children.push(
-            div()
-                .flex_shrink_0()
-                .flex()
-                .items_center()
-                .gap(px(item_gap))
-                .child(minimal_group_icon(&grp.cat, accent, icon_sz, multi_gpu))
-                .children(items)
-                .into_any_element(),
-        );
+        let mut grp_box = div()
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .gap(px(item_gap))
+            .child(minimal_group_icon(&grp.cat, accent, icon_sz, multi_gpu))
+            .children(items);
+        if invisible_fps_slot {
+            grp_box = grp_box.opacity(0.0);
+        }
+        children.push(grp_box.into_any_element());
     }
 
     div()
@@ -1516,7 +1566,6 @@ fn minimal_strip_panel(
         .flex()
         .flex_row()
         .items_center()
-        .gap(px(grp_gap))
         .px(px((11.0 * scale).round()))
         .rounded(px(10.))
         .when(!pure, |d| {

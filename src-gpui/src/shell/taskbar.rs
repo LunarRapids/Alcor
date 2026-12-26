@@ -557,8 +557,11 @@ fn sync_timer_cadence(control: HWND, worker: &Worker) {
         .unwrap_or_else(|e| e.into_inner())
         .groups
         .is_empty();
-    // Zero timer wakeups while Taskbar Monitor is disabled or the display is turned off.
-    if !alcor_core::qos::is_display_on() || (worker.window.is_none() && empty) {
+    // Zero timer wakeups while Taskbar Monitor is disabled, display is off, or session is locked.
+    if !alcor_core::qos::is_display_on()
+        || alcor_core::qos::is_session_locked()
+        || (worker.window.is_none() && empty)
+    {
         let prev = TIMER_INTERVAL_MS.with(|c| c.replace(0));
         if prev != 0 {
             unsafe {
@@ -736,8 +739,18 @@ unsafe extern "system" fn control_procedure(
             LRESULT(0)
         }
         WM_TIMER => {
-            if alcor_core::qos::is_display_on() && !alcor_core::qos::is_fullscreen_active() {
+            if alcor_core::qos::is_display_on() && !alcor_core::qos::is_session_locked() {
                 with_worker(|worker| {
+                    // Always allow detached taskbar recovery even if a fullscreen app is on another screen;
+                    // for attached windows, only skip ticks when fullscreen covers THIS taskbar's monitor.
+                    let blocked_by_fs = worker.window.as_ref().is_some_and(|w| {
+                        let hmon = unsafe { MonitorFromWindow(*w, MONITOR_DEFAULTTONEAREST) }.0
+                            as isize;
+                        alcor_core::qos::is_fullscreen_on_monitor(hmon)
+                    });
+                    if blocked_by_fs {
+                        return;
+                    }
                     if !worker.test && worker.window.is_none() {
                         worker.sought.last = None;
                     }
@@ -2184,8 +2197,9 @@ fn apply_media_widget_span(geometry: &mut Geometry, media: [i32; 4]) {
     }
     let gap = (4.0 * geometry.scale).round() as i32;
     let bar_mid = geometry.bar[0] + (geometry.bar[2] - geometry.bar[0]) / 2;
-    if media[0] >= bar_mid {
-        // Media widget occupies the right side beside TrayNotifyWnd: cap right-side room.
+    let media_mid = media[0] + (media[2] - media[0]) / 2;
+    if media[0] >= bar_mid || media_mid >= bar_mid {
+        // Media widget occupies (or straddles into) the right side beside TrayNotifyWnd: cap right-side room.
         let media_left = (media[0] - gap).max(geometry.bar[0]);
         if let Some(ref mut tray) = geometry.tray {
             if media_left < tray[0] {
@@ -2199,7 +2213,7 @@ fn apply_media_widget_span(geometry: &mut Geometry, media: [i32; 4]) {
                 geometry.bar[3],
             ]);
         }
-    } else if media[2] <= bar_mid {
+    } else {
         // Media widget occupies the left side of the taskbar: never shrink right-side `tray`!
         // Only record its right edge so any fallback into the left room stays clear of it.
         geometry.media_left_end = Some(media[2].min(geometry.bar[2]));

@@ -123,17 +123,18 @@ pub fn cancel_record_countdown(app: Option<&Host>) -> bool {
 
 fn localize_media_reason(code: &str) -> String {
     match code {
-        "no_encoder" | "unsupported" => alcor_core::tr!("alcor.reason.noEncoder"),
+        "no_encoder" | "unsupported" | "unsupported_gpu" => {
+            alcor_core::tr!("alcor.reason.noEncoder")
+        }
         "no_frames" | "empty_buffer" => alcor_core::tr!("alcor.reason.noFrames"),
         "disk_low" => alcor_core::tr!("alcor.reason.diskLow"),
         "dir_unwritable" => alcor_core::tr!("alcor.reason.dirUnwritable"),
         "display_unavailable" | "no_display" => alcor_core::tr!("alcor.reason.displayUnavailable"),
-        "capture_failed" => alcor_core::tr!("alcor.reason.captureFailed"),
+        "capture_failed" | "capture_init_failed" => alcor_core::tr!("alcor.reason.captureFailed"),
         "encode_failed" => alcor_core::tr!("alcor.reason.encodeFailed"),
         "write_failed" => alcor_core::tr!("alcor.reason.writeFailed"),
         "replay_not_running" => alcor_core::tr!("alcor.reason.replayNotRunning"),
-        other if other.trim().is_empty() => alcor_core::tr!("alcor.reason.unknown"),
-        other => other.to_string(),
+        _ => alcor_core::tr!("alcor.reason.unknown"),
     }
 }
 
@@ -1474,7 +1475,8 @@ pub(super) fn sync_hotkeys_on_main_thread(main_hwnd: HWND, app: &Host, notify_co
                         log::warn!(
                             "alcor hotkey RegisterHotKey failed: {name} = {trimmed} (code={code})"
                         );
-                        if notify_conflict && code == ERROR_HOTKEY_ALREADY_REGISTERED.0 {
+                        let is_busy = code == ERROR_HOTKEY_ALREADY_REGISTERED.0;
+                        if notify_conflict && is_busy {
                             if let Some(st) = STATE.get() {
                                 st.popups.show_channel_status(
                                     "hotkey_busy",
@@ -1485,6 +1487,10 @@ pub(super) fn sync_hotkeys_on_main_thread(main_hwnd: HWND, app: &Host, notify_co
                                     None,
                                 );
                             }
+                        }
+                        if is_busy {
+                            // Never steal a hotkey already owned by another app via WH_KEYBOARD_LL.
+                            return;
                         }
                     }
                 }
@@ -1692,7 +1698,10 @@ pub fn toggle_record(app: &Host) {
 
                     if RECORD_COUNTDOWN_GEN.load(Ordering::Acquire) != my_gen
                         || RECORD_TICK_STOP.load(Ordering::Acquire)
+                        || !alcor_core::qos::is_display_on()
+                        || alcor_core::qos::is_session_locked()
                     {
+                        cancel_record_countdown(Some(&app_c));
                         return;
                     }
                     if step > 1 {
@@ -1708,7 +1717,10 @@ pub fn toggle_record(app: &Host) {
 
                 if RECORD_COUNTDOWN_GEN.load(Ordering::Acquire) != my_gen
                     || RECORD_TICK_STOP.load(Ordering::Acquire)
+                    || !alcor_core::qos::is_display_on()
+                    || alcor_core::qos::is_session_locked()
                 {
+                    cancel_record_countdown(Some(&app_c));
                     return;
                 }
                 RECORD_COUNTDOWN_SECS.store(0, Ordering::Release);
@@ -1922,26 +1934,52 @@ pub fn cycle_desk_preset(app: &Host) {
     clear_runtime_desk_preset_override();
     let default_name = alcor_core::tr!("components.alcor.presets.defaultName");
     let current = app.settings().get();
-    if current.alcor.desktop_presets.len() <= 1 {
-        return;
-    }
-    let cur_idx = current
-        .alcor
-        .desktop_presets
-        .iter()
-        .position(|p| p.id == current.alcor.desktop_active_preset_id)
-        .unwrap_or(0);
-    let next_idx = (cur_idx + 1) % current.alcor.desktop_presets.len();
-    let next_preset = &current.alcor.desktop_presets[next_idx];
-    let target_id = next_preset.id.clone();
-    let display_name = if next_preset.name.trim().is_empty() {
-        default_name
+    let is_minimal = current.alcor.desktop_minimal_mode;
+    let (target_id, display_name) = if is_minimal {
+        if current.alcor.desktop_minimal_presets.len() <= 1 {
+            return;
+        }
+        let cur_idx = current
+            .alcor
+            .desktop_minimal_presets
+            .iter()
+            .position(|p| p.id == current.alcor.desktop_minimal_active_preset_id)
+            .unwrap_or(0);
+        let next_idx = (cur_idx + 1) % current.alcor.desktop_minimal_presets.len();
+        let next_preset = &current.alcor.desktop_minimal_presets[next_idx];
+        let name = if next_preset.name.trim().is_empty() {
+            default_name
+        } else {
+            next_preset.name.clone()
+        };
+        (next_preset.id.clone(), name)
     } else {
-        next_preset.name.clone()
+        if current.alcor.desktop_presets.len() <= 1 {
+            return;
+        }
+        let cur_idx = current
+            .alcor
+            .desktop_presets
+            .iter()
+            .position(|p| p.id == current.alcor.desktop_active_preset_id)
+            .unwrap_or(0);
+        let next_idx = (cur_idx + 1) % current.alcor.desktop_presets.len();
+        let next_preset = &current.alcor.desktop_presets[next_idx];
+        let name = if next_preset.name.trim().is_empty() {
+            default_name
+        } else {
+            next_preset.name.clone()
+        };
+        (next_preset.id.clone(), name)
     };
     let unsaved = app.settings().change(move |s| {
-        s.ensure_desktop_presets();
-        let _ = s.apply_desktop_preset(&target_id);
+        if is_minimal {
+            s.ensure_minimal_desktop_presets();
+            let _ = s.apply_minimal_desktop_preset(&target_id);
+        } else {
+            s.ensure_desktop_presets();
+            let _ = s.apply_desktop_preset(&target_id);
+        }
     });
     let _ = app.settings().save(&unsaved);
     app.emit(crate::native_runtime::HostEvent::AlcorSettingsChanged);
@@ -2098,6 +2136,7 @@ pub fn ingest_trace_sample(app: &Host, snap: &alcor_core::Snapshot) {
 
 fn suspend_replay_for_power(app: &Host) {
     POWER_RESUME_GEN.fetch_add(1, Ordering::AcqRel);
+    cancel_record_countdown(Some(app));
     // Also stop ETW FPS capture while lid is closed / display is off / suspended
     std::thread::spawn(|| {
         let _ = alcor_service::request_fps_control(false, None);
@@ -2192,9 +2231,13 @@ pub fn handle_power_broadcast_event(app: &Host, event: u32, lparam: isize) {
             alcor_rtss::sync_lifecycle(&app.settings().get().alcor.rtss, false, true);
         }
         PBT_APMRESUMEAUTOMATIC | PBT_APMRESUMESUSPEND => {
-            if !LID_CLOSED.load(Ordering::Acquire) {
+            // In clamshell mode (lid closed + external display active), display stays ON — always resume!
+            let lid_off_only =
+                LID_CLOSED.load(Ordering::Acquire) && !alcor_core::qos::is_display_on();
+            if !lid_off_only {
                 alcor_core::qos::set_display_on(true);
-                let _ = alcor_core::qos::refresh_ac_power_status();
+                let now_ac = alcor_core::qos::refresh_ac_power_status();
+                handle_effective_power_transition(app, now_ac);
                 app.app().sampler.send(crate::sampler::Control::Refresh);
                 if let Some(st) = STATE.get() {
                     st.media_widget.notify_media_changed();
@@ -2215,17 +2258,19 @@ pub fn handle_power_broadcast_event(app: &Host, event: u32, lparam: isize) {
                     // 0 = lid closed, 1 = lid open
                     let closed = state == 0;
                     LID_CLOSED.store(closed, Ordering::Release);
-                    if closed {
+                    let display_on = alcor_core::qos::is_display_on();
+                    // Only suspend on lid close when displays are actually off (respect docked clamshell mode).
+                    if closed && !display_on {
                         suspend_replay_for_power(app);
-                    } else {
+                    } else if !closed {
                         app.app().sampler.send(crate::sampler::Control::Refresh);
                         try_resume_replay_after_power(app);
                         notify_game_auto();
                     }
                     alcor_rtss::sync_lifecycle(
                         &app.settings().get().alcor.rtss,
-                        alcor_core::qos::is_display_on(),
-                        closed,
+                        display_on,
+                        closed && !display_on,
                     );
                 } else if pbs.PowerSetting == GUID_CONSOLE_DISPLAY_STATE && pbs.DataLength >= 4 {
                     let state = *(pbs.Data.as_ptr() as *const u32);
@@ -2522,7 +2567,7 @@ fn spawn_game_automation_worker(app: &Host) {
 
                 if (!want_preset && !want_replay && !want_power_plan)
                     || !alcor_core::qos::is_display_on()
-                    || LID_CLOSED.load(Ordering::Acquire)
+                    || alcor_core::qos::is_session_locked()
                 {
                     if !want_preset {
                         preset_in_game = false;

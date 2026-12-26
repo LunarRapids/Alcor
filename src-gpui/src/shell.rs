@@ -16,7 +16,7 @@ pub(crate) mod flyout;
 mod foreground;
 mod gdi_icon;
 pub(crate) mod hotkey;
-mod main_wndproc;
+pub(crate) mod main_wndproc;
 pub(crate) use main_wndproc::set_desk_designer_dirty;
 pub(crate) mod session_power;
 mod taskbar;

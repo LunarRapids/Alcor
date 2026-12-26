@@ -49,6 +49,8 @@ struct Probed {
 
 pub(crate) struct VerifiedService {
     cached: Mutex<Option<PinnedService>>,
+    /// Timestamp of the last `Ok(None)` lookup so missing/stopped service does not hammer SCM.
+    absent_at: Mutex<Option<Instant>>,
     /// The running service's answer once it has left a request without a
     /// reply. One that speaks another protocol is sent nothing but Ping from
     /// then on: its refusals would unpin it on every periodic read, and each
@@ -65,6 +67,7 @@ impl VerifiedService {
     pub(crate) const fn new(ttl: Duration, resolve_pid: fn() -> Result<Option<u32>>) -> Self {
         Self {
             cached: Mutex::new(None),
+            absent_at: Mutex::new(None),
             probed: Mutex::new(None),
             ttl,
             cooldown: PROBE_COOLDOWN,
@@ -76,6 +79,7 @@ impl VerifiedService {
     /// an update another build serves.
     pub(crate) fn invalidate(&self) {
         *self.cached.lock().unwrap_or_else(|p| p.into_inner()) = None;
+        *self.absent_at.lock().unwrap_or_else(|p| p.into_inner()) = None;
         *self.probed.lock().unwrap_or_else(|p| p.into_inner()) = None;
     }
 
@@ -157,9 +161,17 @@ impl VerifiedService {
                 *guard = None;
             }
         }
+        {
+            let absent = self.absent_at.lock().unwrap_or_else(|p| p.into_inner());
+            if absent.is_some_and(|at| at.elapsed() < self.ttl) {
+                return Ok(None);
+            }
+        }
         let Some(pid) = (self.resolve_pid)()? else {
+            *self.absent_at.lock().unwrap_or_else(|p| p.into_inner()) = Some(Instant::now());
             return Ok(None);
         };
+        *self.absent_at.lock().unwrap_or_else(|p| p.into_inner()) = None;
         let process = Arc::new(Handle(
             unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, pid) }.map_err(win)?,
         ));

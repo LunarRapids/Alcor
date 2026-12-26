@@ -116,7 +116,7 @@ impl Desktop {
                             )
                             .on_click(cx.listener(
                                 move |this, _, window, cx| {
-                                    this.locate_setting("permissions", "kernel-sensors", window, cx);
+                                    this.locate_setting("privilege", "kernelSensors", window, cx);
                                 },
                             )),
                         )

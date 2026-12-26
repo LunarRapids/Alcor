@@ -1720,11 +1720,25 @@ impl Desktop {
                     .child(label("system.stutter.noEvents")),
             );
         } else {
-            for ev in ov.events.iter().rev().take(24) {
+            // `ov.events` is already stored newest-first (`insert(0, ...)`); take the newest 24.
+            for ev in ov.events.iter().take(24) {
                 let causes_txt = if ev.causes.is_empty() {
                     label("system.stutter.causeUnknown")
                 } else {
-                    ev.causes.join("，")
+                    let sep = label("system.stutter.causeSep");
+                    ev.causes
+                        .iter()
+                        .map(|c| match c.as_str() {
+                            "driverDpc" => label("system.stutter.causeDriverDpc"),
+                            "backgroundProcess" => label("system.stutter.causeBackgroundProcess"),
+                            "diskLatency" => label("system.stutter.causeDiskLatency"),
+                            "vramPressure" => label("system.stutter.causeVramPressure"),
+                            "gpuThrottle" => label("system.stutter.causeGpuThrottle"),
+                            "cpuSaturation" => label("system.stutter.causeCpuSaturation"),
+                            _ => label("system.stutter.causeUnknown"),
+                        })
+                        .collect::<Vec<_>>()
+                        .join(&sep)
                 };
                 events_col = events_col.child(
                     div()

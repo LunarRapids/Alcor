@@ -780,7 +780,12 @@ fn spawn_exit_watcher_if_needed() {
             };
 
             loop {
-                let (wake_h, waits, deferred_close): (HANDLE, Vec<(u32, HANDLE)>, Vec<usize>) = {
+                let (wake_h, waits, has_poll_only, deferred_close): (
+                    HANDLE,
+                    Vec<(u32, HANDLE)>,
+                    bool,
+                    Vec<usize>,
+                ) = {
                     let mut g = tracker().lock().unwrap_or_else(|e| e.into_inner());
                     let deferred = std::mem::take(&mut g.pending_close);
                     if g.shutting_down || g.routes.is_empty() {
@@ -790,6 +795,7 @@ fn spawn_exit_watcher_if_needed() {
                         return;
                     }
                     let wake = HANDLE(g.wake_event as *mut _);
+                    let has_poll_only = g.routes.values().any(|r| r.proc_handle == 0);
                     // WaitForMultipleObjects cap is 64; reserve slot 0 for wake_event.
                     let list: Vec<(u32, HANDLE)> = g
                         .routes
@@ -798,13 +804,13 @@ fn spawn_exit_watcher_if_needed() {
                         .take(63)
                         .map(|r| (r.pid, HANDLE(r.proc_handle as *mut _)))
                         .collect();
-                    if list.is_empty() {
+                    if list.is_empty() && !has_poll_only {
                         drop(g);
                         close_raw_handles(deferred);
                         finish_watcher();
                         return;
                     }
-                    (wake, list, deferred)
+                    (wake, list, has_poll_only, deferred)
                 };
                 // Safe: we are NOT inside `WaitForMultipleObjects`, so deferred handles can be closed.
                 close_raw_handles(deferred_close);
@@ -815,9 +821,41 @@ fn spawn_exit_watcher_if_needed() {
                     handles.push(h);
                 }
 
-                // Pure kernel sleep: 0% CPU, zero polling until either a tracked player exits
-                // or `wake_event` fires on route list mutation / Alcor shutdown.
-                let res = unsafe { WaitForMultipleObjects(&handles, false, INFINITE) };
+                // Pure kernel sleep (`INFINITE`, 0% CPU) when all routes have kernel wait handles;
+                // bounded 3s poll ONLY when an elevated player blocked PROCESS_SYNCHRONIZE.
+                let wait_ms = if has_poll_only { 3_000 } else { INFINITE };
+                let res = unsafe { WaitForMultipleObjects(&handles, false, wait_ms) };
+                if res == windows::Win32::Foundation::WAIT_TIMEOUT {
+                    let mut exited = Vec::<(TrackedRoute, bool)>::new();
+                    {
+                        let mut g = tracker().lock().unwrap_or_else(|e| e.into_inner());
+                        let dead_pids: Vec<u32> = g
+                            .routes
+                            .values()
+                            .filter(|r| r.proc_handle == 0 && !is_pid_alive(r.pid))
+                            .map(|r| r.pid)
+                            .collect();
+                        for pid in dead_pids {
+                            if let Some(r) = g.routes.remove(&pid) {
+                                let still_has_sibling = !r.app_key.is_empty()
+                                    && g.routes
+                                        .values()
+                                        .any(|o| o.app_key.eq_ignore_ascii_case(&r.app_key));
+                                exited.push((r, !still_has_sibling));
+                            }
+                        }
+                        if !exited.is_empty() {
+                            save_routes_snapshot(&g.routes);
+                        }
+                    }
+                    for (route, clear_subkeys) in exited {
+                        clear_route_in_windows(
+                            route.pid,
+                            if clear_subkeys { &route.subkeys } else { &[] },
+                        );
+                    }
+                    continue;
+                }
                 if res == WAIT_FAILED {
                     // Never spin at 100% CPU on an invalid wait handle: prune any dead PIDs
                     // and exit cleanly if none remain, or sleep briefly before retrying.
@@ -864,15 +902,25 @@ fn spawn_exit_watcher_if_needed() {
                     let removed = {
                         let mut g = tracker().lock().unwrap_or_else(|e| e.into_inner());
                         let r = g.routes.remove(&exited_pid);
+                        let clear_subkeys = r.as_ref().is_some_and(|removed| {
+                            removed.app_key.is_empty()
+                                || !g.routes.values().any(|other| {
+                                    other.app_key.eq_ignore_ascii_case(&removed.app_key)
+                                })
+                        });
                         if r.is_some() {
                             save_routes_snapshot(&g.routes);
                         }
-                        r
+                        r.map(|route| (route, clear_subkeys))
                     };
-                    if let Some(route) = removed {
-                        // Reset while kernel still holds the exited process handle, then delete
-                        // the exact tracked registry subkey and close the handle.
-                        clear_route_in_windows(route.pid, &route.subkeys);
+                    if let Some((route, clear_subkeys)) = removed {
+                        // Only delete the shared registry subkey once the LAST PID of a multi-process
+                        // app (e.g. Chrome/Edge/Spotify) has exited so an idling AudioService child
+                        // never resets the app's output mid-session.
+                        clear_route_in_windows(
+                            route.pid,
+                            if clear_subkeys { &route.subkeys } else { &[] },
+                        );
                         if route.proc_handle != 0 {
                             unsafe {
                                 let _ = CloseHandle(HANDLE(route.proc_handle as *mut _));
@@ -1218,12 +1266,26 @@ pub(crate) fn set_media_output_device(
         return false;
     }
     let after_subkeys = snapshot_default_endpoint_subkeys();
-    let created: Vec<String> = after_subkeys
+    let mut tracked_subkeys: Vec<String> = after_subkeys
         .difference(&before_subkeys)
         .cloned()
         .collect();
+    // Preserve previously recorded subkeys for this app_key when re-switching Device A -> Device B
+    // (where Windows reuses the existing registry subkey so `after.difference(&before)` is empty).
+    if tracked_subkeys.is_empty() && !app_key.is_empty() {
+        let g = tracker().lock().unwrap_or_else(|e| e.into_inner());
+        for existing in g.routes.values() {
+            if existing.app_key.eq_ignore_ascii_case(app_key) {
+                for s in &existing.subkeys {
+                    if !tracked_subkeys.iter().any(|x| x.eq_ignore_ascii_case(s)) {
+                        tracked_subkeys.push(s.clone());
+                    }
+                }
+            }
+        }
+    }
     for pid in succeeded_pids {
-        track_app_route(pid, app_key, created.clone());
+        track_app_route(pid, app_key, tracked_subkeys.clone());
     }
     true
 }

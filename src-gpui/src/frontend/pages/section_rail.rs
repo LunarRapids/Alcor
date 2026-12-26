@@ -75,10 +75,14 @@ pub(in crate::frontend) fn folding(
     if open && unfolded >= 1. {
         return Some(frame.child(content).into_any_element());
     }
+    let h = height.get();
+    if open && h <= 0.5 {
+        return Some(frame.child(content.opacity(0.)).into_any_element());
+    }
     let shown = ((unfolded - 0.2) / 0.8).clamp(0., 1.);
     Some(
         frame
-            .h(px(height.get() * unfolded))
+            .h(px(h * unfolded))
             .overflow_hidden()
             .child(content.opacity(shown).top(px((unfolded - 1.) * FOLD_SLIDE)))
             .into_any_element(),

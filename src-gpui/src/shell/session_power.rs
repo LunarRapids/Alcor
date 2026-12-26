@@ -115,9 +115,11 @@ pub(crate) fn message(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> Option<bool
     match (msg, w.0 as u32) {
         (WM_WTSSESSION_CHANGE, WTS_SESSION_LOCK) => {
             LOCK.store(LOCKED, Relaxed);
+            alcor_core::qos::set_session_locked(true);
         }
         (WM_WTSSESSION_CHANGE, WTS_SESSION_UNLOCK) => {
             LOCK.store(UNLOCKED, Relaxed);
+            alcor_core::qos::set_session_locked(false);
         }
         (WM_WTSSESSION_CHANGE, WTS_CONSOLE_CONNECT) => {
             SESSION.store(1, Relaxed);

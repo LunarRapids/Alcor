@@ -168,6 +168,7 @@ fn combine_package(
 struct NativeSource {
     reader: Option<cpu::CpuReader>,
     attempt: Option<Instant>,
+    version_checked_at: Option<Instant>,
     driver_version: Option<u32>,
     closed: cpu::Closed,
     package_only: bool,
@@ -184,7 +185,15 @@ impl crate::snapshot::Source for NativeSource {
             }
         }
         let version = if self.reader.is_none() {
-            crate::driver::device_version()
+            if self
+                .version_checked_at
+                .is_none_or(|at| at.elapsed() >= Duration::from_secs(5))
+            {
+                self.version_checked_at = Some(Instant::now());
+                crate::driver::device_version()
+            } else {
+                self.driver_version
+            }
         } else {
             self.driver_version
         };

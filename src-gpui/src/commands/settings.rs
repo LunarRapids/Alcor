@@ -82,6 +82,7 @@ pub fn set_language(app: &Host, language: Language) -> (SettingsView, Unsaved) {
 /// interface thread ([`save_change`]).
 pub fn set_theme(app: &Host, theme: Theme) -> (SettingsView, Unsaved) {
     let unsaved = app_commands::set_theme(app.settings(), &HostShellPort(Some(app)), theme);
+    crate::shell::alcor_runtime::sync_theme(app);
     (settings_view(app), unsaved)
 }
 
@@ -725,18 +726,34 @@ pub fn alcor_import_full_config(app: &Host, state: &AppState) -> Result<Settings
 
     let next_rules = next_settings.rules.clone();
     let next_alcor = next_settings.alcor.clone();
-    let unsaved = app.settings().change(move |s| {
-        *s = next_settings.clone();
-    });
-    app.settings()
-        .save(&unsaved)
+    let next_lang = next_settings.language;
+    let next_theme = next_settings.theme;
+    let next_taskbar = next_settings.taskbar_monitor.clone();
+    let next_ai = next_settings.ai_access;
+    let next_bg = next_settings.background_intervals();
+    // Use `update` (write-before-commit) so a save failure never corrupts in-memory settings.
+    let saved = app
+        .settings()
+        .update(move |s| {
+            *s = next_settings.clone();
+        })
         .map_err(|e| alcor_core::os_message::io_error(&e))?;
-    let _ = alcor_app::preferences::replace_all(&prefs_path, next_prefs);
+    alcor_app::preferences::replace_all(&prefs_path, next_prefs)
+        .map_err(|e| alcor_core::os_message::io_error(&e))?;
     PREFS_RELOADED_FROM_IMPORT.store(true, std::sync::atomic::Ordering::Release);
 
+    // Re-apply every runtime subsystem immediately so imported settings take effect without restart.
+    crate::catalog::set_locale(next_lang.resolve());
+    crate::shell::apply_language(app);
+    crate::shell::apply_theme(app, next_theme);
+    crate::shell::apply_taskbar_monitor(app, &next_taskbar);
+    crate::automation::apply(app, next_ai);
+    state.sampler.send(next_bg);
     state.rules.set_rules(next_rules);
     crate::shell::alcor_runtime::clear_runtime_desk_preset_override();
     crate::shell::alcor_runtime::apply_settings(app, &next_alcor);
+    crate::shell::alcor_runtime::sync_theme(app);
+    let _ = saved;
     app.emit(crate::native_runtime::HostEvent::AlcorSettingsChanged);
 
     let body = if fallback_paths > 0 {

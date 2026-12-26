@@ -555,16 +555,21 @@ impl Desktop {
                 // 2. Kernel sensors (PawnIO) when hardware supports it
                 if sensors_supported {
                     let sensors_on = settings.kernel_sensors;
+                    let pawnio_installed = alcor_service::driver::is_driver_installed();
                     let s_busy = self.overlay.busy.contains("sensors");
                     let s_checking = checking || busy;
                     let s_state = if s_busy {
                         label("settings.sensors.preparing")
+                    } else if !pawnio_installed && !sensors_on {
+                        label("settings.sensors.notInstalled")
                     } else if sensors_on {
                         label("onboarding.sensors.enabled")
                     } else {
                         label("onboarding.sensors.disabled")
                     };
-                    let s_hint = if !connected {
+                    let s_hint = if !pawnio_installed {
+                        label("settings.sensors.installPrompt")
+                    } else if !connected {
                         label("onboarding.permissions.sensorsNeedsService")
                     } else {
                         label("onboarding.permissions.sensorsHint")
@@ -574,7 +579,7 @@ impl Desktop {
                             "onboarding-sensors-toggle",
                             label("settings.sensors.title"),
                             sensors_on,
-                            !connected || s_busy || s_checking,
+                            !connected || s_busy || s_checking || (!pawnio_installed && !sensors_on),
                             |this, on, window, cx| this.set_sensors(on, window, cx),
                             window,
                             cx,

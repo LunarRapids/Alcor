@@ -8,7 +8,7 @@ use crate::diagnostics::{startup_native, startup_phase};
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use windows::Win32::Foundation::HMODULE;
+use windows::Win32::Foundation::{FreeLibrary, HMODULE};
 use windows::Win32::System::LibraryLoader::{
     GetModuleFileNameW, GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
 };
@@ -69,8 +69,24 @@ type NvApiEnumGpusFn = unsafe extern "C" fn(*mut [*mut c_void; 64], *mut u32) ->
 type NvApiGpuU32Fn = unsafe extern "C" fn(*mut c_void, *mut u32) -> i32;
 
 struct NvApiFan {
+    module: HMODULE,
+    unload: Option<NvApiInitFn>,
+    enum_gpus: NvApiEnumGpusFn,
+    get_bus: NvApiGpuU32Fn,
+    get_slot: Option<NvApiGpuU32Fn>,
     get_tach: NvApiGpuU32Fn,
-    devices: Vec<(u32, *mut c_void)>,
+    devices: Vec<(u32, Option<u32>, *mut c_void)>,
+}
+
+impl Drop for NvApiFan {
+    fn drop(&mut self) {
+        unsafe {
+            if let Some(unload) = self.unload {
+                let _ = unload();
+            }
+            let _ = FreeLibrary(self.module);
+        }
+    }
 }
 
 impl NvApiFan {
@@ -79,44 +95,78 @@ impl NvApiFan {
             LoadLibraryExW(w!("nvapi64.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32).ok()?
         };
         unsafe {
-            let qi: NvApiQueryFn = export(module, s!("nvapi_QueryInterface"))?;
+            let Some(qi): Option<NvApiQueryFn> = export(module, s!("nvapi_QueryInterface")) else {
+                let _ = FreeLibrary(module);
+                return None;
+            };
             let resolve = |id: u32| -> *mut c_void { qi(id) };
             let init_ptr = resolve(0x0150_E828); // NvAPI_Initialize
+            let unload_ptr = resolve(0xD22B_DD7E); // NvAPI_Unload
             let enum_ptr = resolve(0xE5AC_921F); // NvAPI_EnumPhysicalGPUs
             let bus_ptr = resolve(0x1BE0_B8E5); // NvAPI_GPU_GetBusId
+            let slot_ptr = resolve(0x2A0A_350F); // NvAPI_GPU_GetBusSlotId
             let tach_ptr = resolve(0x5F60_8315); // NvAPI_GPU_GetTachReading
             if init_ptr.is_null() || enum_ptr.is_null() || bus_ptr.is_null() || tach_ptr.is_null()
             {
+                let _ = FreeLibrary(module);
                 return None;
             }
             let init: NvApiInitFn = std::mem::transmute_copy(&init_ptr);
             if init() != 0 {
+                let _ = FreeLibrary(module);
                 return None;
             }
+            let unload: Option<NvApiInitFn> =
+                (!unload_ptr.is_null()).then(|| std::mem::transmute_copy(&unload_ptr));
             let enum_gpus: NvApiEnumGpusFn = std::mem::transmute_copy(&enum_ptr);
             let get_bus: NvApiGpuU32Fn = std::mem::transmute_copy(&bus_ptr);
+            let get_slot: Option<NvApiGpuU32Fn> =
+                (!slot_ptr.is_null()).then(|| std::mem::transmute_copy(&slot_ptr));
             let get_tach: NvApiGpuU32Fn = std::mem::transmute_copy(&tach_ptr);
+            let mut fan = Self {
+                module,
+                unload,
+                enum_gpus,
+                get_bus,
+                get_slot,
+                get_tach,
+                devices: Vec::new(),
+            };
+            fan.refresh();
+            (!fan.devices.is_empty()).then_some(fan)
+        }
+    }
+
+    fn refresh(&mut self) {
+        self.devices.clear();
+        unsafe {
             let mut handles = [std::ptr::null_mut(); 64];
             let mut count = 0u32;
-            if enum_gpus(&mut handles, &mut count) != 0 || count == 0 {
-                return None;
+            if (self.enum_gpus)(&mut handles, &mut count) != 0 || count == 0 {
+                return;
             }
-            let mut devices = Vec::new();
             for &h in handles.iter().take((count as usize).min(64)) {
                 if h.is_null() {
                     continue;
                 }
                 let mut bus = 0u32;
-                if get_bus(h, &mut bus) == 0 {
-                    devices.push((bus, h));
+                if (self.get_bus)(h, &mut bus) == 0 {
+                    let slot = self.get_slot.and_then(|f| {
+                        let mut s = 0u32;
+                        (f(h, &mut s) == 0).then_some(s)
+                    });
+                    self.devices.push((bus, slot, h));
                 }
             }
-            (!devices.is_empty()).then_some(Self { get_tach, devices })
         }
     }
 
-    fn tach_rpm(&self, bus: u32) -> Option<u32> {
-        let &(_, handle) = self.devices.iter().find(|&&(b, _)| b == bus)?;
+    fn tach_rpm(&self, bus: u32, device: u32) -> Option<u32> {
+        let &(_, _, handle) = self
+            .devices
+            .iter()
+            .find(|&&(b, s, _)| b == bus && s.is_none_or(|slot| slot == device))
+            .or_else(|| self.devices.iter().find(|&&(b, _, _)| b == bus))?;
         let mut rpm = 0u32;
         if unsafe { (self.get_tach)(handle, &mut rpm) } == 0 && rpm <= 20_000 {
             Some(rpm)
@@ -208,7 +258,11 @@ impl Nvml {
             Some(devices) => self.devices = devices,
             None => self.devices.clear(),
         }
-        self.nvapi_fan = NvApiFan::load();
+        if let Some(fan) = &mut self.nvapi_fan {
+            fan.refresh();
+        } else {
+            self.nvapi_fan = NvApiFan::load();
+        }
     }
 
     pub fn take_gpu_lost(&self) -> bool {
@@ -256,7 +310,7 @@ impl Nvml {
         }
         self.nvapi_fan
             .as_ref()
-            .and_then(|nvapi| nvapi.tach_rpm(bus))
+            .and_then(|nvapi| nvapi.tach_rpm(bus, device))
     }
 
     pub(super) fn probe_once() -> Option<usize> {

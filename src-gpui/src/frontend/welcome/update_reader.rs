@@ -686,7 +686,7 @@ impl Desktop {
                 && service.version.as_deref() != Some(current)
         });
         let service_banner = service_outdated.then(|| {
-            let busy = self.overlay.busy.contains("service");
+            let busy = self.overlay.busy.contains("privilege");
             div()
                 .mt(px(4.))
                 .px(px(12.))

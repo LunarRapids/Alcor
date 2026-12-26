@@ -328,12 +328,28 @@ pub fn query(
         "control_capture" => Query::ControlCapture {
             action: args.text("action")?.unwrap_or_default(),
         },
-        "set_process_priority" => Query::SetProcessPriority {
-            pid: u32::try_from(args.integer("pid")?.unwrap_or(-1))
-                .map_err(|_| bad("`pid` is a process ID."))?,
-            priority: args.text("priority")?,
-            efficiency_mode: given.get("efficiencyMode").and_then(Value::as_bool),
-        },
+        "set_process_priority" => {
+            let pid = u32::try_from(args.integer("pid")?.unwrap_or(-1))
+                .map_err(|_| bad("`pid` is a process ID."))?;
+            let priority = args.text("priority")?;
+            let efficiency_mode = match args.get("efficiencyMode") {
+                None => None,
+                Some(v) => Some(
+                    v.as_bool()
+                        .ok_or_else(|| bad("`efficiencyMode` is true or false."))?,
+                ),
+            };
+            if priority.is_none() && efficiency_mode.is_none() {
+                return Err(bad(
+                    "Provide at least one of `priority` or `efficiencyMode`.",
+                ));
+            }
+            Query::SetProcessPriority {
+                pid,
+                priority,
+                efficiency_mode,
+            }
+        }
         "update_game_rules" => Query::UpdateGameRules {
             add_whitelist: args.text("addWhitelist")?,
             remove_whitelist: args.text("removeWhitelist")?,

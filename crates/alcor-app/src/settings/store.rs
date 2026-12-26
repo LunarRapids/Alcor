@@ -370,6 +370,8 @@ fn read(
                         alcor_core::diagnostics::path(&path.with_extension("json.bad"))
                     ),
                 );
+                // Refuse to silently overwrite the unreadable settings file if preserving it failed.
+                return Err(error);
             }
             Ok(None)
         }

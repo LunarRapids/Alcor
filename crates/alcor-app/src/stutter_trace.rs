@@ -184,6 +184,7 @@ static STUTTER_STATE: Mutex<Option<StutterRuntime>> = Mutex::new(None);
 /// zero clock syscalls, zero ring allocation, and zero disk reads on 1 Hz ticks.
 static STUTTER_SESSION_ACTIVE: AtomicBool = AtomicBool::new(false);
 static DEEP_TRACE_ACTIVE: AtomicBool = AtomicBool::new(false);
+static DEEP_TRACE_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 fn now_unix_ms() -> u64 {
     SystemTime::now()
@@ -283,6 +284,9 @@ pub fn ingest_tick(
             rt.pending = None;
         }
         (Some(prev), Some(cur)) if !prev.eq_ignore_ascii_case(cur) => {
+            if let Some(p) = rt.pending.take() {
+                finalize_pending_locked(rt, p);
+            }
             rt.active_game = Some(cur.to_string());
             STUTTER_SESSION_ACTIVE.store(true, Ordering::Release);
             rt.session_id = format!("sess-{now}");
@@ -290,7 +294,6 @@ pub fn ingest_tick(
             rt.game_entered_ms = None;
             rt.frame_ring.clear();
             rt.hw_ring.clear();
-            rt.pending = None;
         }
         (Some(_), None) => {
             // Flush any pending post-capture window before leaving game session
@@ -400,6 +403,18 @@ pub fn ingest_tick(
         }
         if let Some(last_hw) = rt.hw_ring.back() {
             pending.event.hw_slices.push(last_hw.clone());
+        }
+        let last_dpc_ts = pending
+            .event
+            .driver_spikes
+            .iter()
+            .map(|d| d.ts_ms)
+            .max()
+            .unwrap_or(pending.event.triggered_ms);
+        for d in &rt.dpc_ring {
+            if d.ts_ms > last_dpc_ts {
+                pending.event.driver_spikes.push(d.clone());
+            }
         }
         if now >= pending.finish_at_ms {
             let done = rt.pending.take().unwrap();
@@ -549,6 +564,9 @@ fn start_capture_locked(
         driver_spikes,
     };
 
+    if let Some(prev) = rt.pending.take() {
+        finalize_pending_locked(rt, prev);
+    }
     rt.pending = Some(PendingCapture {
         event,
         finish_at_ms: now.saturating_add(POST_CAPTURE_MS),
@@ -698,6 +716,7 @@ pub fn start_deep_trace(minutes: u16, is_elevated: bool) -> Result<(), String> {
     }
 
     let stop_flag = Arc::new(AtomicBool::new(false));
+    let generation = DEEP_TRACE_GEN.fetch_add(1, Ordering::AcqRel) + 1;
     let now = now_unix_ms();
     rt.deep_active = true;
     DEEP_TRACE_ACTIVE.store(true, Ordering::Release);
@@ -715,7 +734,7 @@ pub fn start_deep_trace(minutes: u16, is_elevated: bool) -> Result<(), String> {
         .name("alcor-deep-dpc".into())
         .spawn(move || {
             alcor_core::qos::apply_background_eco_qos();
-            run_depth_dpc_session(stop_flag);
+            run_depth_dpc_session(stop_flag, generation);
         });
 
     Ok(())
@@ -730,6 +749,7 @@ pub fn stop_deep_trace() {
 }
 
 fn stop_deep_trace_locked(rt: &mut StutterRuntime) {
+    DEEP_TRACE_GEN.fetch_add(1, Ordering::AcqRel);
     if let Some(flag) = rt.deep_stop_flag.take() {
         flag.store(true, Ordering::Release);
     }
@@ -1051,19 +1071,19 @@ fn start_depth_dpc_etw_session() -> Result<(), String> {
 }
 
 #[cfg(windows)]
-fn run_depth_dpc_session(stop_flag: Arc<AtomicBool>) {
+fn run_depth_dpc_session(stop_flag: Arc<AtomicBool>, generation: u64) {
     use windows::Win32::System::Diagnostics::Etw::{
         CloseTrace, EVENT_TRACE_LOGFILEW, OpenTraceW, PROCESS_TRACE_MODE_EVENT_RECORD,
         PROCESS_TRACE_MODE_REAL_TIME, ProcessTrace,
     };
     use windows::core::PWSTR;
 
-    if stop_flag.load(Ordering::Acquire) {
-        stop_depth_dpc_etw_session();
+    if stop_flag.load(Ordering::Acquire) || DEEP_TRACE_GEN.load(Ordering::Acquire) != generation {
         return;
     }
 
     let mut name_w: Vec<u16> = DEEP_DPC_SESSION_NAME.encode_utf16().chain(Some(0)).collect();
+    let mut open_failed = false;
 
     // Drain real-time DPC/ISR events synchronously via ProcessTrace (0 polling sleeps;
     // unblocks immediately when `stop_depth_dpc_etw_session()` stops the ETW session).
@@ -1079,20 +1099,29 @@ fn run_depth_dpc_session(stop_flag: Arc<AtomicBool>) {
             let handles = [trace_h];
             let _ = ProcessTrace(&handles, None, None);
             let _ = CloseTrace(trace_h);
+        } else {
+            open_failed = true;
         }
     }
-    stop_depth_dpc_etw_session();
-    if let Ok(mut guard) = STUTTER_STATE.lock()
-        && let Some(ref mut rt) = *guard
-    {
-        rt.deep_active = false;
-        rt.deep_end_ms = None;
+    // Only stop the shared ETW session & clear active state if we are still the current generation!
+    // Prevents an exiting previous thread from killing a newly restarted Deep Trace session.
+    if DEEP_TRACE_GEN.load(Ordering::Acquire) == generation {
+        stop_depth_dpc_etw_session();
+        if let Ok(mut guard) = STUTTER_STATE.lock()
+            && let Some(ref mut rt) = *guard
+        {
+            rt.deep_active = false;
+            rt.deep_end_ms = None;
+            if open_failed && !stop_flag.load(Ordering::Acquire) {
+                rt.deep_error = Some("etw_open_failed".into());
+            }
+        }
+        DEEP_TRACE_ACTIVE.store(false, Ordering::Release);
     }
-    DEEP_TRACE_ACTIVE.store(false, Ordering::Release);
 }
 
 #[cfg(not(windows))]
-fn run_depth_dpc_session(stop_flag: Arc<AtomicBool>) {
+fn run_depth_dpc_session(stop_flag: Arc<AtomicBool>, _generation: u64) {
     while !stop_flag.load(Ordering::Acquire) {
         std::thread::sleep(std::time::Duration::from_millis(400));
     }

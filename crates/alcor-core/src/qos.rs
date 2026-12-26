@@ -246,7 +246,7 @@ fn detect_topology_inner() -> CpuTopology {
         let mut len: u32 = 0;
         let _ = GetLogicalProcessorInformationEx(RelationAll, None, &mut len);
         if len > 0 {
-            let mut buf = vec![0u8; len as usize];
+            let mut buf = vec![0u64; (len as usize).div_ceil(std::mem::size_of::<u64>())];
             if GetLogicalProcessorInformationEx(
                 RelationAll,
                 Some(
@@ -257,38 +257,72 @@ fn detect_topology_inner() -> CpuTopology {
             )
             .is_ok()
             {
+                let total_len = (len as usize).min(buf.len() * std::mem::size_of::<u64>());
+                let header_size = std::mem::size_of::<
+                    windows::Win32::System::SystemInformation::LOGICAL_PROCESSOR_RELATIONSHIP,
+                >() + std::mem::size_of::<u32>();
                 let mut offset = 0usize;
-                while offset < len as usize {
-                    let info = &*(buf.as_ptr().add(offset)
-                        as *const SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX);
-                    if info.Size == 0 {
+                while offset + header_size <= total_len {
+                    let base_ptr = buf.as_ptr().cast::<u8>().add(offset);
+                    let rec_ptr = base_ptr.cast::<SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX>();
+                    let relationship = std::ptr::addr_of!((*rec_ptr).Relationship).read();
+                    let rec_size = std::ptr::addr_of!((*rec_ptr).Size).read() as usize;
+                    if rec_size < header_size || rec_size > total_len - offset {
                         break;
                     }
-                    if info.Relationship == RelationProcessorCore {
-                        let proc = &info.Anonymous.Processor;
-                        let count = proc.GroupCount.max(1) as usize;
-                        for idx in 0..count {
-                            let gm = proc.GroupMask[idx];
-                            cores.push(CoreInfo {
-                                efficiency_class: proc.EfficiencyClass,
-                                group: gm.Group,
-                                mask: gm.Mask,
-                            });
-                        }
-                    } else if info.Relationship == RelationCache {
-                        let cache = &info.Anonymous.Cache;
-                        if cache.Level == 3 {
-                            let count = cache.GroupCount.max(1) as usize;
-                            for idx in 0..count {
-                                let gm = cache.Anonymous.GroupMasks[idx];
-                                l3_domains.push(L3Domain {
+                    let rec_end = base_ptr as usize + rec_size;
+                    let masks_in_record = |start: *const windows::Win32::System::SystemInformation::GROUP_AFFINITY,
+                                           groups: u16,
+                                           min_groups: u16| {
+                        let room = rec_end.saturating_sub(start as usize)
+                            / std::mem::size_of::<
+                                windows::Win32::System::SystemInformation::GROUP_AFFINITY,
+                            >();
+                        std::slice::from_raw_parts(
+                            start,
+                            usize::from(groups.max(min_groups)).min(room),
+                        )
+                    };
+                    if relationship == RelationProcessorCore {
+                        let proc_ptr = std::ptr::addr_of!((*rec_ptr).Anonymous.Processor);
+                        if (proc_ptr as usize)
+                            + std::mem::size_of::<
+                                windows::Win32::System::SystemInformation::PROCESSOR_RELATIONSHIP,
+                            >()
+                            <= rec_end
+                        {
+                            let proc = &*proc_ptr;
+                            let masks_ptr = std::ptr::addr_of!((*proc_ptr).GroupMask).cast();
+                            for gm in masks_in_record(masks_ptr, proc.GroupCount, 1) {
+                                cores.push(CoreInfo {
+                                    efficiency_class: proc.EfficiencyClass,
                                     group: gm.Group,
                                     mask: gm.Mask,
                                 });
                             }
                         }
+                    } else if relationship == RelationCache {
+                        let cache_ptr = std::ptr::addr_of!((*rec_ptr).Anonymous.Cache);
+                        if (cache_ptr as usize)
+                            + std::mem::size_of::<
+                                windows::Win32::System::SystemInformation::CACHE_RELATIONSHIP,
+                            >()
+                            <= rec_end
+                        {
+                            let cache = &*cache_ptr;
+                            if cache.Level == 3 {
+                                let masks_ptr =
+                                    std::ptr::addr_of!((*cache_ptr).Anonymous.GroupMasks).cast();
+                                for gm in masks_in_record(masks_ptr, cache.GroupCount, 1) {
+                                    l3_domains.push(L3Domain {
+                                        group: gm.Group,
+                                        mask: gm.Mask,
+                                    });
+                                }
+                            }
+                        }
                     }
-                    offset += info.Size as usize;
+                    offset += rec_size;
                 }
             }
         }
@@ -557,6 +591,42 @@ pub fn is_fullscreen_active() -> bool {
 
     CACHE.store((now_ms << 1) | u64::from(result), Ordering::Relaxed);
     result
+}
+
+static SESSION_LOCKED: AtomicBool = AtomicBool::new(false);
+
+/// Updates whether the Windows desktop session is currently locked (`Win+L` / `WTS_SESSION_LOCK`).
+pub fn set_session_locked(locked: bool) {
+    SESSION_LOCKED.store(locked, Ordering::Release);
+}
+
+/// Returns `true` when the Windows interactive session is locked (`Win+L`).
+pub fn is_session_locked() -> bool {
+    SESSION_LOCKED.load(Ordering::Acquire)
+}
+
+/// Returns `true` only when a fullscreen application is actively covering `target_hmon`.
+/// Prevents a fullscreen game on Monitor 1 from freezing Taskbar Monitor / Media Widget on Monitor 2.
+#[cfg(windows)]
+pub fn is_fullscreen_on_monitor(target_hmon: isize) -> bool {
+    if target_hmon == 0 || !is_fullscreen_active() {
+        return false;
+    }
+    use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromWindow};
+    use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+    unsafe {
+        let fg = GetForegroundWindow();
+        if fg.0.is_null() {
+            return false;
+        }
+        let fg_mon = MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST);
+        fg_mon.0 as isize == target_hmon
+    }
+}
+
+#[cfg(not(windows))]
+pub fn is_fullscreen_on_monitor(_target_hmon: isize) -> bool {
+    false
 }
 
 /// Checks live AC/DC status and system battery presence via `GetSystemPowerStatus` (zero polling cost).

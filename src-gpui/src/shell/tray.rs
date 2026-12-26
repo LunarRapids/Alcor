@@ -100,9 +100,23 @@ impl Worker {
                             break;
                         }
                         let Some(interval) = frame_interval(&state.update) else {
-                            state = worker.1.wait(state).unwrap();
+                            state = worker.1.wait(state).unwrap_or_else(|e| e.into_inner());
                             continue;
                         };
+                        // Pause 40 FPS Runner animation while display is off (including S3),
+                        // session is locked (Win+L), or a fullscreen app covers the taskbar.
+                        if !alcor_core::qos::is_display_on()
+                            || alcor_core::qos::is_session_locked()
+                            || (!cfg!(test) && alcor_core::qos::is_fullscreen_active())
+                        {
+                            state = worker
+                                .1
+                                .wait_timeout(state, Duration::from_secs(2))
+                                .unwrap_or_else(|e| e.into_inner())
+                                .0;
+                            last_step = Instant::now();
+                            continue;
+                        }
                         if seen_epoch != state.runner_epoch {
                             seen_epoch = state.runner_epoch;
                             last_step = Instant::now();

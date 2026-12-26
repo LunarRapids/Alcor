@@ -444,6 +444,56 @@ impl Sources for HostSources {
                         "Permission denied: enable 'Components & capture control' in Alcor Settings -> Permissions & system -> AI access (MCP).".to_owned(),
                     ));
                 }
+                if let Some(form) = payload.get("minimalForm").and_then(Value::as_str)
+                    && !matches!(form, "grid" | "strip")
+                {
+                    return Err((
+                        Refusal::Invalid,
+                        format!("Unsupported minimalForm '{form}' (expected 'grid' or 'strip')."),
+                    ));
+                }
+                let parsed_strip_groups = if let Some(raw_groups) = payload.get("stripGroups") {
+                    let groups = serde_json::from_value::<
+                        Vec<alcor_app::settings::MinimalStripGroup>,
+                    >(raw_groups.clone())
+                    .map_err(|_| {
+                        (
+                            Refusal::Invalid,
+                            "Invalid `stripGroups` array format.".to_owned(),
+                        )
+                    })?;
+                    if groups.is_empty() {
+                        return Err((
+                            Refusal::Invalid,
+                            "`stripGroups` must contain at least one group.".to_owned(),
+                        ));
+                    }
+                    Some(groups)
+                } else {
+                    None
+                };
+                // Validate presetId before persisting so nonexistent IDs return an explicit error.
+                let target_minimal = payload
+                    .get("minimalMode")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(settings.alcor.desktop_minimal_mode);
+                if let Some(pid) = payload.get("presetId").and_then(Value::as_str) {
+                    let exists = if target_minimal {
+                        settings
+                            .alcor
+                            .desktop_minimal_presets
+                            .iter()
+                            .any(|p| p.id == pid)
+                    } else {
+                        settings.alcor.desktop_presets.iter().any(|p| p.id == pid)
+                    };
+                    if !exists {
+                        return Err((
+                            Refusal::Invalid,
+                            format!("Unknown desktop monitor presetId '{pid}'."),
+                        ));
+                    }
+                }
                 let updated = self
                     .host
                     .settings()
@@ -468,7 +518,7 @@ impl Sources for HostSources {
                             }
                         }
                         if let Some(v) = payload.get("opacity").and_then(Value::as_u64) {
-                            let op = (v as u8).clamp(5, 100);
+                            let op = v.clamp(5, 100) as u8;
                             if s.alcor.desktop_minimal_mode {
                                 s.alcor.desktop_minimal_opacity = op;
                             } else {
@@ -483,7 +533,7 @@ impl Sources for HostSources {
                             }
                         }
                         if let Some(v) = payload.get("fontScalePct").and_then(Value::as_u64) {
-                            let sc = (v as u8).clamp(65, 180);
+                            let sc = v.clamp(65, 180) as u8;
                             if s.alcor.desktop_minimal_mode {
                                 s.alcor.desktop_minimal_font_scale_pct = sc;
                             } else {
@@ -491,7 +541,7 @@ impl Sources for HostSources {
                             }
                         }
                         if let Some(v) = payload.get("sectionGap").and_then(Value::as_u64) {
-                            let gap = (v as u8).min(24);
+                            let gap = v.min(24) as u8;
                             if s.alcor.desktop_minimal_mode {
                                 s.alcor.desktop_minimal_section_gap = gap;
                             } else {
@@ -501,12 +551,7 @@ impl Sources for HostSources {
                         if let Some(v) = payload.get("stripSeparator").and_then(Value::as_bool) {
                             s.alcor.desktop_minimal_strip_separator = v;
                         }
-                        if let Some(raw_groups) = payload.get("stripGroups")
-                            && let Ok(groups) = serde_json::from_value::<
-                                Vec<alcor_app::settings::MinimalStripGroup>,
-                            >(raw_groups.clone())
-                            && !groups.is_empty()
-                        {
+                        if let Some(groups) = parsed_strip_groups.clone() {
                             s.alcor.desktop_minimal_strip_groups = groups;
                         }
                         if s.alcor.desktop_minimal_mode {
@@ -516,6 +561,7 @@ impl Sources for HostSources {
                         }
                     })
                     .map_err(|e| (Refusal::Unavailable, format!("{e:?}")))?;
+                crate::shell::alcor_runtime::clear_runtime_desk_preset_override();
                 crate::shell::alcor_runtime::apply_settings(&self.host, &updated.alcor);
                 self.host
                     .emit(crate::native_runtime::HostEvent::AlcorSettingsChanged);
@@ -525,18 +571,18 @@ impl Sources for HostSources {
                 if !settings.alcor.mcp_allow_components {
                     return Err((
                         Refusal::Unavailable,
-                        "Permission denied: enable 'Components & capture control' in Alcor Settings -> Permissions & system -> AI access (MCP).".to_owned(),
+                        "Permission denied: enable 'Allow component layout & capture control' in Alcor Settings -> Permissions & system -> AI access (MCP).".to_owned(),
                     ));
                 }
                 if let Some(st) = payload.get("style").and_then(Value::as_str)
                     && !matches!(
                         st,
-                        "plain" | "stacked" | "pills" | "curves" | "graphs"
+                        "labels" | "curves" | "capsules" | "figures" | "graphs"
                     )
                 {
                     return Err((
                         Refusal::Invalid,
-                        format!("Unsupported taskbar monitor style '{st}'."),
+                        format!("Unsupported taskbar monitor style '{st}' (expected 'labels', 'curves', 'capsules', 'figures', or 'graphs')."),
                     ));
                 }
                 if let Some(pl) = payload.get("place").and_then(Value::as_str)
@@ -563,7 +609,7 @@ impl Sources for HostSources {
                                 alcor_app::settings::TaskbarPlace::from(pl.to_string());
                         }
                         if let Some(op) = payload.get("opacity").and_then(Value::as_u64) {
-                            s.taskbar_monitor.opacity = (op as u8).min(100);
+                            s.taskbar_monitor.opacity = op.min(100) as u8;
                         }
                         // Enforce left/right opposite coupling with Taskbar Media Player on the same display.
                         if alcor_app::settings::same_taskbar_display(

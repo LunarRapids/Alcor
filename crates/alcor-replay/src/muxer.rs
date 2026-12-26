@@ -637,6 +637,9 @@ pub fn export_segments_to_mp4(
             Ok(())
         })();
         let _ = MFShutdown();
+        if write_res.is_err() {
+            let _ = std::fs::remove_file(output_path);
+        }
         write_res?;
     }
 
@@ -881,6 +884,7 @@ impl LiveMp4Recorder {
                     let mut wrote_any_video = false;
                     let mut last_stat_check = std::time::Instant::now();
                     let mut last_disk_check = std::time::Instant::now();
+            let mut audio_write_err_streak: u32 = 0;
                     let mut finish_reply: Option<mpsc::Sender<anyhow::Result<PathBuf>>> = None;
 
                     while let Ok(msg) = rx.recv() {
@@ -983,14 +987,28 @@ impl LiveMp4Recorder {
                                 let ops =
                                     audio_sched.schedule_chunk(&chunk, origin, total_paused_us);
                                 for op in &ops {
-                                    let _ = write_planned_audio_sample(
+                                    if write_planned_audio_sample(
                                         &writer,
                                         a_idx,
                                         TARGET_SAMPLE_RATE,
                                         TARGET_CHANNELS as usize,
                                         op,
                                         1.0,
-                                    );
+                                    )
+                                    .is_err()
+                                    {
+                                        audio_write_err_streak =
+                                            audio_write_err_streak.saturating_add(1);
+                                        if audio_write_err_streak == 1 {
+                                            log::warn!("LiveMp4Recorder audio sample write failed");
+                                        }
+                                        if audio_write_err_streak >= 8 {
+                                            fail_c.store(true, Ordering::Release);
+                                            break;
+                                        }
+                                    } else {
+                                        audio_write_err_streak = 0;
+                                    }
                                 }
                             }
                             LiveRecMsg::Finish(reply) => {

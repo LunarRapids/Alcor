@@ -446,6 +446,7 @@ fn run_wasapi_session(
         let stop_handle = HANDLE(stop_event_raw as *mut _);
         let mut last_dev_check_us = qpc_now_us();
         let mut quiet_polls: u32 = 0;
+        let mut over_ceiling_streak: u8 = 0;
 
         while !stop.load(Ordering::Acquire) {
             // Adaptive poll against 200ms loopback ring buffer:
@@ -543,6 +544,7 @@ fn run_wasapi_session(
                                 loopback_gain,
                                 expected_atten,
                                 &mut loopback_pre_volume,
+                                &mut over_ceiling_streak,
                             );
                         }
                         if capture_mic {
@@ -562,6 +564,7 @@ fn run_wasapi_session(
                             loopback_gain,
                             expected_atten,
                             &mut loopback_pre_volume,
+                            &mut over_ceiling_streak,
                         );
                     }
                     if capture_mic {
@@ -651,9 +654,9 @@ fn run_wasapi_session(
             // Detect default audio output switch (e.g. speakers <-> headphones <-> Bluetooth)
             // and refresh software-volume compensation gain (500ms AC / 1000ms battery DC).
             let dev_check_interval_us = if alcor_core::qos::is_on_ac_power() {
-                500_000
+                150_000
             } else {
-                1_000_000
+                300_000
             };
             if now_qpc.saturating_sub(last_dev_check_us) >= dev_check_interval_us {
                 last_dev_check_us = now_qpc;
@@ -963,7 +966,9 @@ fn resample_stereo(src: &[f32], src_rate: u32, dst_rate: u32) -> Vec<f32> {
     if src_frames < 2 {
         return src.to_vec();
     }
-    let dst_frames = ((src_frames as u64 * dst_rate as u64) / src_rate as u64).max(1) as usize;
+    let dst_frames = ((src_frames as f64 * dst_rate as f64) / src_rate as f64)
+        .round()
+        .max(1.0) as usize;
     let mut out = Vec::with_capacity(dst_frames * 2);
     let ratio = src_rate as f64 / dst_rate as f64;
     for i in 0..dst_frames {
@@ -1014,6 +1019,7 @@ fn apply_loopback_gain_guarded(
     gain: f32,
     expected_atten: f32,
     loopback_pre_volume: &mut bool,
+    over_ceiling_streak: &mut u8,
 ) {
     let mut raw_peak = 0.0f32;
     for &s in pcm.iter() {
@@ -1025,12 +1031,16 @@ fn apply_loopback_gain_guarded(
     if raw_peak < 1e-5 {
         return;
     }
-    // If raw samples exceed the Windows master attenuation ceiling by >35%, the driver
-    // delivers pre-volume loopback despite reporting no hardware volume flag; disable boost.
+    // Require 3 consecutive over-ceiling packets before latching pre-volume mode so a
+    // fast Windows volume raise between refreshes never permanently disables compensation.
     if raw_peak > (expected_atten * 1.35).max(0.20) {
-        *loopback_pre_volume = true;
+        *over_ceiling_streak = over_ceiling_streak.saturating_add(1);
+        if *over_ceiling_streak >= 3 {
+            *loopback_pre_volume = true;
+        }
         return;
     }
+    *over_ceiling_streak = 0;
     for s in pcm.iter_mut() {
         *s = soft_limit(*s * gain);
     }

@@ -34,6 +34,36 @@ use probe::{inspect, open, program_files, protect_setup_path, state};
 pub use probe::diagnostic_status;
 pub(crate) use probe::{device_version, running_device_version};
 
+static DRIVER_INSTALLED_CACHE: std::sync::Mutex<Option<(Instant, bool)>> =
+    std::sync::Mutex::new(None);
+
+/// Fast, read-only, 5-second cached check for whether the PawnIO kernel driver
+/// is currently installed on this machine (never triggers UAC or downloads).
+pub fn is_driver_installed() -> bool {
+    let mut cache = DRIVER_INSTALLED_CACHE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if let Some((at, installed)) = *cache
+        && at.elapsed() < Duration::from_secs(5)
+    {
+        return installed;
+    }
+    let installed = device_version().is_some()
+        || open(SERVICE_QUERY_STATUS).ok().flatten().is_some();
+    *cache = Some((Instant::now(), installed));
+    installed
+}
+
+/// Immediately refreshes the cached PawnIO installation check (e.g. on user Re-detect click).
+pub fn refresh_driver_installed() -> bool {
+    let installed = device_version().is_some()
+        || open(SERVICE_QUERY_STATUS).ok().flatten().is_some();
+    *DRIVER_INSTALLED_CACHE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), installed));
+    installed
+}
+
 /// Embedded PawnIO sensor modules target x86_64 MSR/SMU/LPC interfaces only.
 /// The PawnIO driver itself ships ARM64 builds, but each embedded module's
 /// `main()` returns `STATUS_NOT_SUPPORTED` unless `get_arch()` is x64. The only

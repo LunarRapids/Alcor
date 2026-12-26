@@ -168,20 +168,7 @@ impl Desktop {
                     } else if topmost {
                         // Layer-1 immediate anti-deadlock if user just pinned a large window over Alcor
                         if let Some(main_hwnd) = self.host.hwnd() {
-                            use windows::Win32::UI::WindowsAndMessaging::{
-                                HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos,
-                            };
-                            let _ = unsafe {
-                                SetWindowPos(
-                                    main_hwnd,
-                                    Some(HWND_TOPMOST),
-                                    0,
-                                    0,
-                                    0,
-                                    0,
-                                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-                                )
-                            };
+                            crate::shell::main_wndproc::lift_main_temporarily_topmost(main_hwnd);
                         }
                     }
                     cx.notify();
@@ -192,6 +179,7 @@ impl Desktop {
                 let hwnd = args["hwnd"].as_i64().unwrap_or(0) as isize;
                 let pct = args["pct"].as_u64().unwrap_or(100) as u8;
                 if hwnd != 0 {
+                    self.overlay.inspector_win_opacity_preview = None;
                     if let Err(code) = crate::shell::alcor_window_ctrl::set_window_opacity(hwnd, pct)
                     {
                         let key = if code == "protected" {

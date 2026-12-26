@@ -571,8 +571,6 @@ impl DeskMonitor {
                     e.bg_theme.clone(),
                     e.pure_transparent,
                     e.text_shadow,
-                    e.section_gap,
-                    e.font_scale_pct,
                     e.fps_idle_mode,
                     e.minimal_mode,
                     e.minimal_form,
@@ -949,8 +947,8 @@ impl Desktop {
             }
         };
         let desk = &self.held.settings.desktop_monitor;
-        if desk.enabled && !desk.metrics.is_empty() {
-            for reading in &desk.metrics {
+        if desk.enabled {
+            for reading in self.desk_effective_readings(&desk.metrics) {
                 add(reading.metric);
             }
         }

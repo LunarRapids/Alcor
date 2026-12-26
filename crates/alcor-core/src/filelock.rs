@@ -224,18 +224,33 @@ mod native {
     /// a process it cannot inspect (for example a system DLL loaded by protected
     /// processes), so one such file must not hide the answer for all the others.
     fn query_split(files: &[Vec<u16>], out: &mut Vec<RM_PROCESS_INFO>, unchecked: &mut usize) {
-        if files.is_empty() {
-            return;
-        }
-        match query(files) {
-            Ok(infos) => out.extend(infos),
-            Err(_) if files.len() == 1 => *unchecked += 1,
-            Err(_) => {
-                let (a, b) = files.split_at(files.len() / 2);
-                query_split(a, out, unchecked);
-                query_split(b, out, unchecked);
+        const MAX_SESSIONS: usize = 64;
+        let mut sessions = 0usize;
+        fn inner(
+            files: &[Vec<u16>],
+            out: &mut Vec<RM_PROCESS_INFO>,
+            unchecked: &mut usize,
+            sessions: &mut usize,
+        ) {
+            if files.is_empty() {
+                return;
+            }
+            if *sessions >= MAX_SESSIONS {
+                *unchecked += files.len();
+                return;
+            }
+            *sessions += 1;
+            match query(files) {
+                Ok(infos) => out.extend(infos),
+                Err(_) if files.len() == 1 => *unchecked += 1,
+                Err(_) => {
+                    let (a, b) = files.split_at(files.len() / 2);
+                    inner(a, out, unchecked, sessions);
+                    inner(b, out, unchecked, sessions);
+                }
             }
         }
+        inner(files, out, unchecked, &mut sessions);
     }
 
     /// Collects files under `dir` (not following links). Returns true when capped.

@@ -248,6 +248,11 @@ pub fn set_affinity(
     let mut proc_mask: usize = 0;
     let mut sys_mask: usize = 0;
     unsafe { GetProcessAffinityMask(handle.0, &mut proc_mask, &mut sys_mask) }?;
+    // On >64-core multi-group Windows systems, `proc_mask == 0` indicates the process
+    // already spans multiple processor groups; refuse narrowing via single-group SetProcessAffinityMask.
+    if proc_mask == 0 || sys_mask == 0 {
+        return Ok(());
+    }
     let effective = (mask as usize) & sys_mask;
     if effective == 0 || effective == proc_mask {
         return Ok(());
@@ -274,7 +279,9 @@ pub fn restore_default_affinity(
     let mut proc_mask: usize = 0;
     let mut sys_mask: usize = 0;
     unsafe { GetProcessAffinityMask(handle.0, &mut proc_mask, &mut sys_mask) }?;
-    if sys_mask == 0 || proc_mask == sys_mask {
+    // When `proc_mask == 0`, the process spans multiple processor groups; do NOT
+    // call single-group SetProcessAffinityMask (which would trap it in Group 0).
+    if proc_mask == 0 || sys_mask == 0 || proc_mask == sys_mask {
         return Ok(());
     }
     unsafe { SetProcessAffinityMask(handle.0, sys_mask) }?;

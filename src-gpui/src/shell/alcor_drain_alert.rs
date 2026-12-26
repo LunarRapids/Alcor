@@ -110,8 +110,9 @@ impl DrainTracker {
                 continue;
             }
             let entry = self.streaks.entry(key).or_insert((now, now));
-            // If samples paused for > 10 s (e.g. sleep/wake), restart streak cleanly.
-            if now.saturating_duration_since(entry.1) > Duration::from_secs(10) {
+            // Allow 10s/30s tray background sampling intervals with timer jitter,
+            // while still resetting cleanly across sleep/wake pauses (> 75 s).
+            if now.saturating_duration_since(entry.1) > Duration::from_secs(75) {
                 entry.0 = now;
             }
             entry.1 = now;

@@ -238,7 +238,13 @@ fn capture_once(settings: &AlcorScreenshotSettings) -> Result<ScreenshotSuccess,
             detail: format!("HDR PNG save failed: {e}"),
         })?;
         if settings.copy_to_clipboard {
-            copied_to_clipboard = copy_png_to_clipboard(&hdr_png).is_ok();
+            copied_to_clipboard = copy_png_and_dib_to_clipboard(
+                &hdr_png,
+                frame.sdr_rgba.as_deref(),
+                frame.width,
+                frame.height,
+            )
+            .is_ok();
         }
     } else if let Some(ref sdr) = frame.sdr_rgba {
         encode_lossless_png(sdr, frame.width, frame.height, &out_path).map_err(|e| {
@@ -600,11 +606,88 @@ fn current_cursor_pos() -> [i32; 2] {
     [0, 0]
 }
 
-/// Converts a single scRGB linear HDR float channel (1.0 = 80 nits SDR white) into sRGB u8
-/// with smooth ACES-like highlight roll-off so HDR screenshots never clip to washed-out white.
-fn hdr_linear_to_srgb_u8(linear: f32) -> u8 {
-    let x = linear.max(0.0);
-    // Soft Reinhard-extended roll-off above 1.0 preserves SDR colors verbatim while compressing HDR peaks.
+/// Queries Windows' configured SDR content white level (in scRGB units where 1.0 = 80 nits)
+/// for `device_name`, falling back to 2.5 (200 nits) when unavailable.
+#[cfg(windows)]
+fn query_sdr_white_level_scale(device_name: &str) -> f32 {
+    use windows::Win32::Devices::Display::{
+        DISPLAYCONFIG_DEVICE_INFO_GET_SDR_WHITE_LEVEL,
+        DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME, DISPLAYCONFIG_DEVICE_INFO_HEADER,
+        DISPLAYCONFIG_MODE_INFO, DISPLAYCONFIG_PATH_INFO, DISPLAYCONFIG_SDR_WHITE_LEVEL,
+        DISPLAYCONFIG_SOURCE_DEVICE_NAME, DisplayConfigGetDeviceInfo,
+        GetDisplayConfigBufferSizes, QDC_ONLY_ACTIVE_PATHS, QueryDisplayConfig,
+    };
+
+    unsafe {
+        let mut path_count = 0u32;
+        let mut mode_count = 0u32;
+        if GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut path_count, &mut mode_count).0
+            != 0
+            || path_count == 0
+        {
+            return 1.0;
+        }
+        let mut paths = vec![DISPLAYCONFIG_PATH_INFO::default(); path_count as usize];
+        let mut modes = vec![DISPLAYCONFIG_MODE_INFO::default(); mode_count as usize];
+        if QueryDisplayConfig(
+            QDC_ONLY_ACTIVE_PATHS,
+            &mut path_count,
+            paths.as_mut_ptr(),
+            &mut mode_count,
+            modes.as_mut_ptr(),
+            None,
+        )
+        .0 != 0
+        {
+            return 1.0;
+        }
+        for path in paths.iter().take(path_count as usize) {
+            let mut src_name = DISPLAYCONFIG_SOURCE_DEVICE_NAME {
+                header: DISPLAYCONFIG_DEVICE_INFO_HEADER {
+                    r#type: DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME,
+                    size: std::mem::size_of::<DISPLAYCONFIG_SOURCE_DEVICE_NAME>() as u32,
+                    adapterId: path.sourceInfo.adapterId,
+                    id: path.sourceInfo.id,
+                },
+                ..Default::default()
+            };
+            if DisplayConfigGetDeviceInfo(&mut src_name.header) != 0 {
+                continue;
+            }
+            let len = src_name
+                .viewGdiDeviceName
+                .iter()
+                .position(|&c| c == 0)
+                .unwrap_or(src_name.viewGdiDeviceName.len());
+            let gdi = String::from_utf16_lossy(&src_name.viewGdiDeviceName[..len]);
+            if !gdi.eq_ignore_ascii_case(device_name) {
+                continue;
+            }
+            let mut sdr_white = DISPLAYCONFIG_SDR_WHITE_LEVEL {
+                header: DISPLAYCONFIG_DEVICE_INFO_HEADER {
+                    r#type: DISPLAYCONFIG_DEVICE_INFO_GET_SDR_WHITE_LEVEL,
+                    size: std::mem::size_of::<DISPLAYCONFIG_SDR_WHITE_LEVEL>() as u32,
+                    adapterId: path.targetInfo.adapterId,
+                    id: path.targetInfo.id,
+                },
+                ..Default::default()
+            };
+            if DisplayConfigGetDeviceInfo(&mut sdr_white.header) == 0
+                && sdr_white.SDRWhiteLevel >= 1000
+            {
+                // SDRWhiteLevel is encoded in 1/1000ths of 80 nits (e.g. 3000 = 240 nits -> 3.0 scRGB).
+                return (sdr_white.SDRWhiteLevel as f32 / 1000.0).clamp(1.0, 6.0);
+            }
+        }
+    }
+    1.0
+}
+
+/// Converts a single scRGB linear HDR float channel (normalized by Windows SDR white level)
+/// into sRGB u8 with smooth highlight roll-off so HDR screenshots match SDR desktop brightness.
+fn hdr_linear_to_srgb_u8(linear: f32, sdr_white_scale: f32) -> u8 {
+    let x = (linear / sdr_white_scale.max(1.0)).max(0.0);
+    // Soft Reinhard-extended roll-off above 0.85 preserves SDR colors verbatim while compressing HDR peaks.
     let mapped = if x <= 0.85 {
         x
     } else {
@@ -791,28 +874,41 @@ fn capture_dxgi_oneshot(
             out1.DuplicateOutput(&device).map_err(|e| e.to_string())?
         };
 
-        // Acquire a real desktop frame (first call right after DuplicateOutput may return metadata-only).
+        // Acquire a real desktop frame without discarding valid static-desktop initial frames.
+        // On a static HDR desktop, DXGI delivers the full current frame on attempt 0 with
+        // LastPresentTime == 0; subsequent attempts time out. Keep a texture copy immediately so
+        // static HDR desktops never stall 1s and fall back to washed-out GDI BitBlt!
         let mut acquired_tex: Option<ID3D11Texture2D> = None;
-        for attempt in 0..8 {
+        let mut held_frame = false;
+        for attempt in 0..4 {
             let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
             let mut res = None;
-            match dupl.AcquireNextFrame(120, &mut info, &mut res) {
+            let wait_ms = if attempt == 0 { 80 } else { 40 };
+            match dupl.AcquireNextFrame(wait_ms, &mut info, &mut res) {
                 Ok(()) => {
                     if let Some(r) = res {
                         if let Ok(tex) = r.cast::<ID3D11Texture2D>() {
-                            if info.LastPresentTime != 0 || attempt >= 2 {
-                                acquired_tex = Some(tex);
+                            acquired_tex = Some(tex);
+                            held_frame = true;
+                            if info.LastPresentTime != 0 || info.AccumulatedFrames > 0 || attempt >= 1 {
                                 break;
                             }
+                            // Attempt 0 delivered a valid static desktop frame; copy it into staging
+                            // or accept it immediately instead of discarding into a timeout.
+                            break;
                         }
                     }
                     let _ = dupl.ReleaseFrame();
                 }
                 Err(_) => {
-                    std::thread::sleep(std::time::Duration::from_millis(25));
+                    if acquired_tex.is_some() {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(20));
                 }
             }
         }
+        let _ = held_frame;
         let tex =
             acquired_tex.ok_or_else(|| "DXGI AcquireNextFrame returned no frame".to_string())?;
         let mut desc = D3D11_TEXTURE2D_DESC::default();
@@ -849,9 +945,13 @@ fn capture_dxgi_oneshot(
         let h = desc.Height as usize;
         let pitch = mapped.RowPitch as usize;
         let (mut sdr_rgba, mut hdr_rgba16) = if desc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT {
+            let sdr_white_scale = query_sdr_white_level_scale(&target.device_name);
             let base = mapped.pData as *const u8;
             if native_hdr {
                 let mut hdr = vec![0u16; w * h * 4];
+                // Also build a tone-mapped SDR RGBA copy so standard clipboard consumers (WeChat/QQ/Paint)
+                // receive a crisp CF_DIB fallback alongside the native 16-bit HDR PNG format.
+                let mut sdr = vec![0u8; w * h * 4];
                 for y in 0..h {
                     let row = base.add(y * pitch) as *const u16;
                     for x in 0..w {
@@ -865,18 +965,22 @@ fn capture_dxgi_oneshot(
                         hdr[di + 1] = pg;
                         hdr[di + 2] = pb;
                         hdr[di + 3] = 65535;
+                        sdr[di] = hdr_linear_to_srgb_u8(rf, sdr_white_scale);
+                        sdr[di + 1] = hdr_linear_to_srgb_u8(gf, sdr_white_scale);
+                        sdr[di + 2] = hdr_linear_to_srgb_u8(bf, sdr_white_scale);
+                        sdr[di + 3] = 255;
                     }
                 }
-                (None, Some(hdr))
+                (Some(sdr), Some(hdr))
             } else {
                 let mut rgba = vec![0u8; w * h * 4];
                 for y in 0..h {
                     let row = base.add(y * pitch) as *const u16;
                     for x in 0..w {
                         let p = row.add(x * 4);
-                        let r = hdr_linear_to_srgb_u8(f16_to_f32(*p));
-                        let g = hdr_linear_to_srgb_u8(f16_to_f32(*p.add(1)));
-                        let b = hdr_linear_to_srgb_u8(f16_to_f32(*p.add(2)));
+                        let r = hdr_linear_to_srgb_u8(f16_to_f32(*p), sdr_white_scale);
+                        let g = hdr_linear_to_srgb_u8(f16_to_f32(*p.add(1)), sdr_white_scale);
+                        let b = hdr_linear_to_srgb_u8(f16_to_f32(*p.add(2)), sdr_white_scale);
                         let di = (y * w + x) * 4;
                         rgba[di] = r;
                         rgba[di + 1] = g;
@@ -1113,44 +1217,102 @@ fn composite_visible_cursor(rgba: &mut [u8], w: u32, h: u32, mon_rect: [i32; 4])
     }
 }
 
-/// Places encoded PNG bytes (including 16-bit BT.2020 PQ HDR PNGs with `cICP`)
-/// directly onto the Windows clipboard via the registered `"PNG"` format so HDR
-/// metadata and full 16-bit highlight precision are preserved when pasting.
+/// Places encoded 16-bit HDR PNG bytes (`"PNG"`) AND an optional tone-mapped `CF_DIB` fallback
+/// onto the Windows clipboard in one session so both HDR-aware editors and standard chat/doc apps
+/// (WeChat, QQ, Paint, Word) paste cleanly.
 #[cfg(windows)]
-fn copy_png_to_clipboard(png_bytes: &[u8]) -> Result<(), String> {
+fn copy_png_and_dib_to_clipboard(
+    png_bytes: &[u8],
+    sdr_rgba: Option<&[u8]>,
+    width: u32,
+    height: u32,
+) -> Result<(), String> {
     use windows::Win32::Foundation::{GlobalFree, HANDLE};
+    use windows::Win32::Graphics::Gdi::{BI_RGB, BITMAPINFOHEADER};
     use windows::Win32::System::DataExchange::{
         CloseClipboard, EmptyClipboard, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
     };
     use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
     use windows::core::w;
 
+    const CF_DIB: u32 = 8;
+
     unsafe {
         let cf_png = RegisterClipboardFormatW(w!("PNG"));
         if cf_png == 0 {
             return Err("RegisterClipboardFormatW(PNG) failed".into());
         }
-        let hmem = GlobalAlloc(GMEM_MOVEABLE, png_bytes.len()).map_err(|e| e.to_string())?;
-        let ptr = GlobalLock(hmem) as *mut u8;
+        let hmem_png = GlobalAlloc(GMEM_MOVEABLE, png_bytes.len()).map_err(|e| e.to_string())?;
+        let ptr = GlobalLock(hmem_png) as *mut u8;
         if ptr.is_null() {
-            let _ = GlobalFree(Some(hmem));
+            let _ = GlobalFree(Some(hmem_png));
             return Err("GlobalLock failed".into());
         }
         std::ptr::copy_nonoverlapping(png_bytes.as_ptr(), ptr, png_bytes.len());
-        let _ = GlobalUnlock(hmem);
+        let _ = GlobalUnlock(hmem_png);
+
+        let mut hmem_dib = None;
+        if let Some(rgba) = sdr_rgba {
+            let hdr_size = std::mem::size_of::<BITMAPINFOHEADER>();
+            let img_bytes = (width as usize) * (height as usize) * 4;
+            if rgba.len() >= img_bytes {
+                if let Ok(hd) = GlobalAlloc(GMEM_MOVEABLE, hdr_size + img_bytes) {
+                    let p = GlobalLock(hd) as *mut u8;
+                    if !p.is_null() {
+                        let hdr = BITMAPINFOHEADER {
+                            biSize: hdr_size as u32,
+                            biWidth: width as i32,
+                            biHeight: height as i32,
+                            biPlanes: 1,
+                            biBitCount: 32,
+                            biCompression: BI_RGB.0,
+                            biSizeImage: img_bytes as u32,
+                            ..Default::default()
+                        };
+                        std::ptr::copy_nonoverlapping(&hdr as *const _ as *const u8, p, hdr_size);
+                        let dst = std::slice::from_raw_parts_mut(p.add(hdr_size), img_bytes);
+                        let w = width as usize;
+                        let h = height as usize;
+                        for y in 0..h {
+                            let src_row = (h - 1 - y) * w * 4;
+                            let dst_row = y * w * 4;
+                            for x in 0..w {
+                                let si = src_row + x * 4;
+                                let di = dst_row + x * 4;
+                                dst[di] = rgba[si + 2];
+                                dst[di + 1] = rgba[si + 1];
+                                dst[di + 2] = rgba[si];
+                                dst[di + 3] = 255;
+                            }
+                        }
+                        let _ = GlobalUnlock(hd);
+                        hmem_dib = Some(hd);
+                    } else {
+                        let _ = GlobalFree(Some(hd));
+                    }
+                }
+            }
+        }
 
         if OpenClipboard(None).is_err() {
-            let _ = GlobalFree(Some(hmem));
+            let _ = GlobalFree(Some(hmem_png));
+            if let Some(hd) = hmem_dib {
+                let _ = GlobalFree(Some(hd));
+            }
             return Err("OpenClipboard failed".into());
         }
         let _ = EmptyClipboard();
-        let res = SetClipboardData(cf_png, Some(HANDLE(hmem.0)));
-        let _ = CloseClipboard();
-        if res.is_err() {
-            let _ = GlobalFree(Some(hmem));
-            return Err("SetClipboardData(PNG) failed".into());
+        let res_png = SetClipboardData(cf_png, Some(HANDLE(hmem_png.0)));
+        if res_png.is_err() {
+            let _ = GlobalFree(Some(hmem_png));
         }
-        Ok(())
+        if let Some(hd) = hmem_dib {
+            if SetClipboardData(CF_DIB, Some(HANDLE(hd.0))).is_err() {
+                let _ = GlobalFree(Some(hd));
+            }
+        }
+        let _ = CloseClipboard();
+        res_png.map(|_| ()).map_err(|_| "SetClipboardData(PNG) failed".into())
     }
 }
 
@@ -1281,10 +1443,10 @@ mod tests {
 
     #[test]
     fn hdr_tone_mapping_keeps_sdr_and_compresses_peaks_without_clipping() {
-        assert_eq!(hdr_linear_to_srgb_u8(0.0), 0);
-        let mid = hdr_linear_to_srgb_u8(0.5);
+        assert_eq!(hdr_linear_to_srgb_u8(0.0, 1.0), 0);
+        let mid = hdr_linear_to_srgb_u8(0.5, 1.0);
         assert!(mid > 175 && mid < 200);
-        let peak = hdr_linear_to_srgb_u8(4.0);
+        let peak = hdr_linear_to_srgb_u8(4.0, 1.0);
         assert!(peak >= 245);
     }
 

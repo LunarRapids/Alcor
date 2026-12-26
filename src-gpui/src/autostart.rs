@@ -407,15 +407,62 @@ pub fn follow_admin(app: &crate::native_runtime::Host, previous_source: Option<&
     }
 }
 
+/// Checks whether Windows Settings / Task Manager disabled a `CurrentVersion\Run` entry
+/// in `Explorer\StartupApproved\Run` (first byte odd, e.g. `0x03`, means disabled by user).
+fn run_entry_disabled_in_windows(product: &str) -> bool {
+    use windows::Win32::System::Registry::{
+        KEY_READ, REG_NONE, RegCloseKey, RegOpenKeyExW, RegQueryValueExW,
+    };
+    const APPROVED_RUN: &str =
+        r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
+    let subkey = wide(APPROVED_RUN);
+    let mut hkey = HKEY::default();
+    if unsafe {
+        RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            PCWSTR(subkey.as_ptr()),
+            Some(0),
+            KEY_READ,
+            &mut hkey,
+        )
+        .is_err()
+    } {
+        return false;
+    }
+    let name = wide(product);
+    let mut kind = REG_NONE;
+    let mut buf = [0u8; 16];
+    let mut len = buf.len() as u32;
+    let ok = unsafe {
+        RegQueryValueExW(
+            hkey,
+            PCWSTR(name.as_ptr()),
+            None,
+            Some(&mut kind),
+            Some(buf.as_mut_ptr()),
+            Some(&mut len),
+        )
+        .is_ok()
+    };
+    let _ = unsafe { RegCloseKey(hkey) };
+    ok && len >= 4 && (buf[0] & 1) == 1
+}
+
 pub fn enabled(product: &str) -> bool {
-    logon_task_exists() || read(HKEY_CURRENT_USER, RUN, product).is_some()
+    logon_task_exists()
+        || (read(HKEY_CURRENT_USER, RUN, product).is_some()
+            && !run_entry_disabled_in_windows(product))
 }
 
 /// Silently upgrades an older slower `CurrentVersion\Run` autostart entry into the
 /// zero-delay Priority-1 Task Scheduler logon task (`Alcor-Autostart`) on startup.
+/// Respects user disables in Windows Startup Apps (`StartupApproved\Run`).
 pub fn upgrade_legacy_run_if_needed(app: &crate::native_runtime::Host) {
     let product = &app.package_info().name;
-    if read(HKEY_CURRENT_USER, RUN, product).is_none() || logon_task_exists() {
+    if read(HKEY_CURRENT_USER, RUN, product).is_none()
+        || run_entry_disabled_in_windows(product)
+        || logon_task_exists()
+    {
         return;
     }
     if let Some(path) = alcor_service::admin::launcher(&app.config().identifier) {

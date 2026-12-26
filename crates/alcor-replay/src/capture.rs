@@ -13,7 +13,7 @@ use windows::Win32::Graphics::Direct3D11::{
     D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE, D3D11_VIDEO_PROCESSOR_COLOR_SPACE,
     D3D11_VIDEO_PROCESSOR_CONTENT_DESC, D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC,
     D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC, D3D11_VIDEO_PROCESSOR_STREAM,
-    D3D11_VIDEO_USAGE_OPTIMAL_QUALITY, D3D11_VIEWPORT, D3D11_VPIV_DIMENSION_TEXTURE2D,
+    D3D11_VIDEO_USAGE_OPTIMAL_SPEED, D3D11_VIEWPORT, D3D11_VPIV_DIMENSION_TEXTURE2D,
     D3D11_VPOV_DIMENSION_TEXTURE2D, D3D11CreateDevice, ID3D11Buffer, ID3D11Device,
     ID3D11DeviceContext, ID3D11Multithread, ID3D11PixelShader, ID3D11RenderTargetView,
     ID3D11ShaderResourceView, ID3D11Texture2D, ID3D11VertexShader, ID3D11VideoContext,
@@ -865,7 +865,7 @@ impl DxgiDuplicator {
                 },
                 OutputWidth: self.out_width,
                 OutputHeight: self.out_height,
-                Usage: D3D11_VIDEO_USAGE_OPTIMAL_QUALITY,
+                Usage: D3D11_VIDEO_USAGE_OPTIMAL_SPEED,
             };
             let vp_enum = vp_dev.CreateVideoProcessorEnumerator(&content)?;
             let vp = vp_dev.CreateVideoProcessor(&vp_enum, 0)?;
@@ -1042,7 +1042,7 @@ impl DxgiDuplicator {
                     }
                 }
                 Err(e) if e.code() == DXGI_ERROR_ACCESS_LOST => {
-                    let _ = self.reacquire_duplication();
+                    self.reacquire_duplication()?;
                     Ok(CaptureStep::Reconnected)
                 }
                 Err(e) => Err(e.into()),
@@ -1368,7 +1368,6 @@ impl DxgiDuplicator {
             let res = vp_ctx.VideoProcessorBlt(&vp, &out_view, 0, &streams);
             let _ = std::mem::ManuallyDrop::take(&mut streams[0].pInputSurface);
             res?;
-            self.context.Flush();
             Ok(target)
         }
     }

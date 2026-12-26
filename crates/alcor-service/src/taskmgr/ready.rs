@@ -154,8 +154,8 @@ fn complete_with(request: Request, expected: &std::path::Path) -> Result<Complet
         }
         .map_err(TaskmgrError::win),
     )?;
-    if !String::from_utf16_lossy(&image[..len as usize])
-        .eq_ignore_ascii_case(&expected.to_string_lossy())
+    if String::from_utf16_lossy(&image[..len as usize]).to_lowercase()
+        != expected.to_string_lossy().to_lowercase()
     {
         super::log_fixed(
             "interface handshake rejected",

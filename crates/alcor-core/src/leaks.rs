@@ -142,7 +142,9 @@ impl Leak {
 
     fn identity(&self) -> FindingKey {
         match self.kind {
-            LeakKind::Orphans => FindingKey::Path(self.path.as_ref().unwrap().to_lowercase()),
+            LeakKind::Orphans => {
+                FindingKey::Path(self.path.as_deref().unwrap_or(&self.name).to_lowercase())
+            }
             kind => FindingKey::Process(kind, self.pid, self.create_time),
         }
     }
@@ -368,8 +370,10 @@ impl LeakTracker {
             LeakKind::NonpagedPool => {
                 if kernel_nonpaged_bytes > 0 {
                     f.count = kernel_nonpaged_bytes;
+                    kernel_nonpaged_bytes >= u64::from(MIN_NONPAGED_MIB) * MIB
+                } else {
+                    true
                 }
-                true
             }
             LeakKind::Children => {
                 if !alive(f.pid, f.create_time) {

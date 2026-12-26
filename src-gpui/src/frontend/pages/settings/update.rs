@@ -245,6 +245,7 @@ impl Desktop {
         cx: &mut Context<Self>,
     ) {
         cards.push(self.update_status_card(window, cx));
+        #[cfg(not(feature = "offline"))]
         if !self.held.settings.unread {
             self.update_preferences(cards, window, cx);
         }

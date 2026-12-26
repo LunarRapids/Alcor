@@ -279,11 +279,57 @@ pub(crate) fn set_window_topmost(hwnd_raw: isize, topmost: bool) -> Result<(), &
     Ok(())
 }
 
+/// Checks whether UIPI will block a non-elevated Alcor from modifying `hwnd` (target process is elevated).
+fn is_uipi_blocked(hwnd: HWND) -> bool {
+    if alcor_core::privilege::is_elevated() {
+        return false;
+    }
+    let mut pid = 0u32;
+    unsafe {
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+    }
+    if pid <= 4 {
+        return true;
+    }
+    use windows::Win32::Security::{
+        GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation,
+    };
+    use windows::Win32::System::Threading::OpenProcessToken;
+    unsafe {
+        let Ok(proc_h) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
+            // Cannot even query limited info: treat as protected/higher privilege.
+            return true;
+        };
+        let mut tok = windows::Win32::Foundation::HANDLE::default();
+        let blocked = if OpenProcessToken(proc_h, TOKEN_QUERY, &mut tok).is_ok() {
+            let mut elev = TOKEN_ELEVATION::default();
+            let mut ret = 0u32;
+            let ok = GetTokenInformation(
+                tok,
+                TokenElevation,
+                Some((&mut elev as *mut TOKEN_ELEVATION).cast()),
+                std::mem::size_of::<TOKEN_ELEVATION>() as u32,
+                &mut ret,
+            )
+            .is_ok();
+            let _ = CloseHandle(tok);
+            ok && elev.TokenIsElevated != 0
+        } else {
+            true
+        };
+        let _ = CloseHandle(proc_h);
+        blocked
+    }
+}
+
 /// Sets external window opacity (`20..=100`). At `100`, removes `WS_EX_LAYERED` if Alcor added it.
 pub(crate) fn set_window_opacity(hwnd_raw: isize, pct: u8) -> Result<(), &'static str> {
     let hwnd = HWND(hwnd_raw as *mut _);
     if is_protected_window(hwnd) {
         return Err("protected");
+    }
+    if is_uipi_blocked(hwnd) {
+        return Err("access_denied");
     }
     let clamped = pct.clamp(20, 100);
     ensure_tracked(hwnd);
@@ -301,10 +347,24 @@ pub(crate) fn set_window_opacity(hwnd_raw: isize, pct: u8) -> Result<(), &'stati
                 let _ = SetLayeredWindowAttributes(hwnd, windows::Win32::Foundation::COLORREF(0), 255, LWA_ALPHA);
                 if !orig_layered {
                     let _ = SetWindowLongPtrW(hwnd, GWL_EXSTYLE, (ex & !WS_EX_LAYERED.0) as isize);
+                    let _ = SetWindowPos(
+                        hwnd,
+                        None,
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_NOMOVE
+                            | SWP_NOSIZE
+                            | SWP_NOACTIVATE
+                            | windows::Win32::UI::WindowsAndMessaging::SWP_NOZORDER
+                            | windows::Win32::UI::WindowsAndMessaging::SWP_FRAMECHANGED,
+                    );
                 }
             }
         } else {
-            if (ex & WS_EX_LAYERED.0) == 0 {
+            let added_layered = (ex & WS_EX_LAYERED.0) == 0;
+            if added_layered {
                 SetWindowLongPtrW(hwnd, GWL_EXSTYLE, (ex | WS_EX_LAYERED.0) as isize);
             }
             let alpha = ((u16::from(clamped) * 255 + 50) / 100).clamp(51, 255) as u8;
@@ -316,6 +376,9 @@ pub(crate) fn set_window_opacity(hwnd_raw: isize, pct: u8) -> Result<(), &'stati
             )
             .is_err()
             {
+                if added_layered {
+                    let _ = SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex as isize);
+                }
                 return Err("access_denied");
             }
         }
@@ -370,10 +433,26 @@ fn worker() -> &'static AsyncWorker {
                         )
                     };
                     for (hwnd, top) in top_ops {
-                        let _ = set_window_topmost(hwnd, top);
+                        if set_window_topmost(hwnd, top).is_err()
+                            && let Ok(mut guard) = TRACKED_WINDOWS.lock()
+                            && let Some(ref mut map) = *guard
+                        {
+                            if let Some(m) = map.get_mut(&hwnd) {
+                                m.cur_topmost = m.orig_topmost;
+                            }
+                            prune_dead_locked(map);
+                        }
                     }
                     for (hwnd, pct) in op_ops {
-                        let _ = set_window_opacity(hwnd, pct);
+                        if set_window_opacity(hwnd, pct).is_err()
+                            && let Ok(mut guard) = TRACKED_WINDOWS.lock()
+                            && let Some(ref mut map) = *guard
+                        {
+                            if let Some(m) = map.get_mut(&hwnd) {
+                                m.cur_opacity = 100;
+                            }
+                            prune_dead_locked(map);
+                        }
                     }
                 }
             });
@@ -386,6 +465,9 @@ pub(crate) fn set_window_opacity_async(hwnd_raw: isize, pct: u8) -> Result<(), &
     let hwnd = HWND(hwnd_raw as *mut _);
     if is_protected_window(hwnd) {
         return Err("protected");
+    }
+    if is_uipi_blocked(hwnd) {
+        return Err("access_denied");
     }
     let clamped = pct.clamp(20, 100);
     ensure_tracked(hwnd);
@@ -411,6 +493,9 @@ pub(crate) fn set_window_topmost_async(hwnd_raw: isize, topmost: bool) -> Result
     if is_protected_window(hwnd) {
         return Err("protected");
     }
+    if is_uipi_blocked(hwnd) {
+        return Err("access_denied");
+    }
     ensure_tracked(hwnd);
     if let Ok(mut guard) = TRACKED_WINDOWS.lock() {
         if let Some(ref mut map) = *guard {
@@ -428,21 +513,32 @@ pub(crate) fn set_window_topmost_async(hwnd_raw: isize, topmost: bool) -> Result
     Ok(())
 }
 
-/// Non-blocking restore (clears topmost + restores 100% opacity off the UI thread).
+/// Non-blocking restore (restores original topmost + 100% opacity off the UI thread).
 pub(crate) fn restore_window_async(hwnd_raw: isize) -> Result<(), &'static str> {
-    let _ = set_window_topmost_async(hwnd_raw, false)?;
+    let orig_top = TRACKED_WINDOWS
+        .lock()
+        .ok()
+        .and_then(|g| g.as_ref()?.get(&hwnd_raw).map(|m| m.orig_topmost))
+        .unwrap_or(false);
+    let _ = set_window_topmost_async(hwnd_raw, orig_top)?;
     let _ = set_window_opacity_async(hwnd_raw, 100)?;
     Ok(())
 }
 
-/// Restores one external window back to non-topmost + 100% opaque.
+/// Restores one external window back to its original topmost state + 100% opaque.
 pub(crate) fn restore_window(hwnd_raw: isize) -> Result<(), &'static str> {
-    let r1 = set_window_topmost(hwnd_raw, false);
+    let orig_top = TRACKED_WINDOWS
+        .lock()
+        .ok()
+        .and_then(|g| g.as_ref()?.get(&hwnd_raw).map(|m| m.orig_topmost))
+        .unwrap_or(false);
+    let r1 = set_window_topmost(hwnd_raw, orig_top);
     let r2 = set_window_opacity(hwnd_raw, 100);
-    if let Ok(mut guard) = TRACKED_WINDOWS.lock() {
-        if let Some(ref mut map) = *guard {
-            map.remove(&hwnd_raw);
-        }
+    if r1.is_ok() && r2.is_ok()
+        && let Ok(mut guard) = TRACKED_WINDOWS.lock()
+        && let Some(ref mut map) = *guard
+    {
+        map.remove(&hwnd_raw);
     }
     r1.and(r2)
 }

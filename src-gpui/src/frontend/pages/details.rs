@@ -847,20 +847,7 @@ impl Desktop {
                 } else if next
                     && let Some(main_hwnd) = this.host.hwnd()
                 {
-                    use windows::Win32::UI::WindowsAndMessaging::{
-                        HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos,
-                    };
-                    let _ = unsafe {
-                        SetWindowPos(
-                            main_hwnd,
-                            Some(HWND_TOPMOST),
-                            0,
-                            0,
-                            0,
-                            0,
-                            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-                        )
-                    };
+                    crate::shell::main_wndproc::lift_main_temporarily_topmost(main_hwnd);
                 }
                 cx.notify();
             }));

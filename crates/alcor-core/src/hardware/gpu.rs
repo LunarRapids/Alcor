@@ -484,6 +484,7 @@ impl GpuTracker {
         self.last = Some(now);
         let mut any_dead = false;
 
+        let hybrid_gpu = self.adapters.len() > 1;
         // The graphics kernel's own statistics first: they show whether an
         // adapter is in use, which decides whether its driver is asked.
         let mut samples: Vec<(GpuStats, Access)> = self
@@ -560,9 +561,11 @@ impl GpuTracker {
                     .gate
                     .sample(a.device.as_ref(), stats.util > 0.0, busy, now);
                 if dc_save {
-                    // On hybrid laptops under DC hardware power save, never wake an idle
-                    // discrete GPU solely to poll temperature/power/fan sensors.
-                    if !a.info.intel_integrated
+                    // On hybrid iGPU+dGPU laptops under DC hardware power save, never wake
+                    // an idle discrete GPU solely to poll temperature/power/fan sensors.
+                    // Never force sleep on single-GPU / MUX-switch dGPU-only machines.
+                    if hybrid_gpu
+                        && !a.info.intel_integrated
                         && a.device.is_some()
                         && stats.util <= 0.01
                         && !busy

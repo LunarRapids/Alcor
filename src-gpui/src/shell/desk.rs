@@ -501,12 +501,31 @@ pub(crate) fn show(
         .get()
         .map(|app| {
             let s = app.settings().get();
-            let dark = match s.alcor.desktop_bg_theme.as_str() {
+            let (theme_str, transparent) = if s.alcor.desktop_minimal_mode {
+                let ov = super::alcor_runtime::runtime_desk_preset_override()
+                    .and_then(|id| s.alcor.desktop_minimal_presets.iter().find(|p| p.id == id));
+                (
+                    ov.map(|p| p.bg_theme.as_str())
+                        .unwrap_or(s.alcor.desktop_minimal_bg_theme.as_str()),
+                    ov.map(|p| p.transparent)
+                        .unwrap_or(s.alcor.desktop_minimal_transparent),
+                )
+            } else {
+                let ov = super::alcor_runtime::runtime_desk_preset_override()
+                    .and_then(|id| s.alcor.desktop_presets.iter().find(|p| p.id == id));
+                (
+                    ov.map(|p| p.bg_theme.as_str())
+                        .unwrap_or(s.alcor.desktop_bg_theme.as_str()),
+                    ov.map(|p| p.transparent)
+                        .unwrap_or(s.alcor.desktop_transparent),
+                )
+            };
+            let dark = match theme_str {
                 "dark" => true,
                 "light" => false,
                 _ => super::dark(s.theme),
             };
-            (dark, s.alcor.desktop_transparent)
+            (dark, transparent)
         })
         .unwrap_or((true, false));
     unsafe {
@@ -776,8 +795,8 @@ pub(crate) fn client(window: super::WindowHandle) -> Option<(i32, i32)> {
 /// The monitor's client size in physical pixels for logical `(width, height)` at `scale`.
 pub(crate) fn client_size(width: f32, height: f32, scale: f32) -> (i32, i32) {
     (
-        (width * scale).ceil() as i32,
-        (height * scale).ceil() as i32,
+        (width * scale).round() as i32,
+        (height * scale).round() as i32,
     )
 }
 

@@ -54,11 +54,14 @@ pub trait ProcessSource {
 }
 
 /// Source of per-process GPU engine activity and memory residency.
-pub trait GpuSource {
+pub trait GpuSource: Sized {
     fn sample(&mut self) -> HashMap<u32, ProcessGpu>;
     fn memory_available(&self) -> [bool; 2];
     fn unknown_adapters(&self) -> &HashSet<u64>;
     fn set_adapters(&mut self, adapters: GpuAdapters);
+    fn recreate(_adapters: GpuAdapters) -> Option<Self> {
+        None
+    }
 }
 
 /// Source of device-level hardware telemetry and GPU adapter enumeration.
@@ -168,6 +171,10 @@ impl GpuSource for GpuProcessTracker {
 
     fn set_adapters(&mut self, adapters: GpuAdapters) {
         GpuProcessTracker::set_adapters(self, adapters);
+    }
+
+    fn recreate(adapters: GpuAdapters) -> Option<Self> {
+        GpuProcessTracker::new(adapters)
     }
 }
 
@@ -500,10 +507,10 @@ where
         // Labels carry adapter numbers, which follow the new order.
         self.engine_labels.clear();
         self.engine_ids.clear();
-        if adapters.listed.is_empty() {
-            self.gpu_processes = None;
-        } else if let Some(tracker) = &mut self.gpu_processes {
+        if let Some(tracker) = &mut self.gpu_processes {
             tracker.set_adapters(adapters);
+        } else if !adapters.listed.is_empty() {
+            self.gpu_processes = G::recreate(adapters);
         }
     }
 

@@ -4,6 +4,27 @@ use std::time::Instant;
 static TEMP_MAIN_TOPMOST: AtomicBool = AtomicBool::new(false);
 static DESK_DESIGNER_DIRTY: AtomicBool = AtomicBool::new(false);
 
+/// Temporarily lifts Alcor's main window into the topmost band when the user pins an external
+/// window, recording `TEMP_MAIN_TOPMOST` so `WM_KILLFOCUS` reliably restores `HWND_NOTOPMOST`
+/// instead of trapping Alcor permanently topmost.
+pub(crate) fn lift_main_temporarily_topmost(hwnd: HWND) {
+    let ex = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) } as u32;
+    if (ex & WS_EX_TOPMOST.0) == 0 {
+        TEMP_MAIN_TOPMOST.store(true, Ordering::Release);
+        let _ = unsafe {
+            SetWindowPos(
+                hwnd,
+                Some(HWND_TOPMOST),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            )
+        };
+    }
+}
+
 /// Updates whether the Desktop Monitor layout designer has unsaved changes.
 pub(crate) fn set_desk_designer_dirty(dirty: bool) {
     DESK_DESIGNER_DIRTY.store(dirty, Ordering::Release);

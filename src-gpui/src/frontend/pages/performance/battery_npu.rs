@@ -166,7 +166,11 @@ impl Desktop {
                 None,
             ));
         }
-        if let Some(celsius) = battery.temperature.map(f64::from).filter(|v| *v != 0.) {
+        if let Some(celsius) = battery
+            .temperature
+            .map(f64::from)
+            .filter(|v| v.is_finite() && *v > -50.0 && *v < 150.0)
+        {
             stats.push(self.stat(
                 label("common.resource.temperature"),
                 format!("{}", celsius.round()),

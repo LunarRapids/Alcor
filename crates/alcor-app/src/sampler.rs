@@ -399,10 +399,14 @@ impl Sampler {
                             | alcor_core::qos::HW_NICS;
                     }
                     if !main_visible && !forced {
-                        if !alcor_core::qos::is_display_on() && !fault_trace_on && !telemetry_shm_on {
+                        if (!alcor_core::qos::is_display_on()
+                            || alcor_core::qos::is_session_locked())
+                            && !fault_trace_on
+                            && !telemetry_shm_on
+                        {
                             sensors.disable();
-                            // Woken instantaneously by WM_POWERBROADCAST on display wake.
-                            schedule.tick(now, Duration::from_secs(120));
+                            // Woken instantaneously by WM_POWERBROADCAST / WM_WTSSESSION_CHANGE on wake/unlock.
+                            schedule.tick(now, Duration::from_secs(600));
                             continue;
                         }
                         if !flyout_open
@@ -415,7 +419,7 @@ impl Sampler {
                         {
                             sensors.disable();
                             // Woken instantaneously by Control::Refresh / SetWindowState.
-                            schedule.tick(now, Duration::from_secs(120));
+                            schedule.tick(now, Duration::from_secs(600));
                             continue;
                         }
                         if alcor_core::qos::is_fullscreen_active()

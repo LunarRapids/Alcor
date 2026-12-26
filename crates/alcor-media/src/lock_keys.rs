@@ -353,13 +353,17 @@ unsafe extern "system" fn ll_keyboard_proc(code: i32, wparam: WPARAM, lparam: LP
                         }
                     }
 
-                    // 2. Check Lock Keys popup
-                    let kind = match vk {
-                        x if x == VK_CAPITAL.0 => Some(LockKeyKind::CapsLock),
-                        x if x == VK_NUMLOCK.0 => Some(LockKeyKind::NumLock),
-                        x if x == VK_SCROLL.0 => Some(LockKeyKind::ScrollLock),
-                        x if x == VK_INSERT.0 => Some(LockKeyKind::Insert),
-                        _ => None,
+                    // 2. Check Lock Keys popup (ignore key repeats and modifier combos like Ctrl+Insert / Shift+Insert)
+                    let kind = if !is_repeat && mod_mask == 0 {
+                        match vk {
+                            x if x == VK_CAPITAL.0 => Some(LockKeyKind::CapsLock),
+                            x if x == VK_NUMLOCK.0 => Some(LockKeyKind::NumLock),
+                            x if x == VK_SCROLL.0 => Some(LockKeyKind::ScrollLock),
+                            x if x == VK_INSERT.0 => Some(LockKeyKind::Insert),
+                            _ => None,
+                        }
+                    } else {
+                        None
                     };
                     if let Some(key) = kind {
                         if state.enabled.load(Ordering::Acquire)

@@ -329,10 +329,15 @@ pub fn diff_config_snapshots(prev: &ConfigSnapshot, cur: &ConfigSnapshot) -> Vec
         &cur.inventory.power_plan,
     );
     if prev.inventory.hags_enabled != cur.inventory.hags_enabled {
+        let fmt_bool = |v: Option<bool>| match v {
+            Some(true) => "on",
+            Some(false) => "off",
+            None => "-",
+        };
         push(
             "HAGS",
-            &format!("{:?}", prev.inventory.hags_enabled),
-            &format!("{:?}", cur.inventory.hags_enabled),
+            fmt_bool(prev.inventory.hags_enabled),
+            fmt_bool(cur.inventory.hags_enabled),
         );
     }
     let prev_drv = prev.inventory.gpu_drivers.join("; ");
@@ -384,9 +389,13 @@ pub fn init_startup(settings: &FaultTraceSettings, snapshot: Option<&Snapshot>) 
             };
 
             let has_bsod = !minidumps.is_empty()
-                || events
-                    .iter()
-                    .any(|e| e.event_id == 1001 || e.provider.contains("BugCheck"));
+                || events.iter().any(|e| {
+                    e.provider.contains("BugCheck")
+                        || (e.event_id == 1001
+                            && (e.provider.contains("WER")
+                                || e.provider.contains("Error Reporting")
+                                || e.provider.contains("BugCheck")))
+                });
             let has_tdr = events
                 .iter()
                 .any(|e| e.event_id == 4101 || e.provider.eq_ignore_ascii_case("Display"));
@@ -1025,12 +1034,36 @@ pub fn mcp_summary() -> serde_json::Value {
     let ov = overview(true);
     let recent_events = query_recent_windows_fault_events(now_unix_ms().saturating_sub(24 * 3600 * 1000));
     let recent_dumps = scan_recent_minidumps(0);
+    let sanitized_incidents: Vec<serde_json::Value> = ov
+        .incidents
+        .into_iter()
+        .take(8)
+        .map(|inc| {
+            serde_json::json!({
+                "id": inc.id,
+                "detectedMs": inc.detected_ms,
+                "lastSampleMs": inc.last_sample_ms,
+                "kind": inc.kind,
+                "summary": inc.summary,
+                "unread": inc.unread,
+                "sampleCount": inc.sample_count,
+                "events": inc.events.into_iter().take(12).collect::<Vec<_>>(),
+                "minidumps": inc.minidumps.into_iter().take(8).map(|d| serde_json::json!({
+                    "fileName": d.file_name,
+                    "sizeBytes": d.size_bytes,
+                    "modifiedMs": d.modified_ms,
+                    "source": d.source,
+                })).collect::<Vec<_>>(),
+                "configDiff": inc.config_diff,
+            })
+        })
+        .collect();
     serde_json::json!({
         "hasUnreadIncident": ov.has_unread_incident,
         "ringBytes": ov.ring_bytes,
         "sampleCount": ov.sample_count,
         "configDiff": ov.config_diff,
-        "incidents": ov.incidents,
+        "incidents": sanitized_incidents,
         "recentWindowsFaultEvents": recent_events.into_iter().take(20).collect::<Vec<_>>(),
         "recentMinidumps": recent_dumps.into_iter().take(8).map(|d| serde_json::json!({
             "fileName": d.file_name,
