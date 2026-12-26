@@ -11,7 +11,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-pub const PROTOCOL: u32 = 1;
+pub const PROTOCOL: u32 = 2;
 /// The longest request the instance reads.
 pub const MAX_REQUEST: usize = 64 * 1024;
 /// The longest reply the bridge reads.
@@ -35,6 +35,9 @@ pub struct Request {
 )]
 pub enum Query {
     Overview,
+    HardwareTelemetry,
+    SystemSpecs,
+    RecordingStatus,
     Processes {
         sort: ProcessSort,
         limit: usize,
@@ -46,31 +49,6 @@ pub enum Query {
     Process {
         pid: u32,
     },
-    HistoryMetrics {
-        from: i64,
-        to: i64,
-    },
-    HistorySeries {
-        keys: Vec<String>,
-        from: i64,
-        to: i64,
-        points: usize,
-    },
-    HistoryEvents {
-        from: i64,
-        to: i64,
-        limit: usize,
-    },
-    HistoryProcesses {
-        from: i64,
-        to: i64,
-        sort: HistorySort,
-        limit: usize,
-    },
-    HistoryMoment {
-        at: i64,
-        limit: usize,
-    },
     Services {
         /// `running` or `stopped`; every state without it.
         state: Option<String>,
@@ -78,6 +56,112 @@ pub enum Query {
         limit: usize,
     },
     Startup,
+    FaultTraceSummary,
+    StutterTraceSummary,
+    HealthAudit,
+    MonitorLayout,
+    ConfigureDesktopMonitor {
+        payload: Value,
+    },
+    ConfigureTaskbarMonitor {
+        payload: Value,
+    },
+    ControlCapture {
+        action: String,
+    },
+    SetProcessPriority {
+        pid: u32,
+        priority: Option<String>,
+        efficiency_mode: Option<bool>,
+    },
+    UpdateGameRules {
+        add_whitelist: Option<String>,
+        remove_whitelist: Option<String>,
+        add_blacklist: Option<String>,
+        remove_blacklist: Option<String>,
+    },
+}
+
+/// Hardcoded backend safety redline: processes that MCP AI clients are NEVER allowed
+/// to modify, reprioritize, or terminate, regardless of enabled permission tiers.
+pub fn is_mcp_protected_process(pid: u32, name: &str) -> bool {
+    if pid <= 4 || pid == std::process::id() {
+        return true;
+    }
+    let lower = name.trim().to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "" | "system"
+            | "system idle process"
+            | "registry"
+            | "memory compression"
+            | "secure system"
+            | "smss.exe"
+            | "csrss.exe"
+            | "wininit.exe"
+            | "winlogon.exe"
+            | "services.exe"
+            | "lsass.exe"
+            | "lsaiso.exe"
+            | "svchost.exe"
+            | "dwm.exe"
+            | "fontdrvhost.exe"
+            | "sihost.exe"
+            | "explorer.exe"
+            | "ntoskrnl.exe"
+            | "lockapp.exe"
+            | "logonui.exe"
+            | "taskmgr.exe"
+            | "msmpeng.exe"
+            | "nissrv.exe"
+            | "securityhealthservice.exe"
+            | "werfault.exe"
+            | "alcor.exe"
+            | "alcor-admin.exe"
+            | "alcor-service.exe"
+            | "argus.exe"
+            | "argus-admin.exe"
+            | "argus-service.exe"
+    )
+}
+
+/// Hardcoded backend safety redline: Windows core & Alcor services that MCP AI clients
+/// are NEVER allowed to stop or modify.
+#[allow(dead_code)]
+pub fn is_mcp_protected_service(name: &str) -> bool {
+    let lower = name.trim().to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "" | "alcorservice"
+            | "argusservice"
+            | "rpcss"
+            | "rpceptmapper"
+            | "dcomlaunch"
+            | "lsm"
+            | "eventlog"
+            | "windefend"
+            | "mpssvc"
+            | "bfe"
+            | "plugplay"
+            | "power"
+            | "samss"
+            | "schedule"
+            | "dhcp"
+            | "dnscache"
+            | "nsi"
+            | "netprofm"
+            | "lanmanworkstation"
+            | "lanmanserver"
+            | "cryptsvc"
+            | "trustedinstaller"
+            | "wuauserv"
+            | "brokerinfrastructure"
+            | "systemeventsbroker"
+            | "coremessagingregistrar"
+            | "audiosrv"
+            | "audioendpointbuilder"
+            | "winmgmt"
+    )
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -89,8 +173,6 @@ pub enum ProcessSort {
     Network,
     Gpu,
 }
-
-pub use alcor_core::history::TableSort as HistorySort;
 
 /// The instance's reply: the answer, or why there is none.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -60,5 +60,37 @@
   "notification": {
     "ready": "The update has been downloaded and its signature verified. Click to see what's new and install it.",
     "available": "The portable version is updated by downloading the new version from the release page. Click to see what's new."
+  },
+  "whatsNewDialog": {
+    "subtitle": "Here are the highlights in this version. See the GitHub release page for the complete changelog.",
+    "fullChangelog": "View full changelog on GitHub",
+    "gotIt": "Got it",
+    "serviceOutdated": "The installed privileged service is an older version. Update it to keep all elevated features working.",
+    "highlights": {
+      "h1": {
+        "title": "Desktop Monitor Minimal Mode",
+        "summary": "Adds Minimal Grid and Single-Row Strip modes with only icons and key figures, separate saved positions, and canvas zoom."
+      },
+      "h2": {
+        "title": "Taskbar Widgets & Media Flyout",
+        "summary": "Supports docking both widgets on secondary taskbars, plus per-app media volume control and temporary output device switching."
+      },
+      "h3": {
+        "title": "Window Control & Resource Leak Alerts",
+        "summary": "Pin windows and adjust opacity directly from Processes; leak alerts now also track private memory, VRAM, and kernel nonpaged pool with top driver tags."
+      },
+      "h4": {
+        "title": "Fault & Game Stutter Tracing",
+        "summary": "Automatically locks pre-crash telemetry, captures in-game stutters and kernel driver latency spikes, and exports sanitized ZIP diagnostic packs."
+      },
+      "h5": {
+        "title": "Local Storage Cleaner & Refined Controls",
+        "summary": "Adds an on-demand data folder storage cleaner in Settings, plus unified smooth sliders, click-to-type values, and collapsible cards across the UI."
+      },
+      "h6": {
+        "title": "High-Refresh Efficiency & Stability",
+        "summary": "Significantly lowers high-refresh display wakeups and laptop background power draw, and fixes manual recording audio, multi-monitor detection, and UI polish."
+      }
+    }
   }
 }

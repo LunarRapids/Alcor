@@ -14,6 +14,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize, Serializer};
 
+#[cfg(windows)]
+pub(super) use io::HealthLog;
+
 pub use ata::{AtaAttribute, AtaIdentity};
 pub use ata_health::{AtaHealth, AtaMetric, AtaMetricSource};
 pub use legacy::{SmartHealth, SmartSource};

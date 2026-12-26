@@ -221,6 +221,14 @@ enum Ask {
     /// The processes of an application, by their key
     /// (`model::application_key`), to be ended once confirmed; and its name.
     End(String, String),
+    /// Alcor quick actions executed without stealing main window focus.
+    RecordToggle,
+    RecordPause,
+    ReplayToggle,
+    ReplaySave,
+    Screenshot,
+    PresetCycle,
+    RestoreWindows,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -763,7 +771,10 @@ impl Flyout {
             // Another display takes the monitor away from under the panel.
             let closes = matches!(
                 choice,
-                TaskbarChoice::Settings | TaskbarChoice::Hide | TaskbarChoice::Display(_)
+                TaskbarChoice::Settings
+                    | TaskbarChoice::Hide
+                    | TaskbarChoice::Display(_)
+                    | TaskbarChoice::Place(_)
             );
             let desktop = self.desktop.clone();
             let handle = self.desktop_window;
@@ -779,7 +790,10 @@ impl Flyout {
             return;
         }
         if let Ask::Media(choice) = ask {
-            let closes = matches!(choice, MediaChoice::Settings | MediaChoice::Hide);
+            let closes = matches!(
+                choice,
+                MediaChoice::Settings | MediaChoice::Hide | MediaChoice::Place(_)
+            );
             let desktop = self.desktop.clone();
             let handle = self.desktop_window;
             cx.defer(move |cx| {
@@ -794,8 +808,20 @@ impl Flyout {
             return;
         }
         let host = self.host.clone();
-        // A program's folder opens in Explorer, leaving the window as it is.
-        let shows = !matches!(ask, Ask::Pause | Ask::Quit | Ask::Locate(_));
+        // Background actions and Explorer reveal leave the main window closed.
+        let shows = !matches!(
+            ask,
+            Ask::Pause
+                | Ask::Quit
+                | Ask::Locate(_)
+                | Ask::RecordToggle
+                | Ask::RecordPause
+                | Ask::ReplayToggle
+                | Ask::ReplaySave
+                | Ask::Screenshot
+                | Ask::PresetCycle
+                | Ask::RestoreWindows
+        );
         let closes = !matches!(ask, Ask::Pause | Ask::Quit);
         if matches!(ask, Ask::Settings) {
             super::dialogs::toasts::mark_opening_components_settings();
@@ -807,6 +833,33 @@ impl Flyout {
             Ask::Quit => host.exit(0),
             Ask::Update => host.emit(crate::native_runtime::HostEvent::ShowUpdate),
             Ask::Pause => self.readings.paused = !self.readings.paused,
+            Ask::RecordToggle => {
+                let h = host.clone();
+                std::thread::spawn(move || crate::shell::alcor_runtime::toggle_record(&h));
+            }
+            Ask::RecordPause => {
+                let h = host.clone();
+                std::thread::spawn(move || crate::shell::alcor_runtime::toggle_record_pause(&h));
+            }
+            Ask::ReplayToggle => {
+                let h = host.clone();
+                std::thread::spawn(move || crate::shell::alcor_runtime::toggle_replay(&h));
+            }
+            Ask::ReplaySave => {
+                let h = host.clone();
+                std::thread::spawn(move || crate::shell::alcor_runtime::save_replay(&h));
+            }
+            Ask::Screenshot => {
+                let h = host.clone();
+                std::thread::spawn(move || crate::shell::alcor_runtime::take_screenshot(&h));
+            }
+            Ask::PresetCycle => {
+                let h = host.clone();
+                std::thread::spawn(move || crate::shell::alcor_runtime::cycle_desk_preset(&h));
+            }
+            Ask::RestoreWindows => {
+                crate::shell::alcor_window_ctrl::restore_all_modified_windows();
+            }
             _ => {}
         }
         let desktop = self.desktop.clone();
@@ -830,7 +883,18 @@ impl Flyout {
                         cx,
                     ),
                     Ask::End(key, name) => desktop.end_application(&key, name, window, cx),
-                    Ask::Open | Ask::Update | Ask::Quit | Ask::Taskbar(_) | Ask::Media(_) => {}
+                    Ask::Open
+                    | Ask::Update
+                    | Ask::Quit
+                    | Ask::Taskbar(_)
+                    | Ask::Media(_)
+                    | Ask::RecordToggle
+                    | Ask::RecordPause
+                    | Ask::ReplayToggle
+                    | Ask::ReplaySave
+                    | Ask::Screenshot
+                    | Ask::PresetCycle
+                    | Ask::RestoreWindows => {}
                 });
             });
         });
@@ -1332,6 +1396,159 @@ impl Flyout {
         } else {
             ("PauseIcon", label("shell.pause"))
         };
+        let alcor_cfg = self.host.settings().get().alcor;
+        let is_rec = crate::shell::alcor_runtime::is_recording();
+        let is_rec_paused = crate::shell::alcor_runtime::is_record_paused();
+        let is_rep = crate::shell::alcor_runtime::is_replay_active();
+        let rec_chip_text = if is_rec {
+            let secs = crate::shell::alcor_runtime::record_progress()
+                .map(|(s, _)| s)
+                .unwrap_or(0);
+            format!("{:02}:{:02}", secs / 60, secs % 60)
+        } else {
+            label("tray.quickRecord")
+        };
+        let mut quick_pill = |id: &'static str,
+                          glyph: &'static str,
+                          text: String,
+                          active: bool,
+                          danger: bool,
+                          ask: Ask| {
+            let (bg, fg, hover) = if danger {
+                (p.danger.opacity(0.14), p.danger, p.danger.opacity(0.22))
+            } else if active {
+                (p.accent.opacity(0.14), p.accent, p.accent.opacity(0.22))
+            } else {
+                (p.control_face, p.ink, p.hover)
+            };
+            self.pressable(id, text.clone(), ask, hover, cx)
+                .h(px(28.))
+                .px(px(9.))
+                .flex()
+                .items_center()
+                .gap(px(5.))
+                .border_1()
+                .border_color(if danger {
+                    p.danger.opacity(0.35)
+                } else if active {
+                    p.accent.opacity(0.35)
+                } else {
+                    p.stroke
+                })
+                .bg(bg)
+                .text_size(theme::font(11.5))
+                .font_weight(if active || danger {
+                    FontWeight::SEMIBOLD
+                } else {
+                    FontWeight::MEDIUM
+                })
+                .text_color(fg)
+                .child(icon(glyph, fg).size(px(13.)).flex_shrink_0())
+                .child(div().whitespace_nowrap().child(text))
+        };
+        let mut quick_items: Vec<AnyElement> = vec![
+            quick_pill(
+                "tray-quick-rec",
+                if is_rec { "StopIcon" } else { "PlayIcon" },
+                rec_chip_text,
+                false,
+                is_rec,
+                Ask::RecordToggle,
+            )
+            .into_any_element(),
+        ];
+        if is_rec {
+            quick_items.push(
+                quick_pill(
+                    "tray-quick-rec-pause",
+                    if is_rec_paused { "PlayIcon" } else { "PauseIcon" },
+                    label(if is_rec_paused {
+                        "components.alcor.record.resume"
+                    } else {
+                        "components.alcor.record.pause"
+                    }),
+                    is_rec_paused,
+                    false,
+                    Ask::RecordPause,
+                )
+                .into_any_element(),
+            );
+        }
+        quick_items.push(
+            quick_pill(
+                "tray-quick-replay",
+                "HistoryIcon",
+                label("tray.quickReplay"),
+                is_rep,
+                false,
+                Ask::ReplayToggle,
+            )
+            .into_any_element(),
+        );
+        if is_rep {
+            quick_items.push(
+                quick_pill(
+                    "tray-quick-replay-save",
+                    "DownloadIcon",
+                    label("tray.quickSaveReplay"),
+                    false,
+                    false,
+                    Ask::ReplaySave,
+                )
+                .into_any_element(),
+            );
+        }
+        if alcor_cfg.screenshot.enabled {
+            quick_items.push(
+                quick_pill(
+                    "tray-quick-shot",
+                    "SquareDashedIcon",
+                    label("tray.quickScreenshot"),
+                    false,
+                    false,
+                    Ask::Screenshot,
+                )
+                .into_any_element(),
+            );
+        }
+        if alcor_cfg.desktop_presets.len() > 1 {
+            quick_items.push(
+                quick_pill(
+                    "tray-quick-preset",
+                    "AppsIcon",
+                    label("tray.quickPreset"),
+                    false,
+                    false,
+                    Ask::PresetCycle,
+                )
+                .into_any_element(),
+            );
+        }
+        let mod_win_cnt = crate::shell::alcor_window_ctrl::modified_window_count();
+        if mod_win_cnt > 0 {
+            quick_items.push(
+                quick_pill(
+                    "tray-restore-windows",
+                    "ResetIcon",
+                    tr!("tray.restoreWindows", count = mod_win_cnt),
+                    true,
+                    false,
+                    Ask::RestoreWindows,
+                )
+                .into_any_element(),
+            );
+        }
+        let quick_bar = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(6.))
+            .px(px(12.))
+            .py(px(8.))
+            .border_t_1()
+            .border_color(p.stroke)
+            .children(quick_items);
+
         div()
             .flex()
             .flex_col()
@@ -1355,6 +1572,7 @@ impl Flyout {
                     .child(label("common.resource.cpu")),
             )
             .child(div().flex().flex_col().pb(px(8.)).children(rows))
+            .child(quick_bar)
             .child(
                 div()
                     .flex()
@@ -1597,32 +1815,33 @@ impl Desktop {
                 ..Default::default()
             };
         }
-        let history = |key: &model::SeriesKey| -> Vec<f64> {
+        let history = |key: &model::SeriesKey, scale: f64| -> Vec<f64> {
             self.charts
                 .timeline
-                .points(key)
+                .samples
+                .get(key)
                 .map(|samples| {
                     let skip = samples.len().saturating_sub(HISTORY);
                     samples
-                        .into_iter()
+                        .iter()
                         .skip(skip)
-                        .map(|(_, value)| value.unwrap_or(0.))
+                        .map(|(_, value)| value.unwrap_or(0.) / scale)
                         .collect()
                 })
                 .unwrap_or_default()
         };
-        let network = history(&model::SeriesKey::TotalsNetwork);
+        let mut network = history(&model::SeriesKey::TotalsNetwork, 1.);
         let network_top = network.iter().copied().fold(1., f64::max);
+        for value in &mut network {
+            *value /= network_top;
+        }
         let units = ByteUnit::current();
         let gb = |bytes: f64| units.gigabytes(bytes);
         let tiles = [
             Tile {
                 figure: format!("{}%", f64::from(sys.cpu).round()),
                 detail: String::new(),
-                curve: history(&model::SeriesKey::SystemCpu)
-                    .iter()
-                    .map(|v| v / 100.)
-                    .collect(),
+                curve: history(&model::SeriesKey::SystemCpu, 100.),
                 device: "cpu".into(),
             },
             Tile {
@@ -1633,10 +1852,7 @@ impl Desktop {
                     gb(mem_total),
                     units.symbol(GIGA)
                 ),
-                curve: history(&model::SeriesKey::SystemMemUsed)
-                    .iter()
-                    .map(|v| v / mem_total)
-                    .collect(),
+                curve: history(&model::SeriesKey::SystemMemUsed, mem_total),
                 device: "memory".into(),
             },
             Tile {
@@ -1644,16 +1860,13 @@ impl Desktop {
                     .map(|g| format!("{}%", f64::from(g.util).round()))
                     .unwrap_or_else(|| label("format.missing")),
                 detail: String::new(),
-                curve: history(&model::SeriesKey::TotalsGpu)
-                    .iter()
-                    .map(|v| v / 100.)
-                    .collect(),
+                curve: history(&model::SeriesKey::TotalsGpu, 100.),
                 device: gpu.map_or_else(|| "cpu".into(), |g| format!("gpu:{}", g.info.id)),
             },
             Tile {
                 figure: format!("↓ {rx_text}"),
                 detail: format!("↑ {tx_text}"),
-                curve: network.iter().map(|v| v / network_top).collect(),
+                curve: network,
                 device: format!(
                     "nic:{}",
                     hw.nics

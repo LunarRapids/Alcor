@@ -466,11 +466,6 @@ pub fn attributes(health: &NvmeHealth, hex: bool) -> Vec<(&'static str, Vec<Attr
         raw: raw(health.media_errors),
         alert: health.media_errors.0 > 0,
     });
-    state.push(attribute(
-        "errorLogEntries",
-        grouped(health.error_log_entries.0),
-        raw(health.error_log_entries),
-    ));
     let units = ByteUnit::current();
     let bytes = |value: Option<DiskCounter>| {
         value
@@ -517,6 +512,11 @@ pub fn attributes(health: &NvmeHealth, hex: bool) -> Vec<(&'static str, Vec<Attr
             "unsafeShutdowns",
             grouped(health.unsafe_shutdowns.0),
             raw(health.unsafe_shutdowns),
+        ),
+        attribute(
+            "errorLogEntries",
+            grouped(health.error_log_entries.0),
+            raw(health.error_log_entries),
         ),
     ];
     let mut temperature = vec![attribute(

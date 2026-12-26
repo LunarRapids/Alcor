@@ -12,7 +12,7 @@
   "stop": "停止",
   "restart": "重新启动",
   "expand": "展开",
-  "collapse": "折叠",
+  "collapse": "收起",
   "none": "无",
   "name": "名称",
   "status": "状态",
@@ -77,7 +77,20 @@
     "test": "测试版",
     "stable": "稳定版"
   },
+  "sensorGap": {
+    "off": "未开启",
+    "failing": "不可用",
+    "unsupported": "不支持",
+    "enable": "前往开启",
+    "repair": "前往修复",
+    "offReason": "在“设置 → 权限与系统”中开启，需安装特权服务。",
+    "offTitle": "开启内核传感器后显示温度与功耗读数",
+    "failingTitle": "内核传感器暂不可用",
+    "unsupportedTitle": "此硬件暂不支持该内核传感器读数"
+  },
   "pickProgram": "选择程序…",
   "pickProgramTitle": "选择程序可执行文件",
-  "programFilter": "程序文件 (*.exe)"
+  "programFilter": "程序文件 (*.exe)",
+  "apply": "应用",
+  "clear": "清空"
 }

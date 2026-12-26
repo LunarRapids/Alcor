@@ -1453,8 +1453,23 @@ impl Desktop {
             );
             items = list_copy::gather_copies(items, more, label("common.edit.copy"));
         } else if let Some(cell) = cell {
-            // The process list's cell copy follows its copy submenu.
-            items.insert(list_copy::copy_position(&items), column_item(cell));
+            // Fold "Copy <column>" cleanly inside the existing Copy submenu (before separator + Details)
+            // so there is never an iconless bare copy row or parenthesized menu label.
+            let col_item = column_item(cell);
+            let copy_lbl = label("common.edit.copy");
+            if let Some(copy_sub) = items
+                .iter_mut()
+                .find(|it| !it.children.is_empty() && it.label == copy_lbl)
+            {
+                let insert_at = copy_sub
+                    .children
+                    .iter()
+                    .rposition(|c| c.separator)
+                    .unwrap_or(copy_sub.children.len());
+                copy_sub.children.insert(insert_at, col_item);
+            } else {
+                items.insert(list_copy::copy_position(&items), col_item.icon("CopyIcon"));
+            }
         }
         self.open_popup(items, window, cx);
         cx.notify();
@@ -1610,10 +1625,29 @@ impl Desktop {
         }
         items.push(MenuItem::separator());
         items.extend(Self::batch_items(&members, &args, identity_ready));
-        items.push(MenuItem::new(
-            label("processes.menu.addRule"),
-            FrontendAction::Dialog("ruleScope".into(), json!({"name": primary.name})),
-        ));
+        if !group && primary.create_time.0 > 0 {
+            items.push(
+                MenuItem::new(
+                    label("details.inspector.title"),
+                    FrontendAction::Dialog(
+                        "inspector".into(),
+                        json!({
+                            "pid": primary.pid,
+                            "createTime": primary.create_time,
+                            "name": primary.name,
+                        }),
+                    ),
+                )
+                .icon("SearchIcon"),
+            );
+        }
+        items.push(
+            MenuItem::new(
+                label("processes.menu.addRule"),
+                FrontendAction::Dialog("ruleScope".into(), json!({"name": primary.name})),
+            )
+            .icon("BoltIcon"),
+        );
         if !primary.name.trim().is_empty() {
             let lower_exe = primary.name.trim().to_ascii_lowercase();
             let gr = &self.held.settings.alcor.game_rules;
@@ -1647,14 +1681,21 @@ impl Desktop {
         }
         items.push(MenuItem::separator());
         if row.expandable && self.process.view != ProcessView::Tree {
-            items.push(MenuItem::new(
-                label(if row.expanded {
-                    "common.collapse"
+            items.push(
+                MenuItem::new(
+                    label(if row.expanded {
+                        "common.collapse"
+                    } else {
+                        "common.expand"
+                    }),
+                    FrontendAction::Fold(row.key.clone()),
+                )
+                .icon(if row.expanded {
+                    "ChevronRight"
                 } else {
-                    "common.expand"
+                    "ChevronDown"
                 }),
-                FrontendAction::Fold(row.key.clone()),
-            ));
+            );
         }
         // Task Manager's "Debug" and "Create memory dump file", for one
         // process: "Debug" only where a debugger is registered, as there.
@@ -1706,6 +1747,33 @@ impl Desktop {
             .icon("FolderIcon")
             .disabled(path.is_none()),
         );
+        if let Some(p_str) = path {
+            items.push(
+                MenuItem::new(
+                    label("processes.menu.checkFileLock"),
+                    FrontendAction::Dialog("filelock".into(), json!({"paths": [p_str]})),
+                )
+                .icon("LockIcon"),
+            );
+        }
+        if !group && primary.pid > 0 {
+            if let Some(svc_name) = self
+                .net_lists
+                .services
+                .as_ref()
+                .and_then(|list| list.hosted.get(&u64::from(primary.pid)))
+                .and_then(|names| names.first())
+                .cloned()
+            {
+                items.push(
+                    MenuItem::new(
+                        label("processes.menu.goToService"),
+                        FrontendAction::GoToService(svc_name),
+                    )
+                    .icon("ServicesIcon"),
+                );
+            }
+        }
         // What a process's row can copy; the details come together as
         // the pane lists them.
         let mut copies = vec![
@@ -2258,12 +2326,13 @@ fn window_submenu(
             name: (!name.is_empty()).then(|| name.to_owned()),
         })
     };
-    MenuItem::new(
-        label("processes.window.label"),
-        FrontendAction::CloseOverlay,
-    )
-    .icon("AppIcon")
-    .submenu(vec![
+    let win_state = (shown.handle != 0)
+        .then(|| crate::shell::alcor_window_ctrl::query_window_state(shown.handle))
+        .flatten();
+    let is_topmost = win_state.as_ref().is_some_and(|w| w.topmost);
+    let cur_opacity = win_state.as_ref().map_or(100, |w| w.opacity_pct);
+    let can_ctrl = win_state.as_ref().is_some_and(|w| w.controllable);
+    let mut sub = vec![
         MenuItem::new(
             label("processes.window.bringToFront"),
             invoke(WindowAction::BringToFront),
@@ -2283,9 +2352,43 @@ fn window_submenu(
             invoke(WindowAction::Maximize),
         )
         .disabled(state == WindowState::Maximized),
-        MenuItem::separator(),
-        MenuItem::new(label("common.close"), invoke(WindowAction::Close)),
-    ])
+    ];
+    if can_ctrl {
+        sub.push(MenuItem::separator());
+        sub.push(
+            MenuItem::new(
+                label("processes.window.topmost"),
+                FrontendAction::Dialog(
+                    "winTopmost".into(),
+                    json!({ "hwnd": shown.handle, "topmost": !is_topmost }),
+                ),
+            )
+            .checked(is_topmost),
+        );
+        for pct in [100u8, 85, 70, 50, 30] {
+            sub.push(
+                MenuItem::new(
+                    tr!("processes.window.opacityPreset", pct = pct),
+                    FrontendAction::Dialog(
+                        "winOpacity".into(),
+                        json!({ "hwnd": shown.handle, "pct": pct }),
+                    ),
+                )
+                .checked(cur_opacity.abs_diff(pct) <= 3),
+            );
+        }
+    }
+    sub.push(MenuItem::separator());
+    sub.push(MenuItem::new(
+        label("common.close"),
+        invoke(WindowAction::Close),
+    ));
+    MenuItem::new(
+        label("processes.window.label"),
+        FrontendAction::CloseOverlay,
+    )
+    .icon("AppIcon")
+    .submenu(sub)
 }
 
 #[cfg(test)]

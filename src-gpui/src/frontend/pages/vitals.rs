@@ -60,7 +60,12 @@ fn band_transition(measured: bool) -> (&'static str, &'static str) {
 
 impl Desktop {
     fn vitals_mode(&self) -> BandMode {
-        BandMode::parse(&self.prefs.get::<String>("vitalsMode", "auto".into()))
+        BandMode::parse(&self.prefs.get::<String>("vitalsMode", "hide".into()))
+    }
+
+    /// Whether the user has enabled the process page overview strip (`vitalsMode != "hide"`).
+    pub(in crate::frontend) fn vitals_enabled(&self) -> bool {
+        self.vitals_mode() != BandMode::Hide
     }
 
     fn table_height_below_vitals(&self, mode: BandMode) -> Pixels {

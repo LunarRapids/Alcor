@@ -203,8 +203,32 @@ pub fn set_desktop_monitor(app: &Host, patch: DesktopMonitorPatch) -> Result<Set
 }
 
 /// The taskbar monitor's settings; each one given changes, and the monitor
-/// follows at once.
+/// follows at once. Changing its taskbar side automatically moves the taskbar
+/// media player to the opposite side so the two widgets never collide.
 pub fn set_taskbar_monitor(app: &Host, patch: TaskbarMonitorPatch) -> Result<SettingsView, String> {
+    if patch.place.is_some() || patch.display.is_some() {
+        let unsaved = app.settings().change(move |s| {
+            patch.clone().apply(&mut s.taskbar_monitor);
+            if alcor_app::settings::same_taskbar_display(
+                &s.taskbar_monitor.display,
+                &s.alcor.media.display,
+            ) && s.alcor.media.place == s.taskbar_monitor.place
+            {
+                s.alcor.media.place =
+                    alcor_app::settings::opposite_taskbar_place(s.taskbar_monitor.place);
+            }
+        });
+        app.settings()
+            .save(&unsaved)
+            .map_err(|e| alcor_core::os_message::io_error(&e))?;
+        let updated = app.settings().get();
+        // Update media widget first so its old occupied span is cleared immediately
+        // before Taskbar Monitor lays out on the vacated side.
+        crate::shell::alcor_runtime::apply_settings(app, &updated.alcor);
+        crate::shell::apply_taskbar_monitor(app, &updated.taskbar_monitor);
+        app.emit(crate::native_runtime::HostEvent::AlcorSettingsChanged);
+        return Ok(settings_view(app));
+    }
     app_commands::set_taskbar_monitor(app.settings(), &HostShellPort(Some(app)), patch)?;
     Ok(settings_view(app))
 }
@@ -316,10 +340,22 @@ pub fn set_alcor_settings(
     app: &Host,
     alcor: crate::settings::AlcorSettings,
 ) -> Result<SettingsView, String> {
+    let prev_tb_place = app.settings().get().taskbar_monitor.place;
     let alcor_clone = alcor.clone();
     let unsaved = app.settings().change(move |s| {
         let prev_active = s.alcor.desktop_active_preset_id.clone();
+        let prev_min_active = s.alcor.desktop_minimal_active_preset_id.clone();
         s.alcor = alcor_clone.clone();
+        // Rule 1: keep Taskbar Monitor on the opposite side of Taskbar Media Player only
+        // when both are docked on the same display; across separate displays they stay independent.
+        if alcor_app::settings::same_taskbar_display(
+            &s.taskbar_monitor.display,
+            &s.alcor.media.display,
+        ) && s.taskbar_monitor.place == s.alcor.media.place
+        {
+            s.taskbar_monitor.place =
+                alcor_app::settings::opposite_taskbar_place(s.alcor.media.place);
+        }
         s.alcor.game_rules.whitelist =
             alcor_core::game_detect::normalize_exe_list(&s.alcor.game_rules.whitelist);
         s.alcor.game_rules.blacklist =
@@ -331,13 +367,23 @@ pub fn set_alcor_settings(
             let active_id = s.alcor.desktop_active_preset_id.clone();
             let _ = s.apply_desktop_preset(&active_id);
         }
+        s.ensure_minimal_desktop_presets();
+        if s.alcor.desktop_minimal_active_preset_id == prev_min_active {
+            s.sync_active_minimal_preset_from_live();
+        } else {
+            let active_min = s.alcor.desktop_minimal_active_preset_id.clone();
+            let _ = s.apply_minimal_desktop_preset(&active_min);
+        }
     });
     app.settings()
         .save(&unsaved)
         .map_err(|e| alcor_core::os_message::io_error(&e))?;
-    let updated_alcor = app.settings().get().alcor;
-    crate::shell::apply_thresholds_enabled(updated_alcor.thresholds_enabled);
-    crate::shell::alcor_runtime::apply_settings(app, &updated_alcor);
+    let updated = app.settings().get();
+    crate::shell::apply_thresholds_enabled(updated.alcor.thresholds_enabled);
+    crate::shell::alcor_runtime::apply_settings(app, &updated.alcor);
+    if updated.taskbar_monitor.place != prev_tb_place {
+        crate::shell::apply_taskbar_monitor(app, &updated.taskbar_monitor);
+    }
     Ok(settings_view(app))
 }
 
@@ -348,6 +394,23 @@ pub fn alcor_toggle_replay(app: &Host) -> SettingsView {
 
 pub fn alcor_save_replay(app: &Host) {
     crate::shell::alcor_runtime::save_replay(app);
+}
+
+pub fn alcor_toggle_record(app: &Host) -> SettingsView {
+    crate::shell::alcor_runtime::toggle_record(app);
+    settings_view(app)
+}
+
+pub fn alcor_toggle_record_pause(app: &Host) {
+    crate::shell::alcor_runtime::toggle_record_pause(app);
+}
+
+pub fn alcor_take_screenshot(app: &Host) {
+    crate::shell::alcor_runtime::take_screenshot(app);
+}
+
+pub fn alcor_cycle_desk_preset(app: &Host) {
+    crate::shell::alcor_runtime::cycle_desk_preset(app);
 }
 
 pub fn alcor_pick_replay_dir(app: &Host, is_temp: bool) -> Result<SettingsView, String> {
@@ -431,11 +494,17 @@ pub fn alcor_pick_rtss_exe(app: &Host) -> Result<SettingsView, String> {
     let _reset = ResetGuard;
 
     let title = alcor_core::tr!("host.pickRtssExe");
-    let picked = rfd::FileDialog::new()
+    let dialog = rfd::FileDialog::new()
         .set_title(&title)
-        .add_filter("RTSS.exe", &["exe"])
-        .pick_file()
-        .map(|p| p.to_string_lossy().into_owned());
+        .add_filter("RTSS.exe", &["exe"]);
+    let main = app.hwnd().map_or(0, |h| h.0 as isize);
+    let picked = crate::platform::file_picker::show(
+        dialog,
+        main,
+        alcor_core::privilege::is_elevated(),
+        crate::platform::file_picker::Pick::File,
+    )
+    .map(|p| p.to_string_lossy().into_owned());
     if let Some(path_str) = picked {
         crate::shell::alcor_rtss::reset_uac_cancelled();
         let unsaved = app.settings().change(move |s| {
@@ -522,12 +591,17 @@ pub fn alcor_export_desk_preset(
         })
         .unwrap_or_else(|| "alcor-preset.json".into());
     let title = alcor_core::tr!("components.alcor.presets.exportDialogTitle");
-    if let Some(dest) = rfd::FileDialog::new()
+    let dialog = rfd::FileDialog::new()
         .set_title(&title)
         .add_filter("JSON", &["json"])
-        .set_file_name(&suggested_name)
-        .save_file()
-    {
+        .set_file_name(&suggested_name);
+    let main = app.hwnd().map_or(0, |h| h.0 as isize);
+    if let Some(dest) = crate::platform::file_picker::show(
+        dialog,
+        main,
+        alcor_core::privilege::is_elevated(),
+        crate::platform::file_picker::Pick::Save,
+    ) {
         std::fs::write(&dest, json).map_err(|e| alcor_core::os_message::io_error(&e))?;
     }
     Ok(())
@@ -539,11 +613,16 @@ pub fn alcor_import_desk_preset(
     fallback_name: &str,
 ) -> Result<SettingsView, String> {
     let title = alcor_core::tr!("components.alcor.presets.importDialogTitle");
-    let Some(src) = rfd::FileDialog::new()
+    let dialog = rfd::FileDialog::new()
         .set_title(&title)
-        .add_filter("JSON", &["json"])
-        .pick_file()
-    else {
+        .add_filter("JSON", &["json"]);
+    let main = app.hwnd().map_or(0, |h| h.0 as isize);
+    let Some(src) = crate::platform::file_picker::show(
+        dialog,
+        main,
+        alcor_core::privilege::is_elevated(),
+        crate::platform::file_picker::Pick::File,
+    ) else {
         return Ok(settings_view(app));
     };
     let raw = std::fs::read_to_string(&src).map_err(|e| alcor_core::os_message::io_error(&e))?;
@@ -580,12 +659,17 @@ pub fn alcor_export_full_config(app: &Host) -> Result<(), String> {
         .export_full_backup_json(&prefs, version)
         .map_err(|e| e.to_string())?;
     let title = alcor_core::tr!("settings.data.backup.exportDialogTitle");
-    if let Some(dest) = rfd::FileDialog::new()
+    let dialog = rfd::FileDialog::new()
         .set_title(&title)
         .add_filter("JSON", &["json"])
-        .set_file_name("alcor-config-backup.json")
-        .save_file()
-    {
+        .set_file_name("alcor-config-backup.json");
+    let main = app.hwnd().map_or(0, |h| h.0 as isize);
+    if let Some(dest) = crate::platform::file_picker::show(
+        dialog,
+        main,
+        alcor_core::privilege::is_elevated(),
+        crate::platform::file_picker::Pick::Save,
+    ) {
         std::fs::write(&dest, json).map_err(|e| alcor_core::os_message::io_error(&e))?;
         crate::shell::alcor_runtime::show_status_toast(
             app,
@@ -609,11 +693,16 @@ pub fn take_prefs_reloaded_from_import() -> bool {
 /// and preferences atomically, and re-syncs runtime services & process rules.
 pub fn alcor_import_full_config(app: &Host, state: &AppState) -> Result<SettingsView, String> {
     let title = alcor_core::tr!("settings.data.backup.importDialogTitle");
-    let Some(src) = rfd::FileDialog::new()
+    let dialog = rfd::FileDialog::new()
         .set_title(&title)
-        .add_filter("JSON", &["json"])
-        .pick_file()
-    else {
+        .add_filter("JSON", &["json"]);
+    let main = app.hwnd().map_or(0, |h| h.0 as isize);
+    let Some(src) = crate::platform::file_picker::show(
+        dialog,
+        main,
+        alcor_core::privilege::is_elevated(),
+        crate::platform::file_picker::Pick::File,
+    ) else {
         return Ok(settings_view(app));
     };
     let raw = std::fs::read_to_string(&src).map_err(|e| alcor_core::os_message::io_error(&e))?;
@@ -662,4 +751,139 @@ pub fn alcor_import_full_config(app: &Host, state: &AppState) -> Result<Settings
         &body,
     );
     Ok(settings_view(app))
+}
+
+fn desktop_dir_or_fallback() -> std::path::PathBuf {
+    std::env::var_os("USERPROFILE")
+        .map(|p| std::path::PathBuf::from(p).join("Desktop"))
+        .filter(|p| p.is_dir())
+        .unwrap_or_else(alcor_app::settings::portable_data_root)
+}
+
+fn compact_local_timestamp() -> String {
+    #[cfg(windows)]
+    unsafe {
+        let st = windows::Win32::System::SystemInformation::GetLocalTime();
+        format!(
+            "{:04}{:02}{:02}_{:02}{:02}{:02}",
+            st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond
+        )
+    }
+    #[cfg(not(windows))]
+    {
+        let secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        format!("{secs}")
+    }
+}
+
+/// Exports a sanitized Fault Trace diagnostic ZIP via native Windows Save As dialog.
+/// Silent on success or cancel; returns an error string only on write failure.
+pub fn alcor_export_fault_zip(
+    host: &Host,
+    incident_id: Option<&str>,
+    include_samples: bool,
+    include_events: bool,
+    include_minidump: bool,
+    include_config: bool,
+) -> Result<(), String> {
+    let ts = compact_local_timestamp();
+    let suggested = format!("Alcor_FaultTrace_{ts}.zip");
+    let title = alcor_core::tr!("system.export.saveFaultTitle");
+    let dialog = rfd::FileDialog::new()
+        .set_title(&title)
+        .set_directory(desktop_dir_or_fallback())
+        .add_filter("ZIP", &["zip"])
+        .set_file_name(&suggested);
+    let main = crate::shell::main_hwnd_raw();
+    let Some(dest) = crate::platform::file_picker::show(
+        dialog,
+        main,
+        alcor_core::privilege::is_elevated(),
+        crate::platform::file_picker::Pick::Save,
+    ) else {
+        return Ok(());
+    };
+    let opts = alcor_app::fault_trace::DiagnosticExportOptions {
+        include_telemetry: include_samples,
+        include_config,
+        include_events,
+        include_minidump,
+        include_ai_prompt: true,
+        include_self_diag: true,
+    };
+    let active_leaks = host
+        .latest()
+        .0
+        .read()
+        .ok()
+        .and_then(|g| g.as_ref().map(|s| s.leaks.clone()))
+        .unwrap_or_default();
+    alcor_app::fault_trace::export_fault_zip(
+        &dest,
+        opts,
+        incident_id,
+        &active_leaks,
+        Some(alcor_core::diagnostics::deflate_raw),
+    )
+    .map(|_| ())
+}
+
+/// Exports a sanitized Game Stutter Trace diagnostic ZIP via native Windows Save As dialog.
+/// Silent on success or cancel; returns an error string only on write failure.
+pub fn alcor_export_stutter_zip(
+    host: &Host,
+    game_filter: Option<&str>,
+    _tag_filter: Option<&str>,
+    include_events: bool,
+    include_deep_etw: bool,
+    include_config: bool,
+) -> Result<(), String> {
+    let ts = compact_local_timestamp();
+    let game_part = game_filter
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(alcor_app::settings::sanitize_folder_name)
+        .unwrap_or_else(|| "All".to_owned());
+    let suggested = format!("Alcor_StutterTrace_{game_part}_{ts}.zip");
+    let title = alcor_core::tr!("system.export.saveStutterTitle");
+    let dialog = rfd::FileDialog::new()
+        .set_title(&title)
+        .set_directory(desktop_dir_or_fallback())
+        .add_filter("ZIP", &["zip"])
+        .set_file_name(&suggested);
+    let main = crate::shell::main_hwnd_raw();
+    let Some(dest) = crate::platform::file_picker::show(
+        dialog,
+        main,
+        alcor_core::privilege::is_elevated(),
+        crate::platform::file_picker::Pick::Save,
+    ) else {
+        return Ok(());
+    };
+    let opts = alcor_app::fault_trace::DiagnosticExportOptions {
+        include_telemetry: include_events,
+        include_config,
+        include_events: include_deep_etw,
+        include_minidump: false,
+        include_ai_prompt: true,
+        include_self_diag: true,
+    };
+    let active_leaks = host
+        .latest()
+        .0
+        .read()
+        .ok()
+        .and_then(|g| g.as_ref().map(|s| s.leaks.clone()))
+        .unwrap_or_default();
+    alcor_app::stutter_trace::export_stutter_zip(
+        &dest,
+        opts,
+        game_filter,
+        &active_leaks,
+        Some(alcor_core::diagnostics::deflate_raw),
+    )
+    .map(|_| ())
 }

@@ -6,7 +6,9 @@ use super::facts::Facts;
 #[cfg(windows)]
 use super::rates::{Rates, Totals};
 use crate::identity::ProcessBirthMs;
+use crate::signatures::Signature;
 use crate::webview::WebViewInfo;
+use crate::work_units::SubprocessInfo;
 
 fn clone_arc_opt<T: ?Sized>(dst: &mut Option<Arc<T>>, src: &Option<Arc<T>>) {
     match (dst.as_ref(), src.as_ref()) {
@@ -46,11 +48,18 @@ pub struct ProcessRow {
     pub company: Option<Arc<str>>,
     /// File version from the executable's version resource.
     pub version: Option<Arc<str>>,
+    /// The executable's digital signature; none until it has been checked.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub signature: Option<Arc<Signature>>,
     #[serde(flatten)]
     pub facts: Facts,
     pub icon: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub web_view: Option<Arc<WebViewInfo>>,
+    /// Browser subprocess task descriptions (Windows Work Units) and/or
+    /// command-line inferred role (`work_units`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subprocess: Option<Arc<SubprocessInfo>>,
     /// Percent of total machine capacity, 0–100.
     pub cpu: f32,
     /// Total CPU time consumed, ms.
@@ -131,9 +140,11 @@ impl Clone for ProcessRow {
             description: self.description.clone(),
             company: self.company.clone(),
             version: self.version.clone(),
+            signature: self.signature.clone(),
             facts: self.facts.clone(),
             icon: self.icon,
             web_view: self.web_view.clone(),
+            subprocess: self.subprocess.clone(),
             cpu: self.cpu,
             cpu_time: self.cpu_time,
             counters: self.counters.clone(),
@@ -190,6 +201,7 @@ impl Clone for ProcessRow {
             description,
             company,
             version,
+            signature,
             facts:
                 Facts {
                     command_line,
@@ -198,6 +210,7 @@ impl Clone for ProcessRow {
                 },
             icon,
             web_view,
+            subprocess,
             cpu,
             cpu_time,
             counters,
@@ -247,11 +260,13 @@ impl Clone for ProcessRow {
         clone_arc_opt(&mut self.description, description);
         clone_arc_opt(&mut self.company, company);
         clone_arc_opt(&mut self.version, version);
+        clone_arc_opt(&mut self.signature, signature);
         clone_arc_opt(&mut self.facts.command_line, command_line);
         self.facts.architecture = *architecture;
         self.facts.elevated = *elevated;
         self.icon = *icon;
         clone_arc_opt(&mut self.web_view, web_view);
+        clone_arc_opt(&mut self.subprocess, subprocess);
         self.cpu = *cpu;
         self.cpu_time = *cpu_time;
         self.counters.clone_from(counters);
@@ -310,10 +325,12 @@ struct ProcessRowWire {
     description: Option<Arc<str>>,
     company: Option<Arc<str>>,
     version: Option<Arc<str>>,
+    signature: Option<Arc<Signature>>,
     #[serde(flatten)]
     facts: Facts,
     icon: Option<u32>,
     web_view: Option<Arc<WebViewInfo>>,
+    subprocess: Option<Arc<SubprocessInfo>>,
     cpu: f32,
     #[serde(deserialize_with = "crate::serde_intern::flex_u64")]
     cpu_time: u64,
@@ -465,9 +482,11 @@ impl<'de> Deserialize<'de> for ProcessRow {
             description: w.description,
             company: w.company,
             version: w.version,
+            signature: w.signature,
             facts: w.facts,
             icon: w.icon,
             web_view: w.web_view,
+            subprocess: w.subprocess,
             cpu: w.cpu,
             cpu_time: w.cpu_time,
             counters: w.counters,
@@ -708,6 +727,10 @@ mod tests {
             description: Some("Contoso".into()),
             company: Some("Contoso Ltd.".into()),
             version: Some("1.2.3".into()),
+            signature: Some(Arc::new(crate::signatures::Signature {
+                state: crate::signatures::State::Embedded,
+                signer: Some("Contoso Ltd.".into()),
+            })),
             facts: Facts {
                 command_line: Some("contoso.exe --quiet".into()),
                 architecture: Some("x64"),
@@ -717,6 +740,13 @@ mod tests {
             web_view: Some(Arc::new(WebViewInfo {
                 browser_pid: 400,
                 ..WebViewInfo::default()
+            })),
+            subprocess: Some(Arc::new(crate::work_units::SubprocessInfo {
+                work_units: vec![crate::work_units::WorkUnit {
+                    kind: 1005,
+                    title: "Tab: Example".into(),
+                }],
+                role: Some(crate::work_units::SubprocessRole::Renderer),
             })),
             cpu: 12.5,
             cpu_time: 9_000,

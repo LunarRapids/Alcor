@@ -1299,6 +1299,7 @@ pub struct Window {
     pub(crate) tooltip_bounds: Option<TooltipBounds>,
     pub(crate) next_frame_callbacks: Rc<RefCell<Vec<FrameCallback>>>,
     pub(crate) next_frame_vblanks: Rc<Cell<u8>>,
+    pub(crate) in_frame_callbacks: Rc<Cell<bool>>,
     pub(crate) dirty_views: FxHashSet<EntityId>,
     /// Views notified (not merely animating, nor ancestors of dirty views)
     /// since the last draw. Rendering one renders the cached views inside it.
@@ -1793,6 +1794,7 @@ impl Window {
         let scene_animation_interval = Rc::new(Cell::new(None::<Duration>));
         let next_frame_callbacks: Rc<RefCell<Vec<FrameCallback>>> = Default::default();
         let next_frame_vblanks = Rc::new(Cell::new(0u8));
+        let in_frame_callbacks = Rc::new(Cell::new(false));
         let input_rate_tracker = Rc::new(RefCell::new(InputRateTracker::default()));
 
         platform_window
@@ -1960,6 +1962,7 @@ impl Window {
             let scene_animation_interval = scene_animation_interval.clone();
             let next_frame_callbacks = next_frame_callbacks.clone();
             let next_frame_vblanks = next_frame_vblanks.clone();
+            let in_frame_callbacks = in_frame_callbacks.clone();
             let input_rate_tracker = input_rate_tracker.clone();
             let mut deferred_force_render = false;
             let mut frame_pacer = FramePacer::default();
@@ -2012,6 +2015,8 @@ impl Window {
                 let force_render =
                     mem::take(&mut deferred_force_render) || request_frame_options.force_render;
 
+                let _in_request_frame =
+                    argus_frames::FrameCallbackScope::enter(&in_frame_callbacks);
                 let power_state = handle
                     .update(&mut cx, |_, _, cx| (cx.thermal_state(), cx.power_mode()))
                     .with_context(|| {
@@ -2167,6 +2172,7 @@ impl Window {
                         .log_err();
                 }
 
+                drop(_in_request_frame);
                 handle
                     .update(&mut cx, |_, window, _| {
                         if window.invalidator.is_dirty()
@@ -2617,6 +2623,7 @@ impl Window {
             next_frame: Frame::new(DispatchTree::new(cx.keymap.clone(), cx.actions.clone())),
             next_frame_callbacks,
             next_frame_vblanks,
+            in_frame_callbacks,
             next_hitbox_id: HitboxId(0),
             native_views: Vec::new(),
             next_native_view_id: 0,

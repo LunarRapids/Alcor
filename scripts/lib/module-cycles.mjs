@@ -11,7 +11,7 @@ import { join, relative } from "node:path";
  * package folder. The tools are single-purpose programs and are left out
  * (the tests hold this list to Cargo.toml's members).
  */
-export const CRATES = ["crates/alcor-core", "crates/alcor-service", "crates/alcor-app", "crates/alcor-view-logic", "src-gpui", "crates/alcor-update-signature"];
+export const CRATES = ["crates/alcor-core", "crates/alcor-service", "crates/alcor-app", "crates/alcor-view-logic", "crates/alcor-media", "crates/alcor-replay", "src-gpui", "crates/alcor-update-signature"];
 
 const IDENT = /[A-Za-z0-9_]/;
 const spaces = (text) => text.replace(/[^\n]/g, " ");

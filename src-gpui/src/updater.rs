@@ -2230,7 +2230,7 @@ mod tests {
     fn signatures_cover_the_data_and_the_version() {
         assert!(verify_signed(DATA, DATA_SIG, TEST_KEY, "1.2.3").is_ok());
         assert!(verify_signed(DATA, DATA_SIG, TEST_KEY, "v1.2.3").is_ok());
-        assert!(verify_signed(b"alcor signed datA", DATA_SIG, TEST_KEY, "1.2.3").is_err());
+        assert!(verify_signed(b"argus signed datA", DATA_SIG, TEST_KEY, "1.2.3").is_err());
         // Another version's signature cannot vouch for this one.
         assert!(verify_signed(DATA, DATA_SIG, TEST_KEY, "1.2.4").is_err());
         assert!(verify_signed(DATA, DATA_SIG_UNVERSIONED, TEST_KEY, "1.2.3").is_err());

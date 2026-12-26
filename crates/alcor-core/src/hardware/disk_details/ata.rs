@@ -166,7 +166,7 @@ fn checksum(data: &[u8]) -> u8 {
 fn smart_sector(data: &[u8]) -> Option<&[u8]> {
     let data = sector(data)?;
     let revision = u16::from_le_bytes([data[0], data[1]]);
-    (revision != 0 && revision != u16::MAX && checksum(data) == 0).then_some(data)
+    (revision != u16::MAX && checksum(data) == 0).then_some(data)
 }
 
 #[cfg(test)]

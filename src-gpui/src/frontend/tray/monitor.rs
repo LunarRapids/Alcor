@@ -102,6 +102,53 @@ impl Flyout {
             )
             .on_drop(cx.listener(|this, _: &Lifted, window, cx| this.finish_order(window, cx)));
         let displays = (!self.monitor.displays.is_empty()).then(|| self.display_choice(p, cx));
+        let place_opts = [
+            (
+                crate::settings::TaskbarPlace::Start,
+                label("components.taskbar.place.start"),
+            ),
+            (
+                crate::settings::TaskbarPlace::Tray,
+                label("components.taskbar.place.tray"),
+            ),
+        ];
+        let place_seg = div()
+            .flex()
+            .items_center()
+            .p(px(2.))
+            .rounded(px(7.))
+            .border_1()
+            .border_color(p.stroke)
+            .bg(p.control_face)
+            .children(place_opts.into_iter().map(|(val, name)| {
+                let on = self.monitor.place == val;
+                let mut item = self
+                    .pressable(
+                        SharedString::from(format!("monitor-place-{val:?}")),
+                        name.clone(),
+                        Ask::Taskbar(TaskbarChoice::Place(val)),
+                        if on { p.raised } else { p.hover },
+                        cx,
+                    )
+                    .h(px(26.))
+                    .px(px(12.))
+                    .rounded(px(5.))
+                    .flex()
+                    .items_center()
+                    .text_size(theme::font(12.5))
+                    .child(name);
+                if on {
+                    item = item
+                        .bg(p.raised)
+                        .border_1()
+                        .border_color(p.stroke)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(p.ink);
+                } else {
+                    item = item.text_color(p.muted);
+                }
+                item
+            }));
         // The readings chosen that the taskbar has no room for, dashed
         // below: how many.
         let cut = self
@@ -156,6 +203,12 @@ impl Flyout {
                     .pb(px(12. - ROW_PAD))
                     .child(caption(label("components.taskbar.style.title")).mb(px(8.)))
                     .child(div().grid().grid_cols(2).gap(px(6.)).children(styles))
+                    .child(
+                        caption(label("components.taskbar.place.title"))
+                            .mt(px(14.))
+                            .mb(px(8.)),
+                    )
+                    .child(div().flex().child(place_seg))
                     .when_some(displays, |panel, displays| {
                         panel
                             .child(

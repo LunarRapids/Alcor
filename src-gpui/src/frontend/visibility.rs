@@ -292,14 +292,16 @@ impl Desktop {
         }
         let title = label("common.pickProgramTitle");
         let filter_name = label("common.programFilter");
+        let main = crate::shell::hwnd_of(window).0 as isize;
+        let elevated = self.held.info.elevated;
         let (tx, rx) = smol::channel::bounded(1);
         let _ = std::thread::Builder::new()
             .name("alcor-pick-exe".into())
             .spawn(move || {
-                let picked = rfd::FileDialog::new()
+                let dialog = rfd::FileDialog::new()
                     .set_title(&title)
-                    .add_filter(&filter_name, &["exe"])
-                    .pick_files();
+                    .add_filter(&filter_name, &["exe"]);
+                let picked = crate::platform::file_picker::show_files(dialog, main, elevated);
                 PICK_EXE_ACTIVE.store(false, Ordering::Release);
                 let _ = tx.send_blocking(picked);
             });

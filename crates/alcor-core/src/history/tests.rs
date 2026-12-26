@@ -49,6 +49,7 @@ pub(super) fn snapshot(ts: i64, cpu: f32, procs: Vec<ProcessRow>) -> Snapshot {
         processes: procs,
         sessions: Vec::new(),
         leaks: Vec::new(),
+        windows: Vec::new(),
         process_network: false,
     }
 }

@@ -128,9 +128,12 @@ pub struct NetworkTracker {
 
 impl NetworkTracker {
     /// Starts the trace session; None without the rights to (or if ETW fails).
+    /// Prefer the manifest provider first so Alcor does not consume one of Windows'
+    /// global 8-session `EVENT_TRACE_SYSTEM_LOGGER_MODE` slots needed by kernel tools
+    /// (such as Deep Driver Trace).
     pub fn start(session_name: &str) -> Option<Self> {
-        Self::start_source(session_name, Source::System)
-            .or_else(|| Self::start_source(session_name, Source::Manifest))
+        Self::start_source(session_name, Source::Manifest)
+            .or_else(|| Self::start_source(session_name, Source::System))
     }
 
     fn start_source(session_name: &str, source: Source) -> Option<Self> {

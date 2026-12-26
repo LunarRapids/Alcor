@@ -29,7 +29,7 @@ use windows::Win32::Media::MediaFoundation::{
     MFVideoTransferMatrix_BT2020_10, eAVEncCommonRateControlMode_PeakConstrainedVBR,
     eAVEncCommonRateControlMode_UnconstrainedVBR,
 };
-use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
+use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
 use windows::Win32::System::Variant::VARIANT;
 use windows::core::{GUID, Interface, Ref, Result as WinResult};
 
@@ -145,6 +145,7 @@ pub struct HardwareVideoEncoder {
     async_hub: Option<Arc<AsyncEventHub>>,
     activate: Option<IMFActivate>,
     _dxgi_mgr: Option<IMFDXGIDeviceManager>,
+    com_initialized: bool,
     pub codec: VideoCodec,
     pub width: u32,
     pub height: u32,
@@ -166,20 +167,46 @@ impl HardwareVideoEncoder {
         is_10bit_p010: bool,
     ) -> anyhow::Result<Self> {
         unsafe {
-            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-            MFStartup(MF_VERSION, MFSTARTUP_LITE)?;
+            let com_initialized = CoInitializeEx(None, COINIT_MULTITHREADED).is_ok();
+            if let Err(e) = MFStartup(MF_VERSION, MFSTARTUP_LITE) {
+                if com_initialized {
+                    CoUninitialize();
+                }
+                return Err(e.into());
+            }
 
             let mut reset_token = 0u32;
             let mut dxgi_mgr = None;
-            MFCreateDXGIDeviceManager(&mut reset_token, &mut dxgi_mgr)?;
-            let dxgi_mgr =
-                dxgi_mgr.ok_or_else(|| anyhow::anyhow!("MFCreateDXGIDeviceManager null"))?;
-            dxgi_mgr.ResetDevice(device, reset_token)?;
+            if let Err(e) = MFCreateDXGIDeviceManager(&mut reset_token, &mut dxgi_mgr) {
+                let _ = MFShutdown();
+                if com_initialized {
+                    CoUninitialize();
+                }
+                return Err(e.into());
+            }
+            let Some(dxgi_mgr) = dxgi_mgr else {
+                let _ = MFShutdown();
+                if com_initialized {
+                    CoUninitialize();
+                }
+                return Err(anyhow::anyhow!("MFCreateDXGIDeviceManager null"));
+            };
+            if let Err(e) = dxgi_mgr.ResetDevice(device, reset_token) {
+                drop(dxgi_mgr);
+                let _ = MFShutdown();
+                if com_initialized {
+                    CoUninitialize();
+                }
+                return Err(e.into());
+            }
 
             let activates = enumerate_vendor_hw_mfts(vendor, codec);
             if activates.is_empty() {
                 drop(dxgi_mgr);
                 let _ = MFShutdown();
+                if com_initialized {
+                    CoUninitialize();
+                }
                 return Err(anyhow::anyhow!("未检测到匹配显卡的硬件编码 MFT"));
             }
 
@@ -188,6 +215,7 @@ impl HardwareVideoEncoder {
                 match Self::try_init_activate(
                     &activate,
                     &dxgi_mgr,
+                    com_initialized,
                     codec,
                     width,
                     height,
@@ -204,6 +232,9 @@ impl HardwareVideoEncoder {
             }
             drop(dxgi_mgr);
             let _ = MFShutdown();
+            if com_initialized {
+                CoUninitialize();
+            }
             Err(last_err)
         }
     }
@@ -212,6 +243,7 @@ impl HardwareVideoEncoder {
     unsafe fn try_init_activate(
         activate: &IMFActivate,
         dxgi_mgr: &IMFDXGIDeviceManager,
+        com_initialized: bool,
         codec: VideoCodec,
         width: u32,
         height: u32,
@@ -332,6 +364,7 @@ impl HardwareVideoEncoder {
                 async_hub,
                 activate: Some(activate.clone()),
                 _dxgi_mgr: Some(dxgi_mgr.clone()),
+                com_initialized,
                 codec,
                 width,
                 height,
@@ -798,6 +831,9 @@ impl Drop for HardwareVideoEncoder {
         self._dxgi_mgr = None;
         unsafe {
             let _ = MFShutdown();
+            if self.com_initialized {
+                CoUninitialize();
+            }
         }
     }
 }

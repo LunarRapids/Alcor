@@ -55,7 +55,7 @@
   },
   "navigation": {
     "title": "导航栏位置",
-    "desc": "侧边导航栏默认仅显示图标，可单击左上角的 ☰ 展开。",
+    "desc": "侧边导航栏收起时仅显示图标，可单击左上角的 ☰ 展开。",
     "side": "侧边",
     "top": "顶部"
   },
@@ -92,8 +92,8 @@
     "navigation": "切换页面",
     "cyclePages": "切换到下一个 / 上一个页面",
     "pauseTitle": "临时暂停刷新",
-    "searchTitle": "搜索进程",
-    "search": "转到进程搜索。未输入文字时，也可按 /；在进程页直接键入字母或数字也会开始搜索。",
+    "searchTitle": "搜索",
+    "search": "在当前页面中搜索，当前页面无搜索框时转到进程搜索。未输入文字时，也可按 /；在进程页直接键入字母或数字也会开始搜索。",
     "runTask": "在任意页面启动程序，或打开文件、文件夹；输入文字时不生效。",
     "pause": "在进程页或性能页按住时暂停刷新，松开后恢复原状态。",
     "end": "结束选中的进程或应用组，操作前确认。",
@@ -194,7 +194,7 @@
       "lockKey": "CapsLock、NumLock 和 ScrollLock 不能用于组合键。",
       "needsModifier": "组合须包含 Ctrl、Alt 或 Win（F13–F24 及 Shift+F1–F11 除外）；其他仅含 Shift 的组合会影响所有程序中的正常输入。",
       "reserved": "{shortcut} 用于 Windows 或大多数程序的常用操作。",
-      "taskManager": "Ctrl+Shift+Esc 用于打开任务管理器。如需用它打开 Alcor，可在“设置 → 权限”中开启“替换系统任务管理器”。",
+      "taskManager": "Ctrl+Shift+Esc 用于打开任务管理器。如需用它打开 Alcor，可在“设置 → 权限与系统”中开启“替换系统任务管理器”。",
       "editing": "{shortcut} 用于复制、粘贴等编辑操作。"
     }
   },
@@ -206,7 +206,7 @@
       "checking": "正在检查服务状态…",
       "unknown": "暂时无法读取状态",
       "notInstalled": "未安装",
-      "connected": "已连接 · {version}",
+      "connected": "已连接（{version}）",
       "incompatible": "正在运行，版本不兼容",
       "unreachable": "正在运行，暂时无法连接",
       "stopped": "已停止",
@@ -239,10 +239,10 @@
     "broken": {
       "repair": "单击“修复服务”可重新安装服务文件并恢复连接，单击“卸载”可移除残留的服务注册。两项操作均需要管理员授权。",
       "remove": "单击“卸载”可移除残留的服务注册，之后可重新安装。卸载需要管理员授权。",
-      "notice": "特权服务已损坏，无法启动。可在“设置 → 权限”中处理。",
+      "notice": "特权服务已损坏，无法启动。可在“设置 → 权限与系统”中处理。",
       "view": "查看"
     },
-    "stopped": "特权服务已停止运行，内核传感器读数暂不可用。可在“设置 → 权限”中重新启动。",
+    "stopped": "特权服务已停止运行，内核传感器读数暂不可用。可在“设置 → 权限与系统”中重新启动。",
     "deletePending": "服务已卸载。关闭“服务”管理单元等正在查看该服务的程序后，Windows 即完成移除，可刷新状态确认；重新启动 Windows 也可完成。",
     "repair": {
       "title": "修复特权服务？",
@@ -283,15 +283,15 @@
     "combined": {
       "search": "界面与窗口动画",
       "title": "界面动画",
-      "desc": "控制窗口显隐与界面过渡动画"
+      "desc": "控制窗口显隐与界面过渡动画。"
     },
     "window": {
       "title": "窗口过渡动画",
-      "desc": "窗口显示、隐藏、最小化与还原时的淡入淡出。默认跟随 Windows 的“动画效果”设置。"
+      "desc": "窗口显示、隐藏、最小化与还原时的淡入淡出，可跟随 Windows 的“动画效果”设置。"
     },
     "ui": {
       "title": "界面动画",
-      "desc": "页面和弹窗的过渡、滑动的选中标记，以及图标的动效。默认跟随 Windows 的“动画效果”设置。"
+      "desc": "页面和弹窗的过渡、滑动的选中标记，以及图标的动效，可跟随 Windows 的“动画效果”设置。"
     },
     "chart": {
       "title": "曲线动画",
@@ -309,7 +309,7 @@
     },
     "gpu": {
       "title": "渲染 GPU",
-      "desc": "指定硬件加速使用的 GPU。默认跟随系统选择；所选 GPU 不可用时自动换用其他可用 GPU。",
+      "desc": "指定硬件加速使用的 GPU；选为自动时跟随系统分配，所选 GPU 不可用时自动换用其他可用 GPU。",
       "auto": "自动",
       "numbered": "{name} #{index}",
       "unavailable": "{name}（不可用）",
@@ -354,6 +354,39 @@
       "importedFallback": "已生效，{count} 个在本机不存在的目录已自动回退为默认路径。",
       "errInvalid": "所选文件不是有效的 Alcor 完整配置备份。",
       "errVersion": "该备份文件来自更新版本的 Alcor，当前版本暂不支持导入。"
+    },
+    "storage": {
+      "title": "本地数据与缓存清理",
+      "desc": "查看程序 data 目录各模块空间占用，展开后按需扫描并可分项清理缓存。",
+      "expand": "展开",
+      "collapse": "收起",
+      "scanning": "正在统计本地目录占用…",
+      "total": "共占用 {size}",
+      "openDir": "打开目录",
+      "rescan": "重新统计",
+      "clean": "清理",
+      "cleanAll": "清理全部缓存",
+      "cleanableHint": "可清理 {size}",
+      "cleaned": "已清理对应缓存。",
+      "cleanedSkipBusy": "已清理其余缓存；录制或回放缓存运行期间已跳过。",
+      "protected": "保留配置",
+      "busyCapture": "录制或回放运行中",
+      "item": {
+        "replayCache": "录制与回放缓存",
+        "faultTrace": "故障追踪记录",
+        "stutterTrace": "游戏卡顿记录",
+        "signatures": "离线签名缓存",
+        "logs": "诊断日志",
+        "config": "配置文件与规则"
+      },
+      "itemDesc": {
+        "replayCache": "即时回放分段缓冲与录制临时文件",
+        "faultTrace": "后台循环硬件记录与异常关机现场",
+        "stutterTrace": "游戏内逐帧卡顿与驱动延迟现场",
+        "signatures": "已校验的程序数字签名本地缓存",
+        "logs": "运行诊断日志，用于排查异常问题",
+        "config": "设置、监控预设、进程规则与游戏名单"
+      }
     },
     "byteUnit": {
       "title": "字节单位",
@@ -413,7 +446,7 @@
         "processGpuDesc": "专用显存、线程数、句柄数",
         "processes": "每帧记录的进程",
         "processesDesc": "进程越多，区间排行越完整，记录也越大",
-        "processes20": "约 20 个（默认）",
+        "processes20": "约 20 个",
         "processes40": "约 40 个",
         "processes0": "全部活跃进程",
         "estimate": "按当前选择，连续运行每天约占用 {size}。"
@@ -446,7 +479,7 @@
       },
       "place": {
         "title": "保存位置",
-        "default": "（默认）",
+        "default": "标准位置",
         "open": "打开",
         "change": "更改…",
         "reset": "恢复默认",
@@ -471,7 +504,7 @@
     }
   },
   "rules": {
-    "title": "程序启动时自动设置优先级或效率模式",
+    "title": "程序启动时自动设置优先级、效率模式与核心绑定",
     "desc": "保存后对正在运行的进程立即生效。也可在进程列表中右键单击进程，选择“添加规则”。",
     "placeholder": "程序名，例如 chrome.exe",
     "add": "添加",
@@ -526,7 +559,7 @@
       "upToDate": "已是最新版本",
       "available": "发现新版本 {version}",
       "downloading": "正在下载 {version}",
-      "downloadingPercent": "正在下载 {version} · {percent}%",
+      "downloadingPercent": "正在下载 {version}（{percent}%）",
       "ready": "Alcor {version} 已准备就绪",
       "installing": "正在启动 {version} 的安装程序…",
       "error": "更新失败"
@@ -588,7 +621,12 @@
     }
   },
   "about": {
-    "tagline": "快速、现代、信息丰富的 Windows 任务管理器。",
+    "tagline": "集实时监控、硬件录屏回放与系统排查于一体的 Windows 工具箱。",
+    "hero": {
+      "renderer": "图形渲染",
+      "rendererWarp": "WARP（软件渲染）",
+      "os": "系统版本"
+    },
     "admin": "正在以管理员身份运行。",
     "service": "正在以标准权限运行；特权服务已连接，可代为执行需要管理员权限的操作。",
     "standard": "正在以标准权限运行，部分系统进程的信息与操作受限。",
@@ -717,25 +755,25 @@
   },
   "leaks": {
     "title": "资源泄漏提示",
-    "desc": "在进程页标出可能泄漏句柄或进程的程序。",
+    "desc": "在进程页与性能内存页标出可能泄漏句柄、内存、显存、内核非分页池或进程的程序。",
     "restore": "恢复 {count} 个已忽略的程序"
   },
   "ai": {
-    "title": "允许 AI 客户端访问",
-    "desc": "本机的 AI 客户端可通过 MCP 只读查询进程、性能、历史记录、服务与启动项，不能结束进程或更改设置。",
-    "scope": "不提供命令行、窗口标题、账户名、网络连接与地址；路径中的用户文件夹以环境变量代替。",
+    "title": "AI 助手访问 (MCP)",
+    "desc": "连接本机 AI 助手，查看实时硬件与排查数据，或按下方勾选协助配置。",
+    "scope": "不提供命令行、窗口标题、账户名、网络连接与地址；路径中的用户目录以环境变量代替。",
     "guide": "使用说明",
     "error": "无法保存设置：{error}",
     "state": {
       "on": "已开启",
-      "off": "已关闭",
+      "off": "未开启",
       "failed": "开启失败",
       "checking": "正在检查"
     },
     "status": {
       "title": "访问状态",
       "off": "未开启，AI 客户端无法连接。",
-      "waiting": "正在等待 AI 客户端连接。",
+      "waiting": "等待 AI 客户端连接",
       "last": "上次访问：{client}，{time}",
       "unknownClient": "AI 客户端",
       "failed": "无法创建本机管道（错误 {code}），可关闭后重新开启。"
@@ -754,6 +792,16 @@
       "copy": "复制指令",
       "what": "AI 指令",
       "text": "请将 Alcor 添加为本机的 MCP 服务器（名称 alcor，传输方式 stdio，命令 `{program}`，参数 `{args}`），写入当前 AI 客户端的 MCP 配置，并说明如何重新加载使其生效。"
+    },
+    "tier": {
+      "components": {
+        "title": "允许调整组件与媒体控制",
+        "desc": "可配置桌面与任务栏组件排版、启停录屏与回放、快捷截图或控制音乐播放。"
+      },
+      "processes": {
+        "title": "允许调整进程规则与游戏名单",
+        "desc": "可修改非核心进程的优先级、核心绑定、效率模式与游戏识别名单。"
+      }
     }
   },
   "fonts": {
@@ -779,22 +827,22 @@
     "noMatch": "没有匹配的设置"
   },
   "power": {
-    "statusNoBattery": "无电池（外接电源）",
-    "statusAc": "交流电源（插电）",
-    "statusDc": "电池供电（离电）",
+    "statusNoBattery": "外接电源",
+    "statusAc": "交流电源",
+    "statusDc": "电池供电",
     "modeTitle": "电源策略模式",
-    "modeAuto": "自动区分（推荐）",
+    "modeAuto": "自动区分",
     "modeAlwaysAc": "始终使用插电策略",
     "modeAlwaysDc": "始终使用离电策略",
     "modeAutoDescAc": "当前已生效：插电高性能模式。拔掉电源后自动切换为离电省电模式。",
     "modeAutoDescDc": "当前已生效：离电省电模式。接通电源后自动恢复插电高性能模式。",
-    "modeAutoDescDesktop": "当前设备无电池，默认按插电模式运行；如需持续节能，可切换为“始终使用离电策略”。",
+    "modeAutoDescDesktop": "当前设备无电池，按插电模式运行；如需持续节能，可切换为“始终使用离电策略”。",
     "modeAlwaysAcDesc": "已固定为插电高性能模式，不随电源状态变化；下方离电节能选项已停用。",
     "modeAlwaysDcDesc": "已固定为离电省电模式，即使插电也按下方离电选项运行以降低功耗。",
     "replayTitle": "离电时即时回放行为",
     "replayDesc": "设置电池供电时即时回放的处理方式；设为自动暂停时，离电期间不会随游戏自动开启录制。",
-    "replayKeepRemind": "保持运行并弹窗提醒（默认）",
-    "replayPauseRelease": "自动暂停以省电（插电自动恢复）",
+    "replayKeepRemind": "保持运行并弹窗提醒",
+    "replayPauseRelease": "自动暂停，插电后恢复",
     "replayKeepSilent": "保持运行且静默不提示",
     "hwSaveTitle": "离电后台与硬件省电",
     "hwSaveDesc": "离电时适当放缓后台与全屏期间的数据更新，减少不必要的硬件唤醒以延长续航。",
@@ -833,13 +881,25 @@
     "dialogTitle": "编辑游戏识别规则",
     "dialogDesc": "以下规则统一作用于帧率监测、桌面监控自动切换预设与即时回放自动启停。",
     "fpsModeTitle": "帧率监测范围",
-    "fpsModeDesc": "默认仅在识别到游戏时采集帧率，避免桌面壁纸或普通软件引发误报。",
+    "fpsModeDesc": "仅在识别到游戏时采集帧率，避免桌面壁纸或普通软件引发误报。",
     "modeGamesOnly": "仅游戏进程",
     "modeAll3d": "所有 3D 程序",
-    "whitelistTitle": "游戏白名单（始终视为游戏）",
+    "whitelistTitle": "游戏白名单",
     "whitelistHint": "优先于自动识别与黑名单，适合未能自动识别的窗口化或独立游戏。",
-    "blacklistTitle": "忽略名单（始终忽略）",
+    "blacklistTitle": "忽略名单",
     "blacklistHint": "名单内的程序永远不会触发帧率统计、预设切换或自动录制。",
     "placeholder": "程序名，例如 game.exe"
+  },
+  "nameMarks": {
+    "title": "名称旁的标识",
+    "desc": "在进程页的名称后标出程序的状态与特征。",
+    "hung": "窗口未响应",
+    "hungDesc": "进程的窗口停止响应时标出；已暂停的进程不标。",
+    "x86": "32 位程序",
+    "elevated": "以管理员身份运行",
+    "elevatedDesc": "仅标出用户会话中的非系统进程。",
+    "signature": "数字签名",
+    "signatureDesc": "标出未签名或签名无效的程序。关闭后，仅在显示“数字签名”列或查看详细信息时校验。",
+    "summary": "已开启 {on}/{total} 项"
   }
 }

@@ -36,13 +36,14 @@ impl Desktop {
         if self.overlay.modal.is_none() && !opening_components && self.nav.page != target {
             self.act(FrontendAction::Page(target), window, cx);
         }
+        self.resume_process_rows(cx);
         // Immediately repaint with the latest cached snapshot (hidden-window redraws are skipped for low power).
         cx.notify();
     }
 
-    /// Shows a notice for five seconds.
+    /// Shows a notice for two seconds.
     pub(in crate::frontend) fn notify_toast(&mut self, kind: ToastKind, text: impl Into<String>) {
-        self.toast_with(kind, text, 5000, vec![]);
+        self.toast_with(kind, text, 2000, vec![]);
     }
 
     /// Shows a notice for `ms`.

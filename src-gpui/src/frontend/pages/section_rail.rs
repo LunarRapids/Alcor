@@ -21,6 +21,70 @@ const WIDEST: f32 = 960.;
 /// names.
 const NARROW: f32 = 900.;
 
+const FOLD_OPEN_MS: u64 = 300;
+const FOLD_CLOSE_MS: u64 = 200;
+const FOLD_SLIDE: f32 = 8.;
+
+/// Folds `content` away while `open` is false and unfolds it, `delay` ms
+/// later, when it turns true.
+pub(in crate::frontend) fn folding(
+    id: SharedString,
+    open: bool,
+    delay: u64,
+    gap: f32,
+    content: AnyElement,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<AnyElement> {
+    let policy = if open {
+        theme::fluent(FOLD_OPEN_MS, theme::ease_move).delay(std::time::Duration::from_millis(delay))
+    } else {
+        theme::fluent(FOLD_CLOSE_MS, theme::ease_move)
+    };
+    let unfolded = gpui_kit::base::motion::transition(
+        id.clone(),
+        if open { 1f32 } else { 0. },
+        policy,
+        window,
+        cx,
+    );
+    let height = window
+        .use_keyed_state(SharedString::from(format!("{id}-height")), cx, |_, _| {
+            Rc::new(Cell::new(0f32))
+        })
+        .read(cx)
+        .clone();
+    if !open && unfolded <= 0. {
+        return None;
+    }
+    let measured = height.clone();
+    let content = div()
+        .relative()
+        .flex_shrink_0()
+        .pt(px(gap))
+        .child(content)
+        .child(
+            canvas(
+                move |bounds, _, _| measured.set(f32::from(bounds.size.height)),
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .inset_0(),
+        );
+    let frame = div().id(id).mt(px(-gap)).flex().flex_col();
+    if open && unfolded >= 1. {
+        return Some(frame.child(content).into_any_element());
+    }
+    let shown = ((unfolded - 0.2) / 0.8).clamp(0., 1.);
+    Some(
+        frame
+            .h(px(height.get() * unfolded))
+            .overflow_hidden()
+            .child(content.opacity(shown).top(px((unfolded - 1.) * FOLD_SLIDE)))
+            .into_any_element(),
+    )
+}
+
 /// One card inside a section, paired with the localized text searched by the
 /// section rail's search box.
 pub(in crate::frontend) struct SectionCard {
@@ -291,6 +355,21 @@ impl Desktop {
         input
     }
 
+    /// Whether the search on `page` finds `terms`, by themselves: a card whose
+    /// parts are folded away shows them when the search is for one of them.
+    pub(in crate::frontend) fn section_search_finds(
+        &self,
+        page: &'static str,
+        terms: &[String],
+        cx: &App,
+    ) -> bool {
+        let Some(input) = self.overlay.inputs.get(section_search_key(page).as_str()) else {
+            return false;
+        };
+        let tokens = section_search::parse_query(&input.read(cx).value());
+        !tokens.is_empty() && section_search::card_matches(&tokens, "", terms)
+    }
+
     /// Whether the active page's section search box currently has keyboard focus.
     pub(in crate::frontend) fn section_searching(&self, window: &Window, cx: &App) -> bool {
         let Some(page) = self.section_search_page() else {
@@ -349,10 +428,7 @@ impl Desktop {
             return false;
         };
         let input = self.section_search_input(page, window, cx);
-        input.update(cx, |state, cx| state.focus(window, cx));
-        window.defer(cx, |window, cx| {
-            window.dispatch_action(Box::new(gpui_kit::component::input::SelectAll), cx);
-        });
+        Self::focus_search_input(&input, window, cx);
         cx.notify();
         true
     }
@@ -713,6 +789,7 @@ impl Desktop {
             .flex_shrink_0()
         });
 
+        let stretch = bounce::Stretch::inside();
         let body = div()
             .id(SharedString::from(format!("{page}-content")))
             .size_full()
@@ -732,11 +809,20 @@ impl Desktop {
                 MouseButton::Left,
                 cx.listener(move |this, _, _, _| rail(this).picked = false),
             )
-            .child(scrollbar::scrollbar(
-                SharedString::from(format!("{page}-scrollbar")),
-                &scroll,
-                p.dark,
-            ));
+            .child(
+                scrollbar::scrollbar(
+                    SharedString::from(format!("{page}-scrollbar")),
+                    &scroll,
+                    p.dark,
+                )
+                .stretch(stretch.clone()),
+            );
+        let body = bounce::bouncing(
+            SharedString::from(format!("{page}-bounce")),
+            &scroll,
+            body,
+            &stretch,
+        );
 
         let mark = gpui_kit::base::motion::transition(
             format!("{page}-nav-mark"),

@@ -1,5 +1,6 @@
 //! Native window lifecycle, backdrop, tray, the taskbar monitor and
 //! visibility-driven sampling.
+pub(crate) mod alcor_audio_ctrl;
 pub(crate) mod alcor_drain_alert;
 pub(crate) mod alcor_media_widget;
 pub(crate) mod alcor_popups;
@@ -8,6 +9,7 @@ pub(crate) mod alcor_rtss;
 pub(crate) mod alcor_runtime;
 pub(crate) mod alcor_screenshot;
 pub(crate) mod alcor_telemetry;
+pub(crate) mod alcor_window_ctrl;
 pub(crate) mod desk;
 pub(crate) mod displays;
 pub(crate) mod flyout;
@@ -15,6 +17,8 @@ mod foreground;
 mod gdi_icon;
 pub(crate) mod hotkey;
 mod main_wndproc;
+pub(crate) use main_wndproc::set_desk_designer_dirty;
+pub(crate) mod session_power;
 mod taskbar;
 mod taskbar_draw;
 mod tray;
@@ -23,7 +27,7 @@ mod tray_identity;
 
 use std::sync::{
     Arc, Mutex, OnceLock,
-    atomic::{AtomicBool, AtomicIsize, AtomicU8, Ordering},
+    atomic::{AtomicBool, AtomicIsize, AtomicU8, AtomicU64, Ordering},
 };
 use std::time::{Duration, Instant};
 
@@ -85,6 +89,7 @@ struct ShellRuntime {
     pub(super) active_app_hook: AtomicIsize,
     pub(super) watching_active_app: AtomicBool,
     pub(super) system_dark: AtomicU8,
+    pub(super) system_accent: AtomicU64,
     pub(super) warmed: Mutex<Option<Instant>>,
     pub(super) mica_supported: OnceLock<bool>,
     pub(super) os_build: OnceLock<Option<u32>>,
@@ -116,6 +121,7 @@ impl ShellRuntime {
             active_app_hook: AtomicIsize::new(0),
             watching_active_app: AtomicBool::new(false),
             system_dark: AtomicU8::new(0),
+            system_accent: AtomicU64::new(0),
             warmed: Mutex::new(None),
             mica_supported: OnceLock::new(),
             os_build: OnceLock::new(),
@@ -146,6 +152,16 @@ pub(crate) fn hwnd_of(window: &gpui_kit::gpui::Window) -> HWND {
         Ok(RawWindowHandle::Win32(handle)) => HWND(handle.hwnd.get() as _),
         _ => HWND::default(),
     }
+}
+
+/// Raw HWND value of the main Alcor window, or `0` when unavailable.
+pub(crate) fn main_hwnd_raw() -> isize {
+    RUNTIME
+        .host
+        .get()
+        .and_then(|host| host.get_window("main"))
+        .and_then(|win| win.hwnd().ok())
+        .map_or(0, |hwnd| hwnd.0 as isize)
 }
 
 pub(crate) fn round_corners(hwnd: HWND) {
@@ -315,11 +331,35 @@ pub fn dark(theme: Theme) -> bool {
     }
 }
 
+/// Fast non-allocating FNV-1a fingerprint of the live Windows accent palette so
+/// `WM_SETTINGCHANGE` / `WM_DWMCOLORIZATIONCOLORCHANGED` refreshes the UI only when the
+/// effective light/dark mode or accent color actually changed (zero polling).
+fn current_accent_fingerprint() -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    let mix = |h: &mut u64, s: &str| {
+        for &b in s.as_bytes() {
+            *h ^= u64::from(b);
+            *h = h.wrapping_mul(0x0100_0000_01b3);
+        }
+        *h ^= 0xff;
+        *h = h.wrapping_mul(0x0100_0000_01b3);
+    };
+    if let Some(a) = alcor_core::theme::accent_colors() {
+        mix(&mut h, &a.accent);
+        mix(&mut h, &a.light2);
+        mix(&mut h, &a.dark1);
+    }
+    h
+}
+
 pub fn apply_theme(app: &Host, theme: Theme) {
     let is_dark = dark(theme);
     RUNTIME
         .system_dark
         .store(if is_dark { 2 } else { 1 }, Ordering::Relaxed);
+    RUNTIME
+        .system_accent
+        .store(current_accent_fingerprint(), Ordering::Relaxed);
     let dark = i32::from(is_dark);
     if let Some(window) = app.get_window("main")
         && let Ok(hwnd) = window.hwnd()
@@ -336,19 +376,21 @@ pub fn apply_theme(app: &Host, theme: Theme) {
     app.emit(HostEvent::ThemeChanged { dark: is_dark });
 }
 
-/// Re-evaluates system theme on `WM_SETTINGCHANGE`, skipping GPUI wakeups when
-/// the app uses an explicit theme or `AppsUseLightTheme` did not change.
+/// Re-evaluates system light/dark mode and live Windows accent color on
+/// `WM_SETTINGCHANGE` / `WM_DWMCOLORIZATIONCOLORCHANGED`, refreshing even when an
+/// explicit Light/Dark theme is selected so accent color changes apply immediately
+/// while skipping redundant wakeups when neither mode nor accent changed.
 pub(super) fn sync_system_theme(app: &Host) {
     let theme = app.settings().get().theme;
-    if theme != Theme::System {
-        return;
-    }
-    let is_dark = dark(Theme::System);
+    let is_dark = dark(theme);
     let code = if is_dark { 2 } else { 1 };
-    if RUNTIME.system_dark.load(Ordering::Relaxed) == code {
+    let accent = current_accent_fingerprint();
+    let dark_changed = RUNTIME.system_dark.load(Ordering::Relaxed) != code;
+    let accent_changed = RUNTIME.system_accent.load(Ordering::Relaxed) != accent;
+    if !dark_changed && !accent_changed {
         return;
     }
-    apply_theme(app, Theme::System);
+    apply_theme(app, theme);
 }
 
 pub fn apply_language(app: &Host) {
@@ -433,11 +475,11 @@ pub fn apply_taskbar_monitor(app: &Host, monitor: &TaskbarMonitor) {
         return;
     }
     let look = TaskbarLook::from(monitor);
-    // Taskbar Monitor is fixed on the left side of the taskbar.
-    let fixed_place = crate::settings::TaskbarPlace::Start;
+    let place = monitor.place;
     if let Some(running) = running.as_ref() {
         running.place(
-            fixed_place,
+            place,
+            monitor.offsets,
             look,
             monitor.display.clone(),
             monitor.font.clone(),
@@ -450,7 +492,8 @@ pub fn apply_taskbar_monitor(app: &Host, monitor: &TaskbarMonitor) {
     let test = std::env::args().any(|arg| arg == "--test");
     match taskbar::Monitor::spawn(
         main,
-        fixed_place,
+        place,
+        monitor.offsets,
         look,
         monitor.display.clone(),
         monitor.font.clone(),
@@ -461,6 +504,14 @@ pub fn apply_taskbar_monitor(app: &Host, monitor: &TaskbarMonitor) {
             "taskbar monitor creation",
             alcor_core::diagnostics::io(&error),
         ),
+    }
+}
+
+/// Wakes the taskbar monitor thread immediately so it re-evaluates taskbar room
+/// after the taskbar media widget moves sides, resizes, or hides.
+pub(super) fn nudge_taskbar_monitor() {
+    if let Some(monitor) = RUNTIME.taskbar.lock().unwrap().as_ref() {
+        monitor.look();
     }
 }
 
@@ -498,6 +549,19 @@ pub fn set_test_taskbar_length(length: Option<i32>) {
 /// on a taskbar.
 pub fn taskbar_cut() -> Vec<String> {
     taskbar::cut()
+}
+
+/// Where the taskbar monitor lies, as the settings page offers its offset;
+/// asked, the monitor keeps working it out for a few seconds more (the page
+/// asks each time it is drawn) and says when it changes
+/// (`HostEvent::TaskbarReach`). None while the monitor shows nowhere or has
+/// not worked it out yet.
+pub fn taskbar_reach() -> Option<taskbar::Reach> {
+    let (reach, watched) = taskbar::watch_reach();
+    if !watched && let Some(monitor) = RUNTIME.taskbar.lock().unwrap().as_ref() {
+        monitor.wake();
+    }
+    reach
 }
 
 /// New readings for the taskbar monitor, one group per metric it shows.

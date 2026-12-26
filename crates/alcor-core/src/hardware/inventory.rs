@@ -3,12 +3,22 @@
 
 use std::collections::HashSet;
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
 pub struct HardwareInventory {
     pub board_product: String,
     pub board_manufacturer: String,
     pub os_name: String,
     pub os_detail: String,
+    #[serde(default)]
+    pub bios_version: String,
+    #[serde(default)]
+    pub bios_date: String,
+    #[serde(default)]
+    pub power_plan: String,
+    #[serde(default)]
+    pub hags_enabled: Option<bool>,
+    #[serde(default)]
+    pub gpu_drivers: Vec<String>,
     pub memory_modules: Vec<String>,
     pub monitors: Vec<String>,
     pub audio_devices: Vec<String>,
@@ -18,8 +28,12 @@ pub struct HardwareInventory {
 pub fn collect_hardware_inventory() -> HardwareInventory {
     let (board_manufacturer, board_product) = read_baseboard();
     let (os_name, os_detail) = read_os_info();
+    let (bios_version, bios_date) = read_bios_info();
+    let power_plan = read_active_power_plan_name();
+    let hags_enabled = read_hags_enabled();
+    let gpu_drivers = read_gpu_driver_versions();
     let memory_modules = read_smbios_memory_modules();
-    let monitors = read_monitors_edid();
+    let monitors = read_monitors_ccd();
     let audio_devices = read_hardware_audio_devices();
 
     HardwareInventory {
@@ -27,6 +41,11 @@ pub fn collect_hardware_inventory() -> HardwareInventory {
         board_manufacturer,
         os_name,
         os_detail,
+        bios_version,
+        bios_date,
+        power_plan,
+        hags_enabled,
+        gpu_drivers,
         memory_modules,
         monitors,
         audio_devices,
@@ -164,7 +183,52 @@ fn read_os_info() -> (String, String) {
         }
     }
     parts.push(arch.to_string());
-    (product, parts.join(" · "))
+    (product, parts.join(" / "))
+}
+
+/// Fast cached compact OS version string for UI headers (e.g. `"Windows 11 24H2 (26100)"`),
+/// reading only CurrentVersion registry values once per process without hardware enumeration.
+pub fn quick_os_version_label() -> String {
+    static CACHED: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    CACHED
+        .get_or_init(|| {
+            #[cfg(windows)]
+            {
+                use windows::Win32::System::Registry::HKEY_LOCAL_MACHINE;
+                const KEY: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion";
+                let build_str = reg_string(HKEY_LOCAL_MACHINE, KEY, "CurrentBuildNumber")
+                    .or_else(|| reg_string(HKEY_LOCAL_MACHINE, KEY, "CurrentBuild"))
+                    .unwrap_or_default();
+                let build_num: u32 = build_str.parse().unwrap_or(0);
+                let display_ver = reg_string(HKEY_LOCAL_MACHINE, KEY, "DisplayVersion")
+                    .or_else(|| reg_string(HKEY_LOCAL_MACHINE, KEY, "ReleaseId"))
+                    .unwrap_or_default();
+                let mut product = reg_string(HKEY_LOCAL_MACHINE, KEY, "ProductName")
+                    .unwrap_or_else(|| "Windows".to_string());
+                if build_num >= 22000 && product.contains("Windows 10") {
+                    product = product.replace("Windows 10", "Windows 11");
+                }
+                let product = product
+                    .strip_prefix("Microsoft ")
+                    .unwrap_or(&product)
+                    .trim()
+                    .to_string();
+                let mut out = product;
+                if !display_ver.is_empty() {
+                    out.push(' ');
+                    out.push_str(&display_ver);
+                }
+                if !build_str.is_empty() {
+                    out.push_str(&format!(" ({build_str})"));
+                }
+                out
+            }
+            #[cfg(not(windows))]
+            {
+                "Windows".to_string()
+            }
+        })
+        .clone()
 }
 
 #[cfg(windows)]
@@ -306,6 +370,436 @@ fn parse_smbios_mem_module(d: &[u8], strings: &[u8]) -> Option<String> {
         (None, Some(p)) => Some(format!("{head} ({p})")),
         (None, None) => Some(head),
     }
+}
+
+#[cfg(windows)]
+fn read_bios_info() -> (String, String) {
+    use windows::Win32::System::Registry::HKEY_LOCAL_MACHINE;
+    const KEY: &str = r"HARDWARE\DESCRIPTION\System\BIOS";
+    let ver = reg_string(HKEY_LOCAL_MACHINE, KEY, "BIOSVersion").unwrap_or_default();
+    let date = reg_string(HKEY_LOCAL_MACHINE, KEY, "BIOSReleaseDate").unwrap_or_default();
+    (ver, date)
+}
+
+#[cfg(windows)]
+fn read_hags_enabled() -> Option<bool> {
+    use windows::Win32::System::Registry::HKEY_LOCAL_MACHINE;
+    let val = reg_u32(
+        HKEY_LOCAL_MACHINE,
+        r"SYSTEM\CurrentControlSet\Control\GraphicsDrivers",
+        "HwSchMode",
+    )?;
+    Some(val == 2)
+}
+
+#[cfg(windows)]
+fn read_active_power_plan_name() -> String {
+    use windows::Win32::Foundation::{HLOCAL, LocalFree};
+    use windows::Win32::System::Power::{PowerGetActiveScheme, PowerReadFriendlyName};
+    use windows::core::GUID;
+    unsafe {
+        let mut scheme_ptr: *mut GUID = std::ptr::null_mut();
+        if PowerGetActiveScheme(None, &mut scheme_ptr).is_err() || scheme_ptr.is_null() {
+            return String::new();
+        }
+        let scheme = *scheme_ptr;
+        let _ = LocalFree(Some(HLOCAL(scheme_ptr.cast())));
+        let mut size = 0u32;
+        let _ = PowerReadFriendlyName(None, Some(&scheme), None, None, None, &mut size);
+        if size < 2 || size > 1024 {
+            return format!("{scheme:?}");
+        }
+        let mut buf = vec![0u8; size as usize];
+        if PowerReadFriendlyName(
+            None,
+            Some(&scheme),
+            None,
+            None,
+            Some(buf.as_mut_ptr()),
+            &mut size,
+        )
+        .is_err()
+        {
+            return format!("{scheme:?}");
+        }
+        let words: Vec<u16> = buf
+            .chunks_exact(2)
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .take_while(|&w| w != 0)
+            .collect();
+        String::from_utf16_lossy(&words).trim().to_string()
+    }
+}
+
+#[cfg(windows)]
+fn read_gpu_driver_versions() -> Vec<String> {
+    use windows::Win32::System::Registry::HKEY_LOCAL_MACHINE;
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    for i in 0..16u32 {
+        let sub = format!(
+            r"SYSTEM\CurrentControlSet\Control\Class\{{4d36e968-e325-11ce-bfc1-08002be10318}}\{i:04}"
+        );
+        let Some(desc) = reg_string(HKEY_LOCAL_MACHINE, &sub, "DriverDesc") else {
+            continue;
+        };
+        let ver = reg_string(HKEY_LOCAL_MACHINE, &sub, "DriverVersion").unwrap_or_default();
+        let date = reg_string(HKEY_LOCAL_MACHINE, &sub, "DriverDate").unwrap_or_default();
+        let entry = match (ver.is_empty(), date.is_empty()) {
+            (false, false) => format!("{desc} ({ver}, {date})"),
+            (false, true) => format!("{desc} ({ver})"),
+            (true, _) => desc,
+        };
+        if seen.insert(entry.clone()) {
+            out.push(entry);
+        }
+    }
+    out
+}
+
+#[cfg(windows)]
+struct EdidMeta {
+    friendly: String,
+    pnp_id: String,
+    diag_inches: Option<f64>,
+}
+
+#[cfg(windows)]
+fn parse_edid_meta(edid: &[u8]) -> Option<EdidMeta> {
+    if edid.len() < 128 || edid[0..8] != [0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x00] {
+        return None;
+    }
+    let mfr_bits = u16::from_be_bytes([edid[8], edid[9]]);
+    let c1 = (((mfr_bits >> 10) & 0x1F) as u8).saturating_add(b'@') as char;
+    let c2 = (((mfr_bits >> 5) & 0x1F) as u8).saturating_add(b'@') as char;
+    let c3 = ((mfr_bits & 0x1F) as u8).saturating_add(b'@') as char;
+    let prod_code = u16::from_le_bytes([edid[10], edid[11]]);
+    let pnp_id = format!("{c1}{c2}{c3}{prod_code:04X}");
+
+    let mut friendly = String::new();
+    for offset in [54usize, 72, 90, 108] {
+        if edid[offset] == 0 && edid[offset + 1] == 0 && edid[offset + 3] == 0xFC {
+            let text_bytes = &edid[(offset + 5)..(offset + 18)];
+            let raw: String = text_bytes
+                .iter()
+                .take_while(|&&b| b != 0x0A && b != 0x00)
+                .map(|&b| b as char)
+                .collect();
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() {
+                friendly = trimmed.to_string();
+                break;
+            }
+        }
+    }
+
+    let diag_inches = {
+        let mut mm_w = 0u32;
+        let mut mm_h = 0u32;
+        if edid[54] != 0 || edid[55] != 0 {
+            mm_w = u32::from(edid[66]) | (u32::from((edid[68] >> 4) & 0x0F) << 8);
+            mm_h = u32::from(edid[67]) | (u32::from(edid[68] & 0x0F) << 8);
+        }
+        if mm_w >= 100 && mm_h >= 60 {
+            Some(((mm_w as f64).hypot(mm_h as f64)) / 25.4)
+        } else if edid[21] > 0 && edid[22] > 0 {
+            Some(((edid[21] as f64).hypot(edid[22] as f64)) / 2.54)
+        } else {
+            None
+        }
+    };
+
+    Some(EdidMeta {
+        friendly,
+        pnp_id,
+        diag_inches: diag_inches.filter(|&d| (5.0..=120.0).contains(&d)),
+    })
+}
+
+#[cfg(windows)]
+fn read_edid_map() -> std::collections::HashMap<String, EdidMeta> {
+    use windows::Win32::Devices::DeviceAndDriverInstallation::{
+        DICS_FLAG_GLOBAL, DIGCF_DEVICEINTERFACE, DIGCF_PRESENT, DIREG_DEV, SP_DEVINFO_DATA,
+        SetupDiDestroyDeviceInfoList, SetupDiEnumDeviceInfo, SetupDiGetClassDevsW,
+        SetupDiGetDeviceInstanceIdW, SetupDiOpenDevRegKey,
+    };
+    use windows::Win32::System::Registry::{KEY_READ, REG_VALUE_TYPE, RegCloseKey, RegQueryValueExW};
+    use windows::core::{GUID, PCWSTR, w};
+
+    const GUID_DEVINTERFACE_MONITOR: GUID =
+        GUID::from_u128(0xe6f07b5f_ee97_4a90_b076_33f57bf4eaa7);
+
+    let mut map = std::collections::HashMap::new();
+    unsafe {
+        let Ok(set) = SetupDiGetClassDevsW(
+            Some(&GUID_DEVINTERFACE_MONITOR),
+            PCWSTR::null(),
+            None,
+            DIGCF_PRESENT | DIGCF_DEVICEINTERFACE,
+        ) else {
+            return map;
+        };
+
+        let mut idx = 0u32;
+        loop {
+            let mut dev = SP_DEVINFO_DATA {
+                cbSize: std::mem::size_of::<SP_DEVINFO_DATA>() as u32,
+                ..Default::default()
+            };
+            if SetupDiEnumDeviceInfo(set, idx, &mut dev).is_err() {
+                break;
+            }
+            idx += 1;
+            let mut id_buf = [0u16; 260];
+            let inst_key = if SetupDiGetDeviceInstanceIdW(set, &dev, Some(&mut id_buf), None).is_ok()
+            {
+                let len = id_buf.iter().position(|&c| c == 0).unwrap_or(id_buf.len());
+                String::from_utf16_lossy(&id_buf[..len])
+                    .to_ascii_uppercase()
+                    .replace('\\', "#")
+            } else {
+                String::new()
+            };
+            let Ok(hkey) = SetupDiOpenDevRegKey(
+                set,
+                &dev,
+                DICS_FLAG_GLOBAL.0,
+                0,
+                DIREG_DEV,
+                KEY_READ.0,
+            ) else {
+                continue;
+            };
+            let mut edid = [0u8; 256];
+            let mut len = edid.len() as u32;
+            let mut kind = REG_VALUE_TYPE::default();
+            let ok = RegQueryValueExW(
+                hkey,
+                w!("EDID"),
+                None,
+                Some(&mut kind),
+                Some(edid.as_mut_ptr()),
+                Some(&mut len),
+            )
+            .is_ok();
+            let _ = RegCloseKey(hkey);
+            if ok && len >= 128 {
+                if let Some(meta) = parse_edid_meta(&edid[..len as usize]) {
+                    if !inst_key.is_empty() {
+                        map.insert(inst_key, meta);
+                    }
+                }
+            }
+        }
+        let _ = SetupDiDestroyDeviceInfoList(set);
+    }
+    map
+}
+
+#[cfg(windows)]
+fn read_monitors_ccd() -> Vec<String> {
+    use windows::Win32::Devices::Display::{
+        DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO,
+        DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME, DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME,
+        DISPLAYCONFIG_DEVICE_INFO_HEADER, DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO,
+        DISPLAYCONFIG_MODE_INFO, DISPLAYCONFIG_PATH_INFO, DISPLAYCONFIG_SOURCE_DEVICE_NAME,
+        DISPLAYCONFIG_TARGET_DEVICE_NAME, DisplayConfigGetDeviceInfo, GetDisplayConfigBufferSizes,
+        QDC_ONLY_ACTIVE_PATHS, QueryDisplayConfig,
+    };
+    use windows::Win32::Foundation::POINT;
+    use windows::Win32::Graphics::Gdi::{
+        DEVMODEW, ENUM_CURRENT_SETTINGS, EnumDisplaySettingsExW, MONITOR_DEFAULTTONEAREST,
+        MonitorFromPoint,
+    };
+    use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+    use windows::core::PCWSTR;
+
+    let edid_map = read_edid_map();
+    let mut out = Vec::new();
+    unsafe {
+        let mut path_count = 0u32;
+        let mut mode_count = 0u32;
+        if GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut path_count, &mut mode_count)
+            .is_err()
+            || path_count == 0
+        {
+            return read_monitors_edid();
+        }
+        let mut paths = vec![DISPLAYCONFIG_PATH_INFO::default(); path_count as usize];
+        let mut modes = vec![DISPLAYCONFIG_MODE_INFO::default(); mode_count as usize];
+        if QueryDisplayConfig(
+            QDC_ONLY_ACTIVE_PATHS,
+            &mut path_count,
+            paths.as_mut_ptr(),
+            &mut mode_count,
+            modes.as_mut_ptr(),
+            None,
+        )
+        .is_err()
+        {
+            return read_monitors_edid();
+        }
+        paths.truncate(path_count as usize);
+
+        for path in &paths {
+            let mut target = DISPLAYCONFIG_TARGET_DEVICE_NAME {
+                header: DISPLAYCONFIG_DEVICE_INFO_HEADER {
+                    r#type: DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME,
+                    size: std::mem::size_of::<DISPLAYCONFIG_TARGET_DEVICE_NAME>() as u32,
+                    adapterId: path.targetInfo.adapterId,
+                    id: path.targetInfo.id,
+                },
+                ..Default::default()
+            };
+            let has_target = DisplayConfigGetDeviceInfo(&mut target.header) == 0;
+
+            let mut source = DISPLAYCONFIG_SOURCE_DEVICE_NAME {
+                header: DISPLAYCONFIG_DEVICE_INFO_HEADER {
+                    r#type: DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME,
+                    size: std::mem::size_of::<DISPLAYCONFIG_SOURCE_DEVICE_NAME>() as u32,
+                    adapterId: path.sourceInfo.adapterId,
+                    id: path.sourceInfo.id,
+                },
+                ..Default::default()
+            };
+            let has_source = DisplayConfigGetDeviceInfo(&mut source.header) == 0;
+
+            let friendly_ccd = if has_target {
+                let len = target
+                    .monitorFriendlyDeviceName
+                    .iter()
+                    .position(|&c| c == 0)
+                    .unwrap_or(target.monitorFriendlyDeviceName.len());
+                String::from_utf16_lossy(&target.monitorFriendlyDeviceName[..len])
+                    .trim()
+                    .to_string()
+            } else {
+                String::new()
+            };
+
+            let dev_path_upper = if has_target {
+                let len = target
+                    .monitorDevicePath
+                    .iter()
+                    .position(|&c| c == 0)
+                    .unwrap_or(target.monitorDevicePath.len());
+                String::from_utf16_lossy(&target.monitorDevicePath[..len]).to_ascii_uppercase()
+            } else {
+                String::new()
+            };
+
+            let edid_meta = edid_map
+                .iter()
+                .find(|(k, _)| !dev_path_upper.is_empty() && dev_path_upper.contains(k.as_str()))
+                .map(|(_, v)| v);
+
+            let name_base = if !friendly_ccd.is_empty() {
+                friendly_ccd
+            } else if let Some(m) = edid_meta {
+                if !m.friendly.is_empty() {
+                    format!("{} [{}]", m.friendly, m.pnp_id)
+                } else {
+                    m.pnp_id.clone()
+                }
+            } else if has_source {
+                let len = source
+                    .viewGdiDeviceName
+                    .iter()
+                    .position(|&c| c == 0)
+                    .unwrap_or(source.viewGdiDeviceName.len());
+                String::from_utf16_lossy(&source.viewGdiDeviceName[..len])
+                    .trim()
+                    .to_string()
+            } else {
+                "Display".to_string()
+            };
+
+            let mut label = if let Some(d) = edid_meta.and_then(|m| m.diag_inches) {
+                format!("{name_base} ({d:.1}\")")
+            } else {
+                name_base
+            };
+
+            // Resolution, refresh rate, and DPI via GDI + HiDpi
+            let mut details: Vec<String> = Vec::new();
+            if has_source {
+                let mut dm = DEVMODEW {
+                    dmSize: std::mem::size_of::<DEVMODEW>() as u16,
+                    ..Default::default()
+                };
+                if EnumDisplaySettingsExW(
+                    PCWSTR(source.viewGdiDeviceName.as_ptr()),
+                    ENUM_CURRENT_SETTINGS,
+                    &mut dm,
+                    windows::Win32::Graphics::Gdi::ENUM_DISPLAY_SETTINGS_FLAGS(0),
+                )
+                .as_bool()
+                {
+                    let w = dm.dmPelsWidth;
+                    let h = dm.dmPelsHeight;
+                    let hz = if path.targetInfo.refreshRate.Denominator > 0 {
+                        let exact = path.targetInfo.refreshRate.Numerator as f64
+                            / path.targetInfo.refreshRate.Denominator as f64;
+                        exact.round() as u32
+                    } else {
+                        dm.dmDisplayFrequency
+                    };
+                    if w > 0 && h > 0 {
+                        if hz > 0 {
+                            details.push(format!("{w}×{h} @ {hz} Hz"));
+                        } else {
+                            details.push(format!("{w}×{h}"));
+                        }
+                    }
+                    let pos = dm.Anonymous1.Anonymous2.dmPosition;
+                    let hmon = MonitorFromPoint(
+                        POINT {
+                            x: pos.x + (w as i32) / 2,
+                            y: pos.y + (h as i32) / 2,
+                        },
+                        MONITOR_DEFAULTTONEAREST,
+                    );
+                    let mut dpi_x = 96u32;
+                    let mut dpi_y = 96u32;
+                    if GetDpiForMonitor(hmon, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y).is_ok()
+                        && dpi_x >= 96
+                    {
+                        let pct = ((dpi_x as f32 / 96.0) * 100.0).round() as u32;
+                        details.push(format!("{pct}%"));
+                    }
+                }
+            }
+
+            // HDR state via CCD advanced color info
+            let mut color_info = DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO {
+                header: DISPLAYCONFIG_DEVICE_INFO_HEADER {
+                    r#type: DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO,
+                    size: std::mem::size_of::<DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO>() as u32,
+                    adapterId: path.targetInfo.adapterId,
+                    id: path.targetInfo.id,
+                },
+                ..Default::default()
+            };
+            if DisplayConfigGetDeviceInfo(&mut color_info.header) == 0 {
+                // Bit 1 of Anonymous.value is advancedColorEnabled
+                let enabled = (color_info.Anonymous.value & 0x2) != 0;
+                if enabled {
+                    details.push("HDR".to_string());
+                }
+            }
+
+            if !details.is_empty() {
+                label.push_str("  ");
+                label.push_str(&details.join(" / "));
+            }
+            out.push(label);
+        }
+    }
+
+    if out.is_empty() {
+        return read_monitors_edid();
+    }
+    out
 }
 
 #[cfg(windows)]

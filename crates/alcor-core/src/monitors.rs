@@ -19,8 +19,13 @@ pub enum Metric {
     Memory,
     /// Memory in use, bytes.
     MemoryUsed,
+    /// The hottest memory module's temperature.
+    MemoryTemperature,
     Gpu,
     GpuTemperature,
+    /// The GPU's hottest spot, where the driver reports it.
+    GpuHotspot,
+    GpuMemoryTemperature,
     /// Dedicated GPU memory in use, percent.
     GpuMemory,
     GpuClock,
@@ -34,6 +39,8 @@ pub enum Metric {
     DiskTemperature,
     /// Receive and send rates of all adapters.
     Network,
+    /// The fastest motherboard fan's speed.
+    BoardFan,
     /// The battery's charge.
     Battery,
     /// The battery's charge or discharge power in Watts (signed).
@@ -49,15 +56,18 @@ pub enum Metric {
 impl Metric {
     /// Every metric, in the order the components page offers them and the
     /// monitors show them: by device.
-    pub const ALL: [Metric; 20] = [
+    pub const ALL: [Metric; 24] = [
         Metric::Cpu,
         Metric::CpuTemperature,
         Metric::CpuClock,
         Metric::CpuPower,
         Metric::Memory,
         Metric::MemoryUsed,
+        Metric::MemoryTemperature,
         Metric::Gpu,
         Metric::GpuTemperature,
+        Metric::GpuHotspot,
+        Metric::GpuMemoryTemperature,
         Metric::GpuMemory,
         Metric::GpuClock,
         Metric::GpuPower,
@@ -66,6 +76,7 @@ impl Metric {
         Metric::DiskActive,
         Metric::DiskTemperature,
         Metric::Network,
+        Metric::BoardFan,
         Metric::Battery,
         Metric::BatteryPower,
         Metric::BatteryRemaining,
@@ -73,12 +84,14 @@ impl Metric {
     ];
 
     /// The metric reads one device of several when given one: a GPU, a
-    /// disk or a network adapter.
+    /// disk, a network adapter or a motherboard fan.
     pub fn per_device(self) -> bool {
         matches!(
             self,
             Metric::Gpu
                 | Metric::GpuTemperature
+                | Metric::GpuHotspot
+                | Metric::GpuMemoryTemperature
                 | Metric::GpuMemory
                 | Metric::GpuClock
                 | Metric::GpuPower
@@ -87,6 +100,7 @@ impl Metric {
                 | Metric::DiskActive
                 | Metric::DiskTemperature
                 | Metric::Network
+                | Metric::BoardFan
         )
     }
 
@@ -106,17 +120,27 @@ impl Metric {
 
     /// The metrics with limits of their own, in the order the thresholds
     /// list them.
-    pub const LIMITED: [Metric; 11] = [
+    pub const LIMITED: [Metric; 21] = [
         Metric::Cpu,
         Metric::CpuTemperature,
+        Metric::CpuClock,
+        Metric::CpuPower,
         Metric::Memory,
+        Metric::MemoryTemperature,
         Metric::Gpu,
         Metric::GpuTemperature,
+        Metric::GpuHotspot,
+        Metric::GpuMemoryTemperature,
         Metric::GpuMemory,
+        Metric::GpuClock,
+        Metric::GpuPower,
+        Metric::GpuFan,
+        Metric::Disk,
         Metric::DiskActive,
         Metric::DiskTemperature,
-        Metric::Battery,
         Metric::Network,
+        Metric::BoardFan,
+        Metric::Battery,
         Metric::Frametime,
     ];
 
@@ -155,6 +179,13 @@ pub struct Limit {
     /// flicker.
     #[serde(skip_serializing_if = "at_once")]
     pub hold: u8,
+    /// The high limit as it was when turned off, offered again as it is
+    /// turned back on; none while it is on.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub high_off: Option<f64>,
+    /// The critical limit as it was when turned off, as `high_off`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub critical_off: Option<f64>,
 }
 
 fn at_once(hold: &u8) -> bool {
@@ -163,17 +194,21 @@ fn at_once(hold: &u8) -> bool {
 
 impl Limit {
     /// What of it can be used: finite values of zero or more, and a hold on
-    /// offer.
+    /// offer. A limit kept while off goes once the limit is on.
     pub fn sanitized(self) -> Self {
         let usable = |value: Option<f64>| value.filter(|value| value.is_finite() && *value >= 0.);
+        let high = usable(self.high);
+        let critical = usable(self.critical);
         Self {
-            high: usable(self.high),
-            critical: usable(self.critical),
+            high,
+            critical,
             hold: if LIMIT_HOLDS.contains(&self.hold) {
                 self.hold
             } else {
                 0
             },
+            high_off: usable(self.high_off).filter(|_| high.is_none()),
+            critical_off: usable(self.critical_off).filter(|_| critical.is_none()),
         }
     }
 }
@@ -196,16 +231,15 @@ impl Thresholds {
             .unwrap_or_default()
     }
 
-    /// Only the limits that can be used, of metrics that have them, and
-    /// none that are the built-in ones anyway.
+    /// Keep non-default limits, including entries this version cannot apply,
+    /// so that saving settings preserves limits set by newer versions.
     pub fn sanitized(self) -> Self {
         Self(
             self.0
                 .into_iter()
                 .filter_map(|(name, limit)| {
                     let limit = limit.sanitized();
-                    let known = Metric::LIMITED.iter().any(|metric| metric.name() == name);
-                    (known && limit != Limit::default()).then_some((name, limit))
+                    (limit != Limit::default()).then_some((name, limit))
                 })
                 .collect(),
         )
@@ -429,7 +463,7 @@ pub struct DesktopMonitor {
 impl Default for DesktopMonitor {
     fn default() -> Self {
         Self {
-            enabled: true,
+            enabled: false,
             metrics: [
                 Metric::Cpu,
                 Metric::CpuTemperature,
@@ -490,6 +524,49 @@ impl From<TaskbarPlace> for String {
     }
 }
 
+/// The most the taskbar monitor keeps from where it sits, pixels at 100 %
+/// scale: more than any taskbar is long.
+pub const MAX_TASKBAR_OFFSET: u16 = 4000;
+
+/// How far the taskbar monitor keeps from where it sits on each side,
+/// pixels at 100 % scale, scaled as the taskbar is: beside the tray, from
+/// the tray (from News and interests where that shows beside it); at the
+/// taskbar's start, from its start (after the widgets button). Each side
+/// keeps its own, so the monitor that falls back to the tray takes the
+/// tray's. Where the room ends first, the monitor stops at its end and the
+/// offset stays as saved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct TaskbarOffsets {
+    pub tray: u16,
+    pub start: u16,
+}
+
+impl TaskbarOffsets {
+    /// The offset on `side`.
+    pub fn of(self, side: TaskbarPlace) -> u16 {
+        match side {
+            TaskbarPlace::Tray => self.tray,
+            TaskbarPlace::Start => self.start,
+        }
+    }
+
+    /// These offsets with `side`'s `offset`, at most `MAX_TASKBAR_OFFSET`.
+    pub fn with(self, side: TaskbarPlace, offset: u16) -> Self {
+        let offset = offset.min(MAX_TASKBAR_OFFSET);
+        match side {
+            TaskbarPlace::Tray => Self {
+                tray: offset,
+                ..self
+            },
+            TaskbarPlace::Start => Self {
+                start: offset,
+                ..self
+            },
+        }
+    }
+}
+
 /// How the taskbar monitor shows its readings. Stored as its name; one
 /// this version does not know reads as the default.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -498,6 +575,9 @@ pub enum TaskbarStyle {
     /// Names and values in two rows.
     #[default]
     Labels,
+    /// Names and values in two rows, each reading over its recent curve,
+    /// faint enough to read through.
+    Graphs,
     /// A tile per reading: its name and value over its recent curve.
     Curves,
     /// A rounded capsule per reading, marked with a dot in its device's
@@ -510,6 +590,7 @@ pub enum TaskbarStyle {
 impl From<String> for TaskbarStyle {
     fn from(name: String) -> Self {
         match name.as_str() {
+            "graphs" => TaskbarStyle::Graphs,
             "curves" => TaskbarStyle::Curves,
             "capsules" => TaskbarStyle::Capsules,
             "figures" => TaskbarStyle::Figures,
@@ -522,6 +603,7 @@ impl From<TaskbarStyle> for String {
     fn from(style: TaskbarStyle) -> Self {
         match style {
             TaskbarStyle::Labels => "labels",
+            TaskbarStyle::Graphs => "graphs",
             TaskbarStyle::Curves => "curves",
             TaskbarStyle::Capsules => "capsules",
             TaskbarStyle::Figures => "figures",
@@ -667,6 +749,10 @@ pub struct TaskbarMonitor {
     #[serde(deserialize_with = "lenient_order")]
     pub order: Vec<Metric>,
     pub place: TaskbarPlace,
+    /// How far it keeps from where it sits, on each side; offsets that do
+    /// not read (a hand edit) are none.
+    #[serde(deserialize_with = "lenient_monitor")]
+    pub offsets: TaskbarOffsets,
     pub style: TaskbarStyle,
     /// The text's size, for every style.
     pub size: TaskbarSize,
@@ -771,7 +857,7 @@ pub fn taskbar_swapped(swapped: &BTreeSet<String>) -> BTreeSet<String> {
 impl Default for TaskbarMonitor {
     fn default() -> Self {
         Self {
-            enabled: true,
+            enabled: false,
             metrics: [
                 Metric::Cpu,
                 Metric::CpuPower,
@@ -785,6 +871,7 @@ impl Default for TaskbarMonitor {
             .to_vec(),
             order: Vec::new(),
             place: TaskbarPlace::Start,
+            offsets: TaskbarOffsets::default(),
             style: TaskbarStyle::Curves,
             size: TaskbarSize::default(),
             font: String::new(),
@@ -950,20 +1037,12 @@ mod tests {
     }
 
     #[test]
-    fn memory_in_use_follows_the_share_and_clocks_have_no_limits() {
+    fn memory_in_use_follows_the_share_and_uptime_has_no_limits() {
         assert_eq!(Metric::MemoryUsed.limited_by(), Some(Metric::Memory));
         assert_eq!(Metric::Network.limited_by(), Some(Metric::Network));
-        for metric in [
-            Metric::CpuClock,
-            Metric::CpuPower,
-            Metric::GpuClock,
-            Metric::GpuPower,
-            Metric::GpuFan,
-            Metric::Disk,
-            Metric::Uptime,
-        ] {
-            assert_eq!(metric.limited_by(), None, "{metric:?}");
-        }
+        assert_eq!(Metric::CpuClock.limited_by(), Some(Metric::CpuClock));
+        assert_eq!(Metric::BoardFan.limited_by(), Some(Metric::BoardFan));
+        assert_eq!(Metric::Uptime.limited_by(), None);
     }
 
     #[test]
@@ -988,24 +1067,24 @@ mod tests {
         let thresholds: Thresholds = serde_json::from_value(serde_json::json!({
             "cpu": { "high": -3, "critical": 95, "hold": 7 },
             "gpu": {},
-            "cpuClock": { "high": 4000 },
             "fromANewerVersion": { "high": 1 },
         }))
         .unwrap();
         let kept = thresholds.sanitized();
-        assert_eq!(kept.0.len(), 1);
+        assert_eq!(kept.0.len(), 2);
         assert_eq!(
             kept.limit(Metric::Cpu),
             Limit {
                 high: None,
                 critical: Some(95.),
                 hold: 0,
+                high_off: None,
+                critical_off: None,
             }
         );
-        // Saved only as changed.
         assert_eq!(
             serde_json::to_value(&kept).unwrap(),
-            serde_json::json!({ "cpu": { "critical": 95.0 } })
+            serde_json::json!({ "cpu": { "critical": 95.0 }, "fromANewerVersion": { "high": 1.0 } })
         );
     }
 }

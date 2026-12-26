@@ -35,6 +35,8 @@ use gpui::*;
 
 #[path = "task_dialog.rs"]
 mod task_dialog;
+#[path = "window_icon.rs"]
+mod window_icon;
 
 pub(crate) struct WindowsWindow(pub Rc<WindowsWindowInner>);
 
@@ -115,6 +117,7 @@ pub struct WindowsWindowState {
 
 pub(crate) struct WindowsWindowInner {
     pub(crate) hwnd: HWND,
+    destroyed: Cell<bool>,
     pub(crate) dialog_owner: Rc<crate::dialog::DialogOwner>,
     drop_target_helper: IDropTargetHelper,
     pub(crate) state: WindowsWindowState,
@@ -318,6 +321,7 @@ impl WindowsWindowInner {
 
         Ok(Rc::new(Self {
             hwnd,
+            destroyed: Cell::new(false),
             dialog_owner: crate::dialog::DialogOwner::new(hwnd),
             drop_target_helper: context.drop_target_helper.clone(),
             state,
@@ -619,6 +623,8 @@ impl WindowsWindow {
         let this = context.inner.take().transpose()?;
         let hwnd = creation_result?;
         let this = this.unwrap();
+        let destroy_on_error = gpui_util::defer(|| destroy_window(hwnd));
+        window_icon::apply(hwnd, icon);
 
         register_drag_drop(&this)?;
         set_non_rude_hwnd(hwnd, true);
@@ -639,6 +645,7 @@ impl WindowsWindow {
             }));
         }
 
+        destroy_on_error.abort();
         Ok(Self(this))
     }
 }
@@ -661,6 +668,9 @@ impl rwh::HasDisplayHandle for WindowsWindow {
 
 impl Drop for WindowsWindow {
     fn drop(&mut self) {
+        if self.0.destroyed.get() {
+            return;
+        }
         self.0.dialog_owner.close();
         unsafe { ShowWindowAsync(self.0.hwnd, SW_HIDE).ok().log_err() };
         // `DestroyWindow` below sends `WM_SHOWWINDOW`; without a callback the
@@ -672,10 +682,8 @@ impl Drop for WindowsWindow {
             .executor
             .spawn(async move {
                 this.dialog_owner.when_idle().await;
-                let handle = this.hwnd;
-                unsafe {
-                    RevokeDragDrop(handle).log_err();
-                    DestroyWindow(handle).log_err();
+                if !this.destroyed.get() {
+                    destroy_window(this.hwnd);
                 }
             })
             .detach();
@@ -1634,6 +1642,7 @@ unsafe extern "system" fn window_procedure(
     let inner = unsafe { &*ptr };
     let result = if let Some(inner) = inner.upgrade() {
         if msg == WM_NCDESTROY {
+            inner.destroyed.set(true);
             inner.dialog_owner.close();
         }
         inner.handle_msg(hwnd, msg, wparam, lparam)
@@ -1850,9 +1859,19 @@ fn set_non_rude_hwnd(hwnd: HWND, non_rude: bool) {
 
 /// Whether the window's contents can reach the screen: it's shown, not
 /// minimized, and not cloaked by DWM, which hides windows on other virtual
-/// desktops without changing their visible state.
+/// desktops without changing their visible state. None can while nobody can
+/// see the desktop (`frame_clock::set_desktop_unseen`), nor can one drawn
+/// through DirectComposition while no compositor runs.
 pub(crate) fn is_window_presentable(hwnd: HWND) -> bool {
-    unsafe { IsWindowVisible(hwnd).as_bool() && !IsIconic(hwnd).as_bool() && !is_cloaked(hwnd) }
+    is_window_presentable_with(hwnd, crate::frame_clock::compositor_running())
+}
+
+/// The frame clock reads the state of the compositor once for all windows.
+pub(crate) fn is_window_presentable_with(hwnd: HWND, compositor: bool) -> bool {
+    !crate::frame_clock::desktop_unseen()
+        && unsafe { IsWindowVisible(hwnd).as_bool() && !IsIconic(hwnd).as_bool() }
+        && !is_cloaked(hwnd)
+        && crate::frame_clock::frames_reach_compositor(hwnd, compositor)
 }
 
 fn is_cloaked(hwnd: HWND) -> bool {

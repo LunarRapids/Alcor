@@ -7,7 +7,7 @@ use alcor_core::connections::Connection;
 use alcor_core::hardware::DiskStats;
 use alcor_core::services::ServiceInfo;
 use alcor_core::startup::StartupItem;
-use alcor_core::{ProcessRow, Snapshot, WebViewRole};
+use alcor_core::{ProcessRow, Snapshot, SubprocessRole, WebViewRole};
 use serde_json::Value;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -22,7 +22,7 @@ pub use core_grid::{CoreArrangement, CoreCaption, CoreGrid, core_grid_columns};
 pub use process_rows::{process_rows, scoped_key, split_scope, summarize_services};
 pub use process_tree::tree_parents;
 pub use sensor_layout::{PresentedCpuSensors, PresentedLimit, PresentedMetric, SensorFieldMask};
-pub use timeline::{CPU_TEMPERATURE_SERIES, SeriesKey, Timeline, cpu_temperature};
+pub use timeline::{CPU_TEMPERATURE_SERIES, SeriesKey, Timeline, battery_power, cpu_temperature};
 pub use user_groups::{
     USER_FOLDS, USER_GROUPING, USER_SECTION, UserGroup, UserGrouping, UserGroups, UserHeading,
 };
@@ -49,20 +49,9 @@ pub fn contains_folded(haystack: &str, needle: &str) -> bool {
     crate::search_fold::contains(haystack, needle)
 }
 
-/// Checks whether decimal `pid` starts with `prefix` without heap allocation.
-pub fn pid_starts_with(mut pid: u32, prefix: &str) -> bool {
-    let mut buf = [0u8; 10];
-    let mut pos = buf.len();
-    loop {
-        pos -= 1;
-        buf[pos] = b'0' + (pid % 10) as u8;
-        pid /= 10;
-        if pid == 0 {
-            break;
-        }
-    }
-    buf[pos..].starts_with(prefix.as_bytes())
-}
+/// Lives with the search terms that use it (`search_fold::Query::finds_pid`),
+/// which this module depends on rather than the other way round.
+pub use crate::search_fold::pid_starts_with;
 pub fn boolean(value: &Value, key: &str) -> bool {
     value.get(key).and_then(Value::as_bool).unwrap_or(false)
 }
@@ -242,10 +231,54 @@ pub(super) fn web_role(p: &ProcessRow) -> Option<String> {
         web.role.as_str()
     )))
 }
+/// Localized label for a command-line inferred subprocess role.
+pub fn subprocess_role_text(role: SubprocessRole) -> Option<String> {
+    let key = match role {
+        SubprocessRole::Browser => "processes.webView.role.browser",
+        SubprocessRole::Renderer => "processes.webView.role.renderer",
+        SubprocessRole::Extension => "processes.subprocess.role.extension",
+        SubprocessRole::Gpu => "processes.webView.role.gpu",
+        SubprocessRole::Network => "processes.webView.role.network",
+        SubprocessRole::Storage => "processes.webView.role.storage",
+        SubprocessRole::Audio => "processes.webView.role.audio",
+        SubprocessRole::Media => "processes.subprocess.role.media",
+        SubprocessRole::Utility => "processes.webView.role.utility",
+        SubprocessRole::Crashpad => "processes.webView.role.crashpad",
+        SubprocessRole::Plugin => "processes.subprocess.role.plugin",
+        SubprocessRole::Unknown => return None,
+    };
+    Some(alcor_core::i18n::text(key))
+}
+/// Summary label for a subprocess: its primary Work Unit (with `+N` when more
+/// share the same process), or its fallback command-line role.
+pub fn subprocess_label(p: &ProcessRow) -> Option<String> {
+    let sub = p.subprocess.as_deref()?;
+    if let Some(first) = sub.work_units.first() {
+        let extra = sub.work_units.len() - 1;
+        return Some(if extra == 0 {
+            first.title.as_ref().to_owned()
+        } else {
+            alcor_core::tr!(
+                "processes.subprocess.more",
+                title = first.title.as_ref(),
+                count = extra
+            )
+        });
+    }
+    sub.role.and_then(subprocess_role_text)
+}
+/// Fallback role label without dynamic Work Unit titles (used for column-width
+/// measurement so long tab titles do not widen the Name column).
+pub(super) fn subprocess_static_role(p: &ProcessRow) -> Option<String> {
+    p.subprocess
+        .as_deref()
+        .and_then(|s| s.role)
+        .and_then(subprocess_role_text)
+}
 /// The text beside a process titled by its executable name or WebView2 host.
 pub(super) fn process_detail(p: &ProcessRow) -> String {
-    match web_role(p) {
-        Some(role) => format!("{} · {role}", p.name),
+    match subprocess_label(p).or_else(|| web_role(p)) {
+        Some(role) => format!("{} {role}", p.name),
         None if web_title(p).is_some() => p.name.as_ref().to_owned(),
         None => p.description.as_deref().unwrap_or("").to_owned(),
     }
@@ -1347,7 +1380,7 @@ mod tests {
             ("App", "app.exe")
         );
         // A lone WebView2 process names its role beside the executable.
-        assert!(apps[1].detail.starts_with("msedgewebview2.exe · "));
+        assert!(apps[1].detail.starts_with("msedgewebview2.exe "));
         for mode in ["list", "tree"] {
             let rows = rows_of(&processes, mode, "", "pid", false, &none);
             assert_eq!(
@@ -2217,7 +2250,7 @@ mod tests {
     #[test]
     fn every_view_lists_each_users_processes_under_one_heading() {
         let processes = user_processes();
-        for &mode in ProcessView::ALL {
+        for mode in [ProcessView::List, ProcessView::Apps, ProcessView::Tree] {
             let rows = grouped_rows(
                 &processes,
                 &two_users(),
@@ -2241,7 +2274,7 @@ mod tests {
             // own user's tree; folded branches and app members stay folded.
             let expected: [&[u32]; 3] = match mode {
                 ProcessView::List => [&[20, 21, 22], &[30, 31], &[4, 10, 40, 41]],
-                ProcessView::Apps => [&[20, 22], &[30], &[4, 10, 40, 41]],
+                ProcessView::Apps | ProcessView::Treemap => [&[20, 22], &[30], &[4, 10, 40, 41]],
                 ProcessView::Tree => [&[20, 22], &[30], &[4, 40, 41]],
             };
             for (group, expected) in groups.iter().zip(expected) {
@@ -2499,7 +2532,7 @@ mod tests {
     #[test]
     fn a_folded_user_shows_only_a_heading_with_its_totals() {
         let processes = user_processes();
-        for &mode in ProcessView::ALL {
+        for mode in [ProcessView::List, ProcessView::Apps, ProcessView::Tree] {
             let rows = grouped_rows(
                 &processes,
                 &two_users(),

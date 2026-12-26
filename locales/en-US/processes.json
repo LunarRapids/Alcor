@@ -1,4 +1,16 @@
 {
+  "treemap": {
+    "unattributed": "Unattributed",
+    "idle": "Idle",
+    "mode": {
+      "cpu": "CPU",
+      "memory": "Memory",
+      "sideBySide": "Side by side",
+      "stacked": "Stacked"
+    },
+    "other": "Other",
+    "filtered": "Not matched"
+  },
   "visibility": {
     "toggle": "Hide system processes",
     "show": "Show system processes",
@@ -52,7 +64,7 @@
   },
   "filtered": "The list is filtered by the search",
   "orderHeld": "Sorting is paused. Readings still update. Move the pointer away or close the menu or dialog to resume sorting.",
-  "groupIn": "{user} · {group}",
+  "groupIn": "{user} / {group}",
   "groupPlace": "{index} / {total}",
   "column": {
     "name": {
@@ -354,6 +366,10 @@
     "ioOtherOpsTotal": {
       "label": "Total other I/O ops",
       "title": "Total other I/O operations over the process lifetime."
+    },
+    "signature": {
+      "label": "Digital signature",
+      "title": "Who signed the program file, or that it is unsigned or its signature failed verification."
     }
   },
   "noMatch": "No processes match “{query}”",
@@ -428,6 +444,8 @@
     "suspend": "Suspend process",
     "resume": "Resume process",
     "addRule": "Add rule",
+    "checkFileLock": "Check file locks",
+    "goToService": "Go to service",
     "gameRules": "Game recognition",
     "gameWhitelist": "Add to game whitelist",
     "gameBlacklist": "Add to ignore list",
@@ -501,6 +519,9 @@
   "leak": {
     "kind": {
       "handles": "Handle leak",
+      "memory": "Memory leak",
+      "nonpagedPool": "Kernel pool leak",
+      "gpuMemory": "VRAM leak",
       "children": "Piling children",
       "orphans": "Leftover process"
     },
@@ -511,27 +532,48 @@
     "handlesExtreme": "Holds {handles} handles, far more than processes usually do",
     "handlesExtremeGrowing": "Holds {handles} handles, far more than processes usually do, and gained {growth} more in {span}",
     "handlesGrowing": "Handle count kept rising for {span}, up {growth} to {handles}",
+    "memoryExtreme": "Private committed memory reached {amount} (over half of physical RAM) and grew by {growth} in {span}",
+    "memoryGrowing": "Private committed memory kept rising for {span}, up {growth} to {amount}",
+    "gpuMemoryGrowing": "Dedicated GPU memory kept rising for {span}, up {growth} to {amount}",
+    "nonpagedPoolExtreme": "Kernel nonpaged pool reached {amount}, far above normal levels",
+    "nonpagedPoolExtremeGrowing": "Kernel nonpaged pool reached {amount}, far above normal levels, and grew by {growth} in {span}",
+    "nonpagedPoolGrowing": "Kernel nonpaged pool kept rising for {span}, up {growth} to {amount}",
     "childrenGrowing": "Started {growth} child processes in {span} that never exited; {children} are running now",
     "orphansIdle": "{instances} {name} processes outlived their parent and used no processor time for at least {span}",
     "brief": {
       "handles": "{handles} handles",
+      "memory": "{amount} RAM",
+      "nonpagedPool": "{amount} nonpaged pool",
+      "gpuMemory": "{amount} VRAM",
       "children": "{children} child processes",
       "orphans": "{instances} leftover instances"
     },
     "title": {
       "handles": "Possible handle leak",
+      "memory": "Possible memory leak",
+      "nonpagedPool": "Elevated kernel nonpaged pool",
+      "gpuMemory": "Possible VRAM leak",
       "children": "Child processes keep piling up",
       "orphans": "Leftover processes"
     },
     "advice": {
       "handles": "Ending or restarting the process releases these handles. If it keeps happening, update or uninstall the software it belongs to.",
+      "memory": "Save work and restart the process to reclaim memory. If it keeps happening, update the application or check its extensions.",
+      "nonpagedPool": "Usually caused by a network, graphics, security, or storage driver. Check the top pool tags below to locate the driver; restarting Windows clears the pool temporarily.",
+      "gpuMemory": "Restart the app or game to release GPU memory. If it keeps happening, update the graphics driver or review graphics settings.",
       "children": "Expand the process to see its child processes and end the ones no longer needed. If it keeps happening, update or uninstall the software it belongs to.",
       "orphans": "These are usually left behind by closed terminals or tools. End them once you're sure they're no longer needed."
     },
     "trend": {
-      "handles": "Handles · last {span}",
-      "children": "Child processes · last {span}"
+      "handles": "Handles (last {span})",
+      "memory": "Private committed memory (last {span})",
+      "nonpagedPool": "Kernel nonpaged pool (last {span})",
+      "gpuMemory": "Dedicated GPU memory (last {span})",
+      "children": "Child processes (last {span})"
     },
+    "poolTagsTitle": "Top kernel driver pool tags (Top 5)",
+    "poolTagCopy": "Copy tag",
+    "poolTagCopied": "Copied pool tag {tag}",
     "ignore": "Ignore this program",
     "ignored": "Resource leaks in {name} won't be pointed out. You can restore this in Settings.",
     "undo": "Undo",
@@ -558,6 +600,54 @@
     "bringToFront": "Bring to front",
     "restore": "Restore",
     "minimize": "Minimize",
-    "maximize": "Maximize"
+    "maximize": "Maximize",
+    "topmost": "Always on top",
+    "opacity": "Opacity",
+    "opacityPreset": "{pct}% opacity",
+    "restoreDefaults": "Restore",
+    "hung": "Not responding",
+    "protected": "Protected or system windows cannot be pinned or made translucent.",
+    "accessDenied": "Target window runs at a higher privilege level."
+  },
+  "subprocess": {
+    "more": "{title} (+{count})",
+    "role": {
+      "extension": "Extension process",
+      "media": "Media service",
+      "plugin": "Plugin process"
+    }
+  },
+  "marks": {
+    "hung": "Not responding",
+    "hungFor": "Window not responding for about {span}",
+    "hungMember": "A window of {name} not responding for about {span}",
+    "hungCount": {
+      "one": "{count} process with a window not responding, the longest for about {span}",
+      "other": "{count} processes with a window not responding, the longest for about {span}"
+    },
+    "x86": "32-bit",
+    "x86Hint": "32-bit program",
+    "x86Count": {
+      "one": "{count} 32-bit process",
+      "other": "{count} 32-bit processes"
+    },
+    "elevated": "Running as administrator",
+    "elevatedCount": {
+      "one": "{count} process running as administrator",
+      "other": "{count} processes running as administrator"
+    },
+    "invalid": "Invalid signature",
+    "invalidHint": "The digital signature failed verification",
+    "invalidReason": "The digital signature failed verification: {reason}",
+    "invalidCount": {
+      "one": "{count} process whose digital signature failed verification",
+      "other": "{count} processes whose digital signature failed verification"
+    },
+    "unsigned": "Unsigned",
+    "unsignedHint": "The program file has no digital signature, so its publisher can’t be confirmed",
+    "unsignedCount": {
+      "one": "{count} process whose program file has no digital signature",
+      "other": "{count} processes whose program files have no digital signature"
+    }
   }
 }

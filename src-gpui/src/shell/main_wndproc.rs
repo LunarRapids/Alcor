@@ -1,5 +1,19 @@
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
+
+static TEMP_MAIN_TOPMOST: AtomicBool = AtomicBool::new(false);
+static DESK_DESIGNER_DIRTY: AtomicBool = AtomicBool::new(false);
+
+/// Updates whether the Desktop Monitor layout designer has unsaved changes.
+pub(crate) fn set_desk_designer_dirty(dirty: bool) {
+    DESK_DESIGNER_DIRTY.store(dirty, Ordering::Release);
+}
+
+/// Fast atomic check used by `WM_CLOSE` to decide whether closing the main
+/// window should pause and ask the user about unsaved layout changes.
+pub(crate) fn desk_designer_is_dirty() -> bool {
+    DESK_DESIGNER_DIRTY.load(Ordering::Acquire)
+}
 
 use alcor_core::tr;
 use windows::{
@@ -114,24 +128,61 @@ fn tray_menu(app: &Host, hwnd: HWND) {
             return;
         };
         let show = wide(&tr!("tray.show"));
-        let gamebar_label = if app.settings().get().desktop_monitor.enabled {
+        let settings = app.settings().get();
+        let gamebar_label = if settings.desktop_monitor.enabled {
             wide(&tr!("tray.hideDesktop"))
         } else {
             wide(&tr!("tray.showDesktop"))
         };
-        let replay_label = if super::alcor_runtime::is_replay_active() {
+        let is_rec = super::alcor_runtime::is_recording();
+        let is_rec_paused = super::alcor_runtime::is_record_paused();
+        let rec_label = if is_rec {
+            let secs = super::alcor_runtime::record_progress()
+                .map(|(s, _)| s)
+                .unwrap_or(0);
+            let time = format!("{:02}:{:02}", secs / 60, secs % 60);
+            wide(&tr!("tray.stopRecord", time = time))
+        } else {
+            wide(&tr!("tray.startRecord"))
+        };
+        let rec_pause_label = if is_rec_paused {
+            wide(&tr!("tray.resumeRecord"))
+        } else {
+            wide(&tr!("tray.pauseRecord"))
+        };
+        let replay_active = super::alcor_runtime::is_replay_active();
+        let replay_label = if replay_active {
             wide(&tr!("tray.stopReplay"))
         } else {
             wide(&tr!("tray.startReplay"))
         };
         let save_replay_label = wide(&tr!("tray.saveReplay"));
+        let screenshot_label = wide(&tr!("tray.screenshot"));
+        let preset_cycle_label = wide(&tr!("tray.cyclePreset"));
         let quit = wide(&tr!("tray.quit"));
+
         let _ = AppendMenuW(menu, MF_STRING, 1, PCWSTR(show.as_ptr()));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-        let _ = AppendMenuW(menu, MF_STRING, 4, PCWSTR(gamebar_label.as_ptr()));
+        let _ = AppendMenuW(menu, MF_STRING, 7, PCWSTR(rec_label.as_ptr()));
+        if is_rec {
+            let _ = AppendMenuW(menu, MF_STRING, 8, PCWSTR(rec_pause_label.as_ptr()));
+        }
         let _ = AppendMenuW(menu, MF_STRING, 5, PCWSTR(replay_label.as_ptr()));
-        if super::alcor_runtime::is_replay_active() {
+        if replay_active {
             let _ = AppendMenuW(menu, MF_STRING, 6, PCWSTR(save_replay_label.as_ptr()));
+        }
+        if settings.alcor.screenshot.enabled {
+            let _ = AppendMenuW(menu, MF_STRING, 9, PCWSTR(screenshot_label.as_ptr()));
+        }
+        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+        let _ = AppendMenuW(menu, MF_STRING, 4, PCWSTR(gamebar_label.as_ptr()));
+        if settings.alcor.desktop_presets.len() > 1 {
+            let _ = AppendMenuW(menu, MF_STRING, 10, PCWSTR(preset_cycle_label.as_ptr()));
+        }
+        let mod_win_count = super::alcor_window_ctrl::modified_window_count();
+        if mod_win_count > 0 {
+            let restore_label = wide(&tr!("tray.restoreWindows", count = mod_win_count));
+            let _ = AppendMenuW(menu, MF_STRING, 11, PCWSTR(restore_label.as_ptr()));
         }
         if let Some(version) = RUNTIME.update.lock().unwrap().as_deref() {
             let text = wide(&tr!("tray.update", version = version));
@@ -161,8 +212,30 @@ fn tray_menu(app: &Host, hwnd: HWND) {
             }
             3 => app.exit(0),
             4 => super::alcor_runtime::toggle_gamebar(app),
-            5 => super::alcor_runtime::toggle_replay(app),
-            6 => super::alcor_runtime::save_replay(app),
+            5 => {
+                let app_c = app.clone();
+                std::thread::spawn(move || super::alcor_runtime::toggle_replay(&app_c));
+            }
+            6 => {
+                let app_c = app.clone();
+                std::thread::spawn(move || super::alcor_runtime::save_replay(&app_c));
+            }
+            7 => {
+                let app_c = app.clone();
+                std::thread::spawn(move || super::alcor_runtime::toggle_record(&app_c));
+            }
+            8 => {
+                let app_c = app.clone();
+                std::thread::spawn(move || super::alcor_runtime::toggle_record_pause(&app_c));
+            }
+            9 => {
+                let app_c = app.clone();
+                std::thread::spawn(move || super::alcor_runtime::take_screenshot(&app_c));
+            }
+            10 => super::alcor_runtime::cycle_desk_preset(app),
+            11 => {
+                let _ = super::alcor_window_ctrl::restore_all_modified_windows();
+            }
             _ => {}
         }
     }
@@ -176,6 +249,8 @@ const NIN_KEYSELECT: u32 = WM_USER | 1;
 enum TrayAction {
     /// A click: show or hide the window.
     Toggle,
+    /// Middle-click quick action on the tray icon.
+    Middle,
     /// Enter or Space on the icon.
     KeyToggle,
     /// A right click or the menu key: the quick panel or the menu.
@@ -197,6 +272,7 @@ enum TrayAction {
 fn tray_action(event: u32, version_4: bool) -> Option<TrayAction> {
     match event {
         WM_LBUTTONUP => Some(TrayAction::Toggle),
+        WM_MBUTTONUP => Some(TrayAction::Middle),
         NIN_KEYSELECT => Some(TrayAction::KeyToggle),
         WM_CONTEXTMENU => Some(TrayAction::Context),
         WM_RBUTTONUP if !version_4 => Some(TrayAction::Context),
@@ -309,6 +385,7 @@ fn taskbar_action(app: &Host, action: taskbar::Action) {
         }
         taskbar::Action::Leave => close_taskbar_card(app),
         taskbar::Action::Cut => app.emit(HostEvent::TaskbarCut),
+        taskbar::Action::Reach => app.emit(HostEvent::TaskbarReach),
     }
 }
 
@@ -409,6 +486,28 @@ fn tray_callback(app: &Host, hwnd: HWND, w: WPARAM, l: LPARAM) {
             close_card();
             toggle_main_by_click(app);
         }
+        TrayAction::Middle => {
+            close_card();
+            let action = app.settings().get().alcor.tray_middle_action;
+            match action {
+                crate::settings::TrayMiddleAction::None => {}
+                crate::settings::TrayMiddleAction::ToggleDesktopMonitor => {
+                    super::alcor_runtime::toggle_gamebar(app);
+                }
+                crate::settings::TrayMiddleAction::QuickScreenshot => {
+                    let app_c = app.clone();
+                    std::thread::spawn(move || super::alcor_runtime::take_screenshot(&app_c));
+                }
+                crate::settings::TrayMiddleAction::ToggleRecord => {
+                    let app_c = app.clone();
+                    std::thread::spawn(move || super::alcor_runtime::toggle_record(&app_c));
+                }
+                crate::settings::TrayMiddleAction::SaveReplay => {
+                    let app_c = app.clone();
+                    std::thread::spawn(move || super::alcor_runtime::save_replay(&app_c));
+                }
+            }
+        }
         TrayAction::KeyToggle => {
             let mut last = RUNTIME.key_select.lock().unwrap();
             if last.is_some_and(|at| at.elapsed() < std::time::Duration::from_millis(300)) {
@@ -452,7 +551,17 @@ pub(super) unsafe extern "system" fn procedure(
     _id: usize,
     _data: usize,
 ) -> LRESULT {
+    let transition = super::session_power::message(hwnd, message, w, l);
     if let Some(app) = RUNTIME.host.get() {
+        if let Some(paused) = transition {
+            app.app().sampler.send(Control::Standby(paused));
+            if let Some(worker) = RUNTIME.tray.lock().unwrap().as_ref() {
+                worker.set_standby(paused);
+            }
+            if let Some(monitor) = RUNTIME.taskbar.lock().unwrap().as_ref() {
+                monitor.power_changed();
+            }
+        }
         if message != 0 && message == taskbar_created_message() {
             if let Some(worker) = RUNTIME.tray.lock().unwrap().clone() {
                 worker.recreate();
@@ -474,7 +583,7 @@ pub(super) unsafe extern "system" fn procedure(
             return LRESULT(0);
         }
         if message == WM_CLOSE {
-            if crate::frontend::desk_designer_is_dirty() {
+            if desk_designer_is_dirty() {
                 app.emit(HostEvent::DesignerClosePrompt);
                 return LRESULT(0);
             }
@@ -490,9 +599,45 @@ pub(super) unsafe extern "system" fn procedure(
         if message == WM_SETFOCUS {
             app.app().sampler.send(Control::Refresh);
             super::hotkey::retry_failed(app);
+            // Layer-1 topmost anti-deadlock: if Alcor has pinned an external window,
+            // temporarily lift Alcor into the topmost band while focused so it can never be buried.
+            if super::alcor_window_ctrl::has_tracked_topmost_window() {
+                let ex = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) } as u32;
+                if (ex & WS_EX_TOPMOST.0) == 0 {
+                    TEMP_MAIN_TOPMOST.store(true, Ordering::Release);
+                    let _ = unsafe {
+                        SetWindowPos(
+                            hwnd,
+                            Some(HWND_TOPMOST),
+                            0,
+                            0,
+                            0,
+                            0,
+                            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                        )
+                    };
+                }
+            }
         }
         if message == WM_KILLFOCUS {
             app.emit(HostEvent::Blur);
+            if TEMP_MAIN_TOPMOST.swap(false, Ordering::AcqRel) {
+                let _ = unsafe {
+                    SetWindowPos(
+                        hwnd,
+                        Some(HWND_NOTOPMOST),
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                    )
+                };
+            }
+        }
+        if message == WM_ENDSESSION && w.0 != 0 {
+            let ft = app.settings().get().alcor.fault_trace;
+            alcor_app::fault_trace::mark_clean_shutdown(&ft);
         }
         if message == WM_SETTINGCHANGE || message == 0x0320
         /* WM_DWMCOLORIZATIONCOLORCHANGED */

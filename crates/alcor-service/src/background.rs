@@ -751,6 +751,7 @@ mod tests {
             system: Default::default(),
             hardware: Default::default(),
             processes: vec![process(42, 10)],
+            windows: Vec::new(),
             sessions: Vec::new(),
             leaks: Vec::new(),
             process_network: false,

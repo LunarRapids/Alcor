@@ -17,6 +17,7 @@ mod data;
 mod fonts;
 mod hotkey;
 mod language;
+mod name_marks;
 mod power;
 mod privilege;
 mod results;
@@ -103,6 +104,13 @@ impl Desktop {
         self.request(
             crate::app_command::AppCommand::RuleStats,
             Some(Answer::RuleStats),
+            crate::app_command::RequestMeta::default(),
+            window,
+            cx,
+        );
+        self.request(
+            crate::app_command::AppCommand::AiAccessStatus,
+            Some(Answer::AiAccess),
             crate::app_command::RequestMeta::default(),
             window,
             cx,
@@ -364,6 +372,7 @@ impl Desktop {
                 cards.push(self.net_unit_card(cx));
                 cards.push(self.hotkey_card(window, cx));
                 cards.push(self.config_backup_card(cx));
+                cards.push(self.data_storage_card(window, cx));
             }
             "privilege" => {
                 cards.push(self.administrator_card(false, window, cx));
@@ -373,6 +382,7 @@ impl Desktop {
                 }
                 cards.push(self.rtss_card(window, cx));
                 cards.push(self.telemetry_shm_card(window, cx));
+                cards.push(self.ai_access_card(window, cx));
                 cards.push(self.task_manager_card(cx));
             }
             "data" => {
@@ -435,20 +445,6 @@ impl Desktop {
                     "settings.vitals.desc",
                     vec![self.vitals_mode_setting(cx)],
                 ));
-                cards.push(self.setting_text(
-                    "processVisibility",
-                    "EyeOffIcon",
-                    "settings.visibility.title",
-                    "settings.visibility.desc",
-                    vec![self.visibility_editor_button(cx)],
-                ));
-                cards.push(self.setting_text(
-                    "gameRules",
-                    "FilterIcon",
-                    "settings.gameRules.title",
-                    "settings.gameRules.desc",
-                    vec![self.game_rules_editor_button(cx)],
-                ));
                 let hold = self.toggle(
                     "holdOrder",
                     label("settings.holdOrder.title"),
@@ -466,6 +462,21 @@ impl Desktop {
                     "settings.holdOrder.title",
                     "settings.holdOrder.desc",
                     vec![hold],
+                ));
+                cards.push(self.name_marks_setting(window, cx));
+                cards.push(self.setting_text(
+                    "processVisibility",
+                    "EyeOffIcon",
+                    "settings.visibility.title",
+                    "settings.visibility.desc",
+                    vec![self.visibility_editor_button(cx)],
+                ));
+                cards.push(self.setting_text(
+                    "gameRules",
+                    "FilterIcon",
+                    "settings.gameRules.title",
+                    "settings.gameRules.desc",
+                    vec![self.game_rules_editor_button(cx)],
                 ));
                 self.rule_cards(&mut cards, window, cx);
             }

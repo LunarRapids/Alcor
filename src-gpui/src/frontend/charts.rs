@@ -306,22 +306,14 @@ impl MetricFormat {
         }
     }
 }
-/// Watts with sensible precision: 7.4, 78, and the sub-watt readings of an
-/// idle integrated GPU kept: 0.012.
+/// Watts with a fixed single decimal place (e.g. 0.0, 7.4, 78.2) so live
+/// readings never jitter width across magnitudes.
 pub(in crate::frontend) fn watts(value: f64) -> String {
-    if value > 0. && value < 1. {
-        crate::regional::number!("{value:.3}")
-    } else {
-        watts_tenths(value)
-    }
+    watts_tenths(value)
 }
-/// Watts to a tenth below 10 W, as the history page shows them: 7.4, 78.
+/// Watts with a fixed single decimal place.
 pub(in crate::frontend) fn watts_tenths(value: f64) -> String {
-    if value < 10. {
-        crate::regional::number!("{value:.1}")
-    } else {
-        format!("{}", value.round())
-    }
+    crate::regional::number!("{value:.1}")
 }
 /// A byte rate with its unit always shown: "0 KB/s", "312 KB/s", "1.2 MB/s".
 pub(in crate::frontend) fn byte_rate(bytes: f64) -> String {
@@ -1946,6 +1938,13 @@ impl Desktop {
             .unwrap_or(system);
         cx.set_reduce_motion(!motion);
         self.nav.icon_motions.set_still(!motion);
+        // Reduced motion scrolls without a glide: the wheel, page keys and
+        // track clicks land in the next frame instead of following the spring.
+        gpui_kit::gpui::smooth_scroll::set_curve(if motion {
+            gpui_kit::gpui::smooth_scroll::WheelCurve::Spring
+        } else {
+            gpui_kit::gpui::smooth_scroll::WheelCurve::Immediate
+        });
         // Native window transitions have their own choice, independent of the UI.
         crate::window_motion::set_enabled(
             self.host
@@ -2046,17 +2045,24 @@ impl Desktop {
         }
 
         let target_period = motion::frame_period(mode, Some(refresh));
-        let every = (target_period.as_secs_f64() / refresh.as_secs_f64())
-            .round()
-            .clamp(1., 16.) as u8;
+        let every = match mode {
+            // Respect the 120 FPS Fluid ceiling on 144/160/165/180/240 Hz displays via clean
+            // integer vblank divisors (zero judder, ~50% lower CPU/GPU draw wakes on 160-180 Hz).
+            motion::Mode::Fluid => ((target_period.as_secs_f64() - 0.0004) / refresh.as_secs_f64())
+                .ceil()
+                .clamp(1., 16.) as u8,
+            _ => (target_period.as_secs_f64() / refresh.as_secs_f64())
+                .round()
+                .clamp(1., 16.) as u8,
+        };
         let paced = matches!(mode, motion::Mode::Fluid | motion::Mode::Balanced)
-            && target_period > refresh + Duration::from_millis(1);
+            && (every > 1 || target_period > refresh + Duration::from_millis(1));
         let vblanks = if every > 1 || paced {
             self.charts
                 .layer
                 .as_ref()
                 .and_then(|layer| layer.read(cx).last_balanced_at)
-                .map_or(1, |last| {
+                .map_or(every.max(1), |last| {
                     let target = target_period.max(refresh * u32::from(every));
                     let remaining = target.saturating_sub(last.elapsed());
                     ((remaining.as_secs_f64() / refresh.as_secs_f64())
@@ -2082,9 +2088,16 @@ impl Desktop {
                 };
                 let refresh = motion::display_refresh(window.refresh_interval(cx));
                 let target_period = motion::frame_period(mode, Some(refresh));
-                let every = (target_period.as_secs_f64() / refresh.as_secs_f64())
-                    .round()
-                    .clamp(1., 16.) as u32;
+                let every = match mode {
+                    motion::Mode::Fluid => {
+                        ((target_period.as_secs_f64() - 0.0004) / refresh.as_secs_f64())
+                            .ceil()
+                            .clamp(1., 16.) as u32
+                    }
+                    _ => (target_period.as_secs_f64() / refresh.as_secs_f64())
+                        .round()
+                        .clamp(1., 16.) as u32,
+                };
                 let paced = every > 1
                     || (matches!(mode, motion::Mode::Fluid | motion::Mode::Balanced)
                         && target_period > refresh + Duration::from_millis(1));
@@ -2101,16 +2114,19 @@ impl Desktop {
                 } else {
                     true
                 };
+                if due && paced
+                    && let Some(layer) = &this.charts.layer
+                {
+                    let now = Instant::now();
+                    layer.update(cx, |layer, _| layer.last_balanced_at = Some(now));
+                }
+                // Schedule the follow-up vblank tick BEFORE `animate_charts` marks `ChartLayer`
+                // dirty for this frame; otherwise `on_next_frame_after_vblanks` sees `is_dirty()`
+                // and collapses `vblanks > 1` down to 1, waking the UI thread on every single vblank!
+                this.schedule_chart_tick(window, cx);
                 if due {
-                    if paced
-                        && let Some(layer) = &this.charts.layer
-                    {
-                        let now = Instant::now();
-                        layer.update(cx, |layer, _| layer.last_balanced_at = Some(now));
-                    }
                     this.animate_charts(window, cx);
                 }
-                this.schedule_chart_tick(window, cx);
             });
         });
     }

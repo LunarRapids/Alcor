@@ -96,6 +96,8 @@ pub(in crate::frontend) struct Scrollbar {
     /// A horizontal bar in its own rail just below this scroller (the process
     /// table's `.hscroll`), rather than over the scroller's bottom edge.
     rail_below: Option<ScrollHandle>,
+    /// The scroller's stretch past an end, left out of its bounds.
+    stretch: Option<bounce::Stretch>,
     dark: bool,
 }
 
@@ -113,6 +115,7 @@ pub(in crate::frontend) fn scrollbar(
         border: px(0.),
         view: None,
         rail_below: None,
+        stretch: None,
         dark,
     }
 }
@@ -148,8 +151,24 @@ impl Scrollbar {
         self
     }
 
-    fn geometry(&self) -> Option<Geometry> {
+    /// A scroller that stretches past its ends (`bounce`): the stretch moves
+    /// the scroller's bounds with its content, and the bar stays.
+    pub fn stretch(mut self, stretch: bounce::Stretch) -> Self {
+        self.stretch = Some(stretch);
+        self
+    }
+
+    /// Where the scroller is, without its stretch.
+    fn viewport(&self) -> Bounds<Pixels> {
         let viewport = self.handle.bounds();
+        match (&self.stretch, self.axis) {
+            (Some(stretch), Axis::Vertical) => stretch.unstretched(viewport),
+            _ => viewport,
+        }
+    }
+
+    fn geometry(&self) -> Option<Geometry> {
+        let viewport = self.viewport();
         let max = self.handle.max_offset();
         let offset = self.handle.offset();
         let border = self.border;

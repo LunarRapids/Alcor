@@ -42,6 +42,41 @@ impl Desktop {
     pub(in crate::frontend) fn rebuild_rows(&mut self, hold: bool, cx: &mut Context<Self>) {
         self.rebuild_rows_prepared(hold, None, cx);
     }
+
+    /// Skip rebuilding the process table while the main window is hidden or minimized
+    /// unless order-holding, multi-select, details pane, or a window pick needs it.
+    pub(in crate::frontend) fn defer_process_rows(&self, window: &Window) -> bool {
+        let hidden_or_minimized = !window.is_visible()
+            || self
+                .host
+                .get_window("main")
+                .is_some_and(|w| w.is_minimized().unwrap_or(false));
+        self.options.fixture.is_none()
+            && self.snapshot.is_some()
+            && self.hidden_since.is_some()
+            && hidden_or_minimized
+            && !self.holds_order()
+            && !self.picking()
+            && (self.process_focus().is_none() || !self.details_shown())
+            && self.process.pending_window_pick.is_none()
+    }
+
+    pub(in crate::frontend) fn resume_process_rows(&mut self, cx: &mut Context<Self>) {
+        if self.options.fixture.is_none()
+            && self
+                .snapshot
+                .as_deref()
+                .is_some_and(|s| s.processes.is_empty())
+        {
+            return;
+        }
+        if std::mem::take(&mut self.process.rows_deferred) && self.nav.page == Page::Processes {
+            self.refresh_width_rows(Some(WIDTH_ROWS_EVERY), cx);
+            self.rebuild_rows(self.holds_order(), cx);
+            cx.notify();
+        }
+    }
+
     pub(in crate::frontend) fn rebuild_rows_prepared(
         &mut self,
         hold: bool,
@@ -49,6 +84,7 @@ impl Desktop {
         cx: &mut Context<Self>,
     ) {
         let started = Instant::now();
+        self.process.rows_deferred = false;
         let mut rows = if let Some(rows) = prepared {
             rows
         } else if self.nav.page == Page::Processes {

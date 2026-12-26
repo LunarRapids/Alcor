@@ -1,40 +1,29 @@
-//! The answers to queries, from what the instance has measured already.
+//! Read-only answers for Alcor MCP queries from live telemetry and hardware state.
 //!
-//! Left out whatever the query: command lines and environments, window
-//! titles, account and domain names, network connections and their
-//! addresses, adapters' MAC and IP addresses, serial numbers, a service's
-//! command line and a startup item's arguments. Paths write the user's
-//! folders as variables (`format::path`). Disk details (SMART) and file
-//! handle scans are no queries at all: the first sends commands to storage
-//! drivers, some of which (Intel RST) have hung or crashed on them, and the
-//! second reads which files every process holds.
+//! Privacy guardrails (strictly omitted across all tools):
+//! command lines and environments, window titles, account and domain names,
+//! network connections and addresses, adapter MAC/IP addresses, hardware serial
+//! numbers, service command lines, and startup item arguments. User folders in
+//! paths are redacted to environment variables (`format::path`).
 //!
-//! Quantities carry their unit in their name (`memoryMiB`, `readKiBps`);
-//! what is not known is null, never 0.
+//! Quantities carry their unit in their name (`memoryMiB`, `readKiBps`, `watts`);
+//! unknown values are `null`, never `0`.
 
-use std::ops::Range;
-use std::path::Path;
 use std::sync::Arc;
 
 use alcor_core::Snapshot;
-use alcor_core::history::{self, HistoryEvent, ResourceKind};
 use alcor_core::process::ProcessRow;
 use alcor_core::services::ServiceInfo;
 use alcor_core::startup::StartupItem;
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 
 use super::format::{iso, kibps, mib, path, round1};
-use super::protocol::{HistorySort, ProcessSort, Query, Refusal};
+use super::protocol::{ProcessSort, Query, Refusal};
 
-/// What answers are made of. The host gives the instance's own state.
+/// What answers are made of: live state supplied by the running Alcor host.
 pub trait Sources {
-    /// The latest sample.
+    /// The latest sampled system snapshot.
     fn snapshot(&self) -> Option<Arc<Snapshot>>;
-    /// Runs `read` with the history folder, under the lock that keeps it
-    /// from moving meanwhile.
-    fn history(&self, read: &mut dyn FnMut(&Path));
-    /// Whether history is being recorded now.
-    fn recording(&self) -> bool;
     fn services(&self) -> Result<Vec<ServiceInfo>, String>;
     fn startup(&self) -> Vec<StartupItem>;
     /// Unix milliseconds.
@@ -43,6 +32,41 @@ pub trait Sources {
     fn offset_at(&self, ms: i64) -> i32;
     /// Folders written as their variables in paths, longest first.
     fn folders(&self) -> &[(String, &'static str)];
+    /// Live Alcor gaming FPS / RTSS telemetry JSON fragment (optional).
+    fn gaming_telemetry(&self) -> Value {
+        Value::Null
+    }
+    /// Static hardware/OS specification summary from Alcor's System page (optional).
+    fn system_specs(&self) -> Value {
+        Value::Null
+    }
+    /// Live Alcor hardware Recording & Instant Replay status JSON (optional).
+    fn recording_status(&self) -> Value {
+        Value::Null
+    }
+    /// Read-only Fault Trace summary.
+    fn fault_trace_summary(&self) -> Value {
+        crate::fault_trace::mcp_summary()
+    }
+    /// Read-only Game Stutter Trace summary.
+    fn stutter_trace_summary(&self) -> Value {
+        crate::stutter_trace::mcp_summary()
+    }
+    /// Read-only system health audit (hung windows, leaks, broken startup items, live net bandwidth).
+    fn health_audit(&self) -> Value {
+        Value::Null
+    }
+    /// Current Desktop/Minimal/Taskbar monitor layout & presets.
+    fn monitor_layout(&self) -> Value {
+        Value::Null
+    }
+    /// Tiered MCP write/control dispatcher (enforces 3-tier opt-in permissions & safety redlines).
+    fn execute_control(&self, _query: &Query) -> Result<Value, Refused> {
+        Err((
+            Refusal::Unavailable,
+            "Control tools are not supported in this host.".to_owned(),
+        ))
+    }
 }
 
 pub type Refused = (Refusal, String);
@@ -64,7 +88,6 @@ pub fn client_of(snapshot: &Snapshot, bridge: u32) -> Option<String> {
     let find = |pid: u32| snapshot.processes.iter().find(|p| p.pid == pid);
     let mut child = find(bridge)?;
     for _ in 0..4 {
-        // A parent started after its child is another process with a reused ID.
         let parent = find(child.ppid)
             .filter(|p| p.pid != child.pid && p.create_time.0 <= child.create_time.0)?;
         if !LAUNCHERS
@@ -83,9 +106,16 @@ pub fn client_of(snapshot: &Snapshot, bridge: u32) -> Option<String> {
 }
 
 fn client_name(value: &str) -> Option<String> {
-    let clean: String = value.chars().filter(|c| {
-        !c.is_control() && !matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
-    }).collect();
+    let clean: String = value
+        .chars()
+        .filter(|c| {
+            !c.is_control()
+                && !matches!(
+                    c,
+                    '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
+                )
+        })
+        .collect();
     let clean = clean.split_whitespace().collect::<Vec<_>>().join(" ");
     let mut chars = clean.chars();
     let mut name: String = chars.by_ref().take(64).collect();
@@ -96,12 +126,12 @@ fn client_name(value: &str) -> Option<String> {
     (!name.is_empty()).then_some(name)
 }
 
-/// The longest range a history query reads, as the history page allows.
-const MAX_RANGE_MS: i64 = 400 * 24 * 3600 * 1000;
-
 pub fn answer(query: &Query, sources: &dyn Sources) -> Result<Value, Refused> {
     match query {
         Query::Overview => overview(sources),
+        Query::HardwareTelemetry => hardware_telemetry(sources),
+        Query::SystemSpecs => system_specs(sources),
+        Query::RecordingStatus => Ok(sources.recording_status()),
         Query::Processes {
             sort,
             limit,
@@ -109,70 +139,24 @@ pub fn answer(query: &Query, sources: &dyn Sources) -> Result<Value, Refused> {
             by_name,
         } => processes(sources, *sort, *limit, name.as_deref(), *by_name),
         Query::Process { pid } => process(sources, *pid),
-        Query::HistoryMetrics { from, to } => {
-            range(*from, *to)?;
-            let channels = with_history(sources, |dir| history::channels(dir, *from, *to))?;
-            let time = Times(sources);
-            Ok(json!({
-                "metrics": channels.iter().map(|c| json!({
-                    "key": c.key,
-                    "label": c.label,
-                    "unit": c.unit,
-                    "group": c.group,
-                    "device": c.device,
-                    "first": time.at(c.first),
-                    "last": time.at(c.last),
-                })).collect::<Vec<_>>(),
-            }))
-        }
-        Query::HistorySeries {
-            keys,
-            from,
-            to,
-            points,
-        } => series(sources, keys, *from, *to, *points),
-        Query::HistoryEvents { from, to, limit } => events(sources, *from, *to, *limit),
-        Query::HistoryProcesses {
-            from,
-            to,
-            sort,
-            limit,
-        } => history_processes(sources, *from, *to, *sort, *limit),
-        Query::HistoryMoment { at, limit } => moment(sources, *at, *limit),
         Query::Services { state, name, limit } => {
             services(sources, state.as_deref(), name.as_deref(), *limit)
         }
         Query::Startup => Ok(startup(sources)),
+        Query::FaultTraceSummary => Ok(sources.fault_trace_summary()),
+        Query::StutterTraceSummary => Ok(sources.stutter_trace_summary()),
+        Query::HealthAudit => Ok(sources.health_audit()),
+        Query::MonitorLayout => Ok(sources.monitor_layout()),
+        Query::ConfigureDesktopMonitor { .. }
+        | Query::ConfigureTaskbarMonitor { .. }
+        | Query::ControlCapture { .. }
+        | Query::SetProcessPriority { .. }
+        | Query::UpdateGameRules { .. } => sources.execute_control(query),
     }
-}
-
-fn invalid(message: impl Into<String>) -> Refused {
-    (Refusal::Invalid, message.into())
 }
 
 fn unavailable(message: impl Into<String>) -> Refused {
     (Refusal::Unavailable, message.into())
-}
-
-fn range(from: i64, to: i64) -> Result<(), Refused> {
-    if from >= to {
-        return Err(invalid("`from` must be before `to`."));
-    }
-    if to.abs_diff(from) > MAX_RANGE_MS as u64 {
-        return Err(invalid("A range is at most 400 days."));
-    }
-    Ok(())
-}
-
-fn with_history<R>(sources: &dyn Sources, read: impl FnOnce(&Path) -> R) -> Result<R, Refused> {
-    let mut read = Some(read);
-    let mut out = None;
-    sources.history(&mut |dir| {
-        if let Some(read) = read.take() {
-            out = Some(read(dir));
-        }
-    });
-    out.ok_or_else(|| unavailable("History is not available."))
 }
 
 fn latest(sources: &dyn Sources) -> Result<Arc<Snapshot>, Refused> {
@@ -191,6 +175,17 @@ impl Times<'_> {
 
 fn round_opt(value: Option<f32>) -> Option<f64> {
     value.map(|v| round1(f64::from(v)))
+}
+
+fn battery_watts(rate_mw: Option<i32>) -> Option<f64> {
+    rate_mw.map(|mw| round1(f64::from(mw) / 1000.0))
+}
+
+fn battery_health_percent(designed: Option<u32>, full: Option<u32>) -> Option<f64> {
+    match (designed, full) {
+        (Some(d), Some(f)) if d > 0 => Some(round1((f64::from(f) / f64::from(d) * 100.0).min(100.0))),
+        _ => None,
+    }
 }
 
 fn overview(sources: &dyn Sources) -> Result<Value, Refused> {
@@ -243,15 +238,21 @@ fn overview(sources: &dyn Sources) -> Result<Value, Refused> {
     let gpus: Vec<_> = hardware
         .gpus
         .iter()
-        .map(|g| {
+        .enumerate()
+        .map(|(index, g)| {
             json!({
+                "index": index,
                 "name": g.info.name,
                 "usagePercent": round1(f64::from(g.util)),
                 "dedicatedUsedMiB": mib(g.dedicated_used),
                 "dedicatedTotalMiB": mib(g.info.dedicated_total),
                 "sharedUsedMiB": mib(g.shared_used),
                 "celsius": round_opt(g.temperature),
+                "hotspotCelsius": round_opt(g.details.as_deref().and_then(|d| d.hotspot_c)),
+                "memoryCelsius": round_opt(g.details.as_deref().and_then(|d| d.memory_c)),
+                "clockMHz": round_opt(g.clock_mhz),
                 "watts": round_opt(g.board_power.or(g.power)),
+                "fanRpm": g.fan_rpm,
             })
         })
         .collect();
@@ -263,6 +264,9 @@ fn overview(sources: &dyn Sources) -> Result<Value, Refused> {
                 "percent": round1(f64::from(b.percent)),
                 "state": b.state,
                 "pluggedIn": b.plugged_in,
+                "watts": battery_watts(b.rate),
+                "remainingSeconds": b.remaining,
+                "healthPercent": battery_health_percent(b.info.designed_capacity, b.info.full_capacity),
             })
         })
         .collect();
@@ -280,8 +284,6 @@ fn overview(sources: &dyn Sources) -> Result<Value, Refused> {
             })
         })
         .collect();
-    let recording = sources.recording();
-    let recorded = with_history(sources, history::range).ok().flatten();
     Ok(json!({
         "now": time.at(now),
         "sampledAt": time.at(snapshot.timestamp),
@@ -306,7 +308,10 @@ fn overview(sources: &dyn Sources) -> Result<Value, Refused> {
             "usedPercent": used_percent,
             "committedMiB": mib(system.commit_used),
             "commitLimitMiB": mib(system.commit_limit),
+            "pageFileUsedMiB": system.page_file.as_ref().map(|p| mib(p.in_use)),
+            "pageFileTotalMiB": system.page_file.as_ref().map(|p| mib(p.size)),
             "cachedMiB": mib(system.cached),
+            "hottestCelsius": round_opt(hardware.memory_sensors.as_deref().and_then(|m| m.hottest_celsius())),
         },
         "disks": disks,
         "networkAdapters": adapters,
@@ -319,32 +324,193 @@ fn overview(sources: &dyn Sources) -> Result<Value, Refused> {
         },
         "perProcessNetwork": snapshot.process_network,
         "suspectedLeaks": leaks,
-        "history": {
-            "recording": recording,
-            "from": recorded.map(|(from, _)| time.at(from)),
-            "to": recorded.map(|(_, to)| time.at(to)),
-        },
     }))
 }
 
-/// Disk bytes per second, read and written; the process's I/O where disk
-/// traffic is not measured.
+fn hardware_telemetry(sources: &dyn Sources) -> Result<Value, Refused> {
+    let snapshot = latest(sources)?;
+    let time = Times(sources);
+    let now = sources.now();
+    let system = &snapshot.system;
+    let hardware = &snapshot.hardware;
+    let sensors = hardware.cpu_sensors.as_ref();
+
+    let gpus: Vec<_> = hardware
+        .gpus
+        .iter()
+        .enumerate()
+        .map(|(index, g)| {
+            let vram_percent = if g.info.dedicated_total > 0 {
+                Some(round1(
+                    g.dedicated_used as f64 / g.info.dedicated_total as f64 * 100.0,
+                ))
+            } else {
+                None
+            };
+            json!({
+                "index": index,
+                "name": g.info.name,
+                "usagePercent": round1(f64::from(g.util)),
+                "vramPercent": vram_percent,
+                "dedicatedUsedMiB": mib(g.dedicated_used),
+                "dedicatedTotalMiB": mib(g.info.dedicated_total),
+                "sharedUsedMiB": mib(g.shared_used),
+                "celsius": round_opt(g.temperature),
+                "hotspotCelsius": round_opt(g.details.as_deref().and_then(|d| d.hotspot_c)),
+                "memoryCelsius": round_opt(g.details.as_deref().and_then(|d| d.memory_c)),
+                "clockMHz": round_opt(g.clock_mhz),
+                "watts": round_opt(g.board_power.or(g.power)),
+                "powerLimitWatts": round_opt(g.board_power_limit),
+                "fanRpm": g.fan_rpm,
+                "voltageMv": g.voltage_mv,
+                "driverVersion": g.info.driver_version,
+            })
+        })
+        .collect();
+
+    let batteries: Vec<_> = hardware
+        .batteries
+        .iter()
+        .map(|b| {
+            json!({
+                "percent": round1(f64::from(b.percent)),
+                "state": b.state,
+                "pluggedIn": b.plugged_in,
+                "critical": b.critical,
+                "watts": battery_watts(b.rate),
+                "remainingSeconds": b.remaining,
+                "voltageMv": b.voltage,
+                "celsius": round_opt(b.temperature),
+                "healthPercent": battery_health_percent(b.info.designed_capacity, b.info.full_capacity),
+                "cycleCount": b.info.cycle_count,
+            })
+        })
+        .collect();
+
+    Ok(json!({
+        "now": time.at(now),
+        "sampledAt": time.at(snapshot.timestamp),
+        "cpu": {
+            "name": hardware.cpu.name,
+            "usagePercent": round1(f64::from(system.cpu)),
+            "clockMHz": hardware.cpu_mhz,
+            "packageCelsius": round_opt(sensors.and_then(|s| s.package_celsius)),
+            "packageWatts": round_opt(hardware.power.package.or(sensors.and_then(|s| s.package_watts))),
+            "thermalThrottling": sensors.and_then(|s| s.thermal_throttling),
+            "sensorState": sensors.map(|s| s.state.as_str()),
+        },
+        "memory": {
+            "usedPercent": round1(system.mem_used as f64 / system.mem_total.max(1) as f64 * 100.),
+            "usedMiB": mib(system.mem_used),
+            "totalMiB": mib(system.mem_total),
+            "pageFileUsedMiB": system.page_file.as_ref().map(|p| mib(p.in_use)),
+            "pageFileTotalMiB": system.page_file.as_ref().map(|p| mib(p.size)),
+            "hottestCelsius": round_opt(hardware.memory_sensors.as_deref().and_then(|m| m.hottest_celsius())),
+            "temperaturesCelsius": hardware.memory_sensors.as_deref().map(|m| {
+                m.temperatures
+                    .iter()
+                    .map(|t| json!({ "address": format!("0x{:02X}", t.address), "celsius": round1(f64::from(t.celsius)) }))
+                    .collect::<Vec<_>>()
+            }),
+        },
+        "boardFans": sensors.map(|s| {
+            s.board_fans
+                .iter()
+                .map(|f| json!({ "channel": f.channel, "rpm": f.rpm.round() as u32 }))
+                .collect::<Vec<_>>()
+        }),
+        "gpus": gpus,
+        "batteries": batteries,
+        "gaming": sources.gaming_telemetry(),
+    }))
+}
+
+fn system_specs(sources: &dyn Sources) -> Result<Value, Refused> {
+    let snapshot = latest(sources)?;
+    let hardware = &snapshot.hardware;
+    let host_specs = sources.system_specs();
+    let gpus: Vec<_> = hardware
+        .gpus
+        .iter()
+        .enumerate()
+        .map(|(index, g)| {
+            json!({
+                "index": index,
+                "name": g.info.name,
+                "dedicatedTotalMiB": mib(g.info.dedicated_total),
+                "driverVersion": g.info.driver_version,
+                "driverDate": g.info.driver_date,
+            })
+        })
+        .collect();
+    let disks: Vec<_> = hardware
+        .disks
+        .iter()
+        .map(|d| {
+            json!({
+                "index": d.info.index,
+                "model": d.info.model,
+                "ssd": d.info.ssd,
+                "sizeGiB": round1(d.info.size as f64 / (1u64 << 30) as f64),
+                "volumes": d.info.volumes,
+            })
+        })
+        .collect();
+    let batteries: Vec<_> = hardware
+        .batteries
+        .iter()
+        .map(|b| {
+            json!({
+                "chemistry": b.info.chemistry,
+                "designedCapacityMwh": b.info.designed_capacity,
+                "fullCapacityMwh": b.info.full_capacity,
+                "healthPercent": battery_health_percent(b.info.designed_capacity, b.info.full_capacity),
+                "cycleCount": b.info.cycle_count,
+            })
+        })
+        .collect();
+    Ok(json!({
+        "cpu": {
+            "name": hardware.cpu.name,
+            "physicalCores": hardware.cpu.cores,
+            "logicalProcessors": snapshot.system.logical_cpus,
+        },
+        "memoryTotalMiB": mib(snapshot.system.mem_total),
+        "gpus": gpus,
+        "disks": disks,
+        "batteries": batteries,
+        "inventory": host_specs,
+    }))
+}
+
 fn disk_rates(p: &ProcessRow) -> (Option<u64>, Option<u64>) {
     (p.disk_read, p.disk_write)
 }
 
-fn sort_value(p: &ProcessRow, sort: ProcessSort, network: bool) -> f64 {
+fn network_rates(p: &ProcessRow, network: bool) -> Option<(u64, u64)> {
+    (network && p.create_time.is_known()).then_some((p.net_received, p.net_sent))
+}
+
+/// What `sort` ranks a process by, or `None` when it is not measured.
+fn sort_value(p: &ProcessRow, sort: ProcessSort, network: bool) -> Option<f64> {
     match sort {
-        ProcessSort::Cpu => f64::from(p.cpu),
-        ProcessSort::Memory => p.private_ws as f64,
-        ProcessSort::Disk => {
-            let (read, write) = disk_rates(p);
-            (read.unwrap_or(0) + write.unwrap_or(0)) as f64
-        }
-        ProcessSort::Network if network => (p.net_received + p.net_sent) as f64,
-        ProcessSort::Network => 0.,
-        ProcessSort::Gpu => f64::from(p.gpu),
+        ProcessSort::Cpu => (!p.counters_pending).then(|| f64::from(p.cpu)),
+        ProcessSort::Memory => (!p.counters_pending).then_some(p.private_ws as f64),
+        ProcessSort::Disk => match disk_rates(p) {
+            (None, None) => None,
+            (read, write) => Some((read.unwrap_or(0) + write.unwrap_or(0)) as f64),
+        },
+        ProcessSort::Network => network_rates(p, network).map(|(r, s)| (r + s) as f64),
+        ProcessSort::Gpu => (!p.counters_pending).then(|| f64::from(p.gpu)),
     }
+}
+
+/// Highest first, and whatever is not measured after everything that is, a
+/// measured 0 included.
+fn highest_first(a: Option<f64>, b: Option<f64>) -> std::cmp::Ordering {
+    b.is_some()
+        .cmp(&a.is_some())
+        .then_with(|| b.unwrap_or_default().total_cmp(&a.unwrap_or_default()))
 }
 
 fn matches(p: &ProcessRow, name: Option<&str>) -> bool {
@@ -374,13 +540,13 @@ fn process_row(p: &ProcessRow, network: bool, time: &Times<'_>) -> Value {
         "name": p.name,
         "description": p.description,
         "startedAt": (p.create_time.0 > 0).then(|| time.at(p.create_time.0)),
-        "cpuPercent": round1(f64::from(p.cpu)),
-        "memoryMiB": mib(p.private_ws),
+        "cpuPercent": (!p.counters_pending).then(|| round1(f64::from(p.cpu))),
+        "memoryMiB": (!p.counters_pending).then(|| mib(p.private_ws)),
         "diskReadKiBps": read.map(|v| kibps(v as f64)),
         "diskWriteKiBps": write.map(|v| kibps(v as f64)),
-        "networkKiBps": network.then(|| kibps((p.net_received + p.net_sent) as f64)),
-        "gpuPercent": round1(f64::from(p.gpu)),
-        "gpuMemoryMiB": p.gpu_dedicated.map(mib),
+        "networkKiBps": network_rates(p, network).map(|(r, s)| kibps((r + s) as f64)),
+        "gpuPercent": (!p.counters_pending).then(|| round1(f64::from(p.gpu))),
+        "gpuMemoryMiB": p.gpu_dedicated.filter(|_| !p.counters_pending).map(mib),
     });
     if !flags.is_empty() {
         row["flags"] = json!(flags);
@@ -410,21 +576,27 @@ fn processes(
         "matched": matched,
     });
     if by_name {
-        // name (lower case) → (shown name, processes, sums)
+        // Keep the first spelling for display and group by the same key as search.
         let mut groups: Vec<(String, Vec<&ProcessRow>)> = Vec::new();
-        rows.sort_by_key(|p| p.name.to_lowercase());
+        rows.sort_by_cached_key(|p| p.name.to_lowercase());
+        let mut previous = None;
         for p in rows {
-            match groups.last_mut() {
-                Some((key, members)) if key.eq_ignore_ascii_case(&p.name) => members.push(p),
-                _ => groups.push((p.name.to_string(), vec![p])),
+            let key = p.name.to_lowercase();
+            if let Some((_, members)) = groups.last_mut()
+                && previous.as_ref() == Some(&key)
+            {
+                members.push(p);
+            } else {
+                previous = Some(key);
+                groups.push((p.name.to_string(), vec![p]));
             }
         }
-        let total = |members: &[&ProcessRow], f: &dyn Fn(&ProcessRow) -> f64| {
-            members.iter().map(|p| f(p)).sum::<f64>()
+        let total = |members: &[&ProcessRow], f: &dyn Fn(&ProcessRow) -> Option<f64>| {
+            members.iter().filter_map(|p| f(p)).reduce(|a, b| a + b)
         };
         groups.sort_by(|a, b| {
             let key = |m: &[&ProcessRow]| total(m, &|p| sort_value(p, sort, network));
-            key(&b.1).total_cmp(&key(&a.1))
+            highest_first(key(&a.1), key(&b.1))
         });
         let programs: Vec<_> = groups
             .iter()
@@ -437,13 +609,13 @@ fn processes(
                 json!({
                     "name": name,
                     "processes": members.len(),
-                    "cpuPercent": round1(total(members, &|p| f64::from(p.cpu))),
-                    "memoryMiB": mib(members.iter().map(|p| p.private_ws).sum()),
+                    "cpuPercent": total(members, &|p| sort_value(p, ProcessSort::Cpu, network)).map(round1),
+                    "memoryMiB": sum_opt(&|p| (!p.counters_pending).then_some(p.private_ws)).map(mib),
                     "diskReadKiBps": sum_opt(&|p| p.disk_read).map(|v| kibps(v as f64)),
                     "diskWriteKiBps": sum_opt(&|p| p.disk_write).map(|v| kibps(v as f64)),
-                    "networkKiBps": network.then(|| kibps(total(members, &|p| (p.net_received + p.net_sent) as f64))),
-                    "gpuPercent": round1(total(members, &|p| f64::from(p.gpu))),
-                    "gpuMemoryMiB": sum_opt(&|p| p.gpu_dedicated).map(mib),
+                    "networkKiBps": total(members, &|p| sort_value(p, ProcessSort::Network, network)).map(kibps),
+                    "gpuPercent": total(members, &|p| sort_value(p, ProcessSort::Gpu, network)).map(round1),
+                    "gpuMemoryMiB": sum_opt(&|p| p.gpu_dedicated.filter(|_| !p.counters_pending)).map(mib),
                 })
             })
             .collect();
@@ -451,7 +623,8 @@ fn processes(
         out["shown"] = json!(programs.len());
         out["programs"] = json!(programs);
     } else {
-        rows.sort_by(|a, b| sort_value(b, sort, network).total_cmp(&sort_value(a, sort, network)));
+        let key = |p: &ProcessRow| sort_value(p, sort, network);
+        rows.sort_by(|a, b| highest_first(key(a), key(b)));
         let shown: Vec<_> = rows
             .iter()
             .take(limit)
@@ -489,8 +662,8 @@ fn process(sources: &dyn Sources, pid: u32) -> Result<Value, Refused> {
         .filter(|q| q.ppid == p.pid && q.create_time.0 >= p.create_time.0 && q.pid != p.pid)
         .collect();
     let mut child_names: Vec<&str> = children.iter().map(|q| &*q.name).collect();
-    child_names.sort_unstable_by_key(|n| n.to_lowercase());
-    child_names.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+    child_names.sort_by_cached_key(|n| n.to_lowercase());
+    child_names.dedup_by(|a, b| a.to_lowercase() == b.to_lowercase());
     child_names.truncate(10);
     let (read, write) = disk_rates(p);
     let leak = snapshot
@@ -509,281 +682,35 @@ fn process(sources: &dyn Sources, pid: u32) -> Result<Value, Refused> {
         "startedAt": (p.create_time.0 > 0).then(|| time.at(p.create_time.0)),
         "parent": parent,
         "children": {"count": children.len(), "names": child_names},
-        "session": if p.session_id == 0 { "services" } else { "user" },
+        "session": (!p.counters_pending).then_some(if p.session_id == 0 { "services" } else { "user" }),
         "architecture": p.facts.architecture,
         "elevated": p.facts.elevated,
+        "signature": p.signature.as_deref().map(|s| s.state),
+        "signer": p.signature.as_deref().filter(|s| s.state.verified()).and_then(|s| s.signer.as_deref()),
         "ownsWindow": p.app_window,
-        "windowsComponent": p.windows_process,
-        "suspended": p.suspended,
-        "efficiencyMode": p.efficiency,
-        "basePriority": p.base_priority,
-        "cpuPercent": round1(f64::from(p.cpu)),
-        "cpuTimeSeconds": round1(p.cpu_time as f64 / 1000.),
-        "privateMemoryMiB": mib(p.private_ws),
-        "workingSetMiB": mib(p.working_set),
-        "commitMiB": mib(p.commit),
-        "ioReadKiBps": kibps(p.io_read as f64),
-        "ioWriteKiBps": kibps(p.io_write as f64),
+        "notResponding": snapshot.windows.iter().any(|w| w.pid == p.pid && w.hung_since.is_some()),
+        "windowsComponent": (p.windows_process || !p.counters_pending).then_some(p.windows_process),
+        "suspended": (!p.counters_pending).then_some(p.suspended),
+        "efficiencyMode": (!p.counters_pending).then_some(p.efficiency),
+        "basePriority": (!p.counters_pending).then_some(p.base_priority),
+        "cpuPercent": (!p.counters_pending).then(|| round1(f64::from(p.cpu))),
+        "cpuTimeSeconds": (!p.counters_pending).then(|| round1(p.cpu_time as f64 / 1000.)),
+        "privateMemoryMiB": (!p.counters_pending).then(|| mib(p.private_ws)),
+        "workingSetMiB": (!p.counters_pending).then(|| mib(p.working_set)),
+        "commitMiB": (!p.counters_pending).then(|| mib(p.commit)),
+        "ioReadKiBps": (!p.counters_pending).then(|| kibps(p.io_read as f64)),
+        "ioWriteKiBps": (!p.counters_pending).then(|| kibps(p.io_write as f64)),
         "diskReadKiBps": read.map(|v| kibps(v as f64)),
         "diskWriteKiBps": write.map(|v| kibps(v as f64)),
-        "networkReceiveKiBps": network.then(|| kibps(p.net_received as f64)),
-        "networkSendKiBps": network.then(|| kibps(p.net_sent as f64)),
-        "gpuPercent": round1(f64::from(p.gpu)),
+        "networkReceiveKiBps": network_rates(p, network).map(|(received, _)| kibps(received as f64)),
+        "networkSendKiBps": network_rates(p, network).map(|(_, sent)| kibps(sent as f64)),
+        "gpuPercent": (!p.counters_pending).then(|| round1(f64::from(p.gpu))),
         "gpuEngine": p.gpu_engine,
-        "gpuDedicatedMiB": p.gpu_dedicated.map(mib),
-        "gpuSharedMiB": p.gpu_shared.map(mib),
-        "threads": p.threads,
-        "handles": p.handles,
+        "gpuDedicatedMiB": p.gpu_dedicated.filter(|_| !p.counters_pending).map(mib),
+        "gpuSharedMiB": p.gpu_shared.filter(|_| !p.counters_pending).map(mib),
+        "threads": (!p.counters_pending).then_some(p.threads),
+        "handles": (!p.counters_pending).then_some(p.handles),
         "suspectedLeak": leak,
-    }))
-}
-
-fn series(
-    sources: &dyn Sources,
-    keys: &[String],
-    from: i64,
-    to: i64,
-    points: usize,
-) -> Result<Value, Refused> {
-    range(from, to)?;
-    if keys.is_empty() || keys.len() > 8 {
-        return Err(invalid("Ask for one to eight metric keys."));
-    }
-    if !(1..=200).contains(&points) {
-        return Err(invalid("`points` is 1 to 200."));
-    }
-    let wanted = to.abs_diff(from).div_ceil(points as u64);
-    let widths = &history::SERIES_BUCKETS_MS;
-    let index = widths.partition_point(|&ms| ms < wanted as i64);
-    let bucket = widths[index.min(widths.len() - 1)];
-    let (series, channels) = with_history(sources, |dir| {
-        (
-            history::series(dir, from, to, bucket, from, keys),
-            history::channels(dir, from, to),
-        )
-    })?;
-    let unknown: Vec<&String> = keys
-        .iter()
-        .filter(|k| !channels.iter().any(|c| &c.key == *k))
-        .collect();
-    if channels.is_empty() {
-        return Err(unavailable("Nothing was recorded in this range."));
-    }
-    if unknown.len() == keys.len() {
-        return Err(invalid(format!(
-            "No such metrics in this range: {}. list_history_metrics names them.",
-            unknown
-                .iter()
-                .map(|k| k.as_str())
-                .collect::<Vec<_>>()
-                .join(", ")
-        )));
-    }
-    let time = Times(sources);
-    // The reader can return individual samples or cap its width at six hours.
-    // Keep whole source buckets together. The last group includes the endpoint.
-    let merge = series.ts.len() > points;
-    let width = if merge {
-        wanted.div_ceil(bucket as u64) as i64 * bucket
-    } else {
-        bucket
-    };
-    let mut groups: Vec<(i64, Range<usize>)> = Vec::new();
-    for (i, &ts) in series.ts.iter().enumerate() {
-        let at = if merge {
-            let group = ts.max(from).abs_diff(from) / width as u64;
-            from + (group.min(points as u64 - 1) as i64) * width
-        } else {
-            ts
-        };
-        if merge
-            && let Some((last, range)) = groups.last_mut()
-            && *last == at
-        {
-            range.end = i + 1;
-        } else {
-            groups.push((at, i..i + 1));
-        }
-    }
-    let mut columns = Map::new();
-    for (key, column) in &series.series {
-        let Some(channel) = channels.iter().find(|c| &c.key == key) else {
-            continue;
-        };
-        let (means, peaks): (Vec<_>, Vec<_>) = groups
-            .iter()
-            .map(|(_, range)| mean_and_peak(column, range.clone()))
-            .unzip();
-        columns.insert(
-            key.clone(),
-            json!({"unit": channel.unit, "mean": means, "max": peaks}),
-        );
-    }
-    let mut out = json!({
-        "bucketSeconds": width / 1000,
-        "at": groups.iter().map(|(ts, _)| time.at(*ts)).collect::<Vec<_>>(),
-        "series": columns,
-        "gaps": series.gaps.iter().map(|g| json!({"from": time.at(g.from), "to": time.at(g.to), "reason": g.reason})).collect::<Vec<_>>(),
-    });
-    if !unknown.is_empty() {
-        out["notRecorded"] = json!(unknown);
-    }
-    Ok(out)
-}
-
-fn mean_and_peak(column: &history::Column, range: Range<usize>) -> (Option<f64>, Option<f64>) {
-    let mut sum = 0.;
-    let mut count = 0;
-    let mut peak: Option<f64> = None;
-    for i in range {
-        let mean = column.mean[i];
-        if let Some(value) = mean {
-            sum += value;
-            count += 1;
-        }
-        if let Some(high) = column.high.get(i).copied().flatten().or(mean) {
-            peak = Some(peak.map_or(high, |p| p.max(high)));
-        }
-    }
-    (
-        (count > 0).then(|| round1(sum / f64::from(count))),
-        peak.map(round1),
-    )
-}
-
-fn resource(kind: ResourceKind) -> (&'static str, &'static str) {
-    match kind {
-        ResourceKind::Cpu => ("cpu", "%"),
-        ResourceKind::Temp => ("cpuTemperature", "°C"),
-        ResourceKind::Mem => ("memory", "%"),
-        ResourceKind::Gpu => ("gpu", "%"),
-        ResourceKind::Net => ("network", "KiB/s"),
-        ResourceKind::Disk => ("disk", "KiB/s"),
-    }
-}
-
-fn events(sources: &dyn Sources, from: i64, to: i64, limit: usize) -> Result<Value, Refused> {
-    range(from, to)?;
-    let told = with_history(sources, |dir| history::events(dir, from, to))?
-        .ok_or_else(|| invalid("The range could not be read."))?;
-    let time = Times(sources);
-    let shown: Vec<_> = told
-        .events
-        .iter()
-        .take(limit)
-        .map(|event| match event {
-            HistoryEvent::Resource {
-                kind,
-                from,
-                to,
-                peak,
-                peak_at,
-                top,
-            } => {
-                let (name, unit) = resource(*kind);
-                let scale = |v: f64| match kind {
-                    ResourceKind::Net | ResourceKind::Disk => kibps(v),
-                    _ => round1(v),
-                };
-                json!({
-                    "kind": "highUsage",
-                    "resource": name,
-                    "from": time.at(*from),
-                    "to": time.at(*to),
-                    "peak": scale(*peak),
-                    "unit": unit,
-                    "peakAt": time.at(*peak_at),
-                    "topProgram": top.as_ref().map(|t| json!({
-                        "name": t.name,
-                        "sharePercent": round1(t.share * 100.),
-                    })),
-                })
-            }
-            HistoryEvent::Gap { gap, .. } => json!({
-                "kind": "notRecorded",
-                "from": time.at(gap.from),
-                "to": time.at(gap.to),
-                "reason": gap.reason,
-            }),
-        })
-        .collect();
-    Ok(json!({
-        "found": told.events.len(),
-        "truncated": told.truncated || told.events.len() > shown.len(),
-        "events": shown,
-    }))
-}
-
-fn history_processes(
-    sources: &dyn Sources,
-    from: i64,
-    to: i64,
-    sort: HistorySort,
-    limit: usize,
-) -> Result<Value, Refused> {
-    range(from, to)?;
-    let table = with_history(sources, |dir| {
-        history::table_sorted(dir, from, to, "cpu", 0, sort)
-    })?;
-    let time = Times(sources);
-    let shown: Vec<_> = table
-        .processes
-        .iter()
-        .take(limit)
-        .map(|p| {
-            json!({
-                "name": p.name,
-                "pid": p.pid,
-                "startedAt": p.create_time.map(|t| time.at(t)),
-                "cpuAveragePercent": round1(p.cpu),
-                "cpuPeakPercent": round1(p.cpu_max),
-                "memoryPeakMiB": mib(p.mem),
-                "diskReadMiB": p.disk_read.map(mib),
-                "diskWriteMiB": p.disk_write.map(mib),
-                "networkMiB": p.net.map(mib),
-                "gpuAveragePercent": round1(p.gpu),
-                "gpuMemoryPeakMiB": p.gpu_mem.map(mib),
-                "firstSeen": time.at(p.first),
-                "lastSeen": time.at(p.last),
-            })
-        })
-        .collect();
-    Ok(json!({
-        "recordedSeconds": table.recorded / 1000,
-        "sortedBy": sort,
-        "listed": table.processes.len(),
-        "processes": shown,
-        "note": "CPU and GPU are averaged over the recorded time; disk and network are totals over the range; memory is the peak.",
-    }))
-}
-
-fn moment(sources: &dyn Sources, at: i64, limit: usize) -> Result<Value, Refused> {
-    let frame = with_history(sources, |dir| history::frame(dir, at))?
-        .ok_or_else(|| unavailable("Nothing was recorded at that time."))?;
-    let time = Times(sources);
-    let mut processes: Vec<_> = frame.processes.iter().collect();
-    processes.sort_by(|a, b| b.cpu.total_cmp(&a.cpu));
-    let system: Map<String, Value> = frame
-        .system
-        .iter()
-        .map(|(k, v)| (k.clone(), json!(v.map(round1))))
-        .collect();
-    Ok(json!({
-        "at": time.at(frame.ts),
-        "spanSeconds": round1(frame.span as f64 / 1000.),
-        "system": system,
-        "processes": processes.iter().take(limit).map(|p| json!({
-            "name": p.name,
-            "pid": p.pid,
-            "cpuPercent": round1(f64::from(p.cpu)),
-            "memoryMiB": mib(p.mem),
-            "gpuPercent": round1(f64::from(p.gpu)),
-            "diskReadKiBps": p.disk_read.map(kibps),
-            "diskWriteKiBps": p.disk_write.map(kibps),
-            "networkKiBps": kibps(p.net),
-        })).collect::<Vec<_>>(),
-        "mostProcesses": frame.programs.iter().take(10).map(|p| json!({"name": p.name, "processes": p.count})).collect::<Vec<_>>(),
-        "programCount": frame.program_count,
     }))
 }
 
@@ -833,6 +760,7 @@ fn startup(sources: &dyn Sources) -> Value {
             "publisher": i.publisher,
             "enabled": i.enabled,
             "location": i.location,
+            "triggers": i.triggers,
             "needsAdmin": i.machine,
             "programExists": i.exists,
             "program": i.path.as_deref().map(|p| path(p, folders)),

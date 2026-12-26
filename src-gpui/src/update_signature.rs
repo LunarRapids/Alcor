@@ -161,7 +161,7 @@ pub(crate) mod tests {
 
     // Signed with a throwaway key (`tauri signer generate`), never a release key.
     pub(crate) const TEST_KEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDJDNkMyMzZCOTYwN0Q2MTAKUldRUTFnZVdheU5zTElwbGNISW5BM004RDlaYWhmZ1ZRNkFONXFqdmI0YnY1dnZTMnFhWWdiU3gK";
-    pub(crate) const DATA: &[u8] = b"alcor signed data";
+    pub(crate) const DATA: &[u8] = b"argus signed data";
     /// `DATA`, signed for version 1.2.3.
     pub(crate) const DATA_SIG: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRUTFnZVdheU5zTExIN1c3aUMxUE10KzNRblg5eWwvb1J3aFUyZ1VTR1AvdVdTVkxKU1NvL2VRSldYd1FuMjFOUCt6V1dZRmNMNllOM3dwOWdWM3Y2SDRFY2tPekxTM0FVPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzkyMTg2NDc3CWZpbGU6ZGF0YS5iaW4JdmVyc2lvbjoxLjIuMwpqVW1oV3FjNEMvSnFqdHJ3bjFYOVVEMlQ3RnY4TVE4eUg2WVN4YXhQeGtTSWhkWXk5SkZ6cFlVaU1LQUNpSGZyYmUwLy9YWHRjYWFOYmhuM0Ixd2hBdz09Cg==";
 
@@ -199,7 +199,7 @@ pub(crate) mod tests {
             pq: None,
         };
         assert_eq!(
-            verify_update(b"alcor signed datA", tampered, &keys, INSTALLER, "1.2.3"),
+            verify_update(b"argus signed datA", tampered, &keys, INSTALLER, "1.2.3"),
             Err(SIGNATURE)
         );
         // Required without a key to check it with: nothing passes.

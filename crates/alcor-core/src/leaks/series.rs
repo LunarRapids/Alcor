@@ -63,8 +63,19 @@ impl Series {
     }
 
     pub fn growing(&self, required_rise: impl FnOnce(u32) -> u32) -> Option<u32> {
+        self.growing_with_min_span(MIN_SPAN_MS, required_rise)
+    }
+
+    pub fn growing_with_min_span(
+        &self,
+        min_span_ms: i64,
+        required_rise: impl FnOnce(u32) -> u32,
+    ) -> Option<u32> {
+        if self.points.is_empty() {
+            return None;
+        }
         let span = self.span();
-        if span < MIN_SPAN_MS {
+        if span < min_span_ms {
             return None;
         }
         let first = &self.points[0];

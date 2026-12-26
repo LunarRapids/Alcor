@@ -141,10 +141,75 @@ pub(crate) fn resolve_portable_exe(id: &str) -> Option<PathBuf> {
         }
         return Some(candidate);
     }
-    if let Some(inst) = crate::autostart::installed(alcor_app::config::product_name()) {
+    if let Some(inst) = installed_exe_from_registry(alcor_app::config::product_name()) {
         return Some(inst);
     }
     Some(exe)
+}
+
+/// Reads an installed `alcor.exe` path from HKLM Uninstall metadata without
+/// coupling `native_runtime` to `autostart`.
+fn installed_exe_from_registry(product: &str) -> Option<PathBuf> {
+    use windows::Win32::System::Registry::{
+        HKEY, HKEY_LOCAL_MACHINE, KEY_READ, REG_EXPAND_SZ, REG_NONE, REG_SZ, RegCloseKey,
+        RegOpenKeyExW, RegQueryValueExW,
+    };
+    use windows::core::PCWSTR;
+    let subkey: Vec<u16> = format!(
+        r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{product}"
+    )
+    .encode_utf16()
+    .chain(std::iter::once(0))
+    .collect();
+    let mut hkey = HKEY::default();
+    if unsafe {
+        RegOpenKeyExW(
+            HKEY_LOCAL_MACHINE,
+            PCWSTR(subkey.as_ptr()),
+            Some(0),
+            KEY_READ,
+            &mut hkey,
+        )
+        .is_err()
+    } {
+        return None;
+    }
+    let read_val = |name: &str| -> Option<String> {
+        let wide: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
+        let mut kind = REG_NONE;
+        let mut buf = [0u16; 1024];
+        let mut size = (buf.len() * 2) as u32;
+        let ok = unsafe {
+            RegQueryValueExW(
+                hkey,
+                PCWSTR(wide.as_ptr()),
+                None,
+                Some(&mut kind),
+                Some(buf.as_mut_ptr() as *mut u8),
+                Some(&mut size),
+            )
+            .is_ok()
+        };
+        if !ok || !matches!(kind, REG_SZ | REG_EXPAND_SZ) || size < 2 {
+            return None;
+        }
+        let words = (size as usize / 2).min(buf.len());
+        Some(
+            String::from_utf16_lossy(&buf[..words])
+                .trim_end_matches('\0')
+                .to_owned(),
+        )
+    };
+    let dir = read_val("InstallLocation");
+    let bin = read_val("MainBinaryName");
+    let _ = unsafe { RegCloseKey(hkey) };
+    let dir = dir?;
+    let bin = bin?;
+    if dir.is_empty() || bin.is_empty() || bin.contains(['\\', '/']) {
+        return None;
+    }
+    let path = PathBuf::from(dir).join(bin);
+    path.is_file().then_some(path)
 }
 
 impl Paths {
@@ -222,7 +287,11 @@ pub enum DesktopMonitorEvent {
 pub enum WindowPickOutcome {
     Clicked,
     Cancelled,
-    Picked { pid: u64, create_time: Option<i64> },
+    Picked {
+        pid: u64,
+        create_time: Option<i64>,
+        hwnd: Option<isize>,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -260,6 +329,9 @@ pub enum HostEvent {
     /// The readings the taskbar monitor has no room for changed
     /// (`shell::taskbar_cut`).
     TaskbarCut,
+    /// Where the taskbar monitor lies changed while the settings page
+    /// asks (`shell::taskbar_reach`).
+    TaskbarReach,
     FilesDropped(Vec<String>),
     TaskManagerReady,
     WindowPicked(WindowPickOutcome),
@@ -295,6 +367,7 @@ impl HostEvent {
             Self::AlcorMediaPanel(_) => "alcor-media-panel",
             Self::TaskbarCard(_) => "alcor-taskbar-card",
             Self::TaskbarCut => "alcor-taskbar-cut",
+            Self::TaskbarReach => "alcor-taskbar-reach",
             Self::FilesDropped(_) => "alcor-files-dropped",
             Self::TaskManagerReady => "alcor-taskmgr-ready",
             Self::WindowPicked(_) => "alcor-window-picked",
@@ -312,6 +385,7 @@ impl HostEvent {
                 | (Self::ThemeChanged { .. }, Self::ThemeChanged { .. })
                 | (Self::LanguageChanged, Self::LanguageChanged)
                 | (Self::TaskbarCut, Self::TaskbarCut)
+                | (Self::TaskbarReach, Self::TaskbarReach)
         )
     }
 }
@@ -382,6 +456,8 @@ impl HostServices {
             elevated: false,
             task_manager_start: false,
             meta: alcor_core::meta::MetaStore::inactive(),
+            signatures: alcor_core::signatures::SignatureStore::inactive(),
+            signature_checks: false,
             services: alcor_core::services::ServiceCatalog::default(),
             rules: Arc::new(alcor_service::RuleRunner::inactive()),
         };

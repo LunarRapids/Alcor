@@ -15,6 +15,13 @@ pub(in crate::frontend) struct ProcessChromeMeasurement {
 /// details pane sizing, process icons, and window picker tracking.
 pub(in crate::frontend) struct ProcessPageState {
     pub view: ProcessView,
+    /// What the distribution view shows when that view is chosen.
+    pub treemap_mode: TreemapMode,
+    /// The distribution view's box, as last laid out.
+    pub treemap_area: Rc<Cell<Size<Pixels>>>,
+    /// The block under the pointer, by its panel and key: kept by the block's
+    /// own hover, so that it survives a sample reordering the blocks.
+    pub treemap_hovered: Rc<RefCell<Option<String>>>,
     /// The order of each list page, the process list's among them.
     pub sorts: tables::Sorts,
     pub query: String,
@@ -28,6 +35,8 @@ pub(in crate::frontend) struct ProcessPageState {
     pub user_folds: HashSet<String>,
     pub rows: Arc<Vec<Row>>,
     pub rows_epoch: u64,
+    /// The latest sample arrived while the main process table was hidden.
+    pub rows_deferred: bool,
     /// Process list as automatic column widths measure it (`tables::WidthRows`).
     pub width_rows: Option<tables::WidthRows>,
     /// A build of `width_rows` is under way off the UI thread.
@@ -44,18 +53,23 @@ pub(in crate::frontend) struct ProcessPageState {
     /// second click makes it a double-click (`Desktop::deselect_later`).
     pub deselect_due: Option<Task<()>>,
     pub details_mode: DetailsMode,
+    /// Temporary one-shot details pane reveal (e.g. crosshair window pick or explicit
+    /// "View details") that never overwrites the user's saved `details_mode = Closed`.
+    pub details_ephemeral: bool,
     pub details_width: f32,
     /// What the details pane's overview of the machine showed when a sample
     /// last drew it (`Desktop::details_follow_sample`).
     pub overview_seen: Cell<Option<u64>>,
     /// The sample each running process first appeared in; 0 for those present at start.
-    pub first_seen: HashMap<String, u64>,
+    pub first_seen: HashMap<Arc<str>, u64>,
     pub leaks: Arc<leaks::LeakAnnotations>,
     pub icons: RefCell<process_icons::ProcessIcons>,
     /// Whether the crosshair window picker is currently held down / targeting.
     pub picking_window: bool,
     /// Picked `(pid, create_time)` awaiting the next sample before revealing.
     pub pending_window_pick: Option<(u64, Option<i64>)>,
+    /// Exact window handle locked by the crosshair picker `(pid, hwnd)` for embedded Window Control.
+    pub picked_window_hwnd: Option<(u64, isize)>,
 }
 
 /// Secondary list pages state: services, startup entries, and network connections.
@@ -162,9 +176,9 @@ pub(in crate::frontend) struct TableChromeState {
     pub filters: HashMap<&'static str, String>,
     pub pointer_in_table: bool,
     pub held_order: bool,
-    /// The row to bring into view, and how, once the table shows the
-    /// selection (`Desktop::bring_into_view`).
-    pub reveal: Option<(String, ScrollStrategy)>,
+    /// The row to bring into view, how, and whether by gliding there, once
+    /// the table shows the selection (`Desktop::bring_into_view`).
+    pub reveal: Option<(String, ScrollStrategy, bool)>,
     pub horizontal: f32,
     pub header_bounds: Rc<RefCell<HashMap<String, Bounds<Pixels>>>>,
     /// Table item under a touch contact, retained while live rows reorder.
@@ -223,6 +237,8 @@ pub(in crate::frontend) struct NavigationChromeState {
     pub system_motion: Option<bool>,
     pub ticks: u64,
     pub located: Option<(String, Instant)>,
+    /// Whether the settings card of the marks beside names shows its switches.
+    pub name_marks_open: bool,
     pub focus_rule: Option<(String, Instant)>,
     /// Page epoch when the System page last read hardware inventory.
     pub system_epoch: Option<u64>,
@@ -236,9 +252,22 @@ pub(in crate::frontend) struct NavigationChromeState {
 pub(in crate::frontend) enum AlcorHotkeySlot {
     DesktopToggle,
     DeskPresetCycle,
+    RecordToggle,
+    RecordPause,
     ReplayToggle,
     ReplaySave,
     Screenshot,
+    StutterMark,
+    GameEntered,
+}
+
+#[derive(Clone, Debug)]
+pub(in crate::frontend) struct SystemDiagExportModal {
+    /// `"fault"` or `"stutter"`.
+    pub kind: String,
+    pub incident_id: Option<String>,
+    pub game_filter: Option<String>,
+    pub options: alcor_app::fault_trace::DiagnosticExportOptions,
 }
 
 /// Overlay, menu, dialog, toast, form, busy/error card, and workflow draft state.
@@ -287,25 +316,55 @@ pub(in crate::frontend) struct OverlayModalState {
     pub inputs: HashMap<String, Entity<InputState>>,
     pub input_subscriptions: Vec<Subscription>,
     pub proxy_draft: Option<String>,
+    pub inspector_generation: u64,
+    pub inspector_table: Option<
+        Entity<
+            gpui_kit::component::table::TableState<
+                crate::frontend::dialogs::inspector::InspectionTable,
+            >,
+        >,
+    >,
     pub spin: Option<widgets::Spin>,
     pub spin_hover: Option<(&'static str, bool)>,
     pub hotkey: widgets::HotkeyCard,
     /// Active Alcor hotkey capture target while waiting for keyboard press.
     pub alcor_hotkey_recording: Option<AlcorHotkeySlot>,
     pub alcor_hotkey_hint: String,
-    pub alcor_custom_bitrate: bool,
     pub alcor_custom_desk_gap: bool,
     pub alcor_custom_font_scale: bool,
     pub alcor_preset_renaming: bool,
     pub alcor_preset_rename_err: Option<String>,
     pub alcor_game_rules_mode: alcor_core::game_detect::FpsDetectMode,
     pub busy: HashSet<String>,
+    pub file_picker: super::file_picker::Slot,
     /// Memory dumps being written, keyed by process instance (`pid:createTime`).
     pub dumps: HashMap<String, u64>,
     /// File-lock searches started.
     pub lock_searches: u64,
     /// Error messages surfaced on settings cards and inline controls.
     pub errors: HashMap<String, String>,
+    /// Active continuous Fluent slider drag session (live preview while dragging, commit on mouse-up).
+    pub slider_drag: Option<widgets::ActiveSliderDrag>,
+    /// Active click-to-edit inline numeric input for a continuous slider (lazily created on click,
+    /// dropped immediately on Enter/Blur/Escape for zero idle overhead).
+    pub slider_edit: Option<widgets::ActiveSliderEdit>,
+    /// Cached bounds of rendered continuous sliders keyed by slider ID.
+    pub slider_bounds: Rc<RefCell<HashMap<SharedString, Bounds<Pixels>>>>,
+    /// Active sub-page inside `System` (`"hardware"` | `"fault"` | `"stutter"`).
+    pub system_section: String,
+    /// Open Diagnostic Export preview modal (if any).
+    pub diag_export_modal: Option<SystemDiagExportModal>,
+    /// Filter selections on `System → Game Stutter Trace`.
+    pub stutter_filter_game: String,
+    pub stutter_filter_tag: String,
+    /// Whether config diff table is expanded on `System → Fault Trace`.
+    pub fault_diff_expanded: bool,
+    /// Collapsible local `data/` storage & cache cleaner card in `Settings → General`.
+    pub data_storage_expanded: bool,
+    pub data_storage_scanning: bool,
+    pub data_storage_report: Option<alcor_app::data_storage::DataStorageReport>,
+    /// Live local preview value while dragging external window opacity in Process Inspector `(hwnd, pct)`.
+    pub inspector_win_opacity_preview: Option<(isize, u8)>,
     /// Whether the active Explorer restart was triggered from file-lock detection.
     pub explorer_locker: bool,
     /// Pending "restarting Explorer" toast ID while the operation runs.

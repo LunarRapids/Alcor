@@ -5,7 +5,7 @@
     "taskbar": "Taskbar monitor",
     "media": "Taskbar player",
     "lockkeys": "Lock key indicator",
-    "replay": "Instant replay",
+    "replay": "Recording & replay",
     "screenshot": "Quick screenshot",
     "thresholds": "Thresholds",
     "planned": "More components"
@@ -13,7 +13,7 @@
   "tray": {
     "icon": {
       "title": "Tray icon",
-      "desc": "Trend shows the latest CPU samples as columns, Share lights a grid of dots for the current usage, and Number shows the percentage; all three turn amber or red at the CPU usage thresholds, amber from 80% by default. Runner moves the cat at a pace set by CPU usage and colors it by memory use: amber from 70%, red from 90%.",
+      "desc": "Trend shows the latest CPU samples as columns, Share lights a grid of dots for the current usage, and Number shows the percentage; all three turn amber or red at the CPU usage thresholds. Runner moves the cat at a pace set by CPU usage and colors it by memory use: amber from 70%, red from 90%.",
       "hidden": "Hide tray icon",
       "logo": "App icon",
       "load": "Trend",
@@ -35,6 +35,15 @@
       "title": "Tray and components",
       "desc": "The tray icon, the quick panel, what closing the window does and the refresh rate in the tray.",
       "open": "Open Components"
+    },
+    "middle": {
+      "title": "Middle-click tray icon",
+      "desc": "Choose the quick action triggered when middle-clicking the tray icon.",
+      "none": "None",
+      "desktop": "Toggle Desktop Monitor",
+      "screenshot": "Quick screenshot",
+      "record": "Start or stop recording",
+      "replay": "Save instant replay"
     }
   },
   "metrics": {
@@ -47,6 +56,7 @@
       "gpu": "GPU",
       "disk": "Disk",
       "network": "Network",
+      "board": "Motherboard",
       "battery": "Battery",
       "other": "Other"
     },
@@ -54,10 +64,12 @@
       "disk": "Smart disk display",
       "diskDetail": "Total speed, max activity & temp",
       "network": "All network adapters",
-      "networkDetail": "Total rate"
+      "networkDetail": "Total rate",
+      "board": "All motherboard fans",
+      "boardDetail": "Highest speed"
     },
     "gpuMemory": "{memory} dedicated",
-    "gpuMain": "{memory} · Default GPU",
+    "gpuMain": "{memory}, primary GPU",
     "diskNumber": "Disk {index}",
     "absent": "Not connected",
     "fpsGroup": "FPS",
@@ -101,6 +113,11 @@
       "short": "RAM",
       "option": "In use"
     },
+    "memoryTemperature": {
+      "name": "Memory temperature",
+      "short": "RAM",
+      "option": "Temperature"
+    },
     "gpu": {
       "name": "GPU",
       "short": "GPU",
@@ -112,6 +129,18 @@
       "short": "GPU",
       "option": "Temperature",
       "tag": "Temp"
+    },
+    "gpuHotspot": {
+      "name": "GPU hotspot temperature",
+      "short": "Hotspot",
+      "option": "Hotspot",
+      "tag": "Hotspot"
+    },
+    "gpuMemoryTemperature": {
+      "name": "VRAM temperature",
+      "short": "VRAM",
+      "option": "VRAM temp",
+      "tag": "VRAM temp"
     },
     "gpuMemory": {
       "name": "GPU memory",
@@ -136,6 +165,12 @@
       "short": "Fan",
       "option": "Fan",
       "tag": "Fan"
+    },
+    "boardFan": {
+      "name": "Motherboard fan",
+      "numbered": "Fan {index}",
+      "short": "Fan",
+      "option": "Fan"
     },
     "disk": {
       "name": "Disk",
@@ -245,8 +280,8 @@
     "desc": "Shows the chosen readings on the taskbar. A click shows or hides the window; a right-click opens a panel to change the style and the readings shown.",
     "place": {
       "title": "Position",
-      "desc": "“Left side” applies only to the Windows 11 taskbar with centered buttons, and means the top of a vertical taskbar. Otherwise the monitor appears next to the tray.",
-      "tray": "Next to tray",
+      "desc": "Always stays on the opposite side from the taskbar player; changing either automatically swaps the other.",
+      "tray": "Right side",
       "start": "Left side"
     },
     "display": {
@@ -259,8 +294,9 @@
     },
     "style": {
       "title": "Style",
-      "desc": "Curves, capsules and large figures need room for two rows of text; on a lower taskbar they show as labels.",
+      "desc": "Curves, two-row curves, capsules and large figures need room for two rows of text; on a lower taskbar they show as labels.",
       "labels": "Labels",
+      "graphs": "Two-row curves",
       "curves": "Curves",
       "capsules": "Capsules",
       "figures": "Large figures"
@@ -277,20 +313,21 @@
     },
     "color": {
       "title": "Value color",
-      "desc": "Values in Labels match the taskbar text by default, or use each device's color; high values still turn amber, and critical ones red.",
+      "desc": "Values in Labels match the taskbar text or use each device's color; high values still turn amber, and critical ones red.",
       "ink": "Plain",
       "tone": "Colored"
     },
     "size": {
       "title": "Text size",
-      "desc": "Size of text, curve tiles and capsules on the taskbar, across all four styles.",
+      "desc": "Size of text, curve tiles and capsules on the taskbar, across all five styles.",
       "small": "Small",
       "medium": "Medium",
       "large": "Large"
     },
     "opacity": {
       "title": "Opacity",
-      "desc": "Opacity of the monitor's text and tiles. Its window draws no background, so the taskbar always shows through."
+      "desc": "Adjusts only the card, capsule, and curve background opacity while keeping values crisp.",
+      "onlyCards": "Adjusts card background opacity for Curves and Capsules styles while keeping text crisp."
     },
     "format": {
       "title": "Number format",
@@ -321,7 +358,7 @@
       },
       "decimals": {
         "title": "Decimals",
-        "desc": "Decimal places of percents, temperatures and rates; Auto matches the desktop monitor.",
+        "desc": "Decimal places of percents, temperatures, power and rates; Auto matches the desktop monitor.",
         "auto": "Auto",
         "none": "0",
         "one": "1"
@@ -380,8 +417,11 @@
         "write": "Write",
         "connection": "Connection",
         "kind": "Type",
-        "link": "Link speed"
+        "link": "Link speed",
+        "remaining": "Remaining",
+        "health": "Health"
       },
+      "powerLoad": "Load",
       "received": "Received",
       "sent": "Sent",
       "busiestDisk": "Busiest: {disk}",
@@ -403,8 +443,27 @@
     },
     "font": {
       "title": "Font",
-      "desc": "Font for the taskbar monitor's text, set apart from the interface font, across all four styles. Characters the font lacks use the system fonts.",
-      "unsuitable": "The font {name} cannot show the readings. The default font is in use."
+      "desc": "Font for the taskbar monitor's text, set apart from the interface font, across all five styles. Characters the font lacks use the system fonts.",
+      "unsuitable": "The font {name} cannot show the readings. The system font is in use."
+    },
+    "offset": {
+      "title": "Offset",
+      "trayDesc": "The space between the monitor and the tray, to make room for widgets other apps place on the taskbar; measured at 100% scale.",
+      "startDesc": "The space between the monitor and the left edge of the taskbar, to make room for widgets other apps place on the taskbar; measured at 100% scale.",
+      "topDesc": "The space between the monitor and the top of the taskbar, to make room for widgets other apps place on the taskbar; measured at 100% scale.",
+      "unit": "px",
+      "pixels": "Pixels",
+      "reset": "Reset",
+      "roomLeft": "{count} px more to the left still shows every reading; the tick marks the farthest point.",
+      "roomRight": "{count} px more to the right still shows every reading; the tick marks the farthest point.",
+      "roomUp": "{count} px further up still shows every reading; the tick marks the farthest point.",
+      "roomDown": "{count} px further down still shows every reading; the tick marks the farthest point.",
+      "farthest": "At the farthest point that still shows every reading.",
+      "cut": {
+        "one": "Not enough room: {count} reading is not shown and appears as +{count} on the taskbar.",
+        "other": "Not enough room: {count} readings are not shown and appear as +{count} on the taskbar."
+      },
+      "unknown": "Once the taskbar monitor shows, the farthest point that still shows every reading is marked here."
     }
   },
   "planned": {
@@ -447,8 +506,8 @@
   },
   "alcor": {
     "hotkey": {
-      "listening": "Press a key combo... (Esc to cancel)",
-      "unbound": "Unbound (click to bind)",
+      "listening": "Press a key combo, Esc to cancel",
+      "unbound": "Unbound",
       "invalid": "Invalid combo; use Ctrl/Alt/Shift+key or F1–F12",
       "clear": "Clear",
       "conflictDuplicate": "Duplicates \"{other}\". Please change one of them.",
@@ -507,13 +566,13 @@
       "toggleHotkeyDesc": "Press to show or hide the desktop monitor overlay anytime.",
       "gapLabel": "Module spacing",
       "gapPx": "{px} px",
-      "gapDesc": "Adjusts the gap between modular cards on the desktop monitor (0–24 px).",
+      "gapDesc": "Adjusts the gap between modular cards on the desktop monitor.",
       "fpsIdleTitle": "FPS cards when idle",
       "fpsIdleDesc": "Controls how FPS-only modules behave when no game frame rate is active.",
-      "fpsIdleAlwaysShow": "Always show (default)",
+      "fpsIdleAlwaysShow": "Always show",
       "fpsIdleHideShrink": "Hide and shrink window",
       "fpsIdleHideKeepSlot": "Hide only, keep position",
-      "fontScaleDesc": "Scales numbers, labels, and card sizes together (65%–180%).",
+      "fontScaleDesc": "Scales numbers, labels, and card sizes together.",
       "themeDesc": "Choose a dark or light overlay theme independently of the main app.",
       "pureTransparentDesc": "Hides card backgrounds and blur so only crisp text and curves float on screen.",
       "textShadow": "Pure transparent text shadow",
@@ -521,10 +580,10 @@
       "textShadowDisabled": "Only active while pure transparent background is enabled.",
       "opacityDesc": "Lower values let more background through; higher values increase legibility.",
       "opacityDisabledByPure": "Card backgrounds are hidden in pure transparent mode.",
-      "topmostDesc": "Always stays above normal windows and games.",
+      "topmostDesc": "Always stays above other windows.",
       "lockedDesc": "Prevents accidental dragging while keeping clicks active.",
       "lockAndThroughTitle": "Lock position & click-through",
-      "lockAndThroughOnDesc": "Locked with click-through enabled so desktop and game clicks pass straight through. Turn off to drag and reposition.",
+      "lockAndThroughOnDesc": "Locked with click-through enabled so pointer clicks pass straight through to underlying windows. Turn off to drag and reposition.",
       "lockAndThroughOffDesc": "Unlocked for dragging and repositioning. Turn back on once positioned.",
       "batCharging": "Charging",
       "batDischarging": "Discharging",
@@ -575,7 +634,7 @@
       "saveCurrentPreset": "Save to current preset",
       "saveAsPreset": "Save as new preset…",
       "colsBadge": "{n} col",
-      "colsTip": "Click to switch internal columns inside this group card (1–4)",
+      "colsTip": "Click to switch internal columns inside this group card",
       "unsavedTitle": "Save layout changes?",
       "unsavedDesc": "The layout canvas has unsaved changes. Save before closing?",
       "unsavedContinue": "Keep editing",
@@ -637,13 +696,14 @@
       "mFpsAvg": "RTSS avg FPS",
       "mBattery": "Battery level",
       "mBatteryPower": "Battery power",
-      "mBatteryRemaining": "Battery remaining"
+      "mBatteryRemaining": "Battery remaining",
+      "zoomFit": "Fit"
     },
     "metricTip": {
-      "cpu": "Overall processor utilization (0–100%).",
-      "cpuTemperature": "Live processor package temperature (requires kernel sensors).",
+      "cpu": "Overall processor utilization.",
+      "cpuTemperature": "Live processor package temperature, requires kernel sensors.",
       "cpuClock": "Current effective processor clock speed.",
-      "cpuPower": "Live processor package power draw (requires kernel sensors).",
+      "cpuPower": "Live processor package power draw, requires kernel sensors.",
       "memory": "Percentage of physical memory currently in use.",
       "memoryUsed": "Physical memory capacity currently in use.",
       "gpu": "Graphics core rendering load percentage.",
@@ -652,26 +712,26 @@
       "gpuClock": "Live GPU core clock frequency.",
       "gpuPower": "Live GPU board power consumption.",
       "gpuFan": "Current GPU cooling fan speed percentage.",
-      "disk": "Live disk read and write throughput (dual-line curve).",
+      "disk": "Live disk read and write throughput.",
       "diskActive": "Percentage of time the disk is actively serving I/O.",
       "diskTemperature": "Live SSD or HDD temperature.",
-      "network": "Live download and upload bandwidth (dual-line curve).",
+      "network": "Live download and upload bandwidth.",
       "battery": "Remaining battery charge percentage.",
-      "batteryPower": "Live battery charge (+) or discharge (-) power in Watts.",
+      "batteryPower": "Live battery charge or discharge power in Watts.",
       "batteryRemaining": "Estimated remaining runtime or time to full charge.",
       "uptime": "Time elapsed since the last system boot.",
       "fps": "Live frames rendered per second in the foreground 3D app.",
       "fps_low": "Average of the slowest 1% frames; closer to live FPS means smoother pacing.",
-      "fps_frametime": "Milliseconds spent rendering each frame; flatter curves mean smoother motion (requires RTSS).",
-      "fps_low_01": "Extreme frame drops across the slowest 0.1% frames for micro-stutter analysis (requires RTSS).",
-      "fps_avg": "Independent rolling average frame rate curve (requires RTSS).",
-      "fps_api": "Active 3D rendering API such as DirectX 12 or Vulkan (requires RTSS)."
+      "fps_frametime": "Milliseconds spent rendering each frame; flatter curves mean smoother motion, requires RTSS.",
+      "fps_low_01": "Extreme frame drops across the slowest 0.1% frames for micro-stutter analysis, requires RTSS.",
+      "fps_avg": "Independent rolling average frame rate curve, requires RTSS.",
+      "fps_api": "Active 3D rendering API such as DirectX 12 or Vulkan, requires RTSS."
     },
     "order": {
       "resetOrder": "Reset order",
       "empty": "No metrics enabled",
       "taskbarPreview": "Taskbar order preview",
-      "desktopPreview": "Live order preview (categories & inner items)",
+      "desktopPreview": "Live order preview",
       "dragChipTip": "Drag this card left or right to change its order within the group."
     },
     "popup": {
@@ -703,12 +763,9 @@
     },
     "media": {
       "title": "Taskbar player",
-      "density": "Tint",
-      "densityLight": "Light",
-      "densityBalanced": "Balanced",
-      "densityDeep": "Deep",
+      "placeTitle": "Position",
+      "placeDesc": "Always stays on the opposite side from the taskbar monitor; changing either automatically swaps the other.",
       "blurBg": "Background blur",
-      "flyoutBg": "Hover card background",
       "taskbarShow": "Taskbar display",
       "artwork": "Album art",
       "songTitle": "Track title",
@@ -726,10 +783,15 @@
       "sourceTag": "Source badge",
       "panelTaskbar": "Taskbar",
       "panelFlyout": "Hover card",
-      "panelDensity": "Card tint",
+      "panelPlace": "Position",
       "panelDisplay": "Display options",
       "panelSettings": "Component settings...",
-      "panelHide": "Turn off taskbar player"
+      "panelHide": "Turn off taskbar player",
+      "displayDesc": "Choose which display hosts the Taskbar Media Player; stays opposite Taskbar Monitor when on the same display.",
+      "audioMuted": "Muted",
+      "audioVolume": "Media volume",
+      "audioOutput": "Output",
+      "audioDefaultDevice": "Current output"
     },
     "lockkeys": {
       "title": "Lock key indicator",
@@ -747,28 +809,52 @@
     "color": {
       "title": "Color"
     },
+    "record": {
+      "title": "Screen recording",
+      "desc": "Records screen video and audio with pause and resume support without interrupting Instant Replay.",
+      "start": "Start recording",
+      "stop": "Stop recording",
+      "pause": "Pause",
+      "resume": "Resume",
+      "recording": "Recording",
+      "paused": "Paused",
+      "saving": "Saving…",
+      "countdown": "3-second countdown before recording",
+      "countingDown": "Starting in {secs}s",
+      "cancelCountdown": "Cancel",
+      "indicator": "Corner recording timer badge",
+      "indicatorPos": "Badge corner",
+      "monitorLabel": "Target display",
+      "monPrimary": "Primary screen",
+      "systemAudio": "Record system audio",
+      "captureCursor": "Capture mouse cursor",
+      "hkToggle": "Start / stop recording",
+      "hkPause": "Pause / resume recording"
+    },
     "replay": {
       "title": "Instant replay",
       "unsupported": "Not supported on this device",
-      "unsupportedDetail": "Instant Replay is not supported on this device · {adapter} ({reason})",
+      "unsupportedDetail": "Recording & Replay is not supported on this device: {adapter}, {reason}",
       "running": "Running",
       "ready": "Ready",
+      "saving": "Saving…",
       "start": "Turn on",
       "stop": "Turn off",
       "save": "Save replay",
       "autoGameTitle": "Auto-start & stop with games",
-      "autoGameDesc": "Starts recording when a game is recognized and stops when it exits. On battery, follows the Power & Battery settings; turning it off during a game keeps it off until that game exits.",
-      "quality": "Video quality",
+      "autoGameDesc": "Starts automatically when a game is detected and stops on exit, following Power & Battery policies on DC.",
+      "quality": "Video, audio & display",
       "resolution": "Resolution",
       "resNative": "Native",
       "fps": "Frame rate",
       "bitrate": "Bitrate",
-      "recommended": "Recommended ({mbps} Mbps)",
+      "recommended": "{mbps} Mbps",
+      "recommendedBtn": "Apply recommended",
       "custom": "Custom…",
       "apply": "Apply",
       "duration": "Replay length",
       "secondsUnit": "s",
-      "durationDesc": "10–1800 s supported · Est. buffer ~{size}",
+      "durationDesc": "10–1800 s supported, est. buffer ~{size}",
       "bufferMode": "Buffer mode",
       "bufferAuto": "Auto",
       "bufferRam": "RAM ring",
@@ -782,10 +868,10 @@
       "ramLimit4g": "RAM limit 4 GB",
       "colorDesc": "When Windows HDR is on, auto standard color prevents washed-out results on SDR screens or when shared; native HDR color preserves full high-dynamic highlights.",
       "hdrColor": "HDR color",
-      "hdrToneMap": "Auto standard color (default)",
+      "hdrToneMap": "Auto standard color",
       "hdrNative": "Keep native HDR color",
-      "mixMic": "Include microphone audio",
-      "mixMicDesc": "Record the default microphone alongside system audio during replay.",
+      "mixMic": "Include microphone",
+      "mixMicDesc": "Record the current system microphone alongside system audio.",
       "folders": "Storage folders",
       "exportDir": "Export folder",
       "cacheDir": "Cache folder",
@@ -793,8 +879,8 @@
       "defaultCacheDir": "Default cache folder",
       "change": "Change",
       "hotkeys": "Hotkeys",
-      "hkToggle": "Toggle replay",
-      "hkSave": "Save replay"
+      "hkToggle": "Toggle instant replay",
+      "hkSave": "Save instant replay"
     },
     "rtss": {
       "title": "RTSS high-precision FPS sampling",
@@ -808,43 +894,65 @@
       "officialSite": "RTSS website",
       "deskHint": "Install and enable RTSS in Settings → Permissions & system to unlock Frametime, 0.1% Low, and Graphics API",
       "gotoSettings": "Open settings",
-      "autoManage": "Auto-manage RTSS (start silently on AC, exit on battery or Alcor quit)",
+      "autoManage": "Auto-manage RTSS, start silently on AC and exit on battery or quit",
       "pathLabel": "RTSS path",
       "pathNotFound": "Not detected automatically; select RTSS.exe manually",
       "tip": "Reads RTSS metrics only while keeping 100% native Alcor UI. Turning off RTSS autostart and built-in overlay is recommended; hide its tray icon via Windows Taskbar settings if desired."
     },
     "archive": {
-      "organizeByApp": "Organize into folders by active app (e.g. \\Alcor\\AppName\\)"
+      "organizeByApp": "Organize into folders by active app"
     },
     "toastClick": {
       "title": "Click notification to open file location",
       "desc": "Click the saved notification to locate the file in File Explorer.",
       "desktopOnly": "Desktop mode only",
-      "always": "Always clickable (including fullscreen)",
-      "off": "Off (default)"
+      "always": "Always clickable",
+      "off": "Off"
     },
     "screenshot": {
       "title": "Enable quick screenshot",
       "desc": "Uses no background resources while idle; captures a crisp full-screen image only when the hotkey is pressed.",
       "hotkeyTitle": "Screenshot hotkey",
-      "hotkeyDesc": "Supports any key combination or function key; defaults to Ctrl+F9.",
+      "hotkeyDesc": "Supports any key combination or function key.",
       "captureTitle": "Capture area & mouse cursor",
       "captureDesc": "Automatically corrects portrait screen orientation; falls back to the primary screen if the selected display is disconnected.",
       "colorDesc": "When Windows HDR is on, auto standard color prevents washed-out results on SDR screens or when shared; native HDR color preserves full high-dynamic highlights.",
-      "hdrToneMap": "Auto standard color (default)",
+      "hdrToneMap": "Auto standard color",
       "hdrNative": "Keep native HDR color",
       "monitorLabel": "Target screen",
-      "monCursor": "Screen with mouse cursor (default)",
+      "monCursor": "Screen with mouse cursor",
       "monPrimary": "Primary screen only",
-      "monDisplayPrimary": "Display {index} ({width}×{height} · Primary)",
-      "monDisplay": "Display {index} ({width}×{height})",
-      "monDisconnected": "Disconnected display (falls back to Primary)",
+      "monDisplayPrimary": "Display {index} {width}×{height} Primary",
+      "monDisplay": "Display {index} {width}×{height}",
+      "monDisconnected": "Disconnected display",
       "cursorLabel": "Mouse cursor",
-      "cursorHidden": "Hide mouse cursor (default)",
+      "cursorHidden": "Hide mouse cursor",
       "cursorFollow": "Include mouse cursor",
       "outputTitle": "Save location & options",
       "saveDirLabel": "Save folder",
       "copyClipboard": "Also copy screenshot to clipboard"
+    },
+    "minimal": {
+      "modeTitle": "Display mode",
+      "modeDesc": "Standard mode shows full titles and curves; Minimal mode hides text labels and keeps hardware icons with unit values, with separate positions and presets.",
+      "modeStandard": "Standard",
+      "modeMinimal": "Minimal",
+      "formTitle": "Minimal layout",
+      "formDesc": "Grid arranges modular tiles freely; Single-row strip packs selected metrics into one compact horizontal bar.",
+      "formGrid": "Free grid",
+      "formStrip": "Single-row strip",
+      "badgeGrid": "Grid",
+      "badgeStrip": "Strip",
+      "stripSepTitle": "Group vertical dividers",
+      "stripSepDesc": "Show subtle vertical lines between adjacent hardware groups on the strip.",
+      "stripPreview": "Single-row strip preview",
+      "stripSubtitle": "Click a group in the preview or list below, use arrows to reorder groups, and toggle or reorder metrics on the right.",
+      "stripHint": "Press Esc or click Cancel to discard changes.",
+      "stripGroupCount": "{count} groups active",
+      "stripGroupsTitle": "Active hardware groups",
+      "stripAddGroup": "Add hardware group",
+      "stripMetricsFor": "{group} metrics",
+      "stripCount": "{count} items"
     }
   }
 }

@@ -19,6 +19,9 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use windows::Win32::Graphics::DirectWrite::*;
 use windows::core::{BOOL, HSTRING, IUnknown, Interface, Ref, implement};
 
+mod masks;
+use masks::{Mask, RunMasks};
+
 const MAX_PAINTER_WIDTHS: usize = 512;
 
 fn width_cache_key(size: i32, value: bool, text: &str) -> u64 {
@@ -145,8 +148,11 @@ fn rounded(x: f32, y: f32, rect: [f32; 4], radius: f32) -> f32 {
     let radius = radius.min(hw).min(hh).max(0.);
     let qx = (x - (left + hw)).abs() - (hw - radius);
     let qy = (y - (top + hh)).abs() - (hh - radius);
-    let outside = (qx.max(0.).powi(2) + qy.max(0.).powi(2)).sqrt();
-    let distance = outside + qx.max(qy).min(0.) - radius;
+    let distance = if qx > 0. && qy > 0. {
+        (qx * qx + qy * qy).sqrt()
+    } else {
+        qx.max(qy)
+    } - radius;
     (0.5 - distance).clamp(0., 1.)
 }
 
@@ -376,15 +382,29 @@ fn sparkline(
         let cx = x as f32 + 0.5;
         let curve = at(cx);
         let slope = at(cx + 0.5) - at(cx - 0.5);
-        for y in (rect[1]).max(0)..(rect[3]).min(height) {
+        let norm = (1. + slope * slope).sqrt();
+        // Only a band along the line needs both coverage calculations.
+        let margin = 1.15 * norm + 0.5;
+        let start = rect[1].max(0);
+        let end = rect[3].min(height);
+        let first = start.max((curve - margin).floor() as i32);
+        let solid = (curve + margin).ceil() as i32;
+        for y in first..end.min(solid) {
             let cy = y as f32 + 0.5;
             let pixel = &mut pixels[(y * width + x) as usize];
             blend(pixel, color, fill * (cy - curve + 0.5).clamp(0., 1.));
-            let distance = (cy - curve).abs() / (1. + slope * slope).sqrt();
+            let distance = (cy - curve).abs() / norm;
             blend(pixel, color, line * (1.15 - distance).clamp(0., 1.));
+        }
+        for y in solid.max(start)..end {
+            blend(&mut pixels[(y * width + x) as usize], color, fill);
         }
     }
 }
+
+/// How much of a curve's own strength a curve behind labels keeps: the
+/// text drawn over it stays the loudest thing in its row.
+const BEHIND: f32 = 0.62;
 
 /// The weight of names and of values: values as the interface's emphasis
 /// (Medium, which Segoe UI Variable draws at exactly 500 on its weight axis);
@@ -423,6 +443,7 @@ pub(crate) struct Painter {
     formats: RefCell<HashMap<(i32, bool), IDWriteTextFormat>>,
     /// Cached `Fonts::width` measurements keyed by `(size, value, text)` hash.
     widths: RefCell<HashMap<u64, (i32, bool, String, i32)>>,
+    masks: RefCell<RunMasks>,
     typography: IDWriteTypography,
     /// The capitals' height per pixel of size.
     cap: f32,
@@ -514,6 +535,7 @@ impl Painter {
                 locale_tag,
                 formats: RefCell::new(HashMap::new()),
                 widths: RefCell::new(HashMap::new()),
+                masks: RefCell::default(),
                 typography,
                 cap: f32::from(metrics.capHeight) / f32::from(metrics.designUnitsPerEm.max(1)),
                 value_weight,
@@ -588,15 +610,39 @@ impl Painter {
         }
     }
 
-    /// Draws `text` into premultiplied `pixels`, `width` × `height`, its
-    /// baseline starting at `origin`.
+    /// Rasterizes `layout` into `mask`, its baseline starting at `origin`.
+    fn rasterize(
+        &self,
+        layout: &IDWriteTextLayout,
+        mask: &mut Mask,
+        samples: &mut Vec<u8>,
+        origin: [f32; 2],
+    ) -> bool {
+        let mut target = Target {
+            painter: self,
+            mask,
+            samples,
+            baseline: origin[1],
+        };
+        unsafe {
+            layout
+                .Draw(
+                    Some((&raw mut target).cast::<std::ffi::c_void>().cast_const()),
+                    &self.renderer,
+                    origin[0],
+                    origin[1],
+                )
+                .is_ok()
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn draw(
         &self,
         pixels: &mut [[f32; 4]],
         samples: &mut Vec<u8>,
         width: i32,
-        height: i32,
+        _height: i32,
         text: &str,
         size: i32,
         value: bool,
@@ -607,24 +653,9 @@ impl Painter {
         let Some(layout) = self.text(text, size, value) else {
             return;
         };
-        let mut target = Target {
-            painter: self,
-            pixels,
-            samples,
-            width,
-            height,
-            baseline: origin[1],
-            color,
-            alpha,
-        };
-        unsafe {
-            let _ = layout.Draw(
-                Some((&raw mut target).cast::<std::ffi::c_void>().cast_const()),
-                &self.renderer,
-                origin[0],
-                origin[1],
-            );
-        }
+        let mut mask = Mask::default();
+        self.rasterize(&layout, &mut mask, samples, origin);
+        mask.paint(self, pixels, width, color, alpha);
     }
 
     /// The image of `layout` on a light or dark taskbar, with what the
@@ -658,18 +689,23 @@ impl Painter {
             return false;
         }
         let colors = colors(light);
+        // Scheme A1: opacity scales ONLY tile/capsule background fills (`0%–100%`),
+        // keeping all text, indicator dots, and curve strokes crisp at 100% opacity.
+        let bg_opacity = f32::from(layout.opacity.min(100)) / 100.;
         let len = (width * height) as usize;
         scratch.pixels.clear();
         scratch.pixels.resize(len, [0f32; 4]);
         for tile in &layout.tiles {
-            fill(
-                &mut scratch.pixels,
-                width,
-                tile.rect.map(|v| v as f32),
-                6. * scale,
-                colors.ink,
-                colors.tile,
-            );
+            if bg_opacity > 0. {
+                fill(
+                    &mut scratch.pixels,
+                    width,
+                    tile.rect.map(|v| v as f32),
+                    6. * scale,
+                    colors.ink,
+                    colors.tile * bg_opacity,
+                );
+            }
             sparkline(
                 &mut scratch.pixels,
                 width,
@@ -679,16 +715,30 @@ impl Painter {
                 colors.curve,
             );
         }
-        for pill in &layout.pills {
-            let [left, top, right, bottom] = pill.rect.map(|v| v as f32);
-            fill(
+        for band in &layout.bands {
+            // Behind the labels' text, so faint that every glyph stays
+            // clearer than it.
+            sparkline(
                 &mut scratch.pixels,
                 width,
-                [left, top, right, bottom],
-                (bottom - top) / 2.,
-                colors.ink,
-                colors.pill,
+                band.curve,
+                &band.history,
+                colors.paint(band.paint),
+                (colors.curve.0 * BEHIND, colors.curve.1 * BEHIND),
             );
+        }
+        for pill in &layout.pills {
+            let [left, top, right, bottom] = pill.rect.map(|v| v as f32);
+            if bg_opacity > 0. {
+                fill(
+                    &mut scratch.pixels,
+                    width,
+                    [left, top, right, bottom],
+                    (bottom - top) / 2.,
+                    colors.ink,
+                    colors.pill * bg_opacity,
+                );
+            }
             if let Some(([x, y], radius)) = pill.dot {
                 fill(
                     &mut scratch.pixels,
@@ -703,41 +753,25 @@ impl Painter {
         // The mark counting the readings with no room: a capsule's fill on
         // a button's corners, its text a name's.
         if let Some(more) = &layout.more {
-            fill(
-                &mut scratch.pixels,
-                width,
-                more.rect.map(|v| v as f32),
-                4. * scale,
-                colors.ink,
-                colors.pill,
-            );
-        }
-        let mark = layout.more.as_ref().map(|more| &more.run);
-        for run in layout.runs.iter().chain(mark) {
-            self.draw(
-                &mut scratch.pixels,
-                &mut scratch.samples,
-                width,
-                height,
-                &run.text,
-                run.size,
-                run.value,
-                [run.x as f32, run.baseline as f32],
-                colors.paint(run.paint),
-                colors.shade(run.shade),
-            );
-        }
-        // The monitor's opacity scales its premultiplied text and tiles in
-        // step; the hover fill underneath keeps the taskbar's own strength,
-        // and every pixel keeps a trace of alpha for pointer hit-testing.
-        let opacity = f32::from(layout.opacity.clamp(60, 100)) / 100.;
-        if opacity < 1. {
-            for pixel in &mut scratch.pixels {
-                for channel in pixel {
-                    *channel *= opacity;
-                }
+            if bg_opacity > 0. {
+                fill(
+                    &mut scratch.pixels,
+                    width,
+                    more.rect.map(|v| v as f32),
+                    4. * scale,
+                    colors.ink,
+                    colors.pill * bg_opacity,
+                );
             }
         }
+        let mark = layout.more.as_ref().map(|more| &more.run);
+        self.masks.borrow_mut().paint(
+            self,
+            layout.runs.iter().chain(mark),
+            scratch,
+            width,
+            &colors,
+        );
         if let Some(lit) = lit {
             // The taskbar buttons' fill under the pointer, behind the
             // monitor's content: over a tile or a capsule, it brightens
@@ -762,11 +796,14 @@ impl Painter {
         } else if scratch.backdrop.capacity() > 0 {
             scratch.backdrop = Vec::new();
         }
-        bytes.clear();
-        bytes.reserve(len * 4);
-        for &[r, g, b, a] in &scratch.pixels {
+        bytes.resize(len * 4, 0);
+        for (dst, &[r, g, b, a]) in bytes.as_chunks_mut::<4>().0.iter_mut().zip(&scratch.pixels) {
             let byte = |v: f32| (v.clamp(0., 1.) * 255. + 0.5) as u8;
-            bytes.extend([byte(b), byte(g), byte(r), byte(a).max(1)]);
+            *dst = if a == 0. {
+                [0, 0, 0, 1]
+            } else {
+                [byte(b), byte(g), byte(r), byte(a).max(1)]
+            };
         }
         true
     }
@@ -936,14 +973,10 @@ fn apply_alpha_correction(alpha: f32, brightness: f32, gamma_ratios: [f32; 4]) -
 /// Where one run's glyphs go while DirectWrite hands them over.
 struct Target<'a> {
     painter: &'a Painter,
-    pixels: &'a mut [[f32; 4]],
+    mask: &'a mut Mask,
     samples: &'a mut Vec<u8>,
-    width: i32,
-    height: i32,
     /// The row's baseline, pixels from the image's top.
     baseline: f32,
-    color: Rgb,
-    alpha: f32,
 }
 
 impl Target<'_> {
@@ -1009,42 +1042,8 @@ impl Target<'_> {
         self.samples.clear();
         self.samples.resize((columns * rows) as usize * stride, 0);
         unsafe { analysis.CreateAlphaTexture(texture, &bounds, self.samples)? };
-        let [wr, wg, wb] = self.painter.weights;
-        let brightness = color_brightness(self.color);
-        let contrast = light_on_dark_contrast(self.painter.contrast, brightness);
-        for row in 0..rows {
-            let y = bounds.top + row;
-            if y < 0 || y >= self.height {
-                continue;
-            }
-            for column in 0..columns {
-                let x = bounds.left + column;
-                if x < 0 || x >= self.width {
-                    continue;
-                }
-                let at = (row * columns + column) as usize * stride;
-                let coverage = if stride == 3 {
-                    ((wr * u16::from(self.samples[at])
-                        + wg * u16::from(self.samples[at + 1])
-                        + wb * u16::from(self.samples[at + 2])
-                        + 128)
-                        >> 8) as f32
-                        / 255.
-                } else {
-                    f32::from(self.samples[at]) / 255.
-                };
-                if coverage <= 0. {
-                    continue;
-                }
-                let corrected = apply_alpha_correction(
-                    enhance_contrast(coverage, contrast),
-                    brightness,
-                    self.painter.gamma,
-                );
-                let pixel = &mut self.pixels[(y * self.width + x) as usize];
-                blend(pixel, self.color, corrected.clamp(0., 1.) * self.alpha);
-            }
-        }
+        self.mask
+            .record(bounds, self.samples, stride, self.painter.weights);
         Ok(())
     }
 }
@@ -1202,6 +1201,7 @@ mod tests {
             cells: vec![rate("↓", down), rate("↑", up)],
             tone: Tone::Network,
             history: vec![0.1, 0.3],
+            pair: Vec::new(),
         }
     }
 
@@ -1303,7 +1303,8 @@ mod tests {
                 .max_by_key(|pixel| pixel[3])
                 .unwrap()
         };
-        assert!(bright[3] > 60 && bright[3] < value[3], "{bright:?}");
+        // Scheme A1: opacity only fades card/capsule backgrounds; text stays fully crisp.
+        assert_eq!(bright[3], value[3], "{bright:?}");
         assert_eq!(faded_at(0, 0), [0, 0, 0, 1]);
         let target = &layout.lit[0].target;
         let (lit, lit_dim) = (layout.lit(target).unwrap(), dim.lit(target).unwrap());
@@ -1351,9 +1352,11 @@ mod tests {
             }],
             tone,
             history,
+            pair: Vec::new(),
         };
         let mut network = rates("12.4 MB/s", "860 KB/s");
         network.history = wave(0.35, 0.3, 4.4);
+        network.pair = vec![wave(0.3, 0.25, 5.1), wave(0.6, 0.3, 6.2)];
         let groups = vec![
             reading(
                 "CPU",
@@ -1387,6 +1390,7 @@ mod tests {
         for (height, style) in [48, 40].into_iter().flat_map(|height| {
             [
                 Style::Labels,
+                Style::Graphs,
                 Style::Curves,
                 Style::Capsules,
                 Style::Figures,

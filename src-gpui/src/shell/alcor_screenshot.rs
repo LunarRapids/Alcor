@@ -143,11 +143,26 @@ pub fn resolve_target_monitor(
         .or(primary)
 }
 
+/// Outcome of a successful one-shot screenshot capture.
+#[derive(Debug, Clone)]
+pub struct ScreenshotSuccess {
+    pub path: PathBuf,
+    pub copied_to_clipboard: bool,
+}
+
+/// Structured failure reason for localized human-readable notification copy.
+#[derive(Debug, Clone)]
+pub struct ScreenshotFailure {
+    /// One of `"no_display"`, `"capture_failed"`, `"dir_unwritable"`, `"encode_failed"`, `"write_failed"`.
+    pub reason_key: &'static str,
+    pub detail: String,
+}
+
 /// Fires a one-shot background screenshot task (no-op if a capture is already in flight).
-/// Calls `on_done` with `Ok(saved_path)` or `Err(error_message)`.
+/// Calls `on_done` with `Ok(ScreenshotSuccess)` or `Err(ScreenshotFailure)`.
 pub fn capture_async<F>(settings: AlcorScreenshotSettings, on_done: F)
 where
-    F: FnOnce(Result<PathBuf, String>) + Send + 'static,
+    F: FnOnce(Result<ScreenshotSuccess, ScreenshotFailure>) + Send + 'static,
 {
     if CAPTURING.swap(true, Ordering::AcqRel) {
         return;
@@ -161,11 +176,15 @@ where
         });
 }
 
-fn capture_once(settings: &AlcorScreenshotSettings) -> Result<PathBuf, String> {
+fn capture_once(settings: &AlcorScreenshotSettings) -> Result<ScreenshotSuccess, ScreenshotFailure> {
     let displays = list_connected_displays();
     let cursor = current_cursor_pos();
-    let target = resolve_target_monitor(&settings.target_monitor, &displays, cursor)
-        .ok_or_else(|| "No display available".to_string())?;
+    let target = resolve_target_monitor(&settings.target_monitor, &displays, cursor).ok_or_else(
+        || ScreenshotFailure {
+            reason_key: "no_display",
+            detail: "No display available".into(),
+        },
+    )?;
 
     let include_cursor = settings.cursor_mode == "followScreen";
     let native_hdr = settings.hdr_mode == "nativeHdr";
@@ -181,7 +200,10 @@ fn capture_once(settings: &AlcorScreenshotSettings) -> Result<PathBuf, String> {
                 height,
             })
         })
-        .map_err(|e| format!("Screen capture failed: {e}"))?;
+        .map_err(|e| ScreenshotFailure {
+            reason_key: "capture_failed",
+            detail: format!("Screen capture failed: {e}"),
+        })?;
 
     if include_cursor {
         if let Some(ref mut sdr) = frame.sdr_rgba {
@@ -195,27 +217,59 @@ fn capture_once(settings: &AlcorScreenshotSettings) -> Result<PathBuf, String> {
     let base_dir_str =
         ensure_portable_replay_dir(&settings.save_dir, default_screenshot_save_dir());
     let out_dir = resolve_app_archive_dir(Path::new(&base_dir_str), settings.organize_by_app, None);
+    if !out_dir.exists() && std::fs::create_dir_all(&out_dir).is_err() {
+        return Err(ScreenshotFailure {
+            reason_key: "dir_unwritable",
+            detail: format!("Cannot create screenshot directory: {}", out_dir.display()),
+        });
+    }
     let out_path = next_screenshot_path(&out_dir);
 
+    let mut copied_to_clipboard = false;
     if let Some(hdr16) = frame.hdr_rgba16 {
-        let hdr_png = encode_hdr16_png_bytes(hdr16, frame.width, frame.height)
-            .map_err(|e| format!("HDR PNG encode failed: {e}"))?;
-        std::fs::write(&out_path, &hdr_png)
-            .map_err(|e| format!("HDR PNG save failed: {e}"))?;
+        let hdr_png = encode_hdr16_png_bytes(hdr16, frame.width, frame.height).map_err(|e| {
+            ScreenshotFailure {
+                reason_key: "encode_failed",
+                detail: format!("HDR PNG encode failed: {e}"),
+            }
+        })?;
+        std::fs::write(&out_path, &hdr_png).map_err(|e| ScreenshotFailure {
+            reason_key: "dir_unwritable",
+            detail: format!("HDR PNG save failed: {e}"),
+        })?;
         if settings.copy_to_clipboard {
-            let _ = copy_png_to_clipboard(&hdr_png);
+            copied_to_clipboard = copy_png_to_clipboard(&hdr_png).is_ok();
         }
     } else if let Some(ref sdr) = frame.sdr_rgba {
-        encode_lossless_png(sdr, frame.width, frame.height, &out_path)
-            .map_err(|e| format!("PNG save failed: {e}"))?;
+        encode_lossless_png(sdr, frame.width, frame.height, &out_path).map_err(|e| {
+            let reason_key = if out_dir.metadata().map(|m| m.permissions().readonly()).unwrap_or(false)
+                || e.contains("denied")
+                || e.contains("Access")
+                || e.contains("system cannot find")
+            {
+                "dir_unwritable"
+            } else {
+                "encode_failed"
+            };
+            ScreenshotFailure {
+                reason_key,
+                detail: format!("PNG save failed: {e}"),
+            }
+        })?;
         if settings.copy_to_clipboard {
-            let _ = copy_rgba_to_clipboard(sdr, frame.width, frame.height);
+            copied_to_clipboard = copy_rgba_to_clipboard(sdr, frame.width, frame.height).is_ok();
         }
     } else {
-        return Err("Captured frame had no pixel buffer".into());
+        return Err(ScreenshotFailure {
+            reason_key: "capture_failed",
+            detail: "Captured frame had no pixel buffer".into(),
+        });
     }
 
-    Ok(out_path)
+    Ok(ScreenshotSuccess {
+        path: out_path,
+        copied_to_clipboard,
+    })
 }
 
 struct CapturedFrame {
@@ -232,12 +286,12 @@ fn next_screenshot_path(out_dir: &Path) -> PathBuf {
     let stem = unsafe {
         let st = windows::Win32::System::SystemInformation::GetLocalTime();
         format!(
-            "Alcor {:04}.{:02}.{:02} - {:02}.{:02}.{:02}",
+            "Alcor_Screenshot_{:04}{:02}{:02}_{:02}{:02}{:02}",
             st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond
         )
     };
     #[cfg(not(windows))]
-    let stem = "Alcor_screenshot".to_string();
+    let stem = "Alcor_Screenshot".to_string();
 
     let mut path = out_dir.join(format!("{stem}.png"));
     if path.exists() {

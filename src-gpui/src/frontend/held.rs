@@ -12,6 +12,7 @@ use std::rc::Rc;
 
 use alcor_app::commands::{AppInfo, HistoryUsageView};
 use alcor_core::details::ProcessDetails;
+use alcor_core::signatures::Signature;
 use alcor_core::filelock::LockReport;
 use alcor_core::hardware::disk_details::DiskDetails;
 use alcor_core::history::{
@@ -132,6 +133,9 @@ pub(in crate::frontend) struct Held {
     /// Each process's details, by the key of its row: those asked for
     /// lately, as the details pane drops the rest (`details_track`).
     pub(in crate::frontend) details: HashMap<String, ProcessDetails>,
+    /// The signatures asked for beside them, kept as long.
+    pub(in crate::frontend) signatures: HashMap<String, Signature>,
+    pub(in crate::frontend) inspector: Option<std::sync::Arc<alcor_core::inspector::Report>>,
     /// Each disk's details, by its index.
     pub(in crate::frontend) disk_details: HashMap<u64, DiskDetails>,
 }
@@ -139,6 +143,7 @@ pub(in crate::frontend) struct Held {
 impl Held {
     pub(in crate::frontend) fn new(settings: SettingsView, info: AppInfo) -> Self {
         Self {
+            inspector: None,
             settings,
             info,
             privilege: Heard::NotYet,
@@ -156,6 +161,7 @@ impl Held {
             history_events: Heard::NotYet,
             history_given: GivenHistory::default(),
             details: HashMap::new(),
+            signatures: HashMap::new(),
             disk_details: HashMap::new(),
         }
     }
@@ -170,6 +176,7 @@ impl Held {
             }
             (Answer::Updates, AppReply::UpdateStatus(told)) => self.updates.said(Some(told)),
             (Answer::Taskmgr, AppReply::TaskManagerStatus(told)) => self.taskmgr.said(Some(told)),
+            (Answer::AiAccess, AppReply::AiAccessStatus(told)) => self.ai_access.said(Some(told)),
             (Answer::DesktopShell, AppReply::DesktopShell(told)) => {
                 self.desktop_shell.said(told.as_ref())
             }
@@ -229,6 +236,12 @@ impl Held {
             (Answer::Details(key), AppReply::ProcessDetails(told)) => {
                 self.details.insert(key.clone(), told.clone());
             }
+            (Answer::Signature(key), AppReply::Signature(told)) => {
+                self.signatures.insert(key.clone(), told.clone());
+            }
+            (Answer::Inspector, AppReply::Inspection(told)) => {
+                self.inspector = Some(std::sync::Arc::new(told.clone()));
+            }
             (Answer::DiskDetails(index), AppReply::DiskDetails(told)) => {
                 self.disk_details.insert(*index, (**told).clone());
             }
@@ -256,6 +269,12 @@ impl Held {
             Answer::HistoryEvents => self.history_events = Heard::NotYet,
             Answer::Details(key) => {
                 self.details.remove(key);
+            }
+            Answer::Signature(key) => {
+                self.signatures.remove(key);
+            }
+            Answer::Inspector => {
+                self.inspector = None;
             }
             Answer::DiskDetails(index) => {
                 self.disk_details.remove(index);
@@ -290,6 +309,8 @@ impl Held {
             Answer::HistoryTable => given.table.is_some(),
             Answer::HistoryRange => given.range.came(),
             Answer::Details(key) => self.details.contains_key(key),
+            Answer::Signature(key) => self.signatures.contains_key(key),
+            Answer::Inspector => self.inspector.is_some(),
             Answer::DiskDetails(index) => self.disk_details.contains_key(index),
             _ => false,
         }

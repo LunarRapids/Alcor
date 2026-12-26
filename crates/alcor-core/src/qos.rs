@@ -43,10 +43,19 @@ static DC_HW_POWER_SAVE: AtomicBool = AtomicBool::new(true);
 static DC_SLEEP_FPS_MONITOR: AtomicBool = AtomicBool::new(true);
 static DC_BALANCED_ANIMATIONS: AtomicBool = AtomicBool::new(true);
 static GAMEBAR_ACTIVE: AtomicBool = AtomicBool::new(false);
+static TASKBAR_MONITOR_ACTIVE: AtomicBool = AtomicBool::new(false);
+static BACKGROUND_TELEMETRY_FLAGS: AtomicU8 = AtomicU8::new(0);
 static MAIN_WINDOW_VISIBLE: AtomicBool = AtomicBool::new(false);
 static FLYOUT_OPEN: AtomicBool = AtomicBool::new(false);
 static MONITOR_HW_MASK: AtomicU8 = AtomicU8::new(HW_ALL);
 static TRAY_LIVE_READINGS: AtomicBool = AtomicBool::new(true);
+
+/// Bitflags for background telemetry consumers that still require sampling
+/// while the main window is hidden in the tray.
+pub const BG_FAULT_TRACE: u8 = 1 << 0;
+pub const BG_STUTTER_TRACE: u8 = 1 << 1;
+pub const BG_TELEMETRY_SHM: u8 = 1 << 2;
+pub const BG_DRAIN_ALERT: u8 = 1 << 3;
 
 pub const POWER_POLICY_AUTO: u8 = 0;
 pub const POWER_POLICY_ALWAYS_AC: u8 = 1;
@@ -170,6 +179,22 @@ pub fn set_gamebar_active(active: bool) {
 
 pub fn is_gamebar_active() -> bool {
     GAMEBAR_ACTIVE.load(Ordering::Acquire)
+}
+
+pub fn set_taskbar_monitor_active(active: bool) {
+    TASKBAR_MONITOR_ACTIVE.store(active, Ordering::Release);
+}
+
+pub fn is_taskbar_monitor_active() -> bool {
+    TASKBAR_MONITOR_ACTIVE.load(Ordering::Acquire)
+}
+
+pub fn set_background_telemetry_flags(flags: u8) {
+    BACKGROUND_TELEMETRY_FLAGS.store(flags, Ordering::Release);
+}
+
+pub fn background_telemetry_flags() -> u8 {
+    BACKGROUND_TELEMETRY_FLAGS.load(Ordering::Acquire)
 }
 
 pub fn topology() -> &'static CpuTopology {

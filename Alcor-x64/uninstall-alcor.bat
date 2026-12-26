@@ -30,7 +30,7 @@ if "!IS_ZH!"=="1" (
     set "M_S5=[5/6] 正在清理 Alcor 开机启动项、计划任务与注册表记录..."
     set "M_S6=[6/6] 正在清理快捷方式与临时更新文件..."
     set "M_DONE=  Alcor 进程、特权服务、任务管理器替换、注册表与开机启动项均已彻底清理！"
-    set "M_NOTE1=  注：程序目录内的 data（设置/预设/缓存）及录制的视频、截图默认保留；"
+    set "M_NOTE1=  注：程序目录内的 data（设置/预设/缓存/故障与卡顿追踪）及录制的视频、截图默认保留；"
     set "M_NOTE2=      如需彻底重置配置，可手动删除程序所在目录中的 data 文件夹。"
 ) else (
     set "M_UAC=Requesting administrator privileges to cleanly uninstall Alcor and release system permissions..."
@@ -44,7 +44,7 @@ if "!IS_ZH!"=="1" (
     set "M_S5=[5/6] Removing Alcor startup entries, scheduled tasks, and registry keys..."
     set "M_S6=[6/6] Cleaning up shortcuts and temporary update files..."
     set "M_DONE=  All Alcor processes, services, Task Manager replacement, registry keys, and startup tasks have been removed!"
-    set "M_NOTE1=  Note: Your local 'data' folder (settings/presets/cache), videos, and screenshots are preserved by default."
+    set "M_NOTE1=  Note: Your local 'data' folder (settings/presets/cache/fault & stutter traces), videos, and screenshots are preserved by default."
     set "M_NOTE2=        Delete the 'data' folder beside alcor.exe if you also want a complete reset."
 )
 
@@ -63,6 +63,7 @@ echo ================================================================
 echo.
 
 echo !M_S1!
+logman stop AlcorStutterDeepTrace -ets >nul 2>&1
 for %%P in (alcor.exe alcor-service.exe alcor-taskmgr-launcher.exe alcor-taskmgr-ui.exe alcor-admin.exe alcor-launcher.exe) do (
     taskkill /F /T /IM %%P >nul 2>&1
 )
@@ -116,6 +117,7 @@ if exist "%START_LNK%" del /F /Q "%START_LNK%" >nul 2>&1
 set "INSTALL_EXE=%LOCALAPPDATA%\Alcor\alcor.exe"
 if exist "%INSTALL_EXE%" del /F /Q "%INSTALL_EXE%" >nul 2>&1
 for /d %%U in ("%TEMP%\alcor-update-*") do rmdir /S /Q "%%~U" >nul 2>&1
+for /d %%R in ("%TEMP%\alcor-rec-*") do rmdir /S /Q "%%~R" >nul 2>&1
 
 echo.
 echo ================================================================

@@ -54,21 +54,47 @@
       "idleHint": "Open a player to start media"
     },
     "status": {
-      "replayOn": "Instant Replay On",
-      "replayOff": "Instant Replay Off",
+      "replayOn": "Instant Replay on",
+      "replayOff": "Instant Replay off",
+      "replaySaving": "Saving replay…",
       "replaySaved": "Replay saved: {name}",
+      "replaySaveFailed": "Replay save failed: {reason}",
+      "replayFailed": "Replay failed: {reason}",
+      "recordStarted": "Screen recording started",
+      "recordPaused": "Recording paused",
+      "recordResumed": "Recording resumed",
+      "recordSaving": "Saving recording…",
+      "recordSaved": "Recording saved: {name}",
+      "recordSavedModeChanged": "Display mode changed; recording saved: {name}",
+      "recordSavedDisplaySwitched": "Display changed; recording saved: {name}",
+      "recordSavedDiskLow": "Low disk space; recording saved: {name}",
+      "recordFailed": "Recording failed: {reason}",
       "hotkeyBusy": "Hotkey in use: {key}",
-      "desktopOn": "Desktop Monitor On",
-      "desktopOff": "Desktop Monitor Off",
+      "desktopOn": "Desktop Monitor on",
+      "desktopOff": "Desktop Monitor off",
       "presetSwitched": "Preset switched: {name}",
       "screenshotSaved": "Screenshot saved: {name}",
+      "screenshotSavedAndCopied": "Screenshot saved & copied: {name}",
       "screenshotFailed": "Screenshot capture failed",
-      "batteryReplay": "On battery · Instant Replay active",
+      "screenshotFailedReason": "Screenshot failed: {reason}",
+      "batteryReplay": "On battery, Instant Replay active",
       "stopReplayBtn": "Turn off",
       "dismissToday": "Dismiss today"
     },
+    "reason": {
+      "noEncoder": "Hardware encoder unavailable",
+      "noFrames": "No frames captured yet",
+      "diskLow": "Not enough free disk space",
+      "dirUnwritable": "Export folder is not writable",
+      "displayUnavailable": "Target display unavailable",
+      "captureFailed": "Could not capture screen",
+      "encodeFailed": "Encoding failed",
+      "writeFailed": "Could not write output file",
+      "replayNotRunning": "Instant Replay is not running",
+      "unknown": "Unknown error"
+    },
     "drain": {
-      "toast": "High battery drain · {name} using {cpu}% CPU",
+      "toast": "High battery drain: {name} using {cpu}% CPU",
       "viewProcess": "View process",
       "ignoreOnce": "Ignore once"
     }
@@ -80,9 +106,21 @@
     "tooltip": "CPU {cpu}%  Memory {memory}%",
     "showDesktop": "Turn on desktop monitor",
     "hideDesktop": "Turn off desktop monitor",
+    "startRecord": "Start screen recording",
+    "stopRecord": "Stop recording ({time})",
+    "pauseRecord": "Pause recording",
+    "resumeRecord": "Resume recording",
     "startReplay": "Turn on instant replay",
     "stopReplay": "Turn off instant replay",
-    "saveReplay": "Save instant replay"
+    "saveReplay": "Save instant replay",
+    "screenshot": "Quick screenshot",
+    "cyclePreset": "Cycle desktop monitor preset",
+    "quickRecord": "Record",
+    "quickReplay": "Replay",
+    "quickSaveReplay": "Save",
+    "quickScreenshot": "Shot",
+    "quickPreset": "Preset",
+    "restoreWindows": "Restore modified windows ({count})"
   },
   "startup": {
     "managed": "This app does not allow manual changes to this startup task.",
@@ -337,5 +375,21 @@
     "notReady": "Administrator startup authorization is not ready.",
     "taskRejected": "Windows Task Scheduler could not create the administrator startup task, so administrator startup is not enabled. Scheduled task protection in security software such as 360 may be responsible. Check the corresponding block log; if it identifies an Alcor operation, allow this change and retry. If no matching record exists, provide the Alcor diagnostic log.",
     "revokedRestartFailed": "Administrator startup authorization was revoked. This process still has administrator permissions; exit and reopen Alcor to run with standard permissions."
+  },
+  "faultTrace": {
+    "summaryDump": "Abnormal reboot detected with {count} crash dump(s)",
+    "summaryWhea": "Abnormal reboot detected with hardware error events (WHEA)",
+    "summaryTdr": "Abnormal reboot detected with GPU driver reset (TDR)",
+    "summaryPower": "Unexpected power loss or hard freeze detected; pre-reboot telemetry locked",
+    "evPower41": "Kernel-Power 41 (Unexpected power loss or hard freeze reboot)",
+    "evEvent6008": "EventLog 6008 (Previous system shutdown was unexpected)",
+    "evBugcheck": "{provider} 1001 (System BugCheck / BSOD reboot)",
+    "evTdr4101": "Display 4101 (Display driver stopped responding and recovered)",
+    "evWhea": "{provider} {id} (Hardware error report WHEA)",
+    "evDisk": "{provider} {id} (Storage controller timeout or retry)",
+    "aiPrompt": "This diagnostic archive was exported by Alcor Fault Trace (user paths redacted).\nInspect timeline.jsonl, config_snapshot.json, windows_events.json, minidumps_index.json, and self_diagnostics.json to diagnose the fault:\n\nRequirements:\n1. Establish the exact timeline focusing on 5s, 30s, 5m, and 30m before the incident.\n2. Cross-validate CPU/GPU temps, power, VRAM, memory commit, disk latency, Windows events, and config diffs.\n3. Distinguish app crash, GPU TDR, BSOD, hard freeze, and sudden power loss; separate root cause from forced-reboot side effects (e.g. Kernel-Power 41).\n4. Rank candidate causes by evidence strength with supporting and counter-evidence.\n5. Recommend concrete single-variable verification steps.\n6. Conclude with confirmed facts, top suspects, ruled-out areas, and the best next check.\n"
+  },
+  "stutterTrace": {
+    "aiPrompt": "This diagnostic archive was exported by Alcor Game Stutter Trace (user paths redacted).\nInspect stutter_events.json, config_snapshot.json, and windows_events.json to diagnose game stutters:\n\nRequirements:\n1. Align relative timestamps across sessions (sinceBootSecs / sinceLaunchSecs / sinceGameEnteredSecs) to check for periodic patterns.\n2. Compare frametime spikes, per-core CPU peaks, GPU/VRAM pressure, disk activity, background culprits, and driver DPC/ISR spikes.\n3. Compare stutter count, peak frametime, and 1% Low across experimentTag values.\n4. Rank likely causes by evidence strength and suggest single-variable next steps.\n"
   }
 }

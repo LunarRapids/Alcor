@@ -300,3 +300,37 @@ fn clock_driver_retires_stalled_compositor_to_dwm_flush_without_retiring_occlusi
     assert_eq!(driver.wait(Duration::from_millis(1)).0, ClockTick::Native);
     assert_eq!((compositor_calls.get(), flush_calls.get()), (2, 1));
 }
+
+#[test]
+fn only_windows_without_a_redirection_bitmap_need_the_compositor() {
+    use super::frames_reach_compositor;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DestroyWindow, WINDOW_EX_STYLE, WS_EX_NOREDIRECTIONBITMAP, WS_POPUP,
+    };
+    use windows::core::w;
+
+    let reach = |style: WINDOW_EX_STYLE, compositor| unsafe {
+        let hwnd = CreateWindowExW(
+            style,
+            w!("Static"),
+            None,
+            WS_POPUP,
+            0,
+            0,
+            1,
+            1,
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        let reach = frames_reach_compositor(hwnd, compositor);
+        DestroyWindow(hwnd).unwrap();
+        reach
+    };
+    assert!(reach(WS_EX_NOREDIRECTIONBITMAP, true));
+    assert!(!reach(WS_EX_NOREDIRECTIONBITMAP, false));
+    assert!(reach(WINDOW_EX_STYLE(0), true));
+    assert!(reach(WINDOW_EX_STYLE(0), false));
+}

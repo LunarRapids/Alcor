@@ -42,6 +42,9 @@ mod classic;
 #[cfg(test)]
 mod classic_tests;
 mod flags;
+mod offset;
+
+pub(crate) use offset::{Reach, watch as watch_reach};
 
 use super::taskbar_draw::{
     Glow, Group, Layout, Look, PaintScratch, Painter, Reserve, Spot, block_of, lay_out_column,
@@ -49,7 +52,7 @@ use super::taskbar_draw::{
 };
 // The drawing has a `Target` of its own: what it draws into.
 use super::tray_anchor::Edge;
-use crate::settings::{TaskbarPlace, ValueFormat};
+use crate::settings::{TaskbarOffsets, TaskbarPlace, ValueFormat};
 use alcor_view_logic::reading_card::Device;
 use alcor_view_logic::taskbar_layout::Target;
 use classic::ClassicSpace;
@@ -79,6 +82,8 @@ const CHANGED: u32 = WM_APP + 1;
 const CLOSE: u32 = WM_APP + 2;
 /// A test's pointer moved on the monitor or off it (`Monitor::test_hover`).
 const TEST_HOVER: u32 = WM_APP + 3;
+/// System entered or left standby (`Monitor::power_changed`).
+const POWER_CHANGED: u32 = WM_APP + 5;
 /// How often the taskbar's geometry and the shell's window are checked.
 const CHECK: Duration = Duration::from_millis(500);
 const TIMER: usize = 1;
@@ -104,6 +109,9 @@ pub(crate) enum Action {
     Leave = 6,
     /// The readings the monitor has no room for changed (`cut`).
     Cut = 7,
+    /// Where the monitor lies changed while the settings page asks
+    /// (`watch_reach`).
+    Reach = 8,
 }
 
 impl Action {
@@ -116,6 +124,7 @@ impl Action {
             5 => Action::Rest,
             6 => Action::Leave,
             7 => Action::Cut,
+            8 => Action::Reach,
             _ => return None,
         })
     }
@@ -219,6 +228,7 @@ pub(crate) fn shown_on() -> Option<(String, bool)> {
 #[derive(Clone)]
 struct State {
     place: TaskbarPlace,
+    offsets: TaskbarOffsets,
     look: Look,
     /// The display chosen, by its key (`displays::Display::key`); empty
     /// for the primary display.
@@ -226,7 +236,7 @@ struct State {
     /// The family chosen for the text (`TaskbarMonitor::font`); empty for
     /// the default.
     font: String,
-    groups: Vec<Group>,
+    groups: Arc<Vec<Group>>,
     format: ValueFormat,
     revision: u64,
     closed: bool,
@@ -266,6 +276,7 @@ impl Monitor {
     pub fn spawn(
         main: HWND,
         place: TaskbarPlace,
+        offsets: TaskbarOffsets,
         look: Look,
         display: String,
         font: String,
@@ -274,10 +285,11 @@ impl Monitor {
         let shared = Arc::new(Shared {
             state: Mutex::new(State {
                 place,
+                offsets,
                 look,
                 display,
                 font,
-                groups: Vec::new(),
+                groups: Arc::default(),
                 format: ValueFormat::default(),
                 revision: 1,
                 closed: false,
@@ -299,6 +311,7 @@ impl Monitor {
                 *SHOWN.lock().unwrap() = None;
                 *ON.lock().unwrap() = None;
                 CUT.lock().unwrap().clear();
+                offset::note(None);
                 *LIT.lock().unwrap() = None;
                 *worker.done.0.lock().unwrap() = true;
                 worker.done.1.notify_all();
@@ -316,9 +329,17 @@ impl Monitor {
         self.shared.post(CHANGED);
     }
 
-    pub fn place(&self, place: TaskbarPlace, look: Look, display: String, font: String) {
+    pub fn place(
+        &self,
+        place: TaskbarPlace,
+        offsets: TaskbarOffsets,
+        look: Look,
+        display: String,
+        font: String,
+    ) {
         self.update(|state| {
             state.place = place;
+            state.offsets = offsets;
             state.look = look;
             state.display = display;
             state.font = font;
@@ -329,6 +350,12 @@ impl Monitor {
     /// check.
     pub fn look(&self) {
         self.update(|_| {});
+    }
+
+    /// Has the monitor lay itself out again now, as it is: it works out
+    /// where it lies once the settings page began to ask (`watch_reach`).
+    pub fn wake(&self) {
+        self.shared.post(CHANGED);
     }
 
     /// A test's pointer on `target` of the monitor, or off it for none: it
@@ -345,16 +372,25 @@ impl Monitor {
             for value in &mut group.history {
                 *value = (value.clamp(0., 1.) * 256.).round() / 256.;
             }
+            for series in &mut group.pair {
+                for value in series {
+                    *value = (value.clamp(0., 1.) * 256.).round() / 256.;
+                }
+            }
         }
         let mut state = self.shared.state.lock().unwrap();
-        if state.groups == groups && state.format == format {
+        if *state.groups == groups && state.format == format {
             return;
         }
-        state.groups = groups;
+        state.groups = Arc::new(groups);
         state.format = format;
         state.revision = state.revision.wrapping_add(1);
         drop(state);
         self.shared.post(CHANGED);
+    }
+
+    pub fn power_changed(&self) {
+        self.shared.post(POWER_CHANGED);
     }
 
     /// Takes the monitor off the taskbar, waiting at most `wait` for it.
@@ -514,14 +550,24 @@ fn sync_timer_cadence(control: HWND, worker: &Worker) {
     if worker.test {
         return;
     }
-    let needs_fast = worker.window.is_none()
-        && !worker
-            .shared
-            .state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .groups
-            .is_empty();
+    let empty = worker
+        .shared
+        .state
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .groups
+        .is_empty();
+    // Zero timer wakeups while Taskbar Monitor is disabled or the display is turned off.
+    if !alcor_core::qos::is_display_on() || (worker.window.is_none() && empty) {
+        let prev = TIMER_INTERVAL_MS.with(|c| c.replace(0));
+        if prev != 0 {
+            unsafe {
+                let _ = KillTimer(Some(control), TIMER);
+            }
+        }
+        return;
+    }
+    let needs_fast = worker.window.is_none() && !empty;
     let settling = worker
         .settle_until
         .is_some_and(|until| Instant::now() < until);
@@ -623,8 +669,9 @@ fn run(shared: Arc<Shared>, main: HWND, test: bool) {
         ] {
             let _ = ChangeWindowMessageFilterEx(control, message, MSGFLT_ALLOW, None);
         }
-        let timer_ms = if test { CHECK.as_millis() as u32 } else { 6000 };
-        SetTimer(Some(control), TIMER, timer_ms, None);
+        if test {
+            SetTimer(Some(control), TIMER, CHECK.as_millis() as u32, None);
+        }
     }
     shared.control.store(control.0 as isize, Ordering::Release);
     WORKER.with(|worker| *worker.borrow_mut() = Some(Worker::new(shared.clone(), main, test)));
@@ -637,8 +684,7 @@ fn run(shared: Arc<Shared>, main: HWND, test: bool) {
     {
         TIMER_INTERVAL_MS.with(|c| c.set(0));
         with_worker(|worker| {
-            worker.refresh(Wake::Changed);
-            sync_timer_cadence(control, worker);
+            worker.power_changed(control);
         });
         let mut message = MSG::default();
         while unsafe { GetMessageW(&mut message, None, 0, 0) }.as_bool() {
@@ -678,6 +724,10 @@ unsafe extern "system" fn control_procedure(
     l: LPARAM,
 ) -> LRESULT {
     match message {
+        POWER_CHANGED => {
+            with_worker(|worker| worker.power_changed(hwnd));
+            LRESULT(0)
+        }
         CHANGED => {
             with_worker(|worker| {
                 worker.refresh(Wake::Changed);
@@ -710,30 +760,23 @@ unsafe extern "system" fn control_procedure(
                 super::displays::forget();
             }
             with_worker(|worker| {
-                worker.shell_flags.forget();
-                worker.classic.settings_changed();
-                worker.applied_revision = None;
-                worker.last_geometry = None;
-                worker.placed = None;
-                worker.light = super::taskbar_light();
-                worker.image.clear();
                 if message == WM_DISPLAYCHANGE {
                     worker.settle_until = Some(Instant::now() + Duration::from_secs(3));
                 }
-                // A display came or went: the taskbar chosen may have too.
-                worker.refresh(Wake::Shell);
-                sync_timer_cadence(hwnd, worker);
+                worker.shell_changed(hwnd);
             });
             LRESULT(0)
         }
         _ if message != 0 && message == super::taskbar_created_message() => {
             // The shell restarted: its taskbar is a new window.
-            with_worker(|worker| {
-                worker.detach();
-                worker.settle_until = Some(Instant::now() + Duration::from_secs(3));
-                worker.refresh(Wake::Shell);
-                sync_timer_cadence(hwnd, worker);
-            });
+            if alcor_core::standby::active().is_some() {
+                with_worker(|worker| {
+                    worker.detach();
+                    worker.settle_until = Some(Instant::now() + Duration::from_secs(3));
+                    worker.refresh(Wake::Shell);
+                    sync_timer_cadence(hwnd, worker);
+                });
+            }
             LRESULT(0)
         }
         _ => unsafe { DefWindowProcW(hwnd, message, w, l) },
@@ -1211,7 +1254,13 @@ impl Worker {
                 (host.window, host.fallback, settled)
             });
         let now = Instant::now();
-        let lately = self.sought.lately(now);
+        // When the user explicitly chose a different display, bypass the 2-second throttle so
+        // the monitor jumps to the new taskbar immediately.
+        let switching_display = self
+            .host
+            .as_ref()
+            .is_some_and(|host| host.wanted != wanted);
+        let lately = !switching_display && self.sought.lately(now);
         match current {
             Some((window, false, true)) => return Some(window),
             Some((window, true, true)) if lately => return Some(window),
@@ -1402,9 +1451,39 @@ impl Worker {
         }
     }
 
+    fn power_changed(&mut self, control: HWND) {
+        if alcor_core::standby::active().is_none() {
+            TIMER_INTERVAL_MS.with(|c| c.set(0));
+            unsafe {
+                let _ = KillTimer(Some(control), TIMER);
+            }
+        } else {
+            self.shell_changed(control);
+        }
+    }
+
+    fn shell_changed(&mut self, control: HWND) {
+        if alcor_core::standby::active().is_none() {
+            return;
+        }
+        self.shell_flags.forget();
+        self.classic.settings_changed();
+        self.applied_revision = None;
+        self.last_geometry = None;
+        self.placed = None;
+        self.light = super::taskbar_light();
+        self.image.clear();
+        // A display came or went: the taskbar chosen may have too.
+        self.refresh(Wake::Shell);
+        sync_timer_cadence(control, self);
+    }
+
     /// Lays the monitor out, places it and draws it as the state, the
     /// taskbar and the pointer now are.
     fn refresh(&mut self, wake: Wake) {
+        if alcor_core::standby::active().is_none() {
+            return;
+        }
         let now = Instant::now();
         let locale_tag = alcor_core::i18n::locale().tag();
         self.sought.woken(wake, &self.shared);
@@ -1535,12 +1614,12 @@ impl Worker {
         };
         // The first room along the taskbar that holds a reading, with the
         // readings that fit it.
-        let mut fit = |length| {
+        let mut lay = |groups: &[Group], length| {
             if length <= 0 {
                 return None;
             }
-            let (groups, look) = (&state.groups, state.look);
             let reserve = Some((self.reserve.for_format(state.format), now));
+            let look = state.look;
             let layout = if vertical {
                 lay_out_column(groups, width, scale, look, painter, reserve, length)
             } else {
@@ -1548,25 +1627,67 @@ impl Worker {
             };
             (layout.width > 0 && layout.height > 0).then_some(layout)
         };
-        let found = rooms(&geometry, state.place).into_iter().find_map(|room| {
-            if room.narrows
-                && let Some(buttons) = geometry.classic_buttons
-            {
-                let (layout, at) = self.classic.place(buttons, &geometry, room, &mut fit)?;
-                return Some((layout, at, room.at_end));
-            }
-            let layout = fit(room.end - room.start)?;
-            // Free space: the classic buttons, narrowed for another room
-            // before, get their length back.
-            self.classic.clear();
-            let at = room.at(if vertical {
+        let mut fit = |length| lay(&state.groups, length);
+        let along = |layout: &Layout| {
+            if vertical {
                 layout.height
             } else {
                 layout.width
-            });
-            Some((layout, at, room.at_end))
+            }
+        };
+        let pixels = |offset: u16| (f32::from(offset) * scale).round() as i32;
+        let found = rooms(&geometry, state.place).into_iter().find_map(|room| {
+            let offset = pixels(state.offsets.of(room.side()));
+            if room.narrows
+                && let Some(buttons) = geometry.classic_buttons
+            {
+                let placed = self
+                    .classic
+                    .place(buttons, &geometry, room, offset, &mut fit)?;
+                return Some((placed, room));
+            }
+            let length = room.end - room.start;
+            let (layout, offset) = offset::reach(length, offset, &mut fit, offset::counted)?;
+            // Free space: the classic buttons, narrowed for another room
+            // before, get their length back.
+            self.classic.clear();
+            let at = room.at(along(&layout), offset);
+            Some((
+                offset::Placed {
+                    layout,
+                    at,
+                    length,
+                    offset,
+                },
+                room,
+            ))
         });
-        let Some((layout, at, at_end)) = found else {
+        // How far the monitor may go, while the settings page asks: the
+        // length of all the readings, laid out again only where some are
+        // cut and the offset may be why, and the farthest the first reading
+        // and the mark still fit, found as an offset past the room is.
+        let reach = found
+            .as_ref()
+            .filter(|_| offset::watched(now))
+            .map(|(placed, room)| {
+                let cut = !placed.layout.cut.is_empty();
+                let whole = match (cut, placed.offset > 0) {
+                    (false, _) => Some(along(&placed.layout)),
+                    (true, false) => None,
+                    (true, true) => lay(&state.groups, i32::MAX).map(|layout| along(&layout)),
+                };
+                let fit = |length| lay(&state.groups, length);
+                let most = offset::reach(placed.length, i32::MAX, fit, offset::counted)
+                    .map_or(0, |(_, most)| most);
+                let side = room.side();
+                let lengths = offset::Lengths { whole, most };
+                let asked = state.offsets.of(side);
+                offset::Reach::of(side, vertical, placed, lengths, asked, scale)
+            });
+        if (reach.is_some() || found.is_none()) && offset::note(reach) {
+            self.ask(Action::Reach);
+        }
+        let Some((offset::Placed { layout, at, .. }, Room { at_end, .. })) = found else {
             // No room for a reading: every one is cut.
             let all = state
                 .groups
@@ -1927,6 +2048,9 @@ pub(crate) struct Geometry {
     /// The start button, screen pixels: the shell's `Start` window, which
     /// keeps the button's place though hidden.
     pub start: Option<[i32; 4]>,
+    /// Right edge (screen X) of Alcor's taskbar media widget when it sits on the
+    /// left half of a horizontal taskbar, so fallback rooms never overlap it.
+    pub media_left_end: Option<i32>,
     pub scale: f32,
 }
 
@@ -1949,7 +2073,35 @@ impl Geometry {
                 .and_then(rect_of)
                 .filter(|rect| rect[axis] >= bar[axis] && rect[axis] < bar[axis + 2])
         };
-        let tray = child(w!("TrayNotifyWnd")).filter(|tray| tray[axis] > bar[axis]);
+        let tray = unsafe { FindWindowExW(Some(host), None, w!("TrayNotifyWnd"), PCWSTR::null()) }
+            .ok()
+            .and_then(|hwnd| {
+                let mut r = rect_of(hwnd)?;
+                if r[axis] <= bar[axis] || r[axis] >= bar[axis + 2] {
+                    return None;
+                }
+                if !vertical {
+                    let min_valid = bar[0] + (80. * scale).round() as i32;
+                    let mut cur = unsafe { GetWindow(hwnd, GW_CHILD) }.ok();
+                    let mut steps = 0usize;
+                    while let Some(child_hwnd) = cur {
+                        if child_hwnd.0.is_null() || steps >= 16 {
+                            break;
+                        }
+                        steps += 1;
+                        if unsafe { IsWindowVisible(child_hwnd).as_bool() }
+                            && let Some(cr) = rect_of(child_hwnd)
+                            && cr[2] > cr[0]
+                            && cr[0] >= min_valid
+                            && cr[0] < r[0]
+                        {
+                            r[0] = cr[0];
+                        }
+                        cur = unsafe { GetWindow(child_hwnd, GW_HWNDNEXT) }.ok();
+                    }
+                }
+                Some(r)
+            });
         let on_windows11 = !stand_in && windows11();
         let native_content = on_windows11
             && unsafe {
@@ -1969,14 +2121,40 @@ impl Geometry {
         // The stand-in is a Windows 11 taskbar with centred buttons and no
         // widgets, whatever the system.
         let shell = on_windows11 && classic_buttons.is_none();
+        let mut start = child(w!("Start"));
+        // Windows 11 26H2 leaves the hidden legacy `Start` proxy at `bar[0]` on secondary
+        // taskbars even when buttons are centered around the midpoint; synthesize a clean
+        // centered reserve so both `Start` (left) and `Tray` (right) rooms stay usable.
+        if !primary && !vertical && shell && shell_centred {
+            let bar_w = bar[2] - bar[0];
+            let stuck_at_edge = start.is_none_or(|r| (r[0] - bar[0]) <= (8. * scale).round() as i32);
+            if stuck_at_edge && bar_w > (280. * scale).round() as i32 {
+                let half = ((bar_w as f32) * 0.14).max(72. * scale).round() as i32;
+                let mid = bar[0] + bar_w / 2;
+                start = Some([mid - half, bar[1], mid + half, bar[3]]);
+            }
+        }
+        // Secondary Win11 taskbars have no `TrayNotifyWnd` (only a compact clock ~84 DIP wide),
+        // not the full ~160 DIP notification area.
+        let tray = tray.or_else(|| {
+            if !primary && !vertical && shell {
+                let clock_w = (84. * scale).round() as i32;
+                Some([bar[2] - clock_w, bar[1], bar[2], bar[3]])
+            } else {
+                None
+            }
+        });
         Self {
             bar,
             tray,
             classic_buttons,
             windows11: shell || stand_in,
             centred: stand_in || (shell && shell_centred),
-            widgets: shell && primary && shell_widgets,
-            start: child(w!("Start")),
+            // Windows 11 shows the Weather/Widgets button on both primary and secondary
+            // centered taskbars when Widgets is enabled.
+            widgets: shell && shell_widgets,
+            start,
+            media_left_end: None,
             scale,
         }
     }
@@ -1988,7 +2166,8 @@ impl Geometry {
 }
 
 /// Reserves the horizontal span already occupied by Alcor's taskbar media widget on the
-/// same taskbar host so Taskbar Monitor and Media Widget never overlap each other.
+/// same taskbar host so Taskbar Monitor and Media Widget never overlap each other,
+/// whichever side each widget sits on.
 fn apply_media_widget_margin(geometry: &mut Geometry, host: HWND, stand_in: bool) {
     if stand_in || geometry.vertical() {
         return;
@@ -1996,19 +2175,34 @@ fn apply_media_widget_margin(geometry: &mut Geometry, host: HWND, stand_in: bool
     let Some(media) = super::alcor_media_widget::occupied_rect_on(host) else {
         return;
     };
+    apply_media_widget_span(geometry, media);
+}
+
+fn apply_media_widget_span(geometry: &mut Geometry, media: [i32; 4]) {
+    if geometry.vertical() || media[2] <= media[0] {
+        return;
+    }
     let gap = (4.0 * geometry.scale).round() as i32;
-    let media_left = (media[0] - gap).max(geometry.bar[0]);
-    if let Some(ref mut tray) = geometry.tray {
-        if media_left < tray[0] {
-            tray[0] = media_left;
+    let bar_mid = geometry.bar[0] + (geometry.bar[2] - geometry.bar[0]) / 2;
+    if media[0] >= bar_mid {
+        // Media widget occupies the right side beside TrayNotifyWnd: cap right-side room.
+        let media_left = (media[0] - gap).max(geometry.bar[0]);
+        if let Some(ref mut tray) = geometry.tray {
+            if media_left < tray[0] {
+                tray[0] = media_left;
+            }
+        } else if media_left > geometry.bar[0] && media_left < geometry.bar[2] {
+            geometry.tray = Some([
+                media_left,
+                geometry.bar[1],
+                geometry.bar[2],
+                geometry.bar[3],
+            ]);
         }
-    } else if media_left > geometry.bar[0] && media_left < geometry.bar[2] {
-        geometry.tray = Some([
-            media_left,
-            geometry.bar[1],
-            geometry.bar[2],
-            geometry.bar[3],
-        ]);
+    } else if media[2] <= bar_mid {
+        // Media widget occupies the left side of the taskbar: never shrink right-side `tray`!
+        // Only record its right edge so any fallback into the left room stays clear of it.
+        geometry.media_left_end = Some(media[2].min(geometry.bar[2]));
     }
 }
 
@@ -2037,12 +2231,23 @@ pub(crate) struct Room {
 }
 
 impl Room {
-    /// Where a monitor `length` long starts in it.
-    fn at(&self, length: i32) -> i32 {
+    /// Where a monitor `length` long starts in it, `offset` from the end
+    /// it lies at.
+    fn at(&self, length: i32, offset: i32) -> i32 {
         if self.at_end {
-            self.end - length
+            self.end - offset - length
         } else {
-            self.start
+            self.start + offset
+        }
+    }
+
+    /// The side whose offset a monitor in it takes (`TaskbarOffsets`): the
+    /// tray's at the room's end, the taskbar's start at its start.
+    fn side(&self) -> TaskbarPlace {
+        if self.at_end {
+            TaskbarPlace::Tray
+        } else {
+            TaskbarPlace::Start
         }
     }
 }
@@ -2106,8 +2311,12 @@ pub(crate) fn rooms(geometry: &Geometry, place: TaskbarPlace) -> Vec<Room> {
             .filter(|room| room.end > room.start);
         return before_start.into_iter().chain([by_tray]).collect();
     }
+    let media_before_start = (!vertical)
+        .then_some(geometry.media_left_end)
+        .flatten()
+        .map_or(0, |end| (end - from + gap).max(0));
     let before = Room {
-        start: gap + widgets,
+        start: (gap + widgets).max(media_before_start),
         end: start.map_or(tray, |(start, _)| start - gap),
         at_end: false,
         narrows: false,
@@ -2193,7 +2402,9 @@ mod tests {
 
     #[test]
     fn new_readings_leave_a_missing_taskbar_to_be_looked_for_every_two_seconds() {
-        use super::{CHECK, Group, Look, Monitor, Shared, Sought, State, ValueFormat, Wake};
+        use super::{
+            CHECK, Group, Look, Monitor, Shared, Sought, State, TaskbarOffsets, ValueFormat, Wake,
+        };
         use alcor_view_logic::taskbar_layout::Cell;
         use std::sync::atomic::AtomicIsize;
         use std::sync::{Arc, Condvar, Mutex};
@@ -2203,10 +2414,11 @@ mod tests {
             shared: Arc::new(Shared {
                 state: Mutex::new(State {
                     place: TaskbarPlace::default(),
+                    offsets: TaskbarOffsets::default(),
                     look: Look::default(),
                     display: String::new(),
                     font: String::new(),
-                    groups: Vec::new(),
+                    groups: Arc::default(),
                     format: ValueFormat::default(),
                     revision: 1,
                     closed: false,
@@ -2241,7 +2453,14 @@ mod tests {
             }
             if half == 5 {
                 let (display, font) = (String::new(), String::new());
-                monitor.place(TaskbarPlace::default(), Look::default(), display, font);
+                let offsets = TaskbarOffsets::default();
+                monitor.place(
+                    TaskbarPlace::default(),
+                    offsets,
+                    Look::default(),
+                    display,
+                    font,
+                );
                 wakes.push(Wake::Changed);
             }
             if half == 11 {
@@ -2345,6 +2564,7 @@ mod tests {
             centred: true,
             widgets: false,
             start: None,
+            media_left_end: None,
             scale: 1.,
         }
     }
@@ -2355,7 +2575,7 @@ mod tests {
         rooms(geometry, place)
             .into_iter()
             .find(|room| room.end - room.start >= length)
-            .map(|room| room.at(length))
+            .map(|room| room.at(length, 0))
     }
 
     #[test]
@@ -2532,8 +2752,14 @@ mod tests {
         };
         let above = rooms(&few, TaskbarPlace::Tray)[0];
         assert_eq!((above.start, above.end), (844, 920));
-        assert_eq!(above.at(60), 860);
-        assert_eq!(top.at(60), 4);
+        assert_eq!(above.at(60, 0), 860);
+        assert_eq!(top.at(60, 0), 4);
+        assert_eq!(above.at(60, 16), 844);
+        assert_eq!(top.at(60, 16), 20);
+        assert_eq!(
+            (above.side(), top.side()),
+            (TaskbarPlace::Tray, TaskbarPlace::Start)
+        );
         // On the right, the same in the taskbar's own pixels; the widgets
         // button, a button high, takes the top.
         let right = Geometry {
@@ -2579,5 +2805,34 @@ mod tests {
                 narrows: false,
             }
         );
+    }
+
+    #[test]
+    fn media_widget_on_left_does_not_crush_right_taskbar_monitor() {
+        let mut g = Geometry {
+            start: Some([900, 1392, 944, 1440]),
+            ..geometry()
+        };
+        // Media player sits on the left half [10 .. 260]; Taskbar Monitor sits on the right (`Tray`).
+        super::apply_media_widget_span(&mut g, [10, 1396, 260, 1436]);
+        assert_eq!(g.tray, Some([2047, 1392, 2560, 1440]));
+        assert_eq!(g.media_left_end, Some(260));
+        let rs = rooms(&g, TaskbarPlace::Tray);
+        // Right room stays completely intact beside TrayNotifyWnd.
+        assert_eq!(rs[0], Room { start: 2560 - 900 + 4, end: 2043, at_end: true, narrows: false });
+        // Fallback left room starts after the left media widget + gap.
+        assert_eq!(rs[1], Room { start: 264, end: 896, at_end: false, narrows: false });
+
+        // Media player on the right half [1780 .. 2037]; Taskbar Monitor sits on the left (`Start`).
+        let mut g_right = Geometry {
+            start: Some([900, 1392, 944, 1440]),
+            ..geometry()
+        };
+        super::apply_media_widget_span(&mut g_right, [1780, 1396, 2037, 1436]);
+        assert_eq!(g_right.tray, Some([1776, 1392, 2560, 1440]));
+        assert_eq!(g_right.media_left_end, None);
+        let rs_left = rooms(&g_right, TaskbarPlace::Start);
+        assert_eq!(rs_left[0], Room { start: 4, end: 896, at_end: false, narrows: false });
+        assert_eq!(rs_left[1], Room { start: 2560 - 900 + 4, end: 1772, at_end: true, narrows: false });
     }
 }

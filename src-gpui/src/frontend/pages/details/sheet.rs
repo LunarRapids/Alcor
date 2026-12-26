@@ -11,6 +11,8 @@ pub(super) enum Look {
     Selectable(&'static str),
     /// Quiet text, such as a reading Alcor cannot take.
     Faint,
+    /// Text in the alerts' amber.
+    Alert,
     /// Text with a hint, by its element's id.
     Hinted(String, String),
     /// A link that selects the process row with this key.
@@ -121,6 +123,7 @@ impl Desktop {
     /// The row's facts, with the details asked for it when they have come.
     pub(super) fn details_sheet(
         &self,
+        key: &str,
         picked: &Picked<'_>,
         info: Option<&ProcessDetails>,
     ) -> Sheet {
@@ -195,6 +198,9 @@ impl Desktop {
                 file_version.to_owned(),
             ));
         }
+        if !picked.group {
+            version.extend(self.signature_fact(key, process));
+        }
         Sheet {
             process: process_facts,
             resources,
@@ -203,6 +209,34 @@ impl Desktop {
             command_line,
             version,
         }
+    }
+
+    /// The signature of the process's program: as the samples tell it, else
+    /// as it was checked for the pane. None for a process without a file.
+    fn signature_fact(&self, key: &str, process: &alcor_core::ProcessRow) -> Option<Fact> {
+        process.path.as_ref()?;
+        let name = column("signature");
+        let known = process
+            .signature
+            .as_deref()
+            .or_else(|| self.held.signatures.get(key));
+        let Some(signature) = known else {
+            let text = if self.awaits(&Answer::Signature(key.to_owned())) {
+                "details.signature.checking"
+            } else {
+                "format.missing"
+            };
+            return Some(Fact::new(name, label(text), Look::Faint));
+        };
+        let Some(told) = alcor_view_logic::signatures::describe(signature) else {
+            return Some(Fact::plain(name, label("format.missing")));
+        };
+        let look = match told.hint {
+            _ if signature.state.invalid() => Look::Alert,
+            Some(hint) => Look::Hinted("details-signature".into(), hint),
+            None => Look::Plain,
+        };
+        Some(Fact::new(name, told.text, look).quiet(told.note))
     }
 
     fn details_process_fact_list(
@@ -723,7 +757,7 @@ impl Desktop {
     fn picked_text(&self, key: &str, picked: Picked<'_>) -> Option<String> {
         let process = picked.process?;
         let info = self.held.details.get(key);
-        let sheet = self.details_sheet(&picked, info);
+        let sheet = self.details_sheet(key, &picked, info);
         let missing = label("format.missing");
         let lines = |facts: &[Fact]| {
             facts
@@ -745,6 +779,14 @@ impl Desktop {
                 name,
                 tr!("details.group.count", count = picked.members.len()),
             ])
+        } else if let Some(role) = process
+            .subprocess
+            .as_deref()
+            .filter(|s| s.work_units.is_empty())
+            .and_then(|s| s.role)
+            .and_then(model::subprocess_role_text)
+        {
+            joined([name, role])
         } else {
             name
         };
@@ -771,6 +813,18 @@ impl Desktop {
                 .map(|service| joined([service.display_name.clone(), service.name.clone()]))
                 .collect(),
         ));
+        if !picked.group
+            && let Some(units) = process
+                .subprocess
+                .as_deref()
+                .map(|s| s.work_units.as_slice())
+                .filter(|u| !u.is_empty())
+        {
+            sections.push((
+                heading(tr!("details.tasks", count = units.len())),
+                units.iter().map(|u| u.title.as_ref().to_owned()).collect(),
+            ));
+        }
         if picked.group {
             let mut members = picked.members.clone();
             members.sort_by_key(|m| m.pid);
@@ -780,6 +834,7 @@ impl Desktop {
                     .iter()
                     .map(|member| {
                         joined([
+                            model::subprocess_label(member).unwrap_or_default(),
                             format!("{} {}", label("processes.column.pid.label"), member.pid),
                             columns::ProcessColumn::Cpu
                                 .process_metric(member)

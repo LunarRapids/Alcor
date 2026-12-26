@@ -45,9 +45,15 @@ struct Fixture {
     buttons: HWND,
     worker: Worker,
     axis: usize,
+    scale: f32,
+    initial_buttons: i32,
 }
 
 impl Fixture {
+    fn px(&self, logical: f32) -> i32 {
+        (logical * self.scale).round() as i32
+    }
+
     fn new(vertical: bool) -> Self {
         let root = w!("AlcorTestClassicTaskbar");
         let strip = w!("WorkerW");
@@ -57,20 +63,36 @@ impl Fixture {
         }
         register(buttons, Some(button_proc), None);
         register(WINDOW_CLASS, Some(window_procedure), None);
+        let host = window(root, None, [0, 0, 48, 48]);
+        let scale = unsafe { GetDpiForWindow(host) }.max(96) as f32 / 96.;
+        let px = |logical: f32| (logical * scale).round() as i32;
+        let thick = px(48.);
         let along = |start, length| {
             if vertical {
-                [0, start, 48, length]
+                [0, start, thick, length]
             } else {
-                [start, 0, length, 48]
+                [start, 0, length, thick]
             }
         };
-        let length = if vertical { 700 } else { 980 };
-        let host = window(root, None, along(0, length));
-        let scale = unsafe { GetDpiForWindow(host) }.max(96) as f32 / 96.;
+        let length = px(if vertical { 700. } else { 980. });
+        let [_, _, host_w, host_h] = along(0, length);
+        unsafe {
+            SetWindowPos(
+                host,
+                None,
+                0,
+                0,
+                host_w,
+                host_h,
+                SWP_NOMOVE | SWP_NOACTIVATE | SWP_NOZORDER,
+            )
+            .unwrap();
+        }
         let clock = if vertical { 72. } else { 160. };
-        let end = length - (clock * scale).round() as i32;
+        let end = length - px(clock);
+        let initial_buttons = px(196.);
         let strip = window(strip, Some(host), along(0, end));
-        let buttons = window(buttons, Some(strip), along(end - 196, 196));
+        let buttons = window(buttons, Some(strip), along(end - initial_buttons, initial_buttons));
         let groups = (0..6)
             .map(|i| Group {
                 cells: vec![Cell {
@@ -86,13 +108,14 @@ impl Fixture {
         let shared = Arc::new(Shared {
             state: Mutex::new(State {
                 place: TaskbarPlace::Tray,
+                offsets: TaskbarOffsets::default(),
                 look: Look {
                     style: TaskbarStyle::Curves,
                     ..Default::default()
                 },
                 display: String::new(),
                 font: String::new(),
-                groups,
+                groups: Arc::new(groups),
                 format: Default::default(),
                 revision: 1,
                 closed: false,
@@ -116,6 +139,8 @@ impl Fixture {
             buttons,
             worker,
             axis: usize::from(vertical),
+            scale,
+            initial_buttons,
         }
     }
 
@@ -154,7 +179,7 @@ fn classic_bar_fits_whole_readings_and_restores_after_translation_on_either_axis
         assert!(buttons[bar.axis + 2] < monitor[bar.axis]);
         assert!((1..6).contains(&bar.worker.layout.tiles.len()));
         let narrowed = bar.button_length();
-        assert!((1..196).contains(&narrowed));
+        assert!((1..bar.initial_buttons).contains(&narrowed));
 
         unsafe {
             SetWindowPos(
@@ -171,17 +196,21 @@ fn classic_bar_fits_whole_readings_and_restores_after_translation_on_either_axis
         bar.refresh();
         assert_eq!(bar.button_length(), narrowed);
         bar.worker.detach();
-        assert_eq!(bar.button_length(), 196);
+        assert_eq!(bar.button_length(), bar.initial_buttons);
     }
 }
 
 #[test]
 fn classic_bar_remembers_the_minimum_and_refits_when_the_shell_changes_the_band() {
     let mut bar = Fixture::new(false);
-    unsafe { SetWindowLongPtrW(bar.buttons, GWLP_USERDATA, 160) };
+    let min_w = bar.px(160.);
+    let wide_w = bar.px(420.);
+    let mid_w = bar.px(300.);
+    let thick = bar.px(48.);
+    unsafe { SetWindowLongPtrW(bar.buttons, GWLP_USERDATA, min_w as isize) };
     bar.refresh();
     assert!(bar.worker.window.is_none());
-    assert_eq!(bar.button_length(), 196);
+    assert_eq!(bar.button_length(), bar.initial_buttons);
     let attempts = RESIZES.get();
     for _ in 0..3 {
         bar.refresh();
@@ -194,22 +223,22 @@ fn classic_bar_remembers_the_minimum_and_refits_when_the_shell_changes_the_band(
         SetWindowPos(
             bar.buttons,
             None,
-            end - 420,
+            end - wide_w,
             0,
-            420,
-            48,
+            wide_w,
+            thick,
             SWP_NOACTIVATE | SWP_NOZORDER,
         )
         .unwrap();
     }
     bar.refresh();
     assert!(bar.worker.window.is_some());
-    assert!((160..420).contains(&bar.button_length()));
+    assert!((min_w..wide_w).contains(&bar.button_length()));
     let attempts = RESIZES.get();
     bar.refresh();
     assert_eq!(RESIZES.get(), attempts);
     bar.worker.detach();
-    assert_eq!(bar.button_length(), 420);
+    assert_eq!(bar.button_length(), wide_w);
 
     bar.refresh();
     unsafe {
@@ -218,14 +247,14 @@ fn classic_bar_remembers_the_minimum_and_refits_when_the_shell_changes_the_band(
             None,
             0,
             0,
-            300,
-            48,
+            mid_w,
+            thick,
             SWP_NOMOVE | SWP_NOACTIVATE | SWP_NOZORDER,
         )
         .unwrap();
     }
     bar.worker.detach();
-    assert_eq!(bar.button_length(), 300);
+    assert_eq!(bar.button_length(), mid_w);
 }
 
 #[test]
@@ -233,7 +262,8 @@ fn classic_bar_takes_the_space_before_a_centred_start_button_without_narrowing()
     let mut bar = Fixture::new(false);
     bar.worker.shared.state.lock().unwrap().place = TaskbarPlace::Start;
     register(START_CLASS, Some(stand_in_procedure), None);
-    let start = window(START_CLASS, Some(bar.host), [400, 0, 45, 48]);
+    let start_x = bar.px(400.);
+    let start = window(START_CLASS, Some(bar.host), [start_x, 0, bar.px(45.), bar.px(48.)]);
     let move_start = |x| unsafe {
         SetWindowPos(
             start,
@@ -252,7 +282,7 @@ fn classic_bar_takes_the_space_before_a_centred_start_button_without_narrowing()
     };
     bar.refresh();
     assert!(before_start(&bar));
-    assert_eq!(bar.button_length(), 196);
+    assert_eq!(bar.button_length(), bar.initial_buttons);
 
     // The start button at the taskbar's start: by the tray, in room the
     // buttons give up.
@@ -260,13 +290,13 @@ fn classic_bar_takes_the_space_before_a_centred_start_button_without_narrowing()
     bar.refresh();
     let monitor = rect_of(bar.worker.window.unwrap()).unwrap();
     assert!(rect_of(bar.buttons).unwrap()[2] < monitor[0]);
-    assert!(bar.button_length() < 196);
+    assert!(bar.button_length() < bar.initial_buttons);
 
     // Centred again: before it, the buttons given their length back.
-    move_start(400);
+    move_start(start_x);
     bar.refresh();
     assert!(before_start(&bar));
-    assert_eq!(bar.button_length(), 196);
+    assert_eq!(bar.button_length(), bar.initial_buttons);
 }
 
 #[test]
@@ -275,16 +305,21 @@ fn classic_bar_follows_the_tray_and_restores_within_the_strip() {
     let strip = unsafe { GetParent(bar.buttons) }.unwrap();
     let end = rect_of(strip).unwrap()[2] - rect_of(bar.host).unwrap()[0];
     register(TRAY_CLASS, Some(stand_in_procedure), None);
-    let tray = window(TRAY_CLASS, Some(bar.host), [end - 36, 0, 84, 48]);
+    let tray = window(
+        TRAY_CLASS,
+        Some(bar.host),
+        [end - bar.px(36.), 0, bar.px(84.), bar.px(48.)],
+    );
     bar.refresh();
     let right = rect_of(bar.worker.window.unwrap()).unwrap()[2];
     assert!(right < rect_of(tray).unwrap()[0]);
 
+    let shift = bar.px(36.) - bar.px(12.);
     unsafe {
         SetWindowPos(
             tray,
             None,
-            end - 12,
+            end - bar.px(12.),
             0,
             0,
             0,
@@ -293,7 +328,7 @@ fn classic_bar_follows_the_tray_and_restores_within_the_strip() {
         .unwrap();
     }
     bar.refresh();
-    assert_eq!(rect_of(bar.worker.window.unwrap()).unwrap()[2], right + 24);
+    assert_eq!(rect_of(bar.worker.window.unwrap()).unwrap()[2], right + shift);
 
     // Explorer gives the buttons a new width that extends past their strip.
     unsafe {
@@ -302,8 +337,8 @@ fn classic_bar_follows_the_tray_and_restores_within_the_strip() {
             None,
             0,
             0,
-            220,
-            48,
+            bar.px(220.),
+            bar.px(48.),
             SWP_NOMOVE | SWP_NOACTIVATE | SWP_NOZORDER,
         )
         .unwrap();
@@ -311,4 +346,26 @@ fn classic_bar_follows_the_tray_and_restores_within_the_strip() {
     bar.refresh();
     bar.worker.detach();
     assert_eq!(rect_of(bar.buttons).unwrap()[2], rect_of(strip).unwrap()[2]);
+}
+
+#[test]
+fn classic_bar_keeps_the_offset_from_the_tray_and_stops_where_the_room_ends() {
+    let mut bar = Fixture::new(false);
+    bar.refresh();
+    let monitor = rect_of(bar.worker.window.unwrap()).unwrap();
+    bar.worker.shared.state.lock().unwrap().offsets = TaskbarOffsets { tray: 20, start: 0 };
+    bar.refresh();
+    let moved = rect_of(bar.worker.window.unwrap()).unwrap();
+    assert_eq!(moved[2], monitor[2] - bar.px(20.));
+    assert!(rect_of(bar.buttons).unwrap()[2] < moved[0]);
+    // Past the room, the monitor stops at its end with a reading.
+    bar.worker.shared.state.lock().unwrap().offsets.tray = 4000;
+    bar.refresh();
+    let far = rect_of(bar.worker.window.unwrap()).unwrap();
+    assert!(far[2] < moved[2]);
+    assert_eq!(bar.worker.layout.tiles.len(), 1);
+    assert!(!bar.worker.layout.cut.is_empty());
+    assert!(rect_of(bar.buttons).unwrap()[2] < far[0]);
+    bar.worker.detach();
+    assert_eq!(bar.button_length(), bar.initial_buttons);
 }

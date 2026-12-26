@@ -176,9 +176,10 @@ impl From<TrayMenu> for String {
 pub use alcor_core::game_detect::{FpsDetectMode, GameRules};
 pub use alcor_core::monitors::{
     Decimals, DeskAnchor, DeskGrouping, DeskLayout, DeskStyle, DesktopMonitor, LIMIT_HOLDS, Limit,
-    MAX_AVERAGE, MAX_TASKBAR_NAME, MONITOR_OPACITIES, Metric, Reading, TaskbarMonitor,
-    TaskbarPlace, TaskbarSize, TaskbarStyle, Thresholds, ValueFormat, font_family,
-    lenient_metrics, lenient_monitor, lenient_order, taskbar_name, taskbar_names, taskbar_swapped,
+    MAX_AVERAGE, MAX_TASKBAR_NAME, MAX_TASKBAR_OFFSET, MONITOR_OPACITIES, Metric, Reading,
+    TaskbarMonitor, TaskbarOffsets, TaskbarPlace, TaskbarSize, TaskbarStyle, Thresholds,
+    ValueFormat, font_family, lenient_metrics, lenient_monitor, lenient_order, taskbar_name,
+    taskbar_names, taskbar_swapped,
 };
 
 /// Which releases count as updates.
@@ -286,10 +287,30 @@ pub struct Settings {
     pub alcor: AlcorSettings,
 }
 
+/// Returns the opposite side of the taskbar so Taskbar Monitor and Taskbar Media Player
+/// never occupy the same side simultaneously.
+pub const fn opposite_taskbar_place(place: TaskbarPlace) -> TaskbarPlace {
+    match place {
+        TaskbarPlace::Start => TaskbarPlace::Tray,
+        TaskbarPlace::Tray => TaskbarPlace::Start,
+    }
+}
+
+const fn default_media_place() -> TaskbarPlace {
+    TaskbarPlace::Tray
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct AlcorMediaSettings {
     pub enabled: bool,
+    /// Which side of the taskbar the media player sits on (opposite to `taskbar_monitor.place`
+    /// whenever both are on the same display).
+    #[serde(default = "default_media_place")]
+    pub place: TaskbarPlace,
+    /// Target monitor GDI device name (`""` = primary display).
+    #[serde(default)]
+    pub display: String,
     pub show_artwork: bool,
     pub show_title: bool,
     pub show_artist: bool,
@@ -313,7 +334,9 @@ pub struct AlcorMediaSettings {
 impl Default for AlcorMediaSettings {
     fn default() -> Self {
         Self {
-            enabled: true,
+            enabled: false,
+            place: default_media_place(),
+            display: String::new(),
             show_artwork: true,
             show_title: true,
             show_artist: true,
@@ -454,7 +477,7 @@ pub struct AlcorLockKeysSettings {
 impl Default for AlcorLockKeysSettings {
     fn default() -> Self {
         Self {
-            enabled: true,
+            enabled: false,
             duration_ms: 2000,
             position: PopupPosition::BottomCenter,
             animated: true,
@@ -681,8 +704,8 @@ pub fn default_screenshot_save_dir() -> PathBuf {
 impl Default for AlcorScreenshotSettings {
     fn default() -> Self {
         Self {
-            enabled: true,
-            hotkey: "Ctrl+F9".into(),
+            enabled: false,
+            hotkey: "Ctrl+F11".into(),
             save_dir: default_screenshot_save_dir().to_string_lossy().into_owned(),
             target_monitor: "cursor".into(),
             cursor_mode: "hidden".into(),
@@ -703,6 +726,10 @@ pub struct AlcorReplaySettings {
     pub enabled: bool,
     pub hotkey_toggle: String,
     pub hotkey_save: String,
+    /// Manual screen recording start/stop hotkey (default `Ctrl+F9`).
+    pub record_hotkey_toggle: String,
+    /// Manual screen recording pause/resume hotkey (default `Ctrl+Shift+F9`).
+    pub record_hotkey_pause: String,
     pub export_dir: String,
     pub temp_dir: String,
     pub duration_secs: u32,
@@ -712,13 +739,23 @@ pub struct AlcorReplaySettings {
     pub bitrate_mbps: u32,
     /// "autoToneMapSdr" | "native10BitPq"
     pub hdr_mode: String,
+    /// Capture Windows system playback audio via WASAPI loopback (default true).
+    pub capture_system_audio: bool,
     pub capture_mic: bool,
+    /// Composite the mouse cursor onto recorded frames (default true).
+    pub capture_cursor: bool,
+    /// Show a 3-second centered countdown before starting manual screen recording (default true).
+    pub record_countdown: bool,
+    /// Show the WDA_EXCLUDEFROMCAPTURE corner recording timer badge while recording (default true).
+    pub record_indicator: bool,
+    /// Corner placement for the recording timer badge (default TopRight).
+    pub record_indicator_position: PopupPosition,
     /// "auto" | "memoryRing" | "diskSegments"
     pub buffer_mode: String,
     /// RAM budget in MiB for Auto buffer mode before falling back to SSD segments.
     pub memory_budget_mb: u32,
     pub disk_segment_secs: u8,
-    /// "foregroundWindow" | "primary"
+    /// "primary" | "device:\\.\DISPLAY1"
     pub target_monitor: String,
     /// Save into `<export_dir>\<AppName>\` (or `Desktop\`) when true, else directly in `<export_dir>\`.
     pub organize_by_app: bool,
@@ -760,17 +797,37 @@ pub fn set_portable_data_dir(dir: PathBuf) {
     let _ = PORTABLE_DATA_DIR.set(dir);
 }
 
-/// Resolves the default Instant Replay disk-segment cache folder (`<alcor.exe dir>\data\cache`).
-pub fn default_replay_cache_dir() -> PathBuf {
+/// Resolves the portable application data root (`<alcor.exe dir>\data`).
+pub fn portable_data_root() -> PathBuf {
     if let Some(dir) = PORTABLE_DATA_DIR.get() {
-        return dir.join("cache");
+        return dir.clone();
     }
     if let Ok(exe) = std::env::current_exe() {
         if let Some(parent) = exe.parent() {
-            return parent.join("data").join("cache");
+            return parent.join("data");
         }
     }
-    std::env::temp_dir().join("AlcorCache")
+    std::env::temp_dir().join("AlcorData")
+}
+
+/// Resolves the default Instant Replay disk-segment cache folder (`<alcor.exe dir>\data\cache`).
+pub fn default_replay_cache_dir() -> PathBuf {
+    portable_data_root().join("cache")
+}
+
+/// Resolves the Fault Trace storage folder (`<alcor.exe dir>\data\fault-trace`).
+pub fn fault_trace_dir() -> PathBuf {
+    portable_data_root().join("fault-trace")
+}
+
+/// Resolves the Game Stutter Trace storage folder (`<alcor.exe dir>\data\stutter-trace`).
+pub fn stutter_trace_dir() -> PathBuf {
+    portable_data_root().join("stutter-trace")
+}
+
+/// Returns true when two taskbar display selectors refer to the same display.
+pub fn same_taskbar_display(a: &str, b: &str) -> bool {
+    a.trim().eq_ignore_ascii_case(b.trim())
 }
 
 /// Sanitizes an application/game name into a safe Windows single-segment folder name.
@@ -965,6 +1022,8 @@ impl Default for AlcorReplaySettings {
             enabled: false,
             hotkey_toggle: "Ctrl+Shift+F10".into(),
             hotkey_save: "Ctrl+F10".into(),
+            record_hotkey_toggle: "Ctrl+F9".into(),
+            record_hotkey_pause: "Ctrl+Shift+F9".into(),
             export_dir,
             temp_dir,
             duration_secs: 300,
@@ -972,11 +1031,16 @@ impl Default for AlcorReplaySettings {
             fps: 60,
             bitrate_mbps: 0,
             hdr_mode: "autoToneMapSdr".into(),
+            capture_system_audio: true,
             capture_mic: false,
+            capture_cursor: true,
+            record_countdown: true,
+            record_indicator: true,
+            record_indicator_position: PopupPosition::TopRight,
             buffer_mode: "auto".into(),
             memory_budget_mb: 1024,
             disk_segment_secs: 3,
-            target_monitor: "foregroundWindow".into(),
+            target_monitor: "primary".into(),
             organize_by_app: false,
             toast_click_mode: ToastClickMode::Off,
             toast_position: PopupPosition::TopCenter,
@@ -1136,7 +1200,7 @@ pub fn desk_template_modules(_template: &str) -> Vec<DeskModule> {
     ]
 }
 
-fn is_pre_1_0_2_version(version: &str) -> bool {
+fn is_pre_version(version: &str, target: (u32, u32, u32)) -> bool {
     let mut parts = version
         .split(['-', '+'])
         .next()
@@ -1144,24 +1208,35 @@ fn is_pre_1_0_2_version(version: &str) -> bool {
         .split('.')
         .map(|p| p.parse::<u32>().ok());
     match (parts.next(), parts.next(), parts.next()) {
-        (Some(Some(maj)), Some(Some(min)), Some(Some(pat))) => (maj, min, pat) < (1, 0, 2),
+        (Some(Some(maj)), Some(Some(min)), Some(Some(pat))) => (maj, min, pat) < target,
         _ => false,
     }
+}
+
+fn is_pre_1_0_2_version(version: &str) -> bool {
+    is_pre_version(version, (1, 0, 2))
+}
+
+fn is_pre_1_0_4_version(version: &str) -> bool {
+    is_pre_version(version, (1, 0, 4))
 }
 
 fn metric_category(m: alcor_core::monitors::Metric) -> &'static str {
     use alcor_core::monitors::Metric;
     match m {
         Metric::Cpu | Metric::CpuTemperature | Metric::CpuClock | Metric::CpuPower => "cpu",
-        Metric::Memory | Metric::MemoryUsed => "memory",
+        Metric::Memory | Metric::MemoryUsed | Metric::MemoryTemperature => "memory",
         Metric::Gpu
         | Metric::GpuTemperature
+        | Metric::GpuHotspot
+        | Metric::GpuMemoryTemperature
         | Metric::GpuMemory
         | Metric::GpuClock
         | Metric::GpuPower
         | Metric::GpuFan => "gpu",
         Metric::Disk | Metric::DiskActive | Metric::DiskTemperature => "disk",
         Metric::Network => "network",
+        Metric::BoardFan => "board",
         Metric::Battery | Metric::BatteryPower | Metric::BatteryRemaining => "battery",
         Metric::Uptime => "other",
         Metric::Frametime => "fps",
@@ -1451,9 +1526,7 @@ impl DeskPreset {
         self.name = self.name.trim().chars().take(48).collect();
         self.font_scale_pct = self.font_scale_pct.clamp(65, 180);
         self.section_gap = self.section_gap.min(24);
-        if !MONITOR_OPACITIES.contains(&self.opacity) {
-            self.opacity = 15;
-        }
+        self.opacity = self.opacity.clamp(5, 100);
         if !matches!(self.bg_theme.as_str(), "system" | "dark" | "light") {
             self.bg_theme = "dark".into();
         }
@@ -1461,6 +1534,219 @@ impl DeskPreset {
             self.modules = desk_template_modules("classic");
         }
         sanitize_desk_modules(&mut self.modules);
+    }
+}
+
+/// Layout form inside Desktop Monitor Minimal Mode (Scheme 1).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum MinimalLayoutForm {
+    /// 2D free-assembly grid cards with icons on the left and unit-only values on the right.
+    #[default]
+    Grid,
+    /// Compact single-row horizontal OSD bar (top-bar style).
+    Strip,
+}
+
+/// One hardware group inside Minimal Mode's Single-Row Horizontal Strip.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct MinimalStripGroup {
+    /// Hardware group key: `"cpu"`, `"gpu:0"`, `"gpu:1"`, `"memory"`, `"disk"`, `"network"`, `"fps"`, `"battery"`.
+    pub cat: String,
+    /// Ordered metric keys shown after this hardware icon (e.g. `["cpu", "cpuTemperature", "cpuPower"]`).
+    pub metrics: Vec<String>,
+}
+
+impl Default for MinimalStripGroup {
+    fn default() -> Self {
+        Self {
+            cat: "cpu".into(),
+            metrics: vec!["cpu".into(), "cpuTemperature".into()],
+        }
+    }
+}
+
+/// Default single-row strip groups for Minimal Mode.
+pub fn default_minimal_strip_groups() -> Vec<MinimalStripGroup> {
+    vec![
+        MinimalStripGroup {
+            cat: "cpu".into(),
+            metrics: vec!["cpu".into(), "cpuTemperature".into(), "cpuPower".into()],
+        },
+        MinimalStripGroup {
+            cat: "gpu:0".into(),
+            metrics: vec![
+                "gpu".into(),
+                "gpuTemperature".into(),
+                "gpuMemory".into(),
+                "gpuPower".into(),
+            ],
+        },
+        MinimalStripGroup {
+            cat: "memory".into(),
+            metrics: vec!["memoryUsed".into()],
+        },
+        MinimalStripGroup {
+            cat: "fps".into(),
+            metrics: vec!["fps".into(), "fps_low".into()],
+        },
+    ]
+}
+
+/// Default 2D grid modules for Minimal Mode (compact single-column icon+value stack).
+pub fn default_minimal_grid_modules() -> Vec<DeskModule> {
+    let g = |id: &str, cat: &str, cols: u8, x, y, w, h| DeskModule {
+        id: id.into(),
+        kind: DeskModuleKind::Group {
+            cat: cat.into(),
+            cols,
+        },
+        x,
+        y,
+        w,
+        h,
+    };
+    vec![
+        g("m-cpu", "cpu", 2, 0, 0, 5, 3),
+        g("m-gpu0", "gpu:0", 2, 0, 3, 5, 3),
+        g("m-mem", "memory", 2, 0, 6, 5, 2),
+        g("m-fps", "fps", 2, 0, 8, 5, 2),
+    ]
+}
+
+/// Saved preset inside Desktop Monitor Minimal Mode (remembers Grid vs Strip form & appearance).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct MinimalDeskPreset {
+    pub id: String,
+    pub name: String,
+    pub form: MinimalLayoutForm,
+    pub modules: Vec<DeskModule>,
+    pub strip_groups: Vec<MinimalStripGroup>,
+    pub strip_separator: bool,
+    pub font_scale_pct: u8,
+    pub section_gap: u8,
+    pub opacity: u8,
+    pub transparent: bool,
+    pub text_shadow: bool,
+    pub bg_theme: String,
+}
+
+impl Default for MinimalDeskPreset {
+    fn default() -> Self {
+        Self {
+            id: DEFAULT_DESK_PRESET_ID.into(),
+            name: String::new(),
+            form: MinimalLayoutForm::Grid,
+            modules: default_minimal_grid_modules(),
+            strip_groups: default_minimal_strip_groups(),
+            strip_separator: true,
+            font_scale_pct: 100,
+            section_gap: 4,
+            opacity: 20,
+            transparent: true,
+            text_shadow: true,
+            bg_theme: "dark".into(),
+        }
+    }
+}
+
+impl MinimalDeskPreset {
+    pub fn sanitized(&mut self) {
+        if self.id.trim().is_empty() {
+            self.id = DEFAULT_DESK_PRESET_ID.into();
+        }
+        self.name = self.name.trim().chars().take(48).collect();
+        self.font_scale_pct = self.font_scale_pct.clamp(65, 180);
+        self.section_gap = self.section_gap.min(24);
+        self.opacity = self.opacity.clamp(5, 100);
+        if !matches!(self.bg_theme.as_str(), "system" | "dark" | "light") {
+            self.bg_theme = "dark".into();
+        }
+        if self.modules.is_empty() {
+            self.modules = default_minimal_grid_modules();
+        }
+        sanitize_desk_modules(&mut self.modules);
+        self.strip_groups.retain(|g| !g.cat.trim().is_empty());
+        if self.strip_groups.is_empty() {
+            self.strip_groups = default_minimal_strip_groups();
+        }
+    }
+}
+
+/// Quick action triggered by middle-clicking the system tray icon.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TrayMiddleAction {
+    #[default]
+    None,
+    ToggleDesktopMonitor,
+    QuickScreenshot,
+    ToggleRecord,
+    SaveReplay,
+}
+
+/// System Fault Trace (`系统 → 故障追踪`) settings (OFF by default).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct FaultTraceSettings {
+    pub enabled: bool,
+    /// Sampling interval in seconds (`1..=5`, default `2`).
+    pub interval_secs: u8,
+    /// Rolling ring log size cap in MiB (`32..=512`, default `128`).
+    pub max_size_mb: u16,
+    /// Collect Windows System & Application fault events (WHEA, Kernel-Power, TDR, disk).
+    pub include_event_logs: bool,
+    /// Scan & attach small Minidump crash metadata when exporting.
+    pub include_minidump: bool,
+}
+
+impl Default for FaultTraceSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            interval_secs: 2,
+            max_size_mb: 128,
+            include_event_logs: true,
+            include_minidump: true,
+        }
+    }
+}
+
+/// Game Stutter Trace (`系统 → 游戏卡顿追踪`) settings (OFF by default).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct StutterTraceSettings {
+    pub enabled: bool,
+    /// Frametime spike trigger threshold in milliseconds (`30..=500`, default `80`).
+    pub threshold_ms: u16,
+    /// Manual mark stutter hotkey (empty = unbound by default).
+    pub mark_stutter_hotkey: String,
+    /// Manual mark game-entered hotkey (empty = unbound by default).
+    pub mark_game_start_hotkey: String,
+    /// Record matching Instant Replay timestamp when Replay is active.
+    pub link_replay_timestamp: bool,
+    /// User-defined A/B test label for current session.
+    pub experiment_tag: String,
+    /// Depth driver trace duration in minutes (`10..=180`, or `0` = unlimited / manual stop).
+    pub deep_trace_minutes: u16,
+    /// Automatically stop depth driver trace when the tracked game exits.
+    pub deep_trace_stop_on_exit: bool,
+}
+
+impl Default for StutterTraceSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            threshold_ms: 80,
+            mark_stutter_hotkey: String::new(),
+            mark_game_start_hotkey: String::new(),
+            link_replay_timestamp: true,
+            experiment_tag: String::new(),
+            deep_trace_minutes: 30,
+            deep_trace_stop_on_exit: true,
+        }
     }
 }
 
@@ -1540,6 +1826,55 @@ pub struct AlcorSettings {
     pub desktop_fps_order: Vec<String>,
     /// Master switch for high/critical alert coloring across Desktop Monitor, Taskbar Monitor, and Tray Icon.
     pub thresholds_enabled: bool,
+    // ---- Desktop Monitor Minimal Mode (completely isolated from Standard Mode) ----
+    /// When true, Desktop Monitor renders Minimal Mode (zero text labels, unit-only values).
+    pub desktop_minimal_mode: bool,
+    /// Active layout form inside Minimal Mode: `Grid` or `Strip` (single-row horizontal bar).
+    pub desktop_minimal_form: MinimalLayoutForm,
+    /// Independent 2D Bento modules for Minimal Grid form.
+    pub desktop_minimal_modules: Vec<DeskModule>,
+    /// Independent ordered hardware groups for Minimal Single-Row Strip form.
+    pub desktop_minimal_strip_groups: Vec<MinimalStripGroup>,
+    /// Show thin vertical separator `|` between hardware groups in Minimal Strip form.
+    pub desktop_minimal_strip_separator: bool,
+    /// Independent unlimited presets for Minimal Mode (each remembers its Grid/Strip form).
+    pub desktop_minimal_presets: Vec<MinimalDeskPreset>,
+    /// Active Minimal Mode preset ID.
+    pub desktop_minimal_active_preset_id: String,
+    /// Independent font scale for Minimal Mode (`65..=180`).
+    pub desktop_minimal_font_scale_pct: u8,
+    /// Independent module spacing for Minimal Mode (`0..=24`).
+    pub desktop_minimal_section_gap: u8,
+    /// Independent background opacity for Minimal Mode (`5..=100`).
+    pub desktop_minimal_opacity: u8,
+    /// Independent pure-transparent flag for Minimal Mode.
+    pub desktop_minimal_transparent: bool,
+    /// Independent inverse text-shadow flag for Minimal Mode.
+    pub desktop_minimal_text_shadow: bool,
+    /// Independent background theme (`"system"` | `"dark"` | `"light"`) for Minimal Mode.
+    pub desktop_minimal_bg_theme: String,
+    /// Independent saved screen position & edge anchor for Minimal Grid form.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub desktop_minimal_grid_position: Option<[i32; 2]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub desktop_minimal_grid_anchor: Option<DeskAnchor>,
+    /// Independent saved screen position & edge anchor for Minimal Single-Row Strip form.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub desktop_minimal_strip_position: Option<[i32; 2]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub desktop_minimal_strip_anchor: Option<DeskAnchor>,
+    // ---- MCP Scheme B 3-Tier Opt-in Permissions (all OFF by default) ----
+    /// Allow MCP AI clients to configure Desktop/Minimal/Taskbar monitors, presets, media & capture.
+    pub mcp_allow_components: bool,
+    /// Allow MCP AI clients to adjust non-system process priority/efficiency/rules & game lists.
+    pub mcp_allow_processes: bool,
+    /// High-risk: allow MCP AI clients to terminate non-system processes and start/stop third-party services.
+    pub mcp_allow_destructive: bool,
+    // ---- Tray Middle-Click Quick Action ----
+    pub tray_middle_action: TrayMiddleAction,
+    // ---- System Fault Trace & Game Stutter Trace ----
+    pub fault_trace: FaultTraceSettings,
+    pub stutter_trace: StutterTraceSettings,
 }
 
 impl Default for AlcorSettings {
@@ -1578,7 +1913,7 @@ impl Default for AlcorSettings {
             desktop_custom_height: None,
             desktop_font_scale_pct: 100,
             desktop_toast_position: PopupPosition::TopCenter,
-            desktop_toast_duration_ms: 1500,
+            desktop_toast_duration_ms: 2000,
             gamebar_hotkey: "Ctrl+KeyI".into(),
             taskbar_disable_hover_panel: false,
             taskbar_disable_left_click: false,
@@ -1594,6 +1929,29 @@ impl Default for AlcorSettings {
             ],
             desktop_fps_order: vec!["fps".into(), "fps_low".into()],
             thresholds_enabled: true,
+            desktop_minimal_mode: false,
+            desktop_minimal_form: MinimalLayoutForm::Grid,
+            desktop_minimal_modules: default_minimal_grid_modules(),
+            desktop_minimal_strip_groups: default_minimal_strip_groups(),
+            desktop_minimal_strip_separator: true,
+            desktop_minimal_presets: vec![MinimalDeskPreset::default()],
+            desktop_minimal_active_preset_id: DEFAULT_DESK_PRESET_ID.into(),
+            desktop_minimal_font_scale_pct: 100,
+            desktop_minimal_section_gap: 4,
+            desktop_minimal_opacity: 20,
+            desktop_minimal_transparent: true,
+            desktop_minimal_text_shadow: true,
+            desktop_minimal_bg_theme: "dark".into(),
+            desktop_minimal_grid_position: None,
+            desktop_minimal_grid_anchor: None,
+            desktop_minimal_strip_position: None,
+            desktop_minimal_strip_anchor: None,
+            mcp_allow_components: false,
+            mcp_allow_processes: false,
+            mcp_allow_destructive: false,
+            tray_middle_action: TrayMiddleAction::None,
+            fault_trace: FaultTraceSettings::default(),
+            stutter_trace: StutterTraceSettings::default(),
         }
     }
 }
@@ -1631,7 +1989,7 @@ impl Default for Settings {
             update_channel: UpdateChannel::default(),
             update_route: UpdateRoute::default(),
             update_proxy: crate::config::PROXY_PRESETS[0].into(),
-            whats_new: false,
+            whats_new: true,
             hardware_acceleration: true,
             graphics_adapter: GraphicsAdapter::default(),
             alcor: AlcorSettings::default(),
@@ -1761,12 +2119,8 @@ impl Settings {
                 *ms = DEFAULT_BACKGROUND_INTERVAL;
             }
         }
-        if !MONITOR_OPACITIES.contains(&self.desktop_monitor.opacity) {
-            self.desktop_monitor.opacity = 100;
-        }
-        if !MONITOR_OPACITIES.contains(&self.taskbar_monitor.opacity) {
-            self.taskbar_monitor.opacity = 100;
-        }
+        self.desktop_monitor.opacity = self.desktop_monitor.opacity.clamp(5, 100);
+        self.taskbar_monitor.opacity = self.taskbar_monitor.opacity.clamp(0, 100);
         self.taskbar_monitor.rows = self.taskbar_monitor.rows.clamp(1, 2);
         self.taskbar_monitor.format = self.taskbar_monitor.format.sanitized();
         self.taskbar_monitor.names = taskbar_names(&self.taskbar_monitor.names);
@@ -1819,6 +2173,28 @@ impl Settings {
             &self.alcor.screenshot.save_dir,
             default_screenshot_save_dir(),
         );
+        // v1.0.4: default Recording & Replay target monitor is Primary ("primary" | "device:...").
+        if self
+            .alcor
+            .replay
+            .target_monitor
+            .eq_ignore_ascii_case("foregroundWindow")
+            || self.alcor.replay.target_monitor.trim().is_empty()
+        {
+            self.alcor.replay.target_monitor = "primary".into();
+        }
+        // v1.0.4: prevent Ctrl+F9 collision on upgrade by moving legacy default screenshot hotkey
+        // (`Ctrl+F9`) to `Ctrl+F11` when the user has not customized either default.
+        if is_pre_1_0_4_version(&self.seen_version)
+            && self.alcor.screenshot.hotkey.eq_ignore_ascii_case("Ctrl+F9")
+            && self
+                .alcor
+                .replay
+                .record_hotkey_toggle
+                .eq_ignore_ascii_case("Ctrl+F9")
+        {
+            self.alcor.screenshot.hotkey = "Ctrl+F11".into();
+        }
         // Keep legacy `desktop_show_chart` and `desktop_chart_dock` aligned.
         if !self.alcor.desktop_show_chart && self.alcor.desktop_chart_dock == ChartDock::Right {
             self.alcor.desktop_chart_dock = ChartDock::Off;
@@ -1862,8 +2238,44 @@ impl Settings {
             alcor_core::game_detect::normalize_exe_list(&self.alcor.game_rules.whitelist);
         self.alcor.game_rules.blacklist =
             alcor_core::game_detect::normalize_exe_list(&self.alcor.game_rules.blacklist);
-        // Guarantee at least one Desktop Monitor preset and preserve v1.0.2 customizations seamlessly.
+        // Rule 1: Keep Taskbar Monitor and Taskbar Media Player on opposite sides
+        // whenever both sit on the same display; allow independent placement across displays.
+        if same_taskbar_display(&self.taskbar_monitor.display, &self.alcor.media.display)
+            && self.alcor.media.place == self.taskbar_monitor.place
+        {
+            self.alcor.media.place = opposite_taskbar_place(self.taskbar_monitor.place);
+        }
+        // Sanitize Minimal Mode fields, Fault Trace, and Stutter Trace ranges.
+        self.alcor.desktop_minimal_font_scale_pct =
+            self.alcor.desktop_minimal_font_scale_pct.clamp(65, 180);
+        self.alcor.desktop_minimal_section_gap = self.alcor.desktop_minimal_section_gap.min(24);
+        self.alcor.desktop_minimal_opacity = self.alcor.desktop_minimal_opacity.clamp(5, 100);
+        if !matches!(
+            self.alcor.desktop_minimal_bg_theme.as_str(),
+            "system" | "dark" | "light"
+        ) {
+            self.alcor.desktop_minimal_bg_theme = "dark".into();
+        }
+        if self.alcor.desktop_minimal_modules.is_empty() {
+            self.alcor.desktop_minimal_modules = default_minimal_grid_modules();
+        }
+        sanitize_desk_modules(&mut self.alcor.desktop_minimal_modules);
+        self.alcor
+            .desktop_minimal_strip_groups
+            .retain(|g| !g.cat.trim().is_empty());
+        if self.alcor.desktop_minimal_strip_groups.is_empty() {
+            self.alcor.desktop_minimal_strip_groups = default_minimal_strip_groups();
+        }
+        self.alcor.fault_trace.interval_secs = self.alcor.fault_trace.interval_secs.clamp(1, 5);
+        self.alcor.fault_trace.max_size_mb = self.alcor.fault_trace.max_size_mb.clamp(32, 512);
+        self.alcor.stutter_trace.threshold_ms = self.alcor.stutter_trace.threshold_ms.clamp(30, 500);
+        if self.alcor.stutter_trace.deep_trace_minutes != 0 {
+            self.alcor.stutter_trace.deep_trace_minutes =
+                self.alcor.stutter_trace.deep_trace_minutes.clamp(10, 180);
+        }
+        // Guarantee at least one Standard preset and one Minimal preset.
         self.ensure_desktop_presets();
+        self.ensure_minimal_desktop_presets();
     }
 
     /// Ensures `alcor.desktop_presets` is non-empty, sanitized, and aligned with the active preset.
@@ -2138,6 +2550,243 @@ impl Settings {
         if self.alcor.desktop_active_preset_id == id {
             let next_id = self.alcor.desktop_presets[0].id.clone();
             self.apply_desktop_preset(&next_id);
+        }
+        true
+    }
+
+    /// Ensures `alcor.desktop_minimal_presets` is non-empty, sanitized, and aligned.
+    pub fn ensure_minimal_desktop_presets(&mut self) {
+        if self.alcor.desktop_minimal_presets.is_empty() {
+            self.alcor.desktop_minimal_presets.push(
+                self.capture_live_minimal_preset(DEFAULT_DESK_PRESET_ID.into(), String::new()),
+            );
+            self.alcor.desktop_minimal_active_preset_id = DEFAULT_DESK_PRESET_ID.into();
+        } else {
+            let mut seen = std::collections::HashSet::new();
+            for (idx, preset) in self.alcor.desktop_minimal_presets.iter_mut().enumerate() {
+                preset.sanitized();
+                if !seen.insert(preset.id.clone()) {
+                    preset.id = format!("min-preset-{}", idx + 1);
+                    seen.insert(preset.id.clone());
+                }
+            }
+        }
+        if !self
+            .alcor
+            .desktop_minimal_presets
+            .iter()
+            .any(|p| p.id == self.alcor.desktop_minimal_active_preset_id)
+        {
+            self.alcor.desktop_minimal_active_preset_id =
+                self.alcor.desktop_minimal_presets[0].id.clone();
+        }
+    }
+
+    pub fn capture_live_minimal_preset(&self, id: String, name: String) -> MinimalDeskPreset {
+        let mut preset = MinimalDeskPreset {
+            id,
+            name,
+            form: self.alcor.desktop_minimal_form,
+            modules: self.alcor.desktop_minimal_modules.clone(),
+            strip_groups: self.alcor.desktop_minimal_strip_groups.clone(),
+            strip_separator: self.alcor.desktop_minimal_strip_separator,
+            font_scale_pct: self.alcor.desktop_minimal_font_scale_pct,
+            section_gap: self.alcor.desktop_minimal_section_gap,
+            opacity: self.alcor.desktop_minimal_opacity,
+            transparent: self.alcor.desktop_minimal_transparent,
+            text_shadow: self.alcor.desktop_minimal_text_shadow,
+            bg_theme: self.alcor.desktop_minimal_bg_theme.clone(),
+        };
+        preset.sanitized();
+        preset
+    }
+
+    pub fn sync_active_minimal_preset_from_live(&mut self) {
+        self.ensure_minimal_desktop_presets();
+        let active_id = self.alcor.desktop_minimal_active_preset_id.clone();
+        let snap = self.capture_live_minimal_preset(active_id.clone(), String::new());
+        if let Some(p) = self
+            .alcor
+            .desktop_minimal_presets
+            .iter_mut()
+            .find(|p| p.id == active_id)
+        {
+            p.form = snap.form;
+            p.modules = snap.modules;
+            p.strip_groups = snap.strip_groups;
+            p.strip_separator = snap.strip_separator;
+            p.font_scale_pct = snap.font_scale_pct;
+            p.section_gap = snap.section_gap;
+            p.opacity = snap.opacity;
+            p.transparent = snap.transparent;
+            p.text_shadow = snap.text_shadow;
+            p.bg_theme = snap.bg_theme;
+            p.sanitized();
+        }
+    }
+
+    pub fn apply_minimal_desktop_preset(&mut self, id: &str) -> bool {
+        let Some(preset) = self
+            .alcor
+            .desktop_minimal_presets
+            .iter()
+            .find(|p| p.id == id)
+            .cloned()
+        else {
+            return false;
+        };
+        self.alcor.desktop_minimal_active_preset_id = preset.id;
+        self.alcor.desktop_minimal_form = preset.form;
+        self.alcor.desktop_minimal_modules = preset.modules;
+        self.alcor.desktop_minimal_strip_groups = preset.strip_groups;
+        self.alcor.desktop_minimal_strip_separator = preset.strip_separator;
+        self.alcor.desktop_minimal_font_scale_pct = preset.font_scale_pct;
+        self.alcor.desktop_minimal_section_gap = preset.section_gap;
+        self.alcor.desktop_minimal_opacity = preset.opacity;
+        self.alcor.desktop_minimal_transparent = preset.transparent;
+        self.alcor.desktop_minimal_text_shadow = preset.text_shadow;
+        self.alcor.desktop_minimal_bg_theme = preset.bg_theme;
+        true
+    }
+
+    fn next_minimal_preset_id(&self) -> String {
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0);
+        for suffix in 0u32..1000 {
+            let candidate = if suffix == 0 {
+                format!("min-preset-{now_ms}")
+            } else {
+                format!("min-preset-{now_ms}-{suffix}")
+            };
+            if !self
+                .alcor
+                .desktop_minimal_presets
+                .iter()
+                .any(|p| p.id == candidate)
+            {
+                return candidate;
+            }
+        }
+        format!("min-preset-{}", self.alcor.desktop_minimal_presets.len() + 1)
+    }
+
+    pub fn minimal_preset_name_exists(
+        &self,
+        name: &str,
+        default_display_name: &str,
+        exclude_id: Option<&str>,
+    ) -> bool {
+        let needle = name.trim();
+        if needle.is_empty() {
+            return false;
+        }
+        self.alcor.desktop_minimal_presets.iter().any(|p| {
+            if exclude_id.is_some_and(|ex| p.id == ex) {
+                return false;
+            }
+            let effective = if p.name.trim().is_empty() {
+                default_display_name
+            } else {
+                p.name.trim()
+            };
+            effective.eq_ignore_ascii_case(needle)
+        })
+    }
+
+    pub fn save_as_new_minimal_preset(
+        &mut self,
+        name: &str,
+        default_display_name: &str,
+    ) -> Result<String, &'static str> {
+        let trimmed: String = name.trim().chars().take(48).collect();
+        if trimmed.is_empty() {
+            return Err("empty");
+        }
+        if self.minimal_preset_name_exists(&trimmed, default_display_name, None) {
+            return Err("duplicate");
+        }
+        let id = self.next_minimal_preset_id();
+        let preset = self.capture_live_minimal_preset(id.clone(), trimmed);
+        self.alcor.desktop_minimal_presets.push(preset);
+        self.alcor.desktop_minimal_active_preset_id = id.clone();
+        Ok(id)
+    }
+
+    pub fn rename_minimal_preset(
+        &mut self,
+        id: &str,
+        new_name: &str,
+        default_display_name: &str,
+    ) -> Result<(), &'static str> {
+        let trimmed: String = new_name.trim().chars().take(48).collect();
+        if trimmed.is_empty() {
+            return Err("empty");
+        }
+        if self.minimal_preset_name_exists(&trimmed, default_display_name, Some(id)) {
+            return Err("duplicate");
+        }
+        let Some(p) = self
+            .alcor
+            .desktop_minimal_presets
+            .iter_mut()
+            .find(|p| p.id == id)
+        else {
+            return Err("missing");
+        };
+        p.name = trimmed;
+        Ok(())
+    }
+
+    pub fn duplicate_minimal_preset(
+        &mut self,
+        id: &str,
+        default_display_name: &str,
+        copy_suffix: &str,
+    ) -> Option<String> {
+        let src = self
+            .alcor
+            .desktop_minimal_presets
+            .iter()
+            .find(|p| p.id == id)?
+            .clone();
+        let base_name = if src.name.trim().is_empty() {
+            default_display_name.to_string()
+        } else {
+            src.name.clone()
+        };
+        let mut candidate = format!("{base_name} {copy_suffix}");
+        let mut n = 2u32;
+        while self.minimal_preset_name_exists(&candidate, default_display_name, None) {
+            candidate = format!("{base_name} {copy_suffix} {n}");
+            n += 1;
+        }
+        let new_id = self.next_minimal_preset_id();
+        let mut copy = src;
+        copy.id = new_id.clone();
+        copy.name = candidate.chars().take(48).collect();
+        self.alcor.desktop_minimal_presets.push(copy);
+        self.apply_minimal_desktop_preset(&new_id);
+        Some(new_id)
+    }
+
+    pub fn delete_minimal_preset(&mut self, id: &str) -> bool {
+        if self.alcor.desktop_minimal_presets.len() <= 1 {
+            return false;
+        }
+        let Some(idx) = self
+            .alcor
+            .desktop_minimal_presets
+            .iter()
+            .position(|p| p.id == id)
+        else {
+            return false;
+        };
+        self.alcor.desktop_minimal_presets.remove(idx);
+        if self.alcor.desktop_minimal_active_preset_id == id {
+            let next_id = self.alcor.desktop_minimal_presets[0].id.clone();
+            self.apply_minimal_desktop_preset(&next_id);
         }
         true
     }
@@ -2455,7 +3104,7 @@ mod tests {
         let old: Settings = serde_json::from_str(r#"{"closeToTray": false}"#).unwrap();
         assert_eq!(old.desktop_monitor, DesktopMonitor::default());
         assert_eq!(old.taskbar_monitor, TaskbarMonitor::default());
-        assert!(old.desktop_monitor.enabled && old.taskbar_monitor.enabled);
+        assert!(!old.desktop_monitor.enabled && !old.taskbar_monitor.enabled);
         // Unknown and repeated metrics drop out; an unknown place reads as
         // the tray; the rest of the monitor stays.
         let newer: Settings = serde_json::from_str(
@@ -2563,14 +3212,14 @@ mod tests {
         assert_eq!(edited.desktop_monitor, DesktopMonitor::default());
         assert_eq!(edited.taskbar_monitor, TaskbarMonitor::default());
         assert!(!edited.close_to_tray);
-        // An opacity on offer nowhere reads as opaque, and rows clamp to 1..=2.
+        // Continuous opacity clamps to valid ranges (desktop 5..=100, taskbar 0..=100), and rows clamp to 1..=2.
         let mut odd: Settings =
-            serde_json::from_str(r#"{"desktopMonitor": {"opacity": 55, "locked": true}}"#).unwrap();
+            serde_json::from_str(r#"{"desktopMonitor": {"opacity": 2, "locked": true}}"#).unwrap();
         odd.migrate();
-        assert_eq!(odd.desktop_monitor.opacity, 100);
+        assert_eq!(odd.desktop_monitor.opacity, 5);
         assert!(odd.desktop_monitor.locked);
         let mut dim: Settings =
-            serde_json::from_str(r#"{"taskbarMonitor": {"opacity": 55, "rows": 0}}"#).unwrap();
+            serde_json::from_str(r#"{"taskbarMonitor": {"opacity": 140, "rows": 0}}"#).unwrap();
         dim.migrate();
         assert_eq!(dim.taskbar_monitor.opacity, 100);
         assert_eq!(dim.taskbar_monitor.rows, 1);
@@ -2643,6 +3292,10 @@ mod tests {
                 ],
                 order: vec![Metric::Network, Metric::Memory],
                 place: TaskbarPlace::Start,
+                offsets: TaskbarOffsets {
+                    tray: 24,
+                    start: 112,
+                },
                 style: TaskbarStyle::Curves,
                 size: TaskbarSize::Large,
                 rows: 1,
@@ -2728,11 +3381,11 @@ mod tests {
     fn what_changed_shows_by_default_and_old_settings_have_seen_no_version() {
         let old: Settings =
             serde_json::from_str(r#"{"closeToTray": true, "onboarding": 1}"#).unwrap();
-        assert!(!old.whats_new);
+        assert!(old.whats_new);
         assert_eq!(old.seen_version, "");
         let saved: Settings =
-            serde_json::from_str(r#"{"whatsNew": true, "seenVersion": "0.2.0"}"#).unwrap();
-        assert!(saved.whats_new);
+            serde_json::from_str(r#"{"whatsNew": false, "seenVersion": "0.2.0"}"#).unwrap();
+        assert!(!saved.whats_new);
         assert_eq!(saved.seen_version, "0.2.0");
     }
 
@@ -2888,8 +3541,43 @@ mod tests {
         assert_eq!(state.opacity, 80);
         assert_eq!(state.metrics.len(), 1);
         assert!(
-            !DesktopMonitorPatch {
+            DesktopMonitorPatch {
                 opacity: Some(79),
+                ..Default::default()
+            }
+            .valid()
+        );
+        assert!(
+            !DesktopMonitorPatch {
+                opacity: Some(4),
+                ..Default::default()
+            }
+            .valid()
+        );
+        assert!(
+            !DesktopMonitorPatch {
+                opacity: Some(101),
+                ..Default::default()
+            }
+            .valid()
+        );
+        assert!(
+            TaskbarMonitorPatch {
+                opacity: Some(63),
+                ..Default::default()
+            }
+            .valid()
+        );
+        assert!(
+            TaskbarMonitorPatch {
+                opacity: Some(0),
+                ..Default::default()
+            }
+            .valid()
+        );
+        assert!(
+            !TaskbarMonitorPatch {
+                opacity: Some(101),
                 ..Default::default()
             }
             .valid()
@@ -2965,6 +3653,7 @@ mod tests {
             high: Some(85.),
             critical: Some(95.),
             hold: 5,
+            ..Default::default()
         };
         let mut patch = ThresholdsPatch {
             limits: [("cpuTemperature".to_owned(), Some(hot))].into(),
@@ -3005,7 +3694,7 @@ mod tests {
 
         for wrong in [
             ThresholdsPatch {
-                limits: [("cpuClock".to_owned(), Some(hot))].into(),
+                limits: [("uptime".to_owned(), Some(hot))].into(),
                 ..Default::default()
             },
             ThresholdsPatch {
@@ -3029,7 +3718,7 @@ mod tests {
     }
 
     #[test]
-    fn hand_edited_limits_keep_what_can_be_used() {
+    fn settings_save_keeps_valid_limits_even_when_unsupported() {
         let dir = scratch();
         let path = dir.join("settings.json");
         std::fs::write(
@@ -3050,16 +3739,23 @@ mod tests {
             r#"{"thresholds": {"cpu": {"high": 90, "hold": 6}, "uptime": {"high": 1}}}"#,
         )
         .unwrap();
-        let loaded = SettingsStore::load(path.clone()).get();
+        let store = SettingsStore::load(path.clone());
+        store
+            .update(|settings| settings.close_to_tray = false)
+            .unwrap();
+        let loaded = SettingsStore::load(path).get();
         assert_eq!(
             loaded.thresholds.limit(Metric::Cpu),
             Limit {
                 high: Some(90.),
                 critical: None,
                 hold: 0,
+                ..Default::default()
             }
         );
-        assert_eq!(loaded.thresholds.0.len(), 1);
+        assert!(!loaded.close_to_tray);
+        assert_eq!(loaded.thresholds.limit(Metric::Uptime), Limit::default());
+        assert_eq!(loaded.thresholds.0["uptime"].high, Some(1.));
         std::fs::remove_dir_all(dir).unwrap();
     }
     fn scratch() -> PathBuf {
@@ -3091,7 +3787,7 @@ mod tests {
                 "trayInterval": 30000, "hotkey": "Ctrl+Alt+Escape", "hotkeyEnabled": false,
                 "rules": [], "history": false, "kernelSensors": true, "updateCheck": true,
                 "updateChannel": "stable", "updateRoute": "auto",
-                "updateProxy": crate::config::PROXY_PRESETS[0], "whatsNew": false,
+                "updateProxy": crate::config::PROXY_PRESETS[0], "whatsNew": true,
             }))
             .unwrap(),
         )
@@ -3254,8 +3950,8 @@ mod tests {
         assert!(def.rtss.hide_tray_icon);
         assert!(def.rtss.exe_path.is_empty());
 
-        assert!(def.screenshot.enabled);
-        assert_eq!(def.screenshot.hotkey, "Ctrl+F9");
+        assert!(!def.screenshot.enabled);
+        assert_eq!(def.screenshot.hotkey, "Ctrl+F11");
         assert_eq!(def.screenshot.target_monitor, "cursor");
         assert_eq!(def.screenshot.cursor_mode, "hidden");
         assert_eq!(def.screenshot.hdr_mode, "toneMap");
@@ -3266,6 +3962,16 @@ mod tests {
         assert_eq!(def.screenshot.toast_duration_ms, 2000);
         assert!(Path::new(&def.screenshot.save_dir).ends_with("Alcor"));
 
+        assert_eq!(def.replay.record_hotkey_toggle, "Ctrl+F9");
+        assert_eq!(def.replay.record_hotkey_pause, "Ctrl+Shift+F9");
+        assert_eq!(def.replay.hotkey_toggle, "Ctrl+Shift+F10");
+        assert_eq!(def.replay.hotkey_save, "Ctrl+F10");
+        assert_eq!(def.replay.target_monitor, "primary");
+        assert!(def.replay.capture_system_audio);
+        assert!(def.replay.capture_cursor);
+        assert!(def.replay.record_countdown);
+        assert!(def.replay.record_indicator);
+        assert_eq!(def.replay.record_indicator_position, PopupPosition::TopRight);
         assert!(!def.replay.organize_by_app);
         assert_eq!(def.replay.toast_click_mode, ToastClickMode::Off);
         assert_eq!(def.replay.toast_position, PopupPosition::TopCenter);
@@ -3278,7 +3984,7 @@ mod tests {
         assert_eq!(def.desktop_section_gap, 4);
         assert_eq!(def.desktop_featured_charts, vec!["cpu".to_string()]);
         assert_eq!(def.desktop_toast_position, PopupPosition::TopCenter);
-        assert_eq!(def.desktop_toast_duration_ms, 1500);
+        assert_eq!(def.desktop_toast_duration_ms, 2000);
         assert!(!def.desktop_modules.is_empty());
     }
 
@@ -3521,5 +4227,40 @@ mod tests {
         );
         assert_eq!(parsed_prefs.get("netUnit"), Some(&serde_json::json!("bits")));
         assert_eq!(Settings::parse_full_backup_json("{}").unwrap_err(), "invalid");
+    }
+
+    #[test]
+    fn taskbar_monitor_and_media_widget_stay_on_opposite_sides() {
+        let def = Settings::default();
+        assert_eq!(def.taskbar_monitor.place, TaskbarPlace::Start);
+        assert_eq!(def.alcor.media.place, TaskbarPlace::Tray);
+        assert_eq!(opposite_taskbar_place(TaskbarPlace::Start), TaskbarPlace::Tray);
+        assert_eq!(opposite_taskbar_place(TaskbarPlace::Tray), TaskbarPlace::Start);
+
+        // Legacy or hand-edited config placing both on Tray flips Media Player to Start on migrate.
+        let mut both_tray = Settings::default();
+        both_tray.taskbar_monitor.place = TaskbarPlace::Tray;
+        both_tray.alcor.media.place = TaskbarPlace::Tray;
+        both_tray.migrate();
+        assert_eq!(both_tray.taskbar_monitor.place, TaskbarPlace::Tray);
+        assert_eq!(both_tray.alcor.media.place, TaskbarPlace::Start);
+
+        // Both on Start flips Media Player to Tray on migrate (same display).
+        let mut both_start = Settings::default();
+        both_start.taskbar_monitor.place = TaskbarPlace::Start;
+        both_start.alcor.media.place = TaskbarPlace::Start;
+        both_start.migrate();
+        assert_eq!(both_start.taskbar_monitor.place, TaskbarPlace::Start);
+        assert_eq!(both_start.alcor.media.place, TaskbarPlace::Tray);
+
+        // Rule 1: Different displays allow independent Left/Right choice.
+        let mut split = Settings::default();
+        split.taskbar_monitor.display = r"\\.\DISPLAY1".into();
+        split.taskbar_monitor.place = TaskbarPlace::Tray;
+        split.alcor.media.display = r"\\.\DISPLAY2".into();
+        split.alcor.media.place = TaskbarPlace::Tray;
+        split.migrate();
+        assert_eq!(split.taskbar_monitor.place, TaskbarPlace::Tray);
+        assert_eq!(split.alcor.media.place, TaskbarPlace::Tray);
     }
 }

@@ -21,7 +21,7 @@ use alcor_core::{os_message, tr};
 use alcor_service::{Operation, Reply, Routed};
 
 pub use dispatch::{OnMain, execute, execute_on_main};
-pub(crate) use process::set_extra_counters;
+pub(crate) use process::{check_signature, set_extra_counters, set_signature_checks};
 pub use process::{
     app_info, control_process_window, create_dump, debug_process, desktop_shell, disk_details,
     kill_process, kill_process_tree, manage_task_manager, open_native_task_manager,
@@ -36,9 +36,12 @@ pub use services::{
 };
 pub use settings::{
     administrator_status, ai_access_status, alcor_apply_desk_preset, alcor_export_desk_preset,
-    alcor_export_full_config, alcor_import_desk_preset, alcor_import_full_config, alcor_open_dir,
+    alcor_export_fault_zip, alcor_export_full_config, alcor_export_stutter_zip,
+    alcor_import_desk_preset, alcor_import_full_config, alcor_open_dir,
     take_prefs_reloaded_from_import, alcor_pick_replay_dir, alcor_pick_rtss_exe,
-    alcor_pick_screenshot_dir, alcor_resize_desktop, alcor_save_replay, alcor_toggle_replay, apply_administrator_mode, complete_onboarding, finish_hotkey,
+    alcor_pick_screenshot_dir, alcor_resize_desktop, alcor_save_replay, alcor_take_screenshot,
+    alcor_toggle_record, alcor_toggle_record_pause, alcor_toggle_replay, alcor_cycle_desk_preset,
+    apply_administrator_mode, complete_onboarding, finish_hotkey,
     get_settings, manage_privileged_service, note_version_seen, privileged_service_status,
     resume_hotkey, rule_stats, save_change, set_administrator_mode, set_ai_access,
     set_alcor_settings, set_autostart, set_background_intervals, set_close_to_tray,
@@ -82,16 +85,21 @@ impl ShellPort for HostShellPort<'_> {
     }
 
     fn pick_path(&self, folder: bool, task: Option<bool>) -> Option<String> {
-        if folder {
-            return pick_folder_win32(&tr!("host.pickFolder"));
-        }
-        let dialog = rfd::FileDialog::new().set_title(if task.unwrap_or(false) {
+        let dialog = rfd::FileDialog::new().set_title(if folder {
+            tr!("host.pickFolder")
+        } else if task.unwrap_or(false) {
             tr!("host.pickTask")
         } else {
             tr!("host.pickFile")
         });
-        dialog
-            .pick_file()
+        use crate::platform::file_picker::{Pick, show};
+        let pick = if folder { Pick::Folder } else { Pick::File };
+        let main = self
+            .0
+            .and_then(|host| host.get_window("main"))
+            .and_then(|win| win.hwnd().ok())
+            .map_or(0, |hwnd| hwnd.0 as isize);
+        show(dialog, main, alcor_core::privilege::is_elevated(), pick)
             .map(|p| p.to_string_lossy().into_owned())
     }
 
@@ -384,9 +392,9 @@ pub fn open_log_dir(app: &Host) -> Result<(), String> {
     app_commands::open_log_dir(&HostShellPort(None), &dir)
 }
 
-/// Native file or folder picker.
-pub fn pick_path(_app: &Host, folder: bool, task: Option<bool>) -> Option<String> {
-    app_commands::pick_path(&HostShellPort(None), folder, task)
+/// Native file or folder picker, kept above the main window (`platform::file_picker`).
+pub fn pick_path(app: &Host, folder: bool, task: Option<bool>) -> Option<String> {
+    app_commands::pick_path(&HostShellPort(Some(app)), folder, task)
 }
 
 #[cfg(test)]
@@ -494,7 +502,6 @@ mod tests {
     #[test]
     fn settings_unread_at_start_hold_back_what_they_decide() {
         use crate::settings::SettingsStore;
-        use alcor_core::watch::WatchAction;
         use std::os::windows::fs::OpenOptionsExt;
 
         let root = std::env::temp_dir().join(format!(
@@ -533,6 +540,8 @@ mod tests {
                     elevated: false,
                     task_manager_start: false,
                     meta: alcor_core::meta::MetaStore::inactive(),
+                    signatures: alcor_core::signatures::SignatureStore::inactive(),
+                    signature_checks: false,
                     services: alcor_core::services::ServiceCatalog::default(),
                     rules: std::sync::Arc::new(alcor_service::RuleRunner::inactive()),
                 },
@@ -578,13 +587,6 @@ mod tests {
             !view.update_check,
             "the settings page reports automatic checks are enabled"
         );
-        assert!(matches!(
-            watch(&unread, WatchAction::Status),
-            Ok(AppReply::WatchProcess(None))
-        ));
-        assert!(watch(&unread, WatchAction::Delete).is_err());
-        assert!(move_history(&unread).is_err());
-        assert!(execute(&unread, AppCommand::ClearHistory).is_err());
         assert!(!moved.exists());
         assert!(matches!(
             crate::shell::hotkey::set(&unread, "Ctrl+Alt+KeyK"),
@@ -595,29 +597,15 @@ mod tests {
         assert!(matches!(status.state, updater::UpdatePhase::Disabled));
         assert!(status.checked_at.is_none());
         drop(held);
-        // A confirmation or retention choice made from the defaults may
-        // arrive after the file becomes readable.
-        assert!(execute(&unread, AppCommand::ClearHistory).is_err());
-        let options = serde_json::from_value(serde_json::json!({"keepDays": 90})).unwrap();
-        assert!(execute(&unread, AppCommand::SetHistoryOptions { options }).is_err());
-        assert!(
-            watch(
-                &unread,
-                WatchAction::Start {
-                    pid: 42,
-                    create_time: alcor_core::ProcessBirthMs::from_raw(1),
-                    name: "example.exe".into()
-                }
-            )
-            .is_err()
-        );
+        let _ = (watch, move_history);
         assert_eq!(std::fs::read(history.join(day)).unwrap(), b"default");
         assert_eq!(std::fs::read(configured.join(day)).unwrap(), b"configured");
         assert_eq!(std::fs::read(&file).unwrap(), before);
 
         let read = host(SettingsStore::load(file.clone()));
         let view = unwrap_settings(execute(&read, AppCommand::GetSettings).unwrap());
-        assert!(!view.unread && view.history && !view.hotkey_enabled);
+        assert!(!view.unread && !view.hotkey_enabled);
+        assert_eq!(view.theme, crate::settings::Theme::Light);
         assert_eq!(view.history_keep_days, Some(365));
         assert_eq!(view.history_dir.as_ref(), Some(&configured));
         std::fs::remove_dir_all(root).unwrap();

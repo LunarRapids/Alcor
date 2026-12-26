@@ -45,6 +45,12 @@ pub(in crate::frontend) struct NativeTable {
     pub(super) list: Option<ScrollHandle>,
     /// The list's handle as the rows are scrolled to with (`body`).
     pub(super) vertical: Option<UniformListScrollHandle>,
+    /// How far the rows are stretched past an end (`ScrollBounce`), which
+    /// moves the list's bounds; the bar and the group rail leave it out.
+    pub(super) stretch: Rc<Cell<Pixels>>,
+    /// How many rows the list was last laid out with: a page key glides by
+    /// that layout's rows (`paging`).
+    pub(super) laid_rows: usize,
     /// The view that draws the rows Alcor draws (`body::TableBody`).
     pub(super) body: Option<Entity<body::TableBody>>,
     /// Whether Alcor draws this frame's rows (`body`), settled by the frame
@@ -96,6 +102,8 @@ impl NativeTable {
             tips,
             list: None,
             vertical: None,
+            stretch: Rc::default(),
+            laid_rows: 0,
             body: None,
             own_rows: false,
             selected_row: None,
@@ -687,7 +695,7 @@ impl TableDelegate for NativeTable {
                 self.tips
                     .row_under(list, ROW_HEIGHT, self.rows.len(), window)
                     // Under a held heading, the row is out of sight.
-                    .filter(|_| !self.group_view.covers(list, window))
+                    .filter(|_| !self.group_view.covers(list, self.stretch.get(), window))
             });
         }
         let p = Palette::current(cx);

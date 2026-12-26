@@ -298,8 +298,10 @@ impl GroupView {
     }
 
     /// Whether the pointer is over a held heading: the rows under it give no hints.
-    pub(super) fn covers(&self, list: &ScrollHandle, window: &Window) -> bool {
-        let viewport = list.bounds();
+    /// The headings are drawn outside the list, so its stretch leaves them.
+    pub(super) fn covers(&self, list: &ScrollHandle, stretch: Pixels, window: &Window) -> bool {
+        let mut viewport = list.bounds();
+        viewport.origin.y -= stretch;
         let at = window.mouse_position();
         self.overlay.covered > 0.
             && viewport.contains(&at)

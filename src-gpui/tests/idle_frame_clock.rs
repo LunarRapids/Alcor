@@ -79,6 +79,8 @@ struct Readings {
     notify_latency: Option<Duration>,
     animation_frames: u32,
     animation_paints: u32,
+    paced_callbacks: u32,
+    paced_paints: u32,
     neighbour_paints: u32,
     paints_after_animation: u32,
     hidden_after_cloak: Option<Duration>,
@@ -208,6 +210,39 @@ fn a_shown_window_paints_only_when_it_asks_for_a_frame() {
             readings.animation_paints = ANIMATED_PAINTS.load(Ordering::Relaxed) - animated_before;
             readings.neighbour_paints = IDLE_PAINTS.load(Ordering::Relaxed) - idle_before;
 
+            wait(200).await;
+            let paced_active = Rc::new(Cell::new(true));
+            let paced_ticks = Rc::new(Cell::new(0u32));
+            let animated_before = ANIMATED_PAINTS.load(Ordering::Relaxed);
+            fn schedule_paced(
+                window: &mut Window,
+                active: Rc<Cell<bool>>,
+                ticks: Rc<Cell<u32>>,
+            ) {
+                window.on_next_frame_after_vblanks(2, move |window, _| {
+                    if !active.get() {
+                        return;
+                    }
+                    ticks.set(ticks.get() + 1);
+                    schedule_paced(window, active, ticks);
+                });
+            }
+            animated_view
+                .update(cx, |_, window, _| {
+                    // Seed with an immediate 1-vblank callback that transitions into
+                    // 2-vblank pacing so any pre-callback flush_effects clobber is caught.
+                    let active = paced_active.clone();
+                    let ticks = paced_ticks.clone();
+                    window.on_next_frame(move |window, _| {
+                        schedule_paced(window, active, ticks);
+                    });
+                })
+                .unwrap();
+            wait(500).await;
+            paced_active.set(false);
+            readings.paced_callbacks = paced_ticks.get();
+            readings.paced_paints = ANIMATED_PAINTS.load(Ordering::Relaxed) - animated_before;
+
             wait(300).await;
             let paints_before = paints();
             wait(600).await;
@@ -263,6 +298,16 @@ fn a_shown_window_paints_only_when_it_asks_for_a_frame() {
         readings.animation_frames * 10 >= expected * 6,
         "the animation drew {} of about {expected} frames: {readings:?}",
         readings.animation_frames
+    );
+    // Multi-vblank pacing (2 vblanks per callback) should cut WM_PAINT wakeups
+    // roughly in half without dropping below half-rate cadence.
+    let expected_paced = (expected / 2).max(1);
+    assert!(
+        readings.paced_callbacks * 10 >= expected_paced * 5
+            && readings.paced_paints <= (expected * 7 / 10).max(expected_paced + 4),
+        "2-vblank pacing woke {} paints ({} callbacks) vs native {expected}: {readings:?}",
+        readings.paced_paints,
+        readings.paced_callbacks
     );
     assert!(
         readings.neighbour_paints <= 2,

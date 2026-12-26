@@ -34,11 +34,11 @@
     "confirm": {
       "minimized": {
         "title": "Refresh more often while minimized?",
-        "body": "While its window is minimized, Alcor will sample every process and sensor every {seconds} s. Intervals under 5 seconds noticeably increase CPU use and power draw, especially on battery. History and rules work fine at the default 5 seconds."
+        "body": "While its window is minimized, Alcor will sample every process and sensor every {seconds} s. Intervals under 5 seconds noticeably increase CPU use and power draw, especially on battery. History and rules work fine at 5 seconds."
       },
       "tray": {
         "title": "Refresh more often in the tray?",
-        "body": "While hidden in the tray, Alcor will sample every process and sensor every {seconds} s. Intervals under 5 seconds noticeably increase CPU use and power draw, especially on battery. History and rules work fine at the default 5 seconds."
+        "body": "While hidden in the tray, Alcor will sample every process and sensor every {seconds} s. Intervals under 5 seconds noticeably increase CPU use and power draw, especially on battery. History and rules work fine at 5 seconds."
       },
       "accept": "Use {seconds} s anyway"
     },
@@ -69,6 +69,11 @@
       "other": "{count} rows"
     }
   },
+  "vitals": {
+    "label": "Performance overview strip",
+    "showTip": "Show top performance overview strip",
+    "hideTip": "Hide top performance overview strip"
+  },
   "details": {
     "label": "Details pane",
     "mode": {
@@ -92,6 +97,9 @@
     },
     "list": {
       "label": "List"
+    },
+    "treemap": {
+      "label": "Distribution"
     }
   },
   "status": {
@@ -106,7 +114,7 @@
     "holdHint": "Hold Ctrl on the Processes or Performance page to pause briefly",
     "interval": "Updates every {seconds} s",
     "version": "v{version}",
-    "versionHint": "Alcor {version} · {build}\nClick to see what’s new in this version; right-click to copy the version number"
+    "versionHint": "Alcor {version} ({build})\nClick to see what’s new in this version; right-click to copy the version number"
   },
   "star": {
     "title": "Star Alcor on GitHub",

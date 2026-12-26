@@ -1,9 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use alcor_core::monitors::{
-    DeskAnchor, DeskGrouping, DeskLayout, DeskStyle, DesktopMonitor, Limit, MAX_AVERAGE,
-    MONITOR_OPACITIES, Metric, Reading, TaskbarMonitor, TaskbarPlace, TaskbarSize, TaskbarStyle,
-    Thresholds, ValueFormat, font_family, taskbar_names, taskbar_swapped,
+    DeskAnchor, DeskGrouping, DeskLayout, DeskStyle, DesktopMonitor, Limit, MAX_AVERAGE, Metric,
+    Reading, TaskbarMonitor, TaskbarPlace, TaskbarSize, TaskbarStyle, Thresholds, ValueFormat,
+    font_family, taskbar_names, taskbar_swapped,
 };
 use serde::{Deserialize, Serialize};
 
@@ -39,7 +39,7 @@ pub struct DesktopMonitorPatch {
 impl DesktopMonitorPatch {
     pub fn valid(&self) -> bool {
         self.opacity
-            .is_none_or(|value| MONITOR_OPACITIES.contains(&value))
+            .is_none_or(|value| (5..=100).contains(&value))
     }
 
     pub fn merge(&mut self, newer: Self) {
@@ -129,6 +129,11 @@ pub struct TaskbarMonitorPatch {
     pub metrics: Option<Vec<Reading>>,
     pub order: Option<Vec<Metric>>,
     pub place: Option<TaskbarPlace>,
+    /// The offset beside the tray, pixels at 100 % scale, the other side's
+    /// kept.
+    pub tray_offset: Option<u16>,
+    /// The offset at the taskbar's start, the other side's kept.
+    pub start_offset: Option<u16>,
     pub style: Option<TaskbarStyle>,
     pub size: Option<TaskbarSize>,
     pub rows: Option<u8>,
@@ -152,9 +157,22 @@ pub struct TaskbarMonitorPatch {
 }
 
 impl TaskbarMonitorPatch {
+    /// Sets `side`'s offset alone.
+    pub fn offset(side: TaskbarPlace, offset: u16) -> Self {
+        match side {
+            TaskbarPlace::Tray => Self {
+                tray_offset: Some(offset),
+                ..Self::default()
+            },
+            TaskbarPlace::Start => Self {
+                start_offset: Some(offset),
+                ..Self::default()
+            },
+        }
+    }
+
     pub fn valid(&self) -> bool {
-        self.opacity
-            .is_none_or(|value| MONITOR_OPACITIES.contains(&value))
+        self.opacity.is_none_or(|value| value <= 100)
             && self
                 .format
                 .is_none_or(|format| (1..=MAX_AVERAGE).contains(&format.average))
@@ -172,6 +190,12 @@ impl TaskbarMonitorPatch {
         }
         if newer.place.is_some() {
             self.place = newer.place;
+        }
+        if newer.tray_offset.is_some() {
+            self.tray_offset = newer.tray_offset;
+        }
+        if newer.start_offset.is_some() {
+            self.start_offset = newer.start_offset;
         }
         if newer.style.is_some() {
             self.style = newer.style;
@@ -226,6 +250,12 @@ impl TaskbarMonitorPatch {
         }
         if let Some(place) = self.place {
             monitor.place = place;
+        }
+        if let Some(offset) = self.tray_offset {
+            monitor.offsets = monitor.offsets.with(TaskbarPlace::Tray, offset);
+        }
+        if let Some(offset) = self.start_offset {
+            monitor.offsets = monitor.offsets.with(TaskbarPlace::Start, offset);
         }
         if let Some(style) = self.style {
             monitor.style = style;

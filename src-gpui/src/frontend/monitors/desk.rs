@@ -23,6 +23,9 @@ pub(in crate::frontend) const PANEL_WIDTH_SINGLE: f32 = 352.;
 const BASE_CELL_W: f32 = 48.;
 const BASE_CELL_H: f32 = 26.;
 const BASE_PAD: f32 = 8.;
+const MINIMAL_CELL_W: f32 = 34.;
+const MINIMAL_CELL_H: f32 = 20.;
+const MINIMAL_PAD: f32 = 5.;
 
 pub(in crate::frontend) fn panel_width(_style: DeskStyle) -> f32 {
     PANEL_WIDTH_SINGLE
@@ -80,6 +83,13 @@ pub(in crate::frontend) struct XboxExtras {
     pub frametime_high_ms: Option<f32>,
     /// Optional frame time critical stutter threshold (red), ms.
     pub frametime_critical_ms: Option<f32>,
+    /// Independent Minimal Mode toggle & form (Grid vs Single-Row Strip).
+    pub minimal_mode: bool,
+    pub minimal_form: crate::settings::MinimalLayoutForm,
+    pub minimal_strip_groups: Vec<crate::settings::MinimalStripGroup>,
+    pub minimal_strip_separator: bool,
+    /// Per-GPU used VRAM in GB (Task Manager order) for Minimal Mode clean `GB` display.
+    pub gpu_vram_used_gb: Vec<Option<f64>>,
 }
 
 /// Returns true if a Bento module displays exclusively FPS/frametime/RTSS game telemetry.
@@ -98,6 +108,15 @@ pub(in crate::frontend) fn is_fps_only_module(m: &DeskModule) -> bool {
 pub(in crate::frontend) fn desk_hidden_for_idle_fps(extras: &XboxExtras) -> bool {
     if extras.fps_idle_mode != crate::settings::FpsIdleMode::HideAndShrink || extras.fps.active {
         return false;
+    }
+    if extras.minimal_mode
+        && extras.minimal_form == crate::settings::MinimalLayoutForm::Strip
+    {
+        return !extras.minimal_strip_groups.is_empty()
+            && extras
+                .minimal_strip_groups
+                .iter()
+                .all(|g| g.cat.eq_ignore_ascii_case("fps"));
     }
     let mods = active_modules(Some(extras));
     !mods.is_empty() && mods.iter().all(is_fps_only_module)
@@ -221,10 +240,18 @@ fn grid_metrics(
     shift_y: u8,
 ) -> (f32, f32, f32, f32, u8, u8) {
     let scale = extras.map_or(1.0, |e| (e.font_scale_pct.clamp(65, 180) as f32) / 100.0);
-    let gap = (extras.map_or(4, |e| e.section_gap.min(24)) as f32 * scale).round();
-    let pad = (BASE_PAD * scale).round();
-    let cell_w = (BASE_CELL_W * scale).round();
-    let cell_h = (BASE_CELL_H * scale).round();
+    let minimal_grid = extras.is_some_and(|e| {
+        e.minimal_mode && e.minimal_form == crate::settings::MinimalLayoutForm::Grid
+    });
+    let raw_gap = extras.map_or(4, |e| e.section_gap.min(24)) as f32;
+    let gap = if minimal_grid {
+        (raw_gap * 0.65 * scale).round()
+    } else {
+        (raw_gap * scale).round()
+    };
+    let pad = ((if minimal_grid { MINIMAL_PAD } else { BASE_PAD }) * scale).round();
+    let cell_w = ((if minimal_grid { MINIMAL_CELL_W } else { BASE_CELL_W }) * scale).round();
+    let cell_h = ((if minimal_grid { MINIMAL_CELL_H } else { BASE_CELL_H }) * scale).round();
     let used_cols = modules
         .iter()
         .map(|m| m.x.saturating_sub(shift_x).saturating_add(m.w))
@@ -432,13 +459,16 @@ fn cat_of_metric(m: Metric) -> &'static str {
         Metric::Cpu | Metric::CpuTemperature | Metric::CpuClock | Metric::CpuPower => "cpu",
         Metric::Gpu
         | Metric::GpuTemperature
+        | Metric::GpuHotspot
+        | Metric::GpuMemoryTemperature
         | Metric::GpuMemory
         | Metric::GpuClock
         | Metric::GpuPower
         | Metric::GpuFan => "gpu",
-        Metric::Memory | Metric::MemoryUsed => "memory",
+        Metric::Memory | Metric::MemoryUsed | Metric::MemoryTemperature => "memory",
         Metric::Disk | Metric::DiskActive | Metric::DiskTemperature => "disk",
         Metric::Network => "network",
+        Metric::BoardFan => "board",
         Metric::Battery | Metric::BatteryPower | Metric::BatteryRemaining => "battery",
         Metric::Uptime => "other",
         Metric::Frametime => "fps",
@@ -464,6 +494,7 @@ fn cat_title(cat: &str, extras: Option<&XboxExtras>) -> String {
         "disk" => crate::frontend::theme::label("components.alcor.desk.catDisk"),
         "network" => crate::frontend::theme::label("components.alcor.desk.catNetwork"),
         "fps" => crate::frontend::theme::label("components.alcor.desk.catFps"),
+        "board" => crate::frontend::theme::label("components.metrics.group.board"),
         "battery" => crate::frontend::theme::label("components.metrics.group.battery"),
         _ => crate::frontend::theme::label("components.alcor.desk.catSystem"),
     }
@@ -473,13 +504,16 @@ fn clean_metric_label(m: Metric) -> String {
     use crate::frontend::theme::label;
     match m {
         Metric::Cpu | Metric::Gpu | Metric::Memory => label("components.alcor.desk.usage"),
-        Metric::CpuTemperature | Metric::GpuTemperature | Metric::DiskTemperature => {
-            label("components.alcor.desk.temp")
-        }
+        Metric::CpuTemperature
+        | Metric::MemoryTemperature
+        | Metric::GpuTemperature
+        | Metric::DiskTemperature => label("components.alcor.desk.temp"),
+        Metric::GpuHotspot => label("components.metric.gpuHotspot.option"),
+        Metric::GpuMemoryTemperature => label("components.metric.gpuMemoryTemperature.option"),
         Metric::CpuClock | Metric::GpuClock => label("components.alcor.desk.clock"),
         Metric::CpuPower | Metric::GpuPower => label("components.alcor.desk.power"),
         Metric::GpuMemory => label("components.alcor.desk.vram"),
-        Metric::GpuFan => label("components.alcor.desk.fan"),
+        Metric::GpuFan | Metric::BoardFan => label("components.alcor.desk.fan"),
         Metric::MemoryUsed => label("components.alcor.desk.used"),
         Metric::Disk => label("components.alcor.desk.rw"),
         Metric::DiskActive => label("components.alcor.desk.activeTime"),
@@ -1063,6 +1097,434 @@ fn desk_text(text: String, color: Hsla, shadow: Option<Hsla>) -> AnyElement {
     }
 }
 
+/// Renders a crisp colored vector hardware icon for Minimal Mode (zero text labels).
+fn minimal_group_icon(
+    cat: &str,
+    accent: Hsla,
+    size_px: f32,
+    multi_gpu: bool,
+) -> AnyElement {
+    let gpu_idx = parse_gpu_cat_index(cat);
+    let base = if gpu_idx.is_some() { "gpu" } else { cat };
+    let icon_name = match base {
+        "cpu" => "CpuIcon",
+        "gpu" => "GpuIcon",
+        "memory" => "MemoryIcon",
+        "disk" => "DiskIcon",
+        "network" => "NetworkIcon",
+        "fps" => "GaugeIcon",
+        "board" => "GaugeIcon",
+        "battery" => "BatteryIcon",
+        _ => "TimerIcon",
+    };
+    let icon_el = crate::frontend::theme::icon(icon_name, accent).size(px(size_px));
+    if multi_gpu && let Some(idx) = gpu_idx {
+        div()
+            .flex_shrink_0()
+            .h(px(size_px))
+            .flex()
+            .items_center()
+            .gap(px(1.))
+            .child(icon_el)
+            .child(
+                div()
+                    .h(px(size_px))
+                    .flex()
+                    .items_start()
+                    .child(
+                        div()
+                            .text_size(px((size_px * 0.58).max(8.0)))
+                            .line_height(px((size_px * 0.62).max(8.5)))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(accent)
+                            .child(idx.to_string()),
+                    ),
+            )
+            .into_any_element()
+    } else {
+        div()
+            .flex_shrink_0()
+            .h(px(size_px))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(icon_el)
+            .into_any_element()
+    }
+}
+
+/// Splits a live reading string like `"9.4 GB"`, `"54 °C"`, `"38%"`, `"142 FPS"` into
+/// `(numeric_part, unit_part)` so Minimal Mode can keep numbers bold and units subtle.
+fn split_value_and_unit(raw: &str) -> (&str, &str) {
+    let s = raw.trim();
+    if s.is_empty() || s == "--" {
+        return (s, "");
+    }
+    // Check space-separated unit first (e.g. "4.85 GHz", "54 °C", "9.4 GB", "142 FPS", "-16.4 W")
+    if let Some((num, unit)) = s.split_once(' ') {
+        return (num, unit.trim());
+    }
+    // Attached trailing '%' or '°C'
+    if let Some(num) = s.strip_suffix('%') {
+        return (num, "%");
+    }
+    if let Some(num) = s.strip_suffix("°C") {
+        return (num, "°C");
+    }
+    (s, "")
+}
+
+/// Returns stable minimum `(number_min_w, unit_min_w)` widths in logical pixels
+/// for a minimal-strip metric so digit-count transitions (e.g. `9%` <-> `12%`,
+/// `8.4 W` <-> `33.2 W`) never shift neighbouring metrics or trigger window resize jitter.
+fn minimal_strip_slot_widths(mk: &str, val_fs: f32, unit_fs: f32) -> (f32, f32) {
+    let base = mk.split(':').next().unwrap_or(mk);
+    match base {
+        "cpu" | "gpu" | "memory" | "battery" => ((val_fs * 1.65).round(), (unit_fs * 0.85).round()),
+        "cpuTemp" | "gpuTemp" | "pchTemp" | "dimmTemp" | "gpuHotspot" | "gpuVramTemp"
+        | "gpuVrTemp" => ((val_fs * 1.65).round(), (unit_fs * 1.15).round()),
+        "cpuPower" | "gpuPower" | "batteryPower" => {
+            ((val_fs * 2.35).round(), (unit_fs * 0.90).round())
+        }
+        "gpuMemory" | "memoryUsed" | "memoryAvailable" => {
+            ((val_fs * 2.05).round(), (unit_fs * 1.30).round())
+        }
+        "cpuFreq" | "gpuFreq" => ((val_fs * 2.05).round(), (unit_fs * 1.75).round()),
+        "gpuFan" => ((val_fs * 2.15).round(), (unit_fs * 1.80).round()),
+        "fps" | "fps_low" | "fps_low_01" | "fps_avg" => {
+            ((val_fs * 1.75).round(), (unit_fs * 1.60).round())
+        }
+        "fps_frametime" => ((val_fs * 2.05).round(), (unit_fs * 1.25).round()),
+        "fps_api" => ((val_fs * 2.40).round(), 0.0),
+        "disk" | "network" => ((val_fs * 2.30).round(), (unit_fs * 2.15).round()),
+        "batteryRemaining" => ((val_fs * 3.15).round(), 0.0),
+        _ => ((val_fs * 1.85).round(), (unit_fs * 1.15).round()),
+    }
+}
+
+/// Renders one minimal reading cell: optional subtle prefix symbol + bold figure + subtle unit.
+/// When `slot_widths` is `Some((num_min_w, unit_min_w))`, reserves stable tabular slot widths
+/// and uniform vertical alignment so horizontal strip layouts never jitter on value updates.
+fn minimal_value_el_sized(
+    prefix: Option<&str>,
+    raw_val: &str,
+    val_color: Hsla,
+    unit_color: Hsla,
+    val_fs: f32,
+    shadow_col: Option<Hsla>,
+    slot_widths: Option<(f32, f32)>,
+) -> AnyElement {
+    let (num, unit) = split_value_and_unit(raw_val);
+    let unit_fs = (val_fs * 0.78).max(9.0).round();
+    let row_h = (val_fs * 1.32).round();
+    let mut row = div()
+        .flex_shrink_0()
+        .flex()
+        .gap(px(2.0))
+        .when(slot_widths.is_some(), |d| d.h(px(row_h)).items_center())
+        .when(slot_widths.is_none(), |d| d.items_baseline());
+    if let Some(sym) = prefix {
+        row = row.child(
+            div()
+                .flex_shrink_0()
+                .when(slot_widths.is_some(), |d| {
+                    d.min_w(px((unit_fs * 0.95).round()))
+                        .flex()
+                        .justify_center()
+                })
+                .text_size(px(unit_fs))
+                .line_height(px(row_h))
+                .child(desk_text(sym.to_owned(), unit_color, shadow_col)),
+        );
+    }
+    row = row.child(
+        div()
+            .flex_shrink_0()
+            .when_some(slot_widths.filter(|(nw, _)| *nw > 0.0), |d, (nw, _)| {
+                d.min_w(px(nw)).flex().justify_end()
+            })
+            .text_size(px(val_fs))
+            .line_height(px(row_h))
+            .font_weight(FontWeight::BOLD)
+            .child(desk_text(num.to_owned(), val_color, shadow_col)),
+    );
+    if !unit.is_empty() || slot_widths.is_some_and(|(_, uw)| uw > 0.0) {
+        row = row.child(
+            div()
+                .flex_shrink_0()
+                .when_some(slot_widths.filter(|(_, uw)| *uw > 0.0), |d, (_, uw)| {
+                    d.min_w(px(uw))
+                })
+                .text_size(px(unit_fs))
+                .line_height(px(row_h))
+                .font_weight(FontWeight::MEDIUM)
+                .child(desk_text(unit.to_owned(), unit_color, shadow_col)),
+        );
+    }
+    row.into_any_element()
+}
+
+/// Renders one minimal reading cell (grid card variant, natural width).
+fn minimal_value_el(
+    prefix: Option<&str>,
+    raw_val: &str,
+    val_color: Hsla,
+    unit_color: Hsla,
+    val_fs: f32,
+    shadow_col: Option<Hsla>,
+) -> AnyElement {
+    minimal_value_el_sized(prefix, raw_val, val_color, unit_color, val_fs, shadow_col, None)
+}
+
+/// Formats a Minimal Mode GPU VRAM value as clean used GB (e.g. `9.4 GB`), falling back to `%`.
+fn minimal_vram_text(g: &Gauge, gpu_idx: Option<usize>, extras: Option<&XboxExtras>) -> String {
+    let idx = gpu_idx.unwrap_or(0);
+    if let Some(gb) = extras
+        .and_then(|e| e.gpu_vram_used_gb.get(idx))
+        .and_then(|v| *v)
+    {
+        return format!("{gb:.1} GB");
+    }
+    single_gauge_value_text(g)
+}
+
+/// Renders the Minimal Mode Single-Row Horizontal Strip (`MinimalLayoutForm::Strip`).
+fn minimal_strip_panel(
+    drawn: &Drawn<'_>,
+    _p: &Palette,
+    dark: bool,
+    pure: bool,
+    shadow_col: Option<Hsla>,
+    scale: f32,
+) -> Div {
+    let extras = drawn.extras;
+    let ink_hi = if dark {
+        hsla(0., 0., 0.98, 0.99)
+    } else {
+        hsla(222. / 360., 0.32, 0.10, 0.98)
+    };
+    let unit_col = if dark {
+        hsla(215. / 360., 0.16, 0.86, 0.68)
+    } else {
+        hsla(218. / 360., 0.25, 0.24, 0.68)
+    };
+    let sep_col = if dark {
+        hsla(0., 0., 1., 0.18)
+    } else {
+        hsla(222. / 360., 0.25, 0.20, 0.18)
+    };
+    let card_bg = if pure {
+        hsla(0., 0., 0., 0.)
+    } else if dark {
+        hsla(222. / 360., 0.28, 0.14, 0.72)
+    } else {
+        hsla(0., 0., 1., 0.80)
+    };
+    let card_border = if pure {
+        hsla(0., 0., 0., 0.)
+    } else if dark {
+        hsla(0., 0., 1., 0.12)
+    } else {
+        hsla(222. / 360., 0.25, 0.15, 0.12)
+    };
+    let warn_color = hsla(38. / 360., 0.95, 0.56, 1.0);
+    let crit_color = hsla(354. / 360., 0.88, 0.62, 1.0);
+    let value_color = move |lvl: Level, fallback: Hsla| match lvl {
+        Level::Normal => fallback,
+        Level::High => warn_color,
+        Level::Critical => crit_color,
+    };
+
+    let multi_gpu = extras.is_some_and(|e| e.gpu_devices.len() > 1);
+    let has_battery = extras.is_some_and(|e| e.has_battery);
+    let hide_idle_fps = extras.is_some_and(|e| {
+        !e.fps.active && e.fps_idle_mode != crate::settings::FpsIdleMode::AlwaysShow
+    });
+    let show_sep = extras.is_some_and(|e| e.minimal_strip_separator);
+    let val_fs = (12.5 * scale).round();
+    let unit_fs = (val_fs * 0.78).max(9.0).round();
+    let icon_sz = (14.0 * scale).round();
+    let item_gap = (5.5 * scale).round();
+    let grp_gap = (extras.map_or(10, |e| e.section_gap.clamp(4, 24)) as f32 * scale).round();
+    let strip_h = (val_fs * 1.32 + 12.0 * scale).round();
+
+    let groups = extras
+        .map(|e| e.minimal_strip_groups.as_slice())
+        .unwrap_or(&[]);
+
+    let mut children: Vec<AnyElement> = Vec::new();
+    for grp in groups {
+        if grp.metrics.is_empty() {
+            continue;
+        }
+        if grp.cat.eq_ignore_ascii_case("battery") && !has_battery {
+            continue;
+        }
+        if grp.cat.eq_ignore_ascii_case("fps") && hide_idle_fps {
+            continue;
+        }
+        if let Some(gi) = parse_gpu_cat_index(&grp.cat)
+            && extras.is_some_and(|e| !e.gpu_devices.is_empty() && gi >= e.gpu_devices.len())
+        {
+            continue;
+        }
+
+        let (accent, _) = cat_accent(&grp.cat, dark, extras);
+        let gpu_idx = cat_gpu_index(&grp.cat, extras);
+        let mut items: Vec<AnyElement> = Vec::new();
+
+        for mk in &grp.metrics {
+            if grp.cat.eq_ignore_ascii_case("fps") {
+                if matches!(mk.as_str(), "fps_frametime" | "fps_low_01" | "fps_avg" | "fps_api")
+                    && !extras.is_some_and(|e| e.rtss_connected)
+                {
+                    continue;
+                }
+                let res = resolve_metric(mk, drawn);
+                let prefix = match mk.as_str() {
+                    "fps_low" => Some("↓"),
+                    "fps_low_01" => Some("⇊"),
+                    "fps_avg" => Some("≈"),
+                    _ => None,
+                };
+                items.push(minimal_value_el_sized(
+                    prefix,
+                    &res.value_primary,
+                    value_color(res.level, ink_hi),
+                    unit_col,
+                    val_fs,
+                    shadow_col,
+                    Some(minimal_strip_slot_widths(mk, val_fs, unit_fs)),
+                ));
+                continue;
+            }
+            let lookup = if let Some(gi) = gpu_idx
+                && !mk.contains(':')
+            {
+                format!("{mk}:{gi}")
+            } else {
+                mk.clone()
+            };
+            if mk == "gpuMemory" {
+                let target_key = gpu_idx
+                    .and_then(|i| extras.and_then(|e| e.gpu_devices.get(i)))
+                    .map(|(k, _)| k.as_str());
+                let target_is_main = extras.is_none_or(|e| {
+                    target_key == Some(e.main_gpu_key.as_str()) || e.gpu_devices.len() <= 1
+                });
+                let gauge = drawn.gauges.iter().find(|g| {
+                    g.reading.metric == Metric::GpuMemory
+                        && match (g.reading.device.as_deref(), target_key) {
+                            (Some(d), Some(tk)) => d == tk,
+                            (None, _) => target_is_main,
+                            _ => false,
+                        }
+                });
+                let txt = gauge
+                    .map(|g| minimal_vram_text(g, gpu_idx, extras))
+                    .unwrap_or_else(|| "-- GB".into());
+                let lvl = gauge.map_or(Level::Normal, |g| g.level);
+                items.push(minimal_value_el_sized(
+                    None,
+                    &txt,
+                    value_color(lvl, ink_hi),
+                    unit_col,
+                    val_fs,
+                    shadow_col,
+                    Some(minimal_strip_slot_widths("gpuMemory", val_fs, unit_fs)),
+                ));
+                continue;
+            }
+            if mk == "disk" || mk == "network" {
+                let target_metric = if mk == "disk" {
+                    Metric::Disk
+                } else {
+                    Metric::Network
+                };
+                if let Some(g) = drawn.gauges.iter().find(|g| g.reading.metric == target_metric) {
+                    let (p0, p1) = if mk == "disk" {
+                        ("R", "W")
+                    } else {
+                        ("↓", "↑")
+                    };
+                    let slot = Some(minimal_strip_slot_widths(mk, val_fs, unit_fs));
+                    items.push(minimal_value_el_sized(
+                        Some(p0),
+                        &pair_part_text(g, 0),
+                        value_color(g.level, ink_hi),
+                        unit_col,
+                        val_fs,
+                        shadow_col,
+                        slot,
+                    ));
+                    items.push(minimal_value_el_sized(
+                        Some(p1),
+                        &pair_part_text(g, 1),
+                        value_color(g.level, ink_hi),
+                        unit_col,
+                        val_fs,
+                        shadow_col,
+                        slot,
+                    ));
+                }
+                continue;
+            }
+            let res = resolve_metric(&lookup, drawn);
+            let prefix = if mk == "batteryRemaining" {
+                Some("◷")
+            } else {
+                None
+            };
+            items.push(minimal_value_el_sized(
+                prefix,
+                &res.value_primary,
+                value_color(res.level, ink_hi),
+                unit_col,
+                val_fs,
+                shadow_col,
+                Some(minimal_strip_slot_widths(mk, val_fs, unit_fs)),
+            ));
+        }
+
+        if items.is_empty() {
+            continue;
+        }
+        if !children.is_empty() && show_sep {
+            children.push(
+                div()
+                    .w(px(1.))
+                    .h(px((13.0 * scale).round()))
+                    .bg(sep_col)
+                    .flex_shrink_0()
+                    .into_any_element(),
+            );
+        }
+        children.push(
+            div()
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .gap(px(item_gap))
+                .child(minimal_group_icon(&grp.cat, accent, icon_sz, multi_gpu))
+                .children(items)
+                .into_any_element(),
+        );
+    }
+
+    div()
+        .h(px(strip_h))
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(grp_gap))
+        .px(px((11.0 * scale).round()))
+        .rounded(px(10.))
+        .when(!pure, |d| {
+            d.bg(card_bg).border_1().border_color(card_border)
+        })
+        .children(children)
+}
+
 /// Renders the modular Bento Desktop Monitor HUD.
 pub(in crate::frontend) fn panel(
     drawn: &Drawn<'_>,
@@ -1082,6 +1544,12 @@ pub(in crate::frontend) fn panel(
         }
     });
     let scale = extras.map_or(1.0, |e| (e.font_scale_pct.clamp(65, 180) as f32) / 100.0);
+    let is_minimal = extras.is_some_and(|e| e.minimal_mode);
+    if is_minimal
+        && extras.is_some_and(|e| e.minimal_form == crate::settings::MinimalLayoutForm::Strip)
+    {
+        return minimal_strip_panel(drawn, p, dark, pure, shadow_col, scale);
+    }
     let all_modules = active_modules(extras);
     let (modules, shift_x, shift_y, hide_fps) = layout_modules(extras, all_modules);
     let (cell_w, cell_h, gap, pad, used_cols, used_rows) =
@@ -1158,13 +1626,13 @@ pub(in crate::frontend) fn panel(
             .top(px(top))
             .w(px(mod_w))
             .h(px(mod_h))
-            .rounded(px(10.))
+            .rounded(px(if is_minimal { 8. } else { 10. }))
             .when(!pure, |d| {
                 d.bg(card_bg).border_1().border_color(card_border)
             })
             .overflow_hidden()
-            .px(px((7.0 * scale).round()))
-            .py(px((5.5 * scale).round()))
+            .px(px(((if is_minimal { 5.0 } else { 7.0 }) * scale).round()))
+            .py(px(((if is_minimal { 3.0 } else { 5.5 }) * scale).round()))
             .flex()
             .flex_col();
 
@@ -1273,6 +1741,171 @@ pub(in crate::frontend) fn panel(
                     }
                 }
 
+                if is_minimal {
+                    let multi_gpu = extras.is_some_and(|e| e.gpu_devices.len() > 1);
+                    let unit_col = if dark {
+                        hsla(215. / 360., 0.16, 0.86, 0.68)
+                    } else {
+                        hsla(218. / 360., 0.25, 0.24, 0.68)
+                    };
+                    let val_fs = (13.0 * scale).round();
+                    let icon_sz = (15.0 * scale).round();
+                    let mut min_cells: Vec<(Option<&'static str>, String, Level)> = Vec::new();
+                    if cat.eq_ignore_ascii_case("fps") {
+                        let default_fps = [
+                            "fps".to_string(),
+                            "fps_low".to_string(),
+                            "fps_frametime".to_string(),
+                            "fps_low_01".to_string(),
+                            "fps_avg".to_string(),
+                            "fps_api".to_string(),
+                        ];
+                        let order_slice: &[String] = extras
+                            .map(|e| e.fps_order.as_slice())
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or(&default_fps);
+                        let mut seen_fps = BTreeSet::new();
+                        for fk in order_slice
+                            .iter()
+                            .map(String::as_str)
+                            .chain(default_fps.iter().map(String::as_str))
+                        {
+                            if !seen_fps.insert(fk) {
+                                continue;
+                            }
+                            let rtss_on = extras.is_some_and(|e| e.rtss_connected);
+                            let enabled = match fk {
+                                "fps" => extras.map_or(true, |e| e.show_fps),
+                                "fps_low" => extras.is_some_and(|e| e.show_low_fps),
+                                "fps_frametime" => {
+                                    rtss_on && extras.is_some_and(|e| e.show_frametime)
+                                }
+                                "fps_low_01" => {
+                                    rtss_on && extras.is_some_and(|e| e.show_low_01_fps)
+                                }
+                                "fps_avg" => rtss_on && extras.is_some_and(|e| e.show_avg_fps),
+                                "fps_api" => rtss_on && extras.is_some_and(|e| e.show_api),
+                                _ => false,
+                            };
+                            if enabled {
+                                let res = resolve_metric(fk, drawn);
+                                let sym = match fk {
+                                    "fps_low" => Some("↓"),
+                                    "fps_low_01" => Some("⇊"),
+                                    "fps_avg" => Some("≈"),
+                                    _ => None,
+                                };
+                                min_cells.push((sym, res.value_primary, res.level));
+                            }
+                        }
+                    } else {
+                        for g in drawn.gauges {
+                            let m_cat = cat_of_metric(g.reading.metric);
+                            if is_gpu_group {
+                                if m_cat != "gpu" {
+                                    continue;
+                                }
+                                let matches_gpu = match (g.reading.device.as_deref(), gpu_target_key)
+                                {
+                                    (Some(d), Some(tk)) => d == tk,
+                                    (None, _) => gpu_target_is_main,
+                                    _ => false,
+                                };
+                                if !matches_gpu {
+                                    continue;
+                                }
+                            } else if m_cat != cat.as_str() {
+                                continue;
+                            }
+                            if let Some(ex) = extras
+                                && !ex.checked_reading_keys.is_empty()
+                                && !ex.checked_reading_keys.contains(&g.reading.text())
+                            {
+                                continue;
+                            }
+                            if matches!(g.reading.metric, Metric::Disk | Metric::Network) {
+                                let (s0, s1) = if g.reading.metric == Metric::Disk {
+                                    ("R", "W")
+                                } else {
+                                    ("↓", "↑")
+                                };
+                                min_cells.push((Some(s0), pair_part_text(g, 0), g.level));
+                                min_cells.push((Some(s1), pair_part_text(g, 1), g.level));
+                            } else if g.reading.metric == Metric::GpuMemory {
+                                min_cells.push((
+                                    None,
+                                    minimal_vram_text(g, gpu_target_idx, extras),
+                                    g.level,
+                                ));
+                            } else if g.reading.metric == Metric::BatteryRemaining {
+                                min_cells.push((Some("◷"), single_gauge_value_text(g), g.level));
+                            } else if g.reading.metric == Metric::GpuHotspot {
+                                min_cells.push((Some("▲"), single_gauge_value_text(g), g.level));
+                            } else if g.reading.metric == Metric::GpuMemoryTemperature {
+                                min_cells.push((Some("◆"), single_gauge_value_text(g), g.level));
+                            } else {
+                                min_cells.push((None, single_gauge_value_text(g), g.level));
+                            }
+                        }
+                    }
+                    let max_rows = ((mod_h - 4.0 * scale) / (15.5 * scale)).floor().max(1.0) as usize;
+                    let max_visible = max_rows.saturating_mul(cols as usize);
+                    let cell_els: Vec<AnyElement> = if min_cells.is_empty() {
+                        vec![
+                            div()
+                                .text_size(px(val_fs))
+                                .text_color(ink_sub)
+                                .child("--")
+                                .into_any_element(),
+                        ]
+                    } else {
+                        min_cells
+                            .into_iter()
+                            .take(max_visible)
+                            .map(|(sym, val, lvl)| {
+                                minimal_value_el(
+                                    sym,
+                                    &val,
+                                    value_color(lvl, ink_hi),
+                                    unit_col,
+                                    val_fs,
+                                    shadow_col,
+                                )
+                            })
+                            .collect()
+                    };
+                    let val_grid = if cols > 1 {
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .grid()
+                            .grid_cols(cols as u16)
+                            .gap_x(px((6.0 * scale).round()))
+                            .gap_y(px((1.5 * scale).round()))
+                            .children(cell_els)
+                            .into_any_element()
+                    } else {
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px((1.5 * scale).round()))
+                            .children(cell_els)
+                            .into_any_element()
+                    };
+                    card_shell.flex_row().items_start().gap(px((5.0 * scale).round()))
+                        .child(
+                            div()
+                                .w(px((16.0 * scale).round()))
+                                .pt(px(2.))
+                                .flex_shrink_0()
+                                .flex()
+                                .justify_center()
+                                .child(minimal_group_icon(cat, accent, icon_sz, multi_gpu)),
+                        )
+                        .child(val_grid)
+                } else {
                 let lbl_fs = (11.5 * scale).round();
                 let val_fs = (13.0 * scale).round();
                 let hdr_fs = (12.0 * scale).round();
@@ -1385,12 +2018,42 @@ pub(in crate::frontend) fn panel(
                             }),
                     )
                     .child(rows_container)
+                }
             }
             DeskModuleKind::Kpi { metric } => {
                 let res = resolve_metric(metric, drawn);
                 let (accent, _) = cat_accent(res.cat, dark, extras);
                 let big_fs = (if module.h >= 3 { 24.0 } else { 18.5 } * scale).round();
                 let hdr_fs = (11.5 * scale).round();
+                if is_minimal {
+                    let multi_gpu = extras.is_some_and(|e| e.gpu_devices.len() > 1);
+                    let unit_col = if dark {
+                        hsla(215. / 360., 0.16, 0.86, 0.68)
+                    } else {
+                        hsla(218. / 360., 0.25, 0.24, 0.68)
+                    };
+                    let icon_sz = (15.0 * scale).round();
+                    let sym = match metric.as_str() {
+                        "fps_low" => Some("↓"),
+                        "fps_low_01" => Some("⇊"),
+                        "fps_avg" => Some("≈"),
+                        "batteryRemaining" => Some("◷"),
+                        _ => None,
+                    };
+                    card_shell
+                        .flex_row()
+                        .items_center()
+                        .gap(px((7.0 * scale).round()))
+                        .child(minimal_group_icon(res.cat, accent, icon_sz, multi_gpu))
+                        .child(minimal_value_el(
+                            sym,
+                            &res.value_primary,
+                            value_color(res.level, ink_hi),
+                            unit_col,
+                            big_fs,
+                            shadow_col,
+                        ))
+                } else {
                 card_shell
                     .justify_between()
                     .child(
@@ -1428,6 +2091,7 @@ pub(in crate::frontend) fn panel(
                                 .child(desk_text(res.subtitle, ink_sub, shadow_col)),
                         )
                     })
+                }
             }
             DeskModuleKind::Curve { metric } => {
                 let res = resolve_metric(metric, drawn);
@@ -1594,13 +2258,48 @@ pub(in crate::frontend) fn panel(
                         .line_height(px(val_fs + 3.0))
                         .font_weight(FontWeight::BOLD)
                         .child(desk_text(
-                            res.value_primary,
+                            res.value_primary.clone(),
                             value_color(res.level, ink_hi),
                             shadow_col,
                         ))
                         .into_any_element()
                 };
 
+                if is_minimal {
+                    let multi_gpu = extras.is_some_and(|e| e.gpu_devices.len() > 1);
+                    let unit_col = if dark {
+                        hsla(215. / 360., 0.16, 0.86, 0.68)
+                    } else {
+                        hsla(218. / 360., 0.25, 0.24, 0.68)
+                    };
+                    let icon_sz = (14.0 * scale).round();
+                    let sym = match metric.as_str() {
+                        "fps_low" => Some("↓"),
+                        "fps_low_01" => Some("⇊"),
+                        "fps_avg" => Some("≈"),
+                        _ => None,
+                    };
+                    card_shell
+                        .gap(px(3.))
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(6.))
+                                .child(minimal_group_icon(res.cat, primary_stroke, icon_sz, multi_gpu))
+                                .child(minimal_value_el(
+                                    sym,
+                                    &res.value_primary,
+                                    value_color(res.level, ink_hi),
+                                    unit_col,
+                                    val_fs,
+                                    shadow_col,
+                                )),
+                        )
+                        .child(chart_canvas)
+                } else {
                 card_shell
                     .gap(px(3.))
                     .child(
@@ -1668,6 +2367,7 @@ pub(in crate::frontend) fn panel(
                                 .child(desk_text("0".into(), ink_sub, shadow_col)),
                         )
                     })
+                }
             }
         };
 

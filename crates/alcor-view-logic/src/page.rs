@@ -1,6 +1,17 @@
 //! The window's pages: which there are, in the navigation's order, and the
 //! name each goes by in preferences, text keys and test controls.
 
+/// Where Ctrl+F and `/` send the keyboard from a page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SearchTarget {
+    /// Stay on the current list page and focus the title bar's search box.
+    TitleBar,
+    /// Stay on the current page and focus its section rail's search box.
+    SectionRail,
+    /// Switch to the process page and focus the title bar's search box.
+    Processes,
+}
+
 /// A page of the main window.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Page {
@@ -89,6 +100,19 @@ impl Page {
         )
     }
 
+    /// Where Ctrl+F and `/` send the keyboard from this page.
+    pub const fn search_target(self) -> SearchTarget {
+        match self {
+            Page::Processes | Page::Services | Page::Startup | Page::Network => {
+                SearchTarget::TitleBar
+            }
+            Page::Components | Page::Settings => SearchTarget::SectionRail,
+            Page::Performance | Page::System => SearchTarget::Processes,
+            #[cfg(not(feature = "offline"))]
+            Page::About => SearchTarget::Processes,
+        }
+    }
+
     /// Whether a start can open on the page (the `startPage` preference):
     /// all but Components, Settings, System and About.
     pub const fn opens_at_start(self) -> bool {
@@ -129,7 +153,26 @@ impl serde::Serialize for Page {
 
 #[cfg(test)]
 mod tests {
-    use super::Page;
+    use super::{Page, SearchTarget};
+
+    #[test]
+    fn search_stays_on_pages_with_a_search_box_and_falls_back_to_processes() {
+        for page in [
+            Page::Processes,
+            Page::Services,
+            Page::Startup,
+            Page::Network,
+        ] {
+            assert_eq!(page.search_target(), SearchTarget::TitleBar, "{page}");
+        }
+        for page in [Page::Components, Page::Settings] {
+            assert_eq!(page.search_target(), SearchTarget::SectionRail, "{page}");
+        }
+        assert_eq!(Page::Performance.search_target(), SearchTarget::Processes);
+        assert_eq!(Page::System.search_target(), SearchTarget::Processes);
+        #[cfg(not(feature = "offline"))]
+        assert_eq!(Page::About.search_target(), SearchTarget::Processes);
+    }
 
     #[test]
     fn every_page_is_found_by_its_name_at_its_place() {

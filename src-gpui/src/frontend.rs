@@ -3,6 +3,7 @@ mod answers;
 mod appearance;
 mod assets;
 mod backend;
+mod bounce;
 mod caption;
 mod charts;
 mod collation;
@@ -10,6 +11,7 @@ mod columns;
 mod command_backend;
 mod diagnostic_summary;
 mod dialogs;
+mod file_picker;
 mod fixture;
 mod flip;
 mod gpu_usage;
@@ -23,10 +25,9 @@ mod list_copy;
 mod lists;
 mod menus;
 mod model;
-mod monitors;
+pub(crate) mod monitors;
 mod motion;
 mod pages;
-pub(crate) use pages::components::desk_designer_is_dirty;
 mod picks;
 mod plain;
 mod portable;
@@ -45,6 +46,7 @@ mod test_control;
 mod theme;
 mod tips;
 mod tray;
+mod treemap;
 mod type_search;
 mod units;
 mod users;
@@ -56,7 +58,7 @@ use answers::Answer;
 use alcor_core::tr;
 pub(in crate::frontend) use alcor_view_logic::page::Page;
 pub(in crate::frontend) use alcor_view_logic::views::{
-    ConnectionView, CpuMode, DevicePage, ProcessView,
+    ConnectionView, CpuMode, DevicePage, ProcessView, TreemapMode,
 };
 use gpui_kit::base::Button;
 use gpui_kit::component::{
@@ -147,6 +149,8 @@ pub(in crate::frontend) enum FrontendAction {
     Sort(tables::SortColumn),
     Page(Page),
     View(ProcessView),
+    /// What the distribution view measures, or that it shows both.
+    TreemapMode(TreemapMode),
     ConnectionView(ConnectionView),
     Select(String),
     /// Process rows picked with Ctrl or Shift, or all of them (`picks`).
@@ -184,8 +188,13 @@ pub(in crate::frontend) enum FrontendAction {
     FinishOnboarding,
     /// Completes onboarding and jumps to privilege settings.
     ConfigurePrivilege,
+    /// Updates the Taskbar Media Player's taskbar side (coupled with Taskbar Monitor when on the same display).
+    SetAlcorMediaPlace(crate::settings::TaskbarPlace),
+    SetAlcorDesktopMinimalMode(bool),
+    SetAlcorDesktopMinimalForm(crate::settings::MinimalLayoutForm),
     /// Refreshes SMART/NVMe details for the given disk index.
     RefreshDiskDetails(u64),
+    InspectTab(alcor_core::inspector::Kind),
     /// Dispatches a process-watch operation.
     WatchProcess(Value),
     /// Navigates to the Services page and selects a service.
@@ -478,6 +487,7 @@ impl Desktop {
         // default of each.
         let saved = |key: &str| prefs.get::<String>(key, String::new());
         let view = ProcessView::saved(&saved("view"));
+        let treemap_mode = TreemapMode::saved(&saved("treemapMode"));
         let connection_view = ConnectionView::saved(&saved("connectionView"));
         let connection_folds: HashSet<String> = prefs
             .get::<Vec<String>>("openedConnectionApps", vec![])
@@ -529,6 +539,9 @@ impl Desktop {
             monitors: monitors::Monitors::default(),
             process: state::ProcessPageState {
                 view,
+                treemap_mode,
+                treemap_area: Rc::default(),
+                treemap_hovered: Rc::default(),
                 sorts,
                 query: String::new(),
                 queries: HashMap::new(),
@@ -540,6 +553,7 @@ impl Desktop {
                 user_folds,
                 rows: Arc::new(vec![]),
                 rows_epoch: 0,
+                rows_deferred: false,
                 width_rows: None,
                 width_pending: false,
                 page_height: Rc::new(Cell::new(None)),
@@ -549,6 +563,7 @@ impl Desktop {
                 last_select: None,
                 deselect_due: None,
                 details_mode,
+                details_ephemeral: false,
                 details_width,
                 overview_seen: Cell::new(None),
                 first_seen: HashMap::new(),
@@ -556,6 +571,7 @@ impl Desktop {
                 icons: RefCell::default(),
                 picking_window: false,
                 pending_window_pick: None,
+                picked_window_hwnd: None,
             },
             net_lists: state::NetworkListState {
                 services: None,
@@ -658,6 +674,7 @@ impl Desktop {
                 system_motion: None,
                 ticks: 0,
                 located: None,
+                name_marks_open: false,
                 focus_rule: None,
                 system_epoch: None,
                 about_epoch: None,
@@ -684,6 +701,13 @@ impl Desktop {
                 this.composition_settled(window, cx)
             }));
         this.watch_menu_window(window, cx);
+        let owner = cx.weak_entity();
+        this.subscriptions
+            .push(window.observe_window_visibility(move |visibility, _, cx| {
+                if visibility.is_visible() {
+                    let _ = owner.update(cx, |this, cx| this.resume_process_rows(cx));
+                }
+            }));
         if let Some(path) = &options.fixture {
             match std::fs::read(path)
                 .ok()

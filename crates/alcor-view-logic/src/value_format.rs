@@ -9,13 +9,17 @@ use std::collections::HashMap;
 use alcor_core::monitors::{Decimals, MAX_AVERAGE, ValueFormat};
 
 use crate::regional::number;
-use crate::units::{ByteUnit, ByteUnitExt, GIGA, KILO, MEGA};
+use crate::units::{ByteUnit, ByteUnitExt, KILO, MEGA, TERA};
 
 /// What a figure counts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Unit {
     Percent,
     Celsius,
+    /// Power in watts; signed for battery charge/discharge power (`+`/`-`).
+    Watts {
+        signed: bool,
+    },
     /// Bytes a second, written in bits when `bits` (a network's, as the
     /// interface's preference says).
     Rate {
@@ -80,6 +84,32 @@ pub fn write(figure: Figure, format: &ValueFormat, units: ByteUnit) -> String {
             Decimals::One => number!("{:.1} °C", tenths(value)),
             Decimals::Auto | Decimals::None => number!("{:.0} °C", value.round()),
         },
+        Unit::Watts { signed: false } => match format.decimals {
+            Decimals::None => number!("{:.0} W", value.max(0.).round()),
+            Decimals::Auto | Decimals::One => number!("{:.1} W", tenths(value.max(0.))),
+        },
+        Unit::Watts { signed: true } => match format.decimals {
+            Decimals::None => {
+                let rounded = value.round();
+                if rounded > 0. {
+                    number!("+{:.0} W", rounded)
+                } else if rounded < 0. {
+                    number!("-{:.0} W", rounded.abs())
+                } else {
+                    number!("{:.0} W", 0.)
+                }
+            }
+            Decimals::Auto | Decimals::One => {
+                let rounded = tenths(value);
+                if rounded > 0. {
+                    number!("+{:.1} W", rounded)
+                } else if rounded < 0. {
+                    number!("-{:.1} W", rounded.abs())
+                } else {
+                    number!("{:.1} W", 0.)
+                }
+            }
+        },
         Unit::Rate { bits } => rate(value.max(0.), bits, format, units),
     }
 }
@@ -90,6 +120,8 @@ pub fn write(figure: Figure, format: &ValueFormat, units: ByteUnit) -> String {
 pub fn widest(unit: Unit, format: &ValueFormat, units: ByteUnit) -> String {
     match unit {
         Unit::Percent | Unit::Celsius => write(Figure { unit, value: 100. }, format, units),
+        Unit::Watts { signed: false } => write(Figure { unit, value: 888.8 }, format, units),
+        Unit::Watts { signed: true } => write(Figure { unit, value: -88.8 }, format, units),
         Unit::Rate { bits } => {
             // Written briefly, a rate from ten on is a whole number.
             let whole = format.decimals == Decimals::None
@@ -116,7 +148,9 @@ fn rate(bytes: f64, bits: bool, format: &ValueFormat, units: ByteUnit) -> String
         return match (bits, bytes < 1.) {
             (true, true) => format!("0 {}", BIT_RATES[KILO]),
             (true, false) => {
-                let (amount, power) = scaled(bytes * 8., 1000., 0, BIT_RATES.len() - 1, false);
+                let top = BIT_RATES.len() - 1;
+                let scaled = scaled(bytes * 8., 1000., 0, top, false);
+                let (amount, power) = promoted(scaled, 1000., top, |_| 1);
                 number!("{amount:.1} {}", BIT_RATES[power])
             }
             (false, true) => units.rate_shown(0.),
@@ -131,11 +165,27 @@ fn rate(bytes: f64, bits: bool, format: &ValueFormat, units: ByteUnit) -> String
     } else {
         0
     };
-    let (amount, power) = if bits {
-        scaled(bytes * 8., 1000., floor, BIT_RATES.len() - 1, format.brief)
+    let (base, top) = if bits {
+        (1000., BIT_RATES.len() - 1)
     } else {
-        scaled(bytes, units.multiple(KILO), floor, GIGA, format.brief)
+        (units.multiple(KILO), TERA)
     };
+    let amount = if bits { bytes * 8. } else { bytes };
+    let mut scaled = scaled(amount, base, floor, top, format.brief);
+    if !format.brief {
+        // Written briefly, it moves on at 999.5 already.
+        scaled = promoted(scaled, base, top, |power| match format.decimals {
+            Decimals::None => 0,
+            Decimals::One => 1,
+            Decimals::Auto if bits => 1,
+            Decimals::Auto => match power {
+                KILO => 0,
+                MEGA => 1,
+                _ => 2,
+            },
+        });
+    }
+    let (amount, power) = scaled;
     let number = match format.decimals {
         Decimals::None => number!("{amount:.0}"),
         Decimals::One => number!("{amount:.1}"),
@@ -182,6 +232,22 @@ fn scaled(mut amount: f64, base: f64, floor: usize, top: usize, brief: bool) -> 
         power += 1;
     }
     (amount, power)
+}
+
+/// `scaled` in the next multiple when, written with the `digits` its
+/// multiple takes, it would round up to `base` ("1000.0 Kbps" is "1.0 Mbps").
+fn promoted(
+    (amount, power): (f64, usize),
+    base: f64,
+    top: usize,
+    digits: impl Fn(usize) -> i32,
+) -> (f64, usize) {
+    let scale = 10_f64.powi(digits(power));
+    if power < top && amount >= base - 0.5 / scale {
+        (amount / base, power + 1)
+    } else {
+        (amount, power)
+    }
 }
 
 /// A number with its unit, or with the unit's first letter alone ("1.2M")
@@ -368,11 +434,57 @@ mod tests {
     }
 
     #[test]
+    fn rates_that_round_up_to_the_next_multiple_take_it() {
+        let plain = ValueFormat::default();
+        let none = format(|f| f.decimals = Decimals::None);
+        let one = format(|f| f.decimals = Decimals::One);
+        let mega = format(|f| f.megabytes = true);
+        let bytes = Unit::Rate { bits: false };
+        let bits = Unit::Rate { bits: true };
+        for (unit, value, format, text) in [
+            (bits, 124_995., &plain, "1.0 Mbps"),
+            (bits, 124_950., &none, "1 Mbps"),
+            (bits, 124_995., &one, "1.0 Mbps"),
+            (bytes, 1023.6 * 1024., &none, "1 MB/s"),
+            (bytes, 1023.96 * 1024., &one, "1.0 MB/s"),
+            (bytes, 1023.97 * MIB, &mega, "1.00 GB/s"),
+            (bits, 124_990., &plain, "999.9 Kbps"),
+            (bytes, 1023.4 * 1024., &none, "1023 KB/s"),
+            (bytes, 1023.94 * 1024., &one, "1023.9 KB/s"),
+            (bytes, 1023.95_f64.next_down() * 1024., &one, "1023.9 KB/s"),
+            (bytes, 1023.95 * 1024., &one, "1.0 MB/s"),
+        ] {
+            assert_eq!(written(unit, value, format), text, "{unit:?} {value}");
+        }
+    }
+
+    #[test]
     fn bare_percents_drop_their_sign_alone() {
         let bare = format(|f| f.bare = true);
         assert_eq!(written(Unit::Percent, 74.4, &bare), "74");
         assert_eq!(widest(Unit::Percent, &bare, ByteUnit::Traditional), "100");
         assert_eq!(written(Unit::Celsius, 61.4, &bare), "61 °C");
+    }
+
+    #[test]
+    fn watts_follow_decimals_for_unsigned_and_signed_power() {
+        let auto = ValueFormat::default();
+        let none = format(|f| f.decimals = Decimals::None);
+        let one = format(|f| f.decimals = Decimals::One);
+        let unsigned = Unit::Watts { signed: false };
+        let signed = Unit::Watts { signed: true };
+        assert_eq!(written(unsigned, 25.0, &auto), "25.0 W");
+        assert_eq!(written(unsigned, 25.44, &none), "25 W");
+        assert_eq!(written(unsigned, 25.46, &one), "25.5 W");
+        assert_eq!(widest(unsigned, &auto, ByteUnit::Traditional), "888.8 W");
+        assert_eq!(widest(unsigned, &none, ByteUnit::Traditional), "889 W");
+        assert_eq!(written(signed, 14.34, &auto), "+14.3 W");
+        assert_eq!(written(signed, -9.86, &auto), "-9.9 W");
+        assert_eq!(written(signed, 0.02, &auto), "0.0 W");
+        assert_eq!(written(signed, -14.6, &none), "-15 W");
+        assert_eq!(written(signed, 0.4, &none), "0 W");
+        assert_eq!(widest(signed, &auto, ByteUnit::Traditional), "-88.8 W");
+        assert_eq!(widest(signed, &none, ByteUnit::Traditional), "-89 W");
     }
 
     #[test]

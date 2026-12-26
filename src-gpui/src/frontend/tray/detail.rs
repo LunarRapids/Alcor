@@ -194,7 +194,7 @@ impl Desktop {
             (None, None) => Vec::new(),
         };
         let write = |value: f64| match device {
-            Device::Cpu | Device::Gpu => format!("{}%", theme::cpu(value)),
+            Device::Cpu | Device::Gpu | Device::Battery => format!("{}%", theme::cpu(value)),
             Device::Memory => theme::memory(value),
             Device::Disk => theme::bytes(value, true),
             Device::Network => theme::network(value, bits),
@@ -375,6 +375,7 @@ impl Flyout {
             Device::Gpu => ("GpuIcon", p.gpu),
             Device::Disk => ("DiskIcon", p.io),
             Device::Network => ("NetworkIcon", p.network),
+            Device::Battery => ("BatteryIcon", p.battery),
         };
         let header = div()
             .flex()
@@ -508,6 +509,7 @@ impl Flyout {
             Device::Cpu | Device::Memory | Device::Gpu => {
                 vec![label(&format!("common.resource.{}", device.key()))]
             }
+            Device::Battery => vec![label("components.taskbar.detail.powerLoad")],
             Device::Disk => vec![
                 label("components.taskbar.detail.stat.read"),
                 label("components.taskbar.detail.stat.write"),

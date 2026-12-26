@@ -22,7 +22,7 @@ use super::alcor_render::{
 };
 use super::taskbar_draw::Painter;
 use alcor_media::smtc::{MediaCommand, MediaState, RepeatMode, SmtcController};
-use alcor_app::settings::AlcorMediaSettings;
+use alcor_app::settings::{AlcorMediaSettings, TaskbarPlace};
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -57,7 +57,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetParent, SetTimer, SetWindowLongPtrW, SetWindowPos,
     ShowWindow, TranslateMessage, WINEVENT_OUTOFCONTEXT, WM_APP, WM_CAPTURECHANGED, WM_CONTEXTMENU,
     WM_DESTROY, WM_DISPLAYCHANGE, WM_ERASEBKGND, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE,
-    WM_MOUSEMOVE, WM_PAINT, WM_QUIT, WM_RBUTTONDBLCLK, WM_RBUTTONDOWN, WM_RBUTTONUP,
+    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_QUIT, WM_RBUTTONDBLCLK, WM_RBUTTONDOWN, WM_RBUTTONUP,
     WM_SETTINGCHANGE, WM_TIMER, WNDCLASSW, WS_CHILD, WS_CLIPSIBLINGS, WS_EX_LAYERED,
     WS_EX_NOACTIVATE, WS_EX_NOPARENTNOTIFY, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW,
     WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
@@ -73,6 +73,7 @@ const MSG_WIDGET_DESTROYED: u32 = WM_APP + 206;
 const MSG_FLYOUT_STATE_CHANGED: u32 = WM_APP + 207;
 const MSG_FLYOUT_SCHEDULE_LEAVE: u32 = WM_APP + 208;
 const MSG_FLYOUT_CANCEL_LEAVE: u32 = WM_APP + 209;
+const MSG_DISPLAY_CHANGE: u32 = WM_APP + 210;
 
 const MSG_FLYOUT_OPEN: u32 = WM_APP + 211;
 const MSG_FLYOUT_HIDE: u32 = WM_APP + 212;
@@ -86,6 +87,12 @@ const TIMER_SEEKBAR: usize = 4;
 const TIMER_UIA_DEBOUNCE: usize = 5;
 const TIMER_RESTORE_RCLICK: usize = 6;
 const TIMER_BOOT_ATTACH: usize = 7;
+const TIMER_FULLSCREEN_WATCH: usize = 8;
+
+const FULLSCREEN_WATCH_AC_MS: u32 = 800;
+const FULLSCREEN_WATCH_DC_MS: u32 = 2000;
+const SEEKBAR_TICK_AC_MS: u32 = 500;
+const SEEKBAR_TICK_DC_MS: u32 = 1000;
 
 const FLYOUT_ANIM_TICK_AC_MS: i32 = 8; // 125 Hz silky animation on AC
 const FLYOUT_ANIM_TICK_DC_MS: i32 = 16; // 60 Hz power-saving animation on battery
@@ -97,7 +104,6 @@ const LEAVE_CLOSE_MS: u32 = 250;
 const UIA_DEBOUNCE_MS: u32 = 250;
 const MARQUEE_TICK_AC_MS: u32 = 16; // 60 FPS smooth scrolling on AC
 const MARQUEE_TICK_DC_MS: u32 = 33; // 30 FPS low-power scrolling on battery
-const SEEKBAR_TICK_MS: u32 = 500;
 const BOOT_ATTACH_FAST_MS: u32 = 150;
 const BOOT_SETTLE_MS: u32 = 250;
 const BOOT_SETTLE_WINDOW: Duration = Duration::from_millis(4500);
@@ -125,10 +131,30 @@ pub(super) fn occupied_rect_on(host: HWND) -> Option<[i32; 4]> {
 }
 
 fn set_occupied_rect(host: HWND, rect: Option<RECT>) {
-    let mut guard = MEDIA_OCCUPIED_SPAN
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    *guard = rect.map(|r| (host.0 as isize, [r.left, r.top, r.right, r.bottom]));
+    let next = rect.map(|r| (host.0 as isize, [r.left, r.top, r.right, r.bottom]));
+    let changed = {
+        let mut guard = MEDIA_OCCUPIED_SPAN
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let changed = *guard != next;
+        *guard = next;
+        changed
+    };
+    if changed {
+        super::nudge_taskbar_monitor();
+    }
+}
+
+fn clear_occupied_rect() {
+    let changed = {
+        let mut guard = MEDIA_OCCUPIED_SPAN
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        guard.take().is_some()
+    };
+    if changed {
+        super::nudge_taskbar_monitor();
+    }
 }
 
 fn is_taskbar_centered() -> bool {
@@ -147,6 +173,114 @@ fn is_taskbar_centered() -> bool {
         )
     };
     if res.is_ok() { val != 0 } else { true }
+}
+
+fn is_taskbar_widgets_shown() -> bool {
+    use windows::Win32::System::Registry::{
+        HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RegGetValueW,
+    };
+    static INSTALLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    // Match `shell/taskbar/flags.rs`: group policy `AllowNewsAndInterests == 0` disables Widgets.
+    for hive in [HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER] {
+        let mut policy: u32 = 1;
+        let mut size = std::mem::size_of::<u32>() as u32;
+        let res = unsafe {
+            RegGetValueW(
+                hive,
+                w!(r"Software\Policies\Microsoft\Dsh"),
+                w!("AllowNewsAndInterests"),
+                RRF_RT_REG_DWORD,
+                None,
+                Some((&mut policy as *mut u32).cast()),
+                Some(&mut size),
+            )
+        };
+        if res.is_ok() && policy == 0 {
+            return false;
+        }
+    }
+    let mut val: u32 = 1;
+    let mut size = std::mem::size_of::<u32>() as u32;
+    let res = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            w!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced"),
+            w!("TaskbarDa"),
+            RRF_RT_REG_DWORD,
+            None,
+            Some((&mut val as *mut u32).cast()),
+            Some(&mut size),
+        )
+    };
+    let enabled = if res.is_ok() { val != 0 } else { true };
+    if !enabled {
+        return false;
+    }
+    *INSTALLED.get_or_init(|| {
+        std::env::var_os("LOCALAPPDATA").is_some_and(|local| {
+            std::path::Path::new(&local)
+                .join("Packages")
+                .read_dir()
+                .is_ok_and(|mut packages| {
+                    packages.any(|entry| {
+                        entry.is_ok_and(|entry| {
+                            entry
+                                .file_name()
+                                .to_string_lossy()
+                                .starts_with("MicrosoftWindows.Client.WebExperience")
+                        })
+                    })
+                })
+        })
+    })
+}
+
+/// Finds the actual leftmost visible edge of `TrayNotifyWnd` and its visible child controls
+/// (overflow chevron, tray icons, quick settings, clock) so repeated fullscreen transitions
+/// never leave a tray icon peeking under the media widget.
+fn query_notify_left_edge(tray_hwnd: HWND, tray_rect: RECT, s: f32) -> Option<i32> {
+    let notify_hwnd = unsafe {
+        FindWindowExW(
+            Some(tray_hwnd),
+            None,
+            w!("TrayNotifyWnd"),
+            PCWSTR::null(),
+        )
+        .unwrap_or_default()
+    };
+    if notify_hwnd.0.is_null() {
+        return Some(tray_rect.right - (180.0 * s) as i32);
+    }
+    let mut notify_rect = RECT::default();
+    if unsafe { GetWindowRect(notify_hwnd, &mut notify_rect) }.is_err() {
+        return Some(tray_rect.right - (180.0 * s) as i32);
+    }
+    let min_valid = tray_rect.left + (80.0 * s) as i32;
+    // During early Explorer boot or mid-transition, TrayNotifyWnd can report (0,0,0,0).
+    if notify_rect.left <= min_valid || notify_rect.right <= notify_rect.left {
+        return None;
+    }
+    let mut left = notify_rect.left;
+    let mut cur = unsafe { GetWindow(notify_hwnd, GW_CHILD) }.ok();
+    let mut steps = 0usize;
+    while let Some(child) = cur {
+        if child.0.is_null() || steps >= 16 {
+            break;
+        }
+        steps += 1;
+        if unsafe { windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(child).as_bool() } {
+            let mut cr = RECT::default();
+            if unsafe { GetWindowRect(child, &mut cr) }.is_ok()
+                && cr.right > cr.left
+                && cr.left >= min_valid
+                && cr.left < left
+            {
+                left = cr.left;
+            }
+        }
+        cur = unsafe { GetWindow(child, windows::Win32::UI::WindowsAndMessaging::GW_HWNDNEXT) }.ok();
+    }
+    Some(left)
 }
 
 /// Returns `true` when `widget` is already in front of every visible non-Alcor sibling
@@ -201,6 +335,8 @@ enum FlyoutHit {
     Repeat,
     Shuffle,
     Seekbar,
+    VolSlider,
+    AudioDevice,
 }
 
 #[derive(Clone, Default)]
@@ -219,6 +355,9 @@ struct FlyoutHitRects {
     shuffle: Option<[f32; 4]>,
     seekbar: Option<[f32; 4]>,
     seekbar_track: Option<[f32; 2]>,
+    vol_slider: Option<[f32; 4]>,
+    vol_track: Option<[f32; 2]>,
+    audio_device: Option<[f32; 4]>,
 }
 
 struct SharedState {
@@ -275,7 +414,17 @@ impl MediaWidgetHandle {
     }
 
     pub fn update_config(&self, cfg: AlcorMediaSettings, light_taskbar: bool) {
-        *self.shared.config.lock().unwrap_or_else(|e| e.into_inner()) = cfg;
+        let should_clear_span = {
+            let mut guard = self.shared.config.lock().unwrap_or_else(|e| e.into_inner());
+            let clear = guard.place != cfg.place || !cfg.enabled;
+            *guard = cfg;
+            clear
+        };
+        if should_clear_span {
+            // Clear stale span synchronously before returning so Taskbar Monitor can
+            // immediately lay out on the vacated side without seeing a 1-frame collision.
+            clear_occupied_rect();
+        }
         self.shared
             .light_taskbar
             .store(light_taskbar, Ordering::Release);
@@ -285,6 +434,20 @@ impl MediaWidgetHandle {
                 let _ = PostMessageW(
                     Some(HWND(raw as *mut _)),
                     MSG_UPDATE_CONFIG,
+                    WPARAM(0),
+                    LPARAM(0),
+                );
+            }
+        }
+    }
+
+    pub fn notify_display_change(&self) {
+        let raw = self.hwnd.load(Ordering::Acquire);
+        if raw != 0 {
+            unsafe {
+                let _ = PostMessageW(
+                    Some(HWND(raw as *mut _)),
+                    MSG_DISPLAY_CHANGE,
                     WPARAM(0),
                     LPARAM(0),
                 );
@@ -367,11 +530,15 @@ struct MediaUiCtx {
     taskbar_created_msg: u32,
     control_hwnd: HWND,
     tray_hwnd: HWND,
+    is_secondary_tray: bool,
     widget_hwnd: HWND,
     flyout_bridge: Arc<FlyoutBridge>,
     boot_settle_until: Option<Instant>,
     boot_timer_ms: u32,
     taskbar_centered: Option<bool>,
+    taskbar_widgets: Option<bool>,
+    deferred_relayout: bool,
+    fullscreen_watch_armed: bool,
     shutting_down: bool,
     win_event_hook: Option<HWINEVENTHOOK>,
     explorer_pid: u32,
@@ -412,6 +579,8 @@ struct FlyoutCtx {
     flyout_rects: FlyoutHitRects,
     seek_dragging: bool,
     seek_preview_ms: Option<u64>,
+    vol_dragging: bool,
+    audio: super::alcor_audio_ctrl::AudioFlyoutState,
     flyout_w: i32,
     flyout_h: i32,
     flyout_dcomp: Option<DCompSurface>,
@@ -532,6 +701,8 @@ fn run_media_flyout_thread(smtc: Arc<SmtcController>, bridge: Arc<FlyoutBridge>)
         flyout_rects: FlyoutHitRects::default(),
         seek_dragging: false,
         seek_preview_ms: None,
+        vol_dragging: false,
+        audio: super::alcor_audio_ctrl::AudioFlyoutState::default(),
         flyout_w: 340,
         flyout_h: 156,
         flyout_dcomp: None,
@@ -703,11 +874,15 @@ fn run_media_ui_thread(
         taskbar_created_msg,
         control_hwnd,
         tray_hwnd: HWND::default(),
+        is_secondary_tray: false,
         widget_hwnd: HWND::default(),
         flyout_bridge: flyout_bridge.clone(),
         boot_settle_until: None,
         boot_timer_ms: 0,
         taskbar_centered: None,
+        taskbar_widgets: None,
+        deferred_relayout: false,
+        fullscreen_watch_armed: false,
         shutting_down: false,
         win_event_hook: None,
         explorer_pid: 0,
@@ -756,6 +931,7 @@ fn run_media_ui_thread(
 
     ctx.shutting_down = true;
     ctx.stop_boot_attach_timer();
+    ctx.stop_fullscreen_watch();
     ctx.uninstall_win_event_hook();
     flyout_bridge.post_to_flyout(MSG_FLYOUT_CLOSE);
     flyout_bridge.control_hwnd.store(0, Ordering::Release);
@@ -853,6 +1029,44 @@ impl MediaUiCtx {
         self.boot_settle_until = None;
     }
 
+    /// Arms a lightweight watch timer ONLY when a relayout or display change was deferred
+    /// during active fullscreen gaming while the display is ON. When the display is off,
+    /// keeps zero timers armed and relies on the display-wake notification to relayout.
+    fn arm_fullscreen_watch(&mut self) {
+        self.deferred_relayout = true;
+        if !alcor_core::qos::is_display_on() {
+            self.stop_fullscreen_watch();
+            return;
+        }
+        if !self.fullscreen_watch_armed && !self.control_hwnd.0.is_null() {
+            self.fullscreen_watch_armed = true;
+            let interval = if alcor_core::qos::is_on_ac_power() {
+                FULLSCREEN_WATCH_AC_MS
+            } else {
+                FULLSCREEN_WATCH_DC_MS
+            };
+            unsafe {
+                SetTimer(
+                    Some(self.control_hwnd),
+                    TIMER_FULLSCREEN_WATCH,
+                    interval,
+                    None,
+                );
+            }
+        }
+    }
+
+    fn stop_fullscreen_watch(&mut self) {
+        if self.fullscreen_watch_armed {
+            self.fullscreen_watch_armed = false;
+            if !self.control_hwnd.0.is_null() {
+                unsafe {
+                    let _ = KillTimer(Some(self.control_hwnd), TIMER_FULLSCREEN_WATCH);
+                }
+            }
+        }
+    }
+
     fn ensure_widget_window(&mut self, tray: HWND) -> bool {
         if !self.widget_hwnd.0.is_null() && unsafe { IsWindow(Some(self.widget_hwnd)).as_bool() } {
             unsafe {
@@ -900,7 +1114,8 @@ impl MediaUiCtx {
 
     fn attach_to_taskbar(&mut self) {
         self.uninstall_win_event_hook();
-        let tray = unsafe { FindWindowW(w!("Shell_TrayWnd"), PCWSTR::null()).unwrap_or_default() };
+        let (tray, is_secondary) = find_target_taskbar(&self.cfg.display);
+        self.is_secondary_tray = is_secondary;
         if tray.0.is_null() || !unsafe { IsWindow(Some(tray)).as_bool() } {
             self.tray_hwnd = HWND::default();
             TRAY_HWND_GLOBAL.store(0, Ordering::Release);
@@ -984,6 +1199,12 @@ impl MediaUiCtx {
                 return notify_left;
             }
             let offset_from_left = start_rect.left - tray_rect.left;
+            if self.is_secondary_tray && offset_from_left <= (8.0 * self.dpi_scale).round() as i32 {
+                // Windows 11 26H2 leaves the hidden legacy `Start` proxy at `tray_rect.left` on
+                // secondary taskbars even when buttons are centered around `tray_w / 2`.
+                let half = ((tray_w as f32) * 0.14).max(72.0 * self.dpi_scale).round() as i32;
+                return (tray_rect.left + tray_w / 2 + half).min(notify_left);
+            }
             // Windows 11 centers the entire [Start .. rightmost app] group around `tray_w / 2`
             // until pushed left by `TrayNotifyWnd` (in which case `tray_rect.right - offset`
             // naturally reaches or passes `notify_left`, accurately reporting zero free room).
@@ -1118,6 +1339,7 @@ impl MediaUiCtx {
             set_occupied_rect(self.tray_hwnd, None);
             if !self.cfg.enabled {
                 self.stop_boot_attach_timer();
+                self.stop_fullscreen_watch();
                 self.uninstall_win_event_hook();
             }
             self.hide_flyout();
@@ -1152,37 +1374,69 @@ impl MediaUiCtx {
         self.dpi_scale = if dpi >= 96 { dpi as f32 / 96.0 } else { 1.0 };
         let s = self.dpi_scale;
 
-        let notify_hwnd = unsafe {
-            FindWindowExW(
-                Some(self.tray_hwnd),
-                None,
-                w!("TrayNotifyWnd"),
-                PCWSTR::null(),
-            )
-            .unwrap_or_default()
-        };
-        let mut notify_rect = RECT::default();
-        let notify_left = if !notify_hwnd.0.is_null()
-            && unsafe { GetWindowRect(notify_hwnd, &mut notify_rect) }.is_ok()
-        {
-            // During early Explorer boot, TrayNotifyWnd can briefly report (0,0,0,0) before layout completes.
-            if notify_rect.left <= tray_rect.left + (80.0 * s) as i32
-                || notify_rect.right <= notify_rect.left
-            {
+        let notify_left = if self.is_secondary_tray {
+            tray_rect.right - (84.0 * s).round() as i32
+        } else {
+            let Some(edge) = query_notify_left_edge(self.tray_hwnd, tray_rect, s) else {
                 self.arm_boot_attach_timer(BOOT_ATTACH_FAST_MS);
                 return;
-            }
-            notify_rect.left
-        } else {
-            tray_rect.right - (180.0 * s) as i32
+            };
+            edge
         };
 
-        let center_right = self.query_center_buttons_right_edge(tray_rect, notify_left);
+        let centered = *self
+            .taskbar_centered
+            .get_or_insert_with(is_taskbar_centered);
+        // Windows 11 renders the Weather/Widgets button on BOTH primary and secondary centered
+        // taskbars whenever Widgets is enabled; reserve its width on every horizontal taskbar.
+        let widgets_shown = *self
+            .taskbar_widgets
+            .get_or_insert_with(is_taskbar_widgets_shown);
         let safety_gap = (10.0 * s).round() as i32;
-        let max_left_room = (notify_left - tray_rect.left - safety_gap * 2).max(0);
-        let available_w = ((notify_left - safety_gap) - (center_right + safety_gap))
-            .min(max_left_room)
-            .max(0);
+        let place_left = self.cfg.place == TaskbarPlace::Start && centered;
+
+        let (available_w, left_anchor_x) = if place_left {
+            let start_hwnd = unsafe {
+                FindWindowExW(Some(self.tray_hwnd), None, w!("Start"), PCWSTR::null())
+                    .unwrap_or_default()
+            };
+            let mut start_rect = RECT::default();
+            let start_valid = !start_hwnd.0.is_null()
+                && unsafe { GetWindowRect(start_hwnd, &mut start_rect) }.is_ok()
+                && start_rect.right > start_rect.left
+                && start_rect.left >= tray_rect.left
+                && start_rect.right <= tray_rect.right;
+            let widgets_reserve = if widgets_shown {
+                (160.0 * s).round() as i32
+            } else {
+                0
+            };
+            let origin = tray_rect.left + safety_gap + widgets_reserve;
+            let avail = if start_valid {
+                let offset_from_left = start_rect.left - tray_rect.left;
+                let left_limit = if self.is_secondary_tray
+                    && offset_from_left <= (8.0 * s).round() as i32
+                {
+                    let half = ((tray_w as f32) * 0.14).max(72.0 * s).round() as i32;
+                    tray_rect.left + tray_w / 2 - half
+                } else {
+                    start_rect.left
+                };
+                (left_limit - safety_gap - origin).max(0)
+            } else {
+                // Explorer has not finished relocating `Start` onto this monitor yet:
+                // wait cleanly for the settle timer instead of overlapping taskbar buttons.
+                0
+            };
+            (avail, Some(origin))
+        } else {
+            let center_right = self.query_center_buttons_right_edge(tray_rect, notify_left);
+            let max_left_room = (notify_left - tray_rect.left - safety_gap * 2).max(0);
+            let avail = ((notify_left - safety_gap) - (center_right + safety_gap))
+                .min(max_left_room)
+                .max(0);
+            (avail, None)
+        };
 
         // 5-level progressive shrink (spec §4.2): strictly fit within genuine free taskbar
         // space; if even the compact icon does not fit (e.g. narrow/portrait monitor), hide
@@ -1219,8 +1473,12 @@ impl MediaUiCtx {
         .min(tray_h - 4);
         let widget_w = chosen_w.max((40.0 * s) as i32);
 
-        let screen_right = notify_left - safety_gap;
-        let screen_left = (screen_right - widget_w).max(tray_rect.left + safety_gap);
+        let screen_left = if let Some(origin) = left_anchor_x {
+            origin.min((tray_rect.right - safety_gap - widget_w).max(tray_rect.left + safety_gap))
+        } else {
+            let screen_right = notify_left - safety_gap;
+            (screen_right - widget_w).max(tray_rect.left + safety_gap)
+        };
         let screen_top = tray_rect.top + (tray_h - widget_h) / 2;
 
         let new_rect = RECT {
@@ -1229,7 +1487,16 @@ impl MediaUiCtx {
             right: screen_left + widget_w,
             bottom: screen_top + widget_h,
         };
+        // Compare against BOTH cached state and real Win32 window rect so silent Explorer
+        // coordinate shifts after fullscreen resolution/DPI switches are always corrected.
+        let mut actual_rect = RECT::default();
+        let actual_matches = unsafe { GetWindowRect(self.widget_hwnd, &mut actual_rect) }.is_ok()
+            && actual_rect.left == new_rect.left
+            && actual_rect.top == new_rect.top
+            && actual_rect.right == new_rect.right
+            && actual_rect.bottom == new_rect.bottom;
         let geom_changed = !self.widget_visible
+            || !actual_matches
             || self.shrink_level != chosen_level
             || self.widget_w != widget_w
             || self.widget_h != widget_h
@@ -1430,29 +1697,44 @@ impl MediaUiCtx {
                     let measured = self.painter.measure_text(title_str, title_sz, true) as f32;
                     let overflow = (measured - text_w).max(0.0);
                     self.marquee_overflow = overflow;
-                    let shift = if overflow > 2.0 && self.marquee_start.is_some() {
-                        self.marquee_offset.min(overflow)
+                    let scrolling =
+                        overflow > 2.0 && self.marquee_start.is_some() && self.marquee_offset > 0.5;
+                    if scrolling {
+                        let shift = self.marquee_offset.min(overflow);
+                        let fade_l = if shift > 1.0 { 12.0 * s } else { 0.0 };
+                        let fade_r = if (overflow - shift) > 1.0 {
+                            12.0 * s
+                        } else {
+                            0.0
+                        };
+                        canvas.draw_text_clipped(
+                            &self.painter,
+                            title_str,
+                            title_sz,
+                            true,
+                            [cursor_x - shift, title_y],
+                            [cursor_x, 0.0, text_right, h as f32],
+                            fade_l,
+                            fade_r,
+                            ink,
+                            if active { 0.96 } else { 0.68 },
+                        );
                     } else {
-                        0.0
-                    };
-                    let fade_l = if shift > 1.0 { 12.0 * s } else { 0.0 };
-                    let fade_r = if overflow > 2.0 && (overflow - shift) > 1.0 {
-                        12.0 * s
-                    } else {
-                        0.0
-                    };
-                    canvas.draw_text_clipped(
-                        &self.painter,
-                        title_str,
-                        title_sz,
-                        true,
-                        [cursor_x - shift, title_y],
-                        [cursor_x, 0.0, text_right, h as f32],
-                        fade_l,
-                        fade_r,
-                        ink,
-                        if active { 0.96 } else { 0.68 },
-                    );
+                        let fitted =
+                            fit_text_with_ellipsis(&self.painter, title_str, title_sz, true, text_w);
+                        canvas.draw_text_clipped(
+                            &self.painter,
+                            fitted.as_ref(),
+                            title_sz,
+                            true,
+                            [cursor_x, title_y],
+                            [cursor_x, 0.0, text_right, h as f32],
+                            0.0,
+                            0.0,
+                            ink,
+                            if active { 0.96 } else { 0.68 },
+                        );
+                    }
                 }
                 if let Some(artist) = artist_str {
                     let y = if two_lines {
@@ -1460,21 +1742,17 @@ impl MediaUiCtx {
                     } else {
                         h as f32 * 0.5 + self.painter.cap_height(artist_sz) * 0.45
                     };
-                    let measured = self.painter.measure_text(artist, artist_sz, false) as f32;
-                    let fade_r = if measured > text_w + 2.0 {
-                        12.0 * s
-                    } else {
-                        0.0
-                    };
+                    let fitted =
+                        fit_text_with_ellipsis(&self.painter, artist, artist_sz, false, text_w);
                     canvas.draw_text_clipped(
                         &self.painter,
-                        artist,
+                        fitted.as_ref(),
                         artist_sz,
                         false,
                         [cursor_x, y],
                         [cursor_x, 0.0, text_right, h as f32],
                         0.0,
-                        fade_r,
+                        0.0,
                         ink,
                         0.56,
                     );
@@ -1743,22 +2021,34 @@ impl FlyoutCtx {
         if self.flyout_hwnd.0.is_null() || self.cfg.disable_hover_flyout {
             return;
         }
-        // Pull fresh timeline position on demand since timeline wakeups are silenced while closed.
+        // Pull fresh timeline + on-demand per-app Core Audio state ONLY when flyout opens (zero idle cost).
         self.media = self.smtc.snapshot();
+        let active = self.media.is_active_unblocked();
+        self.audio = super::alcor_audio_ctrl::query_audio_state(
+            active,
+            &self.media.app_id,
+            &self.media.app_display_name,
+        );
         alcor_media::smtc::set_timeline_notify(true);
         self.smtc.send(MediaCommand::SyncTimeline);
         let s = self.dpi_scale;
         let w = (340.0 * s).round() as i32;
         let h = if self.cfg.seekbar_enabled {
-            (156.0 * s).round() as i32
+            (226.0 * s).round() as i32
         } else {
-            (120.0 * s).round() as i32
+            (190.0 * s).round() as i32
         };
+        let prev_w = self.flyout_w;
+        let prev_h = self.flyout_h;
         self.flyout_w = w;
         self.flyout_h = h;
+        if prev_w != w || prev_h != h {
+            self.flyout_dcomp = None;
+        }
 
         let light = self.light_taskbar;
-        apply_win11_acrylic_popup(self.flyout_hwnd, !light, self.cfg.acrylic_enabled);
+        // Align media hover card with Taskbar Monitor's crisp solid surface (zero DWM acrylic cost).
+        apply_win11_acrylic_popup(self.flyout_hwnd, !light, false);
 
         // Position centered over taskbar widget with 10 DIP gap above taskbar, clamped to work area
         let mut mi = MONITORINFO {
@@ -1819,9 +2109,14 @@ impl FlyoutCtx {
                 h,
                 SWP_NOACTIVATE | SWP_SHOWWINDOW,
             );
-            // Seekbar timer runs ONLY while the flyout is open (spec §4.2)
-            if self.cfg.seekbar_enabled {
-                SetTimer(Some(self.flyout_hwnd), TIMER_SEEKBAR, SEEKBAR_TICK_MS, None);
+            // Seekbar timer runs ONLY while the flyout is open AND media is actively playing (zero idle ticks)
+            if self.cfg.seekbar_enabled && self.media.is_playing {
+                let seek_ms = if alcor_core::qos::is_on_ac_power() {
+                    SEEKBAR_TICK_AC_MS
+                } else {
+                    SEEKBAR_TICK_DC_MS
+                };
+                SetTimer(Some(self.flyout_hwnd), TIMER_SEEKBAR, seek_ms, None);
             }
         }
         self.sync_flyout_anim_timer();
@@ -1966,20 +2261,13 @@ impl FlyoutCtx {
         let mut canvas = Canvas::new(w, h);
 
         let rect = [0.0, 0.0, w as f32, h as f32];
-        // Match left Taskbar Monitor popup (`theme.json` `flyout`: #FAFAFC light / #282930 dark)
-        // so both taskbar hover cards share an identical clean Win11 surface tone.
-        let tint_alpha = if self.cfg.acrylic_enabled {
-            let frac = (self.cfg.acrylic_blur_opacity as f32 / 255.0).clamp(0.0, 1.0);
-            0.86 + frac * 0.11
-        } else {
-            0.99
-        };
+        // Solid surface matching Taskbar Monitor's hover card (#FAFAFC light / #282930 dark).
         let base_rgb = if light {
             rgb_hex(0xFAFAFC)
         } else {
             rgb_hex(0x282930)
         };
-        canvas.fill_rounded_rect(rect, 0.0, base_rgb, tint_alpha);
+        canvas.fill_rounded_rect(rect, 0.0, base_rgb, 1.0);
 
         // Subtle album-art ambient glow (kept light so surface tone matches left monitor card)
         if active {
@@ -2051,15 +2339,29 @@ impl FlyoutCtx {
         let artist_sz = (12.0 * s).round() as i32;
         let badge_sz = (10.5 * s).round() as i32;
 
-        // Reserve player badge width FIRST so title NEVER overlaps with player badge!
+        // Reserve player badge width FIRST so title NEVER overlaps with player badge,
+        // and keep the app name crisp (no blur/fade) while prioritizing fading the song title!
         let mut title_right = r_right;
         if self.cfg.player_info_enabled && active && !self.media.app_display_name.is_empty() {
-            let raw_w = self
-                .painter
-                .measure_text(&self.media.app_display_name, badge_sz, false)
-                as f32;
-            let badge_w = (raw_w + 10.0 * s).min(96.0 * s);
-            let px = (r_right - badge_w).max(rx + 88.0 * s);
+            let max_badge_w = (r_right - rx - 76.0 * s).max(48.0 * s);
+            let mut app_text = self.media.app_display_name.clone();
+            let mut raw_w = self.painter.measure_text(&app_text, badge_sz, false) as f32;
+            let inner_pad = 6.0 * s;
+            if raw_w + inner_pad * 2.0 > max_badge_w {
+                let mut chars: Vec<char> = app_text.chars().collect();
+                while chars.len() > 2 {
+                    chars.pop();
+                    let candidate: String = chars.iter().collect::<String>() + "…";
+                    let cw = self.painter.measure_text(&candidate, badge_sz, false) as f32;
+                    if cw + inner_pad * 2.0 <= max_badge_w {
+                        app_text = candidate;
+                        raw_w = cw;
+                        break;
+                    }
+                }
+            }
+            let badge_w = (raw_w + inner_pad * 2.0).min(max_badge_w);
+            let px = (r_right - badge_w).max(rx + 68.0 * s);
             if r_right - px >= 28.0 * s {
                 canvas.fill_rounded_rect(
                     [px, pad, r_right, pad + 18.0 * s],
@@ -2069,41 +2371,47 @@ impl FlyoutCtx {
                 );
                 canvas.draw_text_clipped(
                     &self.painter,
-                    &self.media.app_display_name,
+                    &app_text,
                     badge_sz,
                     false,
-                    [px + 5.0 * s, pad + 13.0 * s],
-                    [px + 4.0 * s, pad, r_right - 4.0 * s, pad + 18.0 * s],
+                    [px + inner_pad, pad + 13.0 * s],
+                    [px + 2.0 * s, pad, r_right - 2.0 * s, pad + 18.0 * s],
                     0.0,
-                    6.0 * s,
+                    0.0,
                     ink,
-                    0.76,
+                    0.78,
                 );
                 title_right = (px - 8.0 * s).max(rx + 40.0 * s);
             }
         }
 
+        let title_avail = (title_right - rx).max(0.0);
+        let title_fitted =
+            fit_text_with_ellipsis(&self.painter, title_str, title_sz, true, title_avail);
         canvas.draw_text_clipped(
             &self.painter,
-            title_str,
+            title_fitted.as_ref(),
             title_sz,
             true,
             [rx, pad + 16.0 * s],
             [rx, pad, title_right, pad + 26.0 * s],
             0.0,
-            10.0 * s,
+            0.0,
             ink,
             0.96,
         );
+        let artist_avail = (r_right - rx).max(0.0);
+        let artist_fitted =
+            fit_text_with_ellipsis(&self.painter, artist_str, artist_sz, false, artist_avail);
         canvas.draw_text_clipped(
             &self.painter,
-            artist_str,
+            artist_fitted.as_ref(),
             artist_sz,
             false,
             [rx, pad + 35.0 * s],
             [rx, pad + 20.0 * s, r_right, pad + 44.0 * s],
             0.0,
-            10.0 * s,
+            0.0,
             ink,
             0.60,
         );
@@ -2217,7 +2525,7 @@ impl FlyoutCtx {
         }
 
         if self.cfg.seekbar_enabled {
-            let sy = h as f32 - 22.0 * s;
+            let sy = h as f32 - 88.0 * s;
             let time_sz = (11.0 * s).round() as i32;
             let pos_ms = if active {
                 self.seek_preview_ms
@@ -2299,6 +2607,198 @@ impl FlyoutCtx {
             }
         }
 
+        // Bottom 2-row stacked Core Audio section:
+        // Row 1: Per-app Media Volume (strictly dimmed & disabled when idle or unmatched)
+        // Row 2: Output Device selector pill (full width so complete device name displays cleanly)
+        {
+            let div_y = h as f32 - 70.0 * s;
+            let vol_y = h as f32 - 50.0 * s;
+            let dev_y = h as f32 - 21.0 * s;
+            canvas.fill_rounded_rect(
+                [pad, div_y, w as f32 - pad, div_y + 1.0 * s],
+                0.5,
+                ink,
+                if light { 0.08 } else { 0.10 },
+            );
+
+            let audio_sz = (11.0 * s).round() as i32;
+            let vol_ok = active && self.audio.media_vol_available;
+            let vol_label = alcor_core::i18n::text("components.alcor.media.audioVolume");
+            let dev_label = alcor_core::i18n::text("components.alcor.media.audioOutput");
+            let vol_tw = self.painter.measure_text(&vol_label, audio_sz, false) as f32;
+            let dev_tw = self.painter.measure_text(&dev_label, audio_sz, false) as f32;
+            let col_w = vol_tw.max(dev_tw).max(46.0 * s) + 8.0 * s;
+
+            // --- Row 1: Media Volume (plain label aligned cleanly with Output Device below) ---
+            canvas.draw_text(
+                &self.painter,
+                &vol_label,
+                audio_sz,
+                false,
+                [pad, vol_y + 4.0 * s],
+                ink,
+                if vol_ok { 0.86 } else { 0.36 },
+            );
+
+            let shown_pct = if self.audio.media_muted {
+                0
+            } else {
+                self.audio.media_vol_pct.min(100)
+            };
+            let pct_str = if vol_ok {
+                format!("{shown_pct}%")
+            } else {
+                "--".to_string()
+            };
+            let pct_tw = self.painter.measure_text(&pct_str, audio_sz, false) as f32;
+            let pct_w = 34.0 * s;
+            let pct_x = w as f32 - pad - pct_w;
+            canvas.draw_text(
+                &self.painter,
+                &pct_str,
+                audio_sz,
+                false,
+                [pct_x + (pct_w - pct_tw), vol_y + 4.0 * s],
+                ink,
+                if vol_ok { 0.82 } else { 0.34 },
+            );
+
+            let v_l = pad + col_w + 6.0 * s;
+            let v_r = pct_x - 8.0 * s;
+            if v_r > v_l + 24.0 * s {
+                let bh = 4.0 * s;
+                if vol_ok {
+                    self.flyout_rects.vol_slider =
+                        Some([v_l - 6.0 * s, vol_y - 11.0 * s, v_r + 6.0 * s, vol_y + 11.0 * s]);
+                    self.flyout_rects.vol_track = Some([v_l, v_r]);
+                } else {
+                    self.flyout_rects.vol_slider = None;
+                    self.flyout_rects.vol_track = None;
+                }
+                canvas.fill_rounded_rect(
+                    [v_l, vol_y - bh * 0.5, v_r, vol_y + bh * 0.5],
+                    bh * 0.5,
+                    ink,
+                    if !vol_ok {
+                        if light { 0.10 } else { 0.12 }
+                    } else if light {
+                        0.16
+                    } else {
+                        0.22
+                    },
+                );
+                if vol_ok {
+                    let frac = if self.audio.media_muted {
+                        0.0
+                    } else {
+                        f32::from(self.audio.media_vol_pct.min(100)) / 100.0
+                    };
+                    let fx = v_l + (v_r - v_l) * frac;
+                    if fx > v_l {
+                        canvas.fill_rounded_rect(
+                            [v_l, vol_y - bh * 0.5, fx, vol_y + bh * 0.5],
+                            bh * 0.5,
+                            accent,
+                            0.96,
+                        );
+                    }
+                    let outer_r = if self.vol_dragging {
+                        7.2 * s
+                    } else if self.flyout_hit_hover == FlyoutHit::VolSlider {
+                        6.8 * s
+                    } else {
+                        6.2 * s
+                    };
+                    let inner_r = if self.vol_dragging {
+                        4.2 * s
+                    } else {
+                        3.4 * s
+                    };
+                    let ring_bg = if light {
+                        rgb_hex(0xFFFFFF)
+                    } else {
+                        rgb_hex(0x3A3C45)
+                    };
+                    canvas.fill_circle(fx, vol_y, outer_r + 0.8 * s, ink, if light { 0.18 } else { 0.30 });
+                    canvas.fill_circle(fx, vol_y, outer_r, ring_bg, 1.0);
+                    canvas.fill_circle(fx, vol_y, inner_r, accent, 1.0);
+                } else {
+                    // Disabled resting thumb at start of track
+                    let ring_bg = if light {
+                        rgb_hex(0xF3F3F5)
+                    } else {
+                        rgb_hex(0x2F3138)
+                    };
+                    canvas.fill_circle(v_l + 5.5 * s, vol_y, 5.5 * s, ring_bg, 0.85);
+                    canvas.fill_circle(v_l + 5.5 * s, vol_y, 2.8 * s, ink, 0.25);
+                }
+            }
+
+            // --- Row 2: Per-App Output Device (full remaining width; dimmed & disabled when idle) ---
+            let has_multi_dev = self.audio.devices.len() > 1;
+            let dev_ok = active && self.audio.media_output_available && has_multi_dev;
+            canvas.draw_text(
+                &self.painter,
+                &dev_label,
+                audio_sz,
+                false,
+                [pad, dev_y + 4.0 * s],
+                ink,
+                if dev_ok { 0.84 } else { 0.36 },
+            );
+            let fallback_dev =
+                alcor_core::i18n::text("components.alcor.media.audioDefaultDevice");
+            let dev_name = self
+                .audio
+                .devices
+                .iter()
+                .find(|d| d.is_selected)
+                .or_else(|| self.audio.devices.iter().find(|d| d.is_default))
+                .map(|d| d.name.as_str())
+                .unwrap_or(fallback_dev.as_str());
+            let suffix = if dev_ok { " ▾" } else { "" };
+            let dev_left = pad + col_w + 6.0 * s;
+            let dev_right = w as f32 - pad;
+            let dev_rect = [dev_left, dev_y - 11.5 * s, dev_right, dev_y + 11.5 * s];
+            let max_dev_text = (dev_right - dev_left - 16.0 * s).max(40.0 * s);
+            let mut fit_name = dev_name.trim().to_string();
+            let mut dev_text = format!("{fit_name}{suffix}");
+            while (self.painter.measure_text(&dev_text, audio_sz, false) as f32) > max_dev_text
+                && fit_name.chars().count() > 2
+            {
+                fit_name.pop();
+                dev_text = format!("{fit_name}…{suffix}");
+            }
+            if dev_ok {
+                self.flyout_rects.audio_device = Some(dev_rect);
+            } else {
+                self.flyout_rects.audio_device = None;
+            }
+            canvas.fill_rounded_rect(
+                dev_rect,
+                5.5 * s,
+                ink,
+                if !dev_ok {
+                    if light { 0.04 } else { 0.05 }
+                } else if self.flyout_hit_hover == FlyoutHit::AudioDevice {
+                    hover_a * 1.4
+                } else if light {
+                    0.06
+                } else {
+                    0.08
+                },
+            );
+            canvas.draw_text(
+                &self.painter,
+                &dev_text,
+                audio_sz,
+                false,
+                [dev_rect[0] + 8.0 * s, dev_y + 4.0 * s],
+                ink,
+                if dev_ok { 0.88 } else { 0.36 },
+            );
+        }
+
         canvas.to_bgra_bytes_alpha_into(&mut self.flyout_scratch, false, alpha_scale);
         self.flyout_canvas = Some(canvas);
         if self.flyout_dcomp.is_none() && !self.flyout_hwnd.0.is_null() {
@@ -2328,6 +2828,12 @@ impl FlyoutCtx {
         }
         if hit_rect(self.flyout_rects.seekbar, x, y) {
             return FlyoutHit::Seekbar;
+        }
+        if hit_rect(self.flyout_rects.vol_slider, x, y) {
+            return FlyoutHit::VolSlider;
+        }
+        if hit_rect(self.flyout_rects.audio_device, x, y) {
+            return FlyoutHit::AudioDevice;
         }
         FlyoutHit::Body
     }
@@ -2373,16 +2879,23 @@ unsafe extern "system" fn control_wndproc(
             return Some(LRESULT(0));
         }
         match msg {
-            WM_DISPLAYCHANGE | WM_SETTINGCHANGE => {
+            WM_DISPLAYCHANGE | WM_SETTINGCHANGE | MSG_DISPLAY_CHANGE => {
                 ctx.taskbar_centered = None;
+                ctx.taskbar_widgets = None;
                 if ctx.cfg.enabled {
-                    ctx.widget_visible = false;
-                    set_occupied_rect(ctx.tray_hwnd, None);
-                    // Explorer finishes relocating Start/TrayNotifyWnd/XAML icons 300-1500ms
-                    // after WM_DISPLAYCHANGE; briefly settle so we snap cleanly without overlap.
-                    ctx.boot_settle_until = Some(Instant::now() + Duration::from_millis(3000));
-                    ctx.arm_boot_attach_timer(BOOT_SETTLE_MS);
-                    ctx.relayout_and_paint(true);
+                    if !alcor_core::qos::is_display_on()
+                        || alcor_core::qos::is_fullscreen_active()
+                    {
+                        ctx.arm_fullscreen_watch();
+                    } else {
+                        ctx.widget_visible = false;
+                        set_occupied_rect(ctx.tray_hwnd, None);
+                        // Explorer finishes relocating Start/TrayNotifyWnd/XAML icons 300-2500ms
+                        // after display/fullscreen mode changes; briefly settle so we snap cleanly.
+                        ctx.boot_settle_until = Some(Instant::now() + Duration::from_millis(3500));
+                        ctx.arm_boot_attach_timer(BOOT_SETTLE_MS);
+                        ctx.relayout_and_paint(true);
+                    }
                 }
                 Some(LRESULT(0))
             }
@@ -2420,6 +2933,7 @@ unsafe extern "system" fn control_wndproc(
                     if widget_dirty {
                         ctx.deferred_paint = true;
                     }
+                    ctx.arm_fullscreen_watch();
                     return Some(LRESULT(0));
                 }
                 if widget_dirty || ctx.deferred_paint || !ctx.widget_visible {
@@ -2433,12 +2947,26 @@ unsafe extern "system" fn control_wndproc(
                 Some(LRESULT(0))
             }
             MSG_UPDATE_CONFIG => {
+                let prev_place = ctx.cfg.place;
+                let prev_display = ctx.cfg.display.clone();
                 ctx.cfg = ctx
                     .shared
                     .config
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .clone();
+                if prev_display != ctx.cfg.display {
+                    set_occupied_rect(ctx.tray_hwnd, None);
+                    ctx.hide_flyout();
+                    ctx.attach_to_taskbar();
+                }
+                if prev_place != ctx.cfg.place {
+                    // Refresh taskbar alignment & Widgets state when switching sides and close
+                    // any open hover flyout so it doesn't stay stranded on the old side.
+                    ctx.taskbar_centered = None;
+                    ctx.taskbar_widgets = None;
+                    ctx.hide_flyout();
+                }
                 if !ctx.cfg.enabled || ctx.cfg.disable_hover_flyout {
                     if !ctx.widget_hwnd.0.is_null() {
                         unsafe {
@@ -2467,6 +2995,7 @@ unsafe extern "system" fn control_wndproc(
                 ctx.shutting_down = true;
                 set_occupied_rect(ctx.tray_hwnd, None);
                 ctx.stop_boot_attach_timer();
+                ctx.stop_fullscreen_watch();
                 ctx.hide_flyout();
                 unsafe { PostQuitMessage(0) };
                 Some(LRESULT(0))
@@ -2483,14 +3012,40 @@ unsafe extern "system" fn control_wndproc(
                         unsafe {
                             let _ = KillTimer(Some(hwnd), TIMER_UIA_DEBOUNCE);
                         }
-                        if !ctx.cfg.enabled
-                            || !alcor_core::qos::is_display_on()
+                        if !ctx.cfg.enabled {
+                            return Some(LRESULT(0));
+                        }
+                        if !alcor_core::qos::is_display_on()
                             || alcor_core::qos::is_fullscreen_active()
                         {
+                            // Never drop fullscreen tray relayouts: remember and re-verify once
+                            // fullscreen exits so added/shifted tray icons never overlap the widget.
+                            ctx.arm_fullscreen_watch();
                             return Some(LRESULT(0));
                         }
                         let force = ctx.deferred_paint;
                         ctx.deferred_paint = false;
+                        ctx.deferred_relayout = false;
+                        ctx.relayout_and_paint(force);
+                    }
+                    TIMER_FULLSCREEN_WATCH => {
+                        if !ctx.cfg.enabled || ctx.shutting_down || !alcor_core::qos::is_display_on() {
+                            ctx.stop_fullscreen_watch();
+                            return Some(LRESULT(0));
+                        }
+                        if alcor_core::qos::is_fullscreen_active() {
+                            return Some(LRESULT(0));
+                        }
+                        ctx.stop_fullscreen_watch();
+                        ctx.deferred_relayout = false;
+                        ctx.taskbar_centered = None;
+                        ctx.taskbar_widgets = None;
+                        let force = ctx.deferred_paint;
+                        ctx.deferred_paint = false;
+                        // Guard for 3.5s after leaving fullscreen because Win11 Explorer often
+                        // reflows TrayNotifyWnd icons 500–2500ms after returning to desktop.
+                        ctx.boot_settle_until = Some(Instant::now() + Duration::from_millis(3500));
+                        ctx.arm_boot_attach_timer(BOOT_SETTLE_MS);
                         ctx.relayout_and_paint(force);
                     }
                     TIMER_BOOT_ATTACH => {
@@ -2561,6 +3116,9 @@ unsafe extern "system" fn widget_wndproc(
                 ctx.widget_hovered = true;
                 ctx.cancel_leave_close();
                 if entered {
+                    // Quick geometry self-check on hover entry so any silent Explorer tray shift
+                    // is corrected immediately before painting hover state or opening the flyout.
+                    ctx.relayout_and_paint(false);
                     unsafe {
                         let mut tme = TRACKMOUSEEVENT {
                             cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
@@ -2735,14 +3293,18 @@ unsafe extern "system" fn widget_wndproc(
                         unsafe {
                             let _ = KillTimer(Some(hwnd), TIMER_UIA_DEBOUNCE);
                         }
-                        if !ctx.cfg.enabled
-                            || !alcor_core::qos::is_display_on()
+                        if !ctx.cfg.enabled {
+                            return Some(LRESULT(0));
+                        }
+                        if !alcor_core::qos::is_display_on()
                             || alcor_core::qos::is_fullscreen_active()
                         {
+                            ctx.arm_fullscreen_watch();
                             return Some(LRESULT(0));
                         }
                         let force = ctx.deferred_paint;
                         ctx.deferred_paint = false;
+                        ctx.deferred_relayout = false;
                         // Only reposition/repaint if taskbar bounds actually moved (or deferred update queued)
                         ctx.relayout_and_paint(force);
                     }
@@ -2802,8 +3364,34 @@ unsafe extern "system" fn flyout_wndproc(
                 Some(LRESULT(0))
             }
             MSG_FLYOUT_REFRESH => {
+                let prev_active = ctx.media.is_active_unblocked();
+                let prev_app = ctx.media.app_id.clone();
+                let prev_light = ctx.light_taskbar;
                 ctx.pull_inputs();
                 if ctx.flyout_open {
+                    if ctx.light_taskbar != prev_light {
+                        apply_win11_acrylic_popup(ctx.flyout_hwnd, !ctx.light_taskbar, false);
+                    }
+                    let now_active = ctx.media.is_active_unblocked();
+                    if now_active != prev_active || ctx.media.app_id != prev_app {
+                        ctx.audio = super::alcor_audio_ctrl::query_audio_state(
+                            now_active,
+                            &ctx.media.app_id,
+                            &ctx.media.app_display_name,
+                        );
+                    }
+                    unsafe {
+                        if ctx.cfg.seekbar_enabled && ctx.media.is_playing {
+                            let seek_ms = if alcor_core::qos::is_on_ac_power() {
+                                SEEKBAR_TICK_AC_MS
+                            } else {
+                                SEEKBAR_TICK_DC_MS
+                            };
+                            SetTimer(Some(ctx.flyout_hwnd), TIMER_SEEKBAR, seek_ms, None);
+                        } else {
+                            let _ = KillTimer(Some(ctx.flyout_hwnd), TIMER_SEEKBAR);
+                        }
+                    }
                     ctx.paint_flyout(None);
                 }
                 Some(LRESULT(0))
@@ -2823,6 +3411,25 @@ unsafe extern "system" fn flyout_wndproc(
             }
             WM_MOUSEMOVE => {
                 let (x, y) = unpack_xy(lparam);
+                if ctx.vol_dragging {
+                    if ctx.media.is_active_unblocked() && ctx.audio.media_vol_available {
+                        if let Some([l, r]) = ctx.flyout_rects.vol_track {
+                            let pct = (((x - l) / (r - l).max(1.0)).clamp(0.0, 1.0) * 100.0)
+                                .round() as u8;
+                            if pct != ctx.audio.media_vol_pct || ctx.audio.media_muted {
+                                ctx.audio.media_vol_pct = pct;
+                                ctx.audio.media_muted = false;
+                                super::alcor_audio_ctrl::set_media_volume(
+                                    &ctx.media.app_id,
+                                    &ctx.media.app_display_name,
+                                    pct,
+                                );
+                                ctx.paint_flyout(None);
+                            }
+                        }
+                    }
+                    return Some(LRESULT(0));
+                }
                 if ctx.seek_dragging {
                     if let Some([l, r]) = ctx.flyout_rects.seekbar_track {
                         if ctx.media.duration_ms > 0 {
@@ -2856,7 +3463,7 @@ unsafe extern "system" fn flyout_wndproc(
                 Some(LRESULT(0))
             }
             WM_MOUSELEAVE => {
-                if ctx.seek_dragging {
+                if ctx.seek_dragging || ctx.vol_dragging {
                     return Some(LRESULT(0));
                 }
                 ctx.flyout_hovered = false;
@@ -2869,6 +3476,26 @@ unsafe extern "system" fn flyout_wndproc(
                 let (x, y) = unpack_xy(lparam);
                 let hit = ctx.hit_test_flyout(x, y);
                 let active = ctx.media.is_active_unblocked();
+                if hit == FlyoutHit::VolSlider && active && ctx.audio.media_vol_available {
+                    if let Some([l, r]) = ctx.flyout_rects.vol_track {
+                        let pct =
+                            (((x - l) / (r - l).max(1.0)).clamp(0.0, 1.0) * 100.0).round() as u8;
+                        ctx.vol_dragging = true;
+                        ctx.audio.media_vol_pct = pct;
+                        ctx.audio.media_muted = false;
+                        super::alcor_audio_ctrl::set_media_volume(
+                            &ctx.media.app_id,
+                            &ctx.media.app_display_name,
+                            pct,
+                        );
+                        ctx.cancel_leave_close();
+                        unsafe {
+                            SetCapture(hwnd);
+                        }
+                        ctx.paint_flyout(None);
+                    }
+                    return Some(LRESULT(0));
+                }
                 if hit == FlyoutHit::Seekbar
                     && active
                     && ctx.media.can_seek
@@ -2889,6 +3516,10 @@ unsafe extern "system" fn flyout_wndproc(
                 Some(LRESULT(0))
             }
             WM_CAPTURECHANGED => {
+                if ctx.vol_dragging {
+                    ctx.vol_dragging = false;
+                    ctx.paint_flyout(None);
+                }
                 if ctx.seek_dragging {
                     ctx.seek_dragging = false;
                     if let Some(ms) = ctx.seek_preview_ms.take() {
@@ -2903,6 +3534,14 @@ unsafe extern "system" fn flyout_wndproc(
             WM_LBUTTONUP => {
                 let (x, y) = unpack_xy(lparam);
                 let active = ctx.media.is_active_unblocked();
+                if ctx.vol_dragging {
+                    ctx.vol_dragging = false;
+                    unsafe {
+                        let _ = ReleaseCapture();
+                    }
+                    ctx.paint_flyout(None);
+                    return Some(LRESULT(0));
+                }
                 if ctx.seek_dragging {
                     ctx.seek_dragging = false;
                     unsafe {
@@ -2961,6 +3600,33 @@ unsafe extern "system" fn flyout_wndproc(
                     FlyoutHit::Seekbar => {
                         // Read-only seekbar (e.g. QQ Music does not support SMTC seek): ignore click cleanly
                     }
+                    FlyoutHit::AudioDevice
+                        if active && ctx.audio.media_output_available && ctx.audio.devices.len() > 1 =>
+                    {
+                        let cur_idx = ctx
+                            .audio
+                            .devices
+                            .iter()
+                            .position(|d| d.is_selected)
+                            .or_else(|| ctx.audio.devices.iter().position(|d| d.is_default))
+                            .unwrap_or(0);
+                        let next_idx = (cur_idx + 1) % ctx.audio.devices.len();
+                        let target_id = ctx.audio.devices[next_idx].id.clone();
+                        let target_is_default = ctx.audio.devices[next_idx].is_default;
+                        if super::alcor_audio_ctrl::set_media_output_device(
+                            &ctx.media.app_id,
+                            &ctx.media.app_display_name,
+                            &target_id,
+                            target_is_default,
+                        ) {
+                            // Optimistically mark the chosen device selected before re-querying
+                            // so UI updates instantaneously while Windows audio engine switches streams.
+                            for (i, d) in ctx.audio.devices.iter_mut().enumerate() {
+                                d.is_selected = i == next_idx;
+                            }
+                            ctx.paint_flyout(None);
+                        }
+                    }
                     FlyoutHit::Body => {
                         if active && !ctx.cfg.disable_left_click_switch {
                             ctx.hide_flyout();
@@ -2968,6 +3634,22 @@ unsafe extern "system" fn flyout_wndproc(
                         }
                     }
                     _ => {}
+                }
+                Some(LRESULT(0))
+            }
+            WM_MOUSEWHEEL => {
+                if ctx.media.is_active_unblocked() && ctx.audio.media_vol_available {
+                    let delta = ((wparam.0 >> 16) as u16 as i16) as i32;
+                    let step: i32 = if delta > 0 { 4 } else { -4 };
+                    let next = (i32::from(ctx.audio.media_vol_pct) + step).clamp(0, 100) as u8;
+                    ctx.audio.media_vol_pct = next;
+                    ctx.audio.media_muted = false;
+                    super::alcor_audio_ctrl::set_media_volume(
+                        &ctx.media.app_id,
+                        &ctx.media.app_display_name,
+                        next,
+                    );
+                    ctx.paint_flyout(None);
                 }
                 Some(LRESULT(0))
             }
@@ -2990,4 +3672,110 @@ unsafe extern "system" fn flyout_wndproc(
         return res;
     }
     unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+}
+
+/// Truncates `text` to fit within `max_w` pixels using explicit three-dot `...` ellipsis,
+/// avoiding mid-glyph alpha fade clipping while preserving adjacent badges.
+fn fit_text_with_ellipsis<'a>(
+    painter: &Painter,
+    text: &'a str,
+    size_px: i32,
+    bold: bool,
+    max_w: f32,
+) -> std::borrow::Cow<'a, str> {
+    if max_w <= 0.0 || text.is_empty() {
+        return std::borrow::Cow::Borrowed("");
+    }
+    if painter.measure_text(text, size_px, bold) as f32 <= max_w + 0.5 {
+        return std::borrow::Cow::Borrowed(text);
+    }
+    let ellipsis = "...";
+    let ell_w = painter.measure_text(ellipsis, size_px, bold) as f32;
+    if ell_w >= max_w {
+        return std::borrow::Cow::Borrowed(ellipsis);
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let mut lo = 0usize;
+    let mut hi = chars.len();
+    while lo < hi {
+        let mid = (lo + hi).div_ceil(2);
+        let candidate: String = chars[..mid].iter().collect::<String>() + ellipsis;
+        if painter.measure_text(&candidate, size_px, bold) as f32 <= max_w {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    let prefix: String = chars[..lo].iter().collect();
+    let trimmed = prefix.trim_end();
+    std::borrow::Cow::Owned(format!("{trimmed}{ellipsis}"))
+}
+
+/// Resolves the target taskbar HWND (`Shell_TrayWnd` or matching `Shell_SecondaryTrayWnd`)
+/// for `display` (`""` = primary; otherwise CCD monitor device path from `displays::displays()`,
+/// or GDI device name `\\.\DISPLAYx`), gracefully falling back to primary on disconnect.
+fn find_target_taskbar(display: &str) -> (HWND, bool) {
+    let primary = unsafe { FindWindowW(w!("Shell_TrayWnd"), PCWSTR::null()).unwrap_or_default() };
+    let want = display.trim();
+    if want.is_empty() {
+        return (primary, false);
+    }
+    // Resolve CCD display key (e.g. `\\?\DISPLAY#...`) to its live HMONITOR handle via `displays`.
+    let target_hmon: Option<(isize, bool)> = super::displays::displays()
+        .into_iter()
+        .find(|d| d.key.eq_ignore_ascii_case(want))
+        .map(|d| (d.monitor, d.primary));
+    if let Some((_, true)) = target_hmon {
+        return (primary, false);
+    }
+
+    let matches_display = |hwnd: HWND| -> bool {
+        if hwnd.0.is_null() {
+            return false;
+        }
+        let hmon = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
+        if let Some((want_mon, _)) = target_hmon {
+            return hmon.0 as isize == want_mon;
+        }
+        let mut info = windows::Win32::Graphics::Gdi::MONITORINFOEXW {
+            monitorInfo: MONITORINFO {
+                cbSize: std::mem::size_of::<windows::Win32::Graphics::Gdi::MONITORINFOEXW>() as u32,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        if !unsafe { GetMonitorInfoW(hmon, &mut info.monitorInfo) }.as_bool() {
+            return false;
+        }
+        let len = info
+            .szDevice
+            .iter()
+            .position(|&c| c == 0)
+            .unwrap_or(info.szDevice.len());
+        let dev = String::from_utf16_lossy(&info.szDevice[..len]);
+        dev.eq_ignore_ascii_case(want)
+    };
+    if matches_display(primary) {
+        return (primary, false);
+    }
+    let mut cur = HWND::default();
+    loop {
+        let next = unsafe {
+            FindWindowExW(
+                None,
+                if cur.0.is_null() { None } else { Some(cur) },
+                w!("Shell_SecondaryTrayWnd"),
+                PCWSTR::null(),
+            )
+            .unwrap_or_default()
+        };
+        if next.0.is_null() {
+            break;
+        }
+        if matches_display(next) {
+            return (next, true);
+        }
+        cur = next;
+    }
+    (primary, false)
 }

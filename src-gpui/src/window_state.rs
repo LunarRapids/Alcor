@@ -13,6 +13,7 @@ use std::{
 use windows::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM},
     UI::{
+        HiDpi::GetDpiForWindow,
         Shell::{DefSubclassProc, SetWindowSubclass},
         WindowsAndMessaging::*,
     },
@@ -31,6 +32,24 @@ fn placement(hwnd: HWND) -> Option<WINDOWPLACEMENT> {
     };
     unsafe { GetWindowPlacement(hwnd, &mut placement) }.ok()?;
     Some(placement)
+}
+
+/// Re-apply saved physical frame once after a cross-DPI move so Windows/GPUI's
+/// WM_DPICHANGED rescaling does not shrink the window across launches.
+fn restore(
+    saved: &WINDOWPLACEMENT,
+    dpi: impl Fn() -> u32,
+    mut apply: impl FnMut(&WINDOWPLACEMENT) -> bool,
+) -> bool {
+    let before = dpi();
+    if !apply(saved) {
+        return false;
+    }
+    let after = dpi();
+    if before != 0 && after != 0 && before != after {
+        apply(saved);
+    }
+    true
 }
 
 /// Restores the saved placement and saves it again as the window moves.
@@ -56,8 +75,11 @@ pub fn install(hwnd: HWND, file: PathBuf) {
             },
             ..Default::default()
         };
-        // Windows relocates a placement whose monitor has disappeared.
-        if unsafe { SetWindowPlacement(hwnd, &restored) }.is_ok() {
+        if restore(
+            &restored,
+            || unsafe { GetDpiForWindow(hwnd) },
+            |p| unsafe { SetWindowPlacement(hwnd, p) }.is_ok(),
+        ) {
             MAXIMIZE_ON_SHOW.store(saved.maximized && !visible, Ordering::Relaxed);
         }
     }

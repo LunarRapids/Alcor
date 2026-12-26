@@ -33,13 +33,86 @@ impl WindowPlacement {
     }
 }
 
-/// The file's top-level object; a missing file is an empty one.
-fn read_root(path: &Path) -> io::Result<Map<String, Value>> {
+/// What the file holds.
+enum Contents {
+    Intact(Map<String, Value>),
+    Trailing {
+        root: Map<String, Value>,
+        end: usize,
+    },
+    Unreadable,
+}
+
+fn parse(bytes: &[u8]) -> (Contents, usize) {
+    let contents = match serde_json::from_slice(bytes) {
+        Ok(root) => Contents::Intact(root),
+        Err(_) => {
+            let mut values =
+                serde_json::Deserializer::from_slice(bytes).into_iter::<Map<String, Value>>();
+            match values.next() {
+                Some(Ok(root)) => Contents::Trailing {
+                    root,
+                    end: values.byte_offset(),
+                },
+                _ => Contents::Unreadable,
+            }
+        }
+    };
+    (contents, bytes.len())
+}
+
+fn read_contents(path: &Path) -> io::Result<(Contents, usize)> {
     match fs::read(path) {
-        Ok(bytes) => serde_json::from_slice(&bytes).map_err(io::Error::other),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Map::new()),
+        Ok(bytes) => Ok(parse(&bytes)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok((Contents::Intact(Map::new()), 0)),
         Err(e) => Err(e),
     }
+}
+
+/// The file's top-level object; a missing file is an empty one. The object
+/// a damaged file starts with is read as the file; one that starts with none
+/// is an error.
+fn read_root(path: &Path) -> io::Result<Map<String, Value>> {
+    match read_contents(path)?.0 {
+        Contents::Intact(root) | Contents::Trailing { root, .. } => Ok(root),
+        Contents::Unreadable => Err(io::Error::other("preferences file is not a JSON object")),
+    }
+}
+
+/// Copies a damaged file to `preferences.json.bad` before the write that
+/// repairs it, and gives what the write starts from.
+fn keep_aside(path: &Path, contents: Contents, len: usize) -> io::Result<Map<String, Value>> {
+    let aside = path.with_extension("json.bad");
+    if let Err(error) = fs::copy(path, &aside) {
+        alcor_core::diagnostics::warn(
+            "preserve damaged preferences",
+            format!(
+                "{}; source={}; destination={}",
+                alcor_core::diagnostics::io(&error),
+                alcor_core::diagnostics::path(path),
+                alcor_core::diagnostics::path(&aside)
+            ),
+        );
+        return Err(error);
+    }
+    let (root, found) = match contents {
+        Contents::Intact(root) => return Ok(root),
+        Contents::Trailing { root, end } => (
+            root,
+            format!("an object of {end} bytes followed by {} more", len - end),
+        ),
+        Contents::Unreadable => (Map::new(), "no JSON object".to_owned()),
+    };
+    log::warn!(
+        "preferences: {len} bytes, {found}; kept as {}, {}",
+        alcor_core::diagnostics::path(&aside),
+        if root.is_empty() {
+            "starting from defaults"
+        } else {
+            "keeping the object"
+        }
+    );
+    Ok(root)
 }
 
 fn values_of(root: &Map<String, Value>) -> Preferences {
@@ -66,23 +139,35 @@ fn save(path: &Path, root: &Map<String, Value>) -> io::Result<()> {
         .parent()
         .ok_or_else(|| io::Error::other("preference directory missing"))?;
     fs::create_dir_all(parent)?;
-    let temp = path.with_extension("json.tmp");
-    {
-        let mut file = fs::File::create(&temp)?;
+    let (temp, mut file) = crate::staging::create(path)?;
+    let write = (|| -> io::Result<()> {
         file.write_all(&serde_json::to_vec_pretty(root)?)?;
         file.sync_all()?;
+        Ok(())
+    })();
+    drop(file);
+    if let Err(error) = write {
+        let _ = fs::remove_file(&temp);
+        return Err(error);
     }
-    fs::rename(temp, path)
+    if let Err(error) = fs::rename(&temp, path) {
+        let _ = fs::remove_file(&temp);
+        return Err(error);
+    }
+    Ok(())
 }
 
-/// Reads, changes and replaces the file under the write lock. Malformed data
-/// is never overwritten.
+/// Reads, changes and replaces the file under the write lock. A damaged file
+/// is copied aside first, and never written over without that copy.
 fn update(
     path: &Path,
     change: impl FnOnce(&mut Preferences, &mut Map<String, Value>),
 ) -> io::Result<()> {
     let _lock = WRITE.lock().unwrap();
-    let mut root = read_root(path)?;
+    let mut root = match read_contents(path)? {
+        (Contents::Intact(root), _) => root,
+        (damaged, len) => keep_aside(path, damaged, len)?,
+    };
     let mut values = values_of(&root);
     change(&mut values, &mut root);
     root.insert("values".into(), Value::Object(values.into_iter().collect()));
@@ -226,12 +311,59 @@ mod tests {
         fs::remove_file(file).unwrap();
     }
     #[test]
-    fn malformed_existing_data_is_never_overwritten() {
+    fn a_file_with_the_end_of_a_longer_one_after_it_is_repaired() {
+        let file = path("trailing");
+        let aside = file.with_extension("json.bad");
+        let _ = fs::remove_file(&aside);
+        let damaged = concat!(
+            "{\n  \"values\": {\n    \"view\": \"apps\"\n  },\n",
+            "  \"window\": {\n    \"rect\": [\n      2747,\n      400,\n      4151,\n      1322\n",
+            "    ],\n    \"maximized\": false\n  }\n}",
+            "2747,\n      400,\n      4151,\n      1322\n    ],\n",
+            "    \"maximized\": false\n  }\n}"
+        );
+        fs::write(&file, damaged).unwrap();
+        assert_eq!(load(&file).unwrap()["view"], "apps");
+        let placement = WindowPlacement {
+            rect: [2747, 400, 4151, 1322],
+            maximized: false,
+        };
+        assert_eq!(window(&file), Some(placement));
+        set(&file, "page".into(), "services".into()).unwrap();
+        let repaired: Map<String, Value> =
+            serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        assert_eq!(repaired["values"]["view"], "apps");
+        assert_eq!(repaired["values"]["page"], "services");
+        assert_eq!(window(&file), Some(placement));
+        assert_eq!(fs::read(&aside).unwrap(), damaged.as_bytes());
+        fs::remove_file(file).unwrap();
+        fs::remove_file(aside).unwrap();
+    }
+    #[test]
+    fn a_file_without_an_object_is_kept_aside_and_started_over() {
         let file = path("broken");
+        let aside = file.with_extension("json.bad");
+        let _ = fs::remove_file(&aside);
+        fs::write(&file, b"{broken").unwrap();
+        assert!(load(&file).is_err());
+        set(&file, "view".into(), "list".into()).unwrap();
+        let values = load(&file).unwrap();
+        assert_eq!((values.len(), &values["view"]), (1, &"list".into()));
+        assert_eq!(fs::read(&aside).unwrap(), b"{broken");
+        fs::remove_file(file).unwrap();
+        fs::remove_file(aside).unwrap();
+    }
+    #[test]
+    fn a_damaged_file_is_not_written_over_unless_kept_aside() {
+        let file = path("unkept");
+        let aside = file.with_extension("json.bad");
+        let _ = fs::remove_dir_all(&aside);
+        fs::create_dir_all(&aside).unwrap();
         fs::write(&file, b"{broken").unwrap();
         assert!(set(&file, "view".into(), "list".into()).is_err());
         assert_eq!(fs::read(&file).unwrap(), b"{broken");
         fs::remove_file(file).unwrap();
+        fs::remove_dir_all(aside).unwrap();
     }
     #[test]
     fn the_layout_of_earlier_releases_is_read_and_kept() {

@@ -23,6 +23,8 @@ pub enum Operation {
     },
     RestoreTaskManager,
     NetworkSnapshot,
+    MemorySnapshot {},
+    SmuTableSample {},
     SensorSnapshot {},
     DiskSnapshot {},
     DiskDetails {
@@ -116,6 +118,8 @@ pub enum Reply {
     /// The service's disk query failed: why, in fixed words and codes.
     DiskFailed(alcor_core::disk_process::DiskFailure),
     DiskDetails(Box<alcor_core::hardware::disk_details::DiskDetails>),
+    Memory(Option<alcor_core::hardware::MemorySensors>),
+    SmuTable(Box<alcor_core::hardware::SmuTableSample>),
     Sensors(Box<alcor_core::hardware::CpuSensors>),
     Fps(crate::fps_etw::FpsSnapshot),
     Handles(alcor_core::handles::HandleReport),
@@ -160,6 +164,20 @@ impl RpcOperation for NetworkSnapshotOp {
     fn parse_reply(reply: Reply) -> crate::util::Result<Self::Output> {
         match reply {
             Reply::Network(frame) => Ok(frame),
+            _ => Err(crate::util::INCOMPATIBLE),
+        }
+    }
+}
+
+pub(crate) struct MemorySnapshotOp;
+impl RpcOperation for MemorySnapshotOp {
+    type Output = Option<alcor_core::hardware::MemorySensors>;
+    fn into_operation(self) -> Operation {
+        Operation::MemorySnapshot {}
+    }
+    fn parse_reply(reply: Reply) -> crate::util::Result<Self::Output> {
+        match reply {
+            Reply::Memory(frame) => Ok(frame),
             _ => Err(crate::util::INCOMPATIBLE),
         }
     }
@@ -288,6 +306,8 @@ impl Operation {
             | Self::FpsControl { .. }
             | Self::FpsSnapshot { .. }
             | Self::NetworkSnapshot
+            | Self::MemorySnapshot {}
+            | Self::SmuTableSample {}
             | Self::SensorSnapshot {}
             | Self::DiskSnapshot {}
             | Self::RestoreTaskManager => {}

@@ -138,6 +138,42 @@ impl<T: Send + Sync + 'static> Reader<T> {
         self.request(false)
     }
 
+    /// An explicit table sample needs a contemporary reference. Keep the
+    /// normal reader's cadence and share any read that is already pending.
+    /// Only the report thread waits, never holding the PCI bus or the mutex.
+    pub fn near(&self, at: Instant, tolerance: Duration) -> Option<(Instant, Arc<T>)> {
+        let deadline = at + tolerance;
+        let mut state = self.shared.0.lock().unwrap();
+        if state.stop
+            || self
+                .thread
+                .as_ref()
+                .is_none_or(|thread| thread.is_finished())
+        {
+            return None;
+        }
+        state.last_request = Some(Instant::now());
+        loop {
+            if state.stop {
+                return None;
+            }
+            if let Some((completed, value)) = &state.frame
+                && at.saturating_duration_since(*completed) <= tolerance
+            {
+                return (*completed <= deadline).then(|| (*completed, value.clone()));
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                return None;
+            }
+            if !state.requested {
+                state.requested = true;
+                self.shared.1.notify_all();
+            }
+            state = self.shared.1.wait_timeout(state, deadline - now).unwrap().0;
+        }
+    }
+
     fn request(&self, wait: bool) -> Option<Arc<T>> {
         let now = Instant::now();
         let mut state = self.shared.0.lock().unwrap();
@@ -217,8 +253,8 @@ impl<T: Send + Sync + 'static> Reader<T> {
 }
 
 impl<T> Reader<T> {
-    fn stop(&self) {
-        self.shared.0.lock().unwrap().stop = true;
+    pub(crate) fn stop(&self) {
+        self.shared.0.lock().unwrap_or_else(|e| e.into_inner()).stop = true;
         self.shared.1.notify_all();
     }
 }

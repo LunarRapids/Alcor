@@ -62,7 +62,7 @@ pub(super) fn named<'a>(names: impl ExactSizeIterator<Item = &'a str>) -> String
 
 impl Desktop {
     /// The process page's selected row.
-    fn process_focus(&self) -> Option<&str> {
+    pub(super) fn process_focus(&self) -> Option<&str> {
         self.process
             .selected
             .get(&Page::Processes)
@@ -70,9 +70,10 @@ impl Desktop {
             .filter(|key| !key.is_empty())
     }
 
-    /// Whether two or more process rows are picked together.
+    /// Whether two or more process rows are picked together. Never in the
+    /// distribution view (`ProcessView::picks_together`).
     pub(super) fn picking(&self) -> bool {
-        self.process.picks.holds(self.process_focus())
+        self.process.view.picks_together() && self.process.picks.holds(self.process_focus())
     }
 
     /// Whether the row `key` is one of several picked together.
@@ -119,9 +120,9 @@ impl Desktop {
     }
 
     /// Picks process rows as `pick` says, and selects the row it leaves
-    /// selected.
+    /// selected. The distribution view picks nothing together.
     pub(super) fn pick(&mut self, pick: Pick, window: &mut Window, cx: &mut Context<Self>) {
-        if self.nav.page != Page::Processes {
+        if self.nav.page != Page::Processes || !self.process.view.picks_together() {
             return;
         }
         let focus = self.process_focus().map(str::to_owned);

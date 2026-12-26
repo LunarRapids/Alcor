@@ -595,7 +595,7 @@ impl Desktop {
                     warning.filter(|_| critical.is_some()).map(|v| v / top),
                     temperature_color,
                 ),
-                (!limits.is_empty()).then(|| limits.join(" · ")),
+                (!limits.is_empty()).then(|| limits.join(" / ")),
                 None,
             ),
         );

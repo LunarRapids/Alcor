@@ -577,6 +577,232 @@ impl Desktop {
         }
     }
 
+    /// Concise current-version-only What's New dialog: displays plain-language
+    /// highlights for the installed version with no sub-pages or historical
+    /// changelog browser, plus a single link to the full GitHub Release page.
+    pub(in crate::frontend) fn whats_new_dialog(
+        &self,
+        dialog: Dialog,
+        modal: &dialogs::Modal,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Dialog {
+        let p = self.nav.palette;
+        let id = modal.id;
+        let current = env!("CARGO_PKG_VERSION");
+        let subtitle = self.update_subtitle(None, current, false);
+        let narrow = f32::from(window.viewport_size().width) < 620.;
+
+        let highlights: [(&str, Hsla, &str, &str); 6] = [
+            (
+                "DashboardIcon",
+                p.cpu,
+                "updates.whatsNewDialog.highlights.h1.title",
+                "updates.whatsNewDialog.highlights.h1.summary",
+            ),
+            (
+                "ComponentsIcon",
+                p.network,
+                "updates.whatsNewDialog.highlights.h2.title",
+                "updates.whatsNewDialog.highlights.h2.summary",
+            ),
+            (
+                "WarningIcon",
+                p.io,
+                "updates.whatsNewDialog.highlights.h3.title",
+                "updates.whatsNewDialog.highlights.h3.summary",
+            ),
+            (
+                "PulseIcon",
+                p.gpu,
+                "updates.whatsNewDialog.highlights.h4.title",
+                "updates.whatsNewDialog.highlights.h4.summary",
+            ),
+            (
+                "StorageIcon",
+                p.memory,
+                "updates.whatsNewDialog.highlights.h5.title",
+                "updates.whatsNewDialog.highlights.h5.summary",
+            ),
+            (
+                "BoltIcon",
+                p.accent,
+                "updates.whatsNewDialog.highlights.h6.title",
+                "updates.whatsNewDialog.highlights.h6.summary",
+            ),
+        ];
+
+        let mut cards = Vec::with_capacity(highlights.len());
+        for (idx, (glyph, tint, title_key, summary_key)) in highlights.into_iter().enumerate() {
+            let card = div()
+                .px(px(12.))
+                .py(px(11.))
+                .rounded(px(8.))
+                .border_1()
+                .border_color(p.stroke)
+                .bg(p.layer)
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .size(px(26.))
+                                .rounded(px(6.))
+                                .flex_shrink_0()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .bg(tint.opacity(if p.dark { 0.18 } else { 0.12 }))
+                                .child(icon(glyph, tint).size(px(14.))),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_size(theme::font(13.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(p.ink)
+                                .child(label(title_key)),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_size(theme::font(12.))
+                        .line_height(relative(1.5))
+                        .text_color(p.muted)
+                        .child(label(summary_key)),
+                );
+            cards.push(self.rise(format!("whatsnew-card-{idx}"), id, idx + 2, card, cx));
+        }
+
+        let service_outdated = self.held.privilege.get().is_some_and(|service| {
+            service.state == alcor_service::ServiceState::Running
+                && service.authorized
+                && service.version.as_deref() != Some(current)
+        });
+        let service_banner = service_outdated.then(|| {
+            let busy = self.overlay.busy.contains("service");
+            div()
+                .mt(px(4.))
+                .px(px(12.))
+                .py(px(9.))
+                .rounded(px(7.))
+                .border_1()
+                .border_color(p.io.opacity(0.35))
+                .bg(p.io.opacity(0.08))
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .child(icon("ShieldAlertIcon", p.io).size(px(15.)).flex_shrink_0())
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_size(theme::font(12.))
+                        .text_color(p.ink)
+                        .child(label("updates.whatsNewDialog.serviceOutdated")),
+                )
+                .child(
+                    self.btn_small(
+                        format!("modal-{id}-update-service"),
+                        label("updates.service.confirm"),
+                        None,
+                        Tone::Plain,
+                    )
+                    .inert(busy)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.service_action(
+                            alcor_service::ManageServiceAction::Update,
+                            window,
+                            cx,
+                        )
+                    })),
+                )
+        });
+
+        let primary = self.focus_for(&format!("modal-{id}-primary"), cx);
+        let footer = self
+            .dialog_footer()
+            .child(
+                self.btn(
+                    format!("modal-{id}-github-full"),
+                    label("updates.whatsNewDialog.fullChangelog"),
+                    Some("ExternalIcon"),
+                    Tone::Ghost,
+                )
+                .mr_auto()
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.request(
+                        crate::app_command::AppCommand::OpenReleasePage {
+                            version: current.to_owned(),
+                        },
+                        None,
+                        crate::app_command::RequestMeta::default(),
+                        window,
+                        cx,
+                    );
+                })),
+            )
+            .child(
+                self.btn(
+                    format!("modal-{id}-got-it"),
+                    label("updates.whatsNewDialog.gotIt"),
+                    None,
+                    Tone::Accent,
+                )
+                .min_w(px(96.))
+                .track_focus(&primary)
+                .on_click(cx.listener(|this, _, window, cx| this.close_overlay(window, cx))),
+            );
+
+        dialog
+            .child(
+                self.dialog_body(id).child(
+                    div()
+                        .pt(px(22.))
+                        .px(px(24.))
+                        .pb(px(18.))
+                        .flex()
+                        .flex_col()
+                        .gap(px(14.))
+                        .child(self.rise(
+                            "whatsnew-head",
+                            id,
+                            0,
+                            self.update_head(
+                                tr!("updates.dialog.installed", version = current),
+                                subtitle,
+                            ),
+                            cx,
+                        ))
+                        .child(self.rise(
+                            "whatsnew-intro",
+                            id,
+                            1,
+                            div()
+                                .text_size(theme::font(12.5))
+                                .text_color(p.muted)
+                                .child(label("updates.whatsNewDialog.subtitle")),
+                            cx,
+                        ))
+                        .child(
+                            div()
+                                .grid()
+                                .grid_cols(if narrow { 1 } else { 2 })
+                                .gap(px(10.))
+                                .children(cards),
+                        )
+                        .children(service_banner),
+                ),
+            )
+            .footer(self.measure(id, 1).child(footer))
+    }
+
     pub(in crate::frontend) fn update_dialog(
         &self,
         dialog: Dialog,

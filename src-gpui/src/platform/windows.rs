@@ -9,109 +9,8 @@ use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
 #[path = "file_drop.rs"]
 mod file_drop;
-
-/// Loads the cached `(big, small)` HICON handles for Alcor from the embedded
-/// PE icon resource (`1`), falling back to parsing the bundled `icon.ico` bytes
-/// in memory so the icon is never lost even if resource lookup fails.
-fn cached_app_icons() -> (isize, isize) {
-    use std::sync::OnceLock;
-    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-    use windows::Win32::UI::WindowsAndMessaging::{
-        CreateIconFromResourceEx, GetSystemMetrics, IMAGE_ICON, LR_DEFAULTCOLOR, LR_SHARED,
-        LoadImageW, LookupIconIdFromDirectoryEx, SM_CXICON, SM_CXSMICON, SM_CYICON, SM_CYSMICON,
-    };
-    use windows::core::PCWSTR;
-
-    static ICONS: OnceLock<(isize, isize)> = OnceLock::new();
-    *ICONS.get_or_init(|| unsafe {
-        let big_w = GetSystemMetrics(SM_CXICON).max(48);
-        let big_h = GetSystemMetrics(SM_CYICON).max(48);
-        let sm_w = GetSystemMetrics(SM_CXSMICON).max(16);
-        let sm_h = GetSystemMetrics(SM_CYSMICON).max(16);
-
-        let mut big_hicon = 0isize;
-        let mut sm_hicon = 0isize;
-
-        if let Ok(module) = GetModuleHandleW(None) {
-            let resource = PCWSTR(1usize as *const u16);
-            let flags = LR_DEFAULTCOLOR | LR_SHARED;
-            if let Ok(big) =
-                LoadImageW(Some(module.into()), resource, IMAGE_ICON, big_w, big_h, flags)
-            {
-                big_hicon = big.0 as isize;
-            }
-            if let Ok(small) =
-                LoadImageW(Some(module.into()), resource, IMAGE_ICON, sm_w, sm_h, flags)
-            {
-                sm_hicon = small.0 as isize;
-            }
-        }
-
-        if big_hicon == 0 || sm_hicon == 0 {
-            const RAW_ICO: &[u8] = include_bytes!("../../../resources/icons/icon.ico");
-            let load_from_ico = |w: i32, h: i32| -> isize {
-                let offset =
-                    LookupIconIdFromDirectoryEx(RAW_ICO.as_ptr(), true, w, h, LR_DEFAULTCOLOR);
-                if offset > 0 && (offset as usize) < RAW_ICO.len() {
-                    CreateIconFromResourceEx(
-                        &RAW_ICO[offset as usize..],
-                        true,
-                        0x00030000,
-                        w,
-                        h,
-                        LR_DEFAULTCOLOR,
-                    )
-                    .map(|h| h.0 as isize)
-                    .unwrap_or(0)
-                } else {
-                    0
-                }
-            };
-            if big_hicon == 0 {
-                big_hicon = load_from_ico(big_w, big_h);
-            }
-            if sm_hicon == 0 {
-                sm_hicon = load_from_ico(sm_w, sm_h);
-            }
-        }
-        (big_hicon, sm_hicon)
-    })
-}
-
-/// Applies Alcor's embedded icon directly onto both the main HWND (`WM_SETICON`)
-/// and its window class (`GCLP_HICON` / `GCLP_HICONSM`), and permits `WM_GETICON`
-/// across UIPI so Medium-integrity Explorer always renders the Alcor taskbar icon
-/// even when Alcor runs elevated or after Explorer restarts.
-pub(crate) fn apply_window_icon(hwnd: windows::Win32::Foundation::HWND) {
-    use windows::Win32::Foundation::{LPARAM, WPARAM};
-    use windows::Win32::UI::WindowsAndMessaging::{
-        ChangeWindowMessageFilterEx, GCLP_HICON, GCLP_HICONSM, ICON_BIG, ICON_SMALL, MSGFLT_ALLOW,
-        SendMessageW, SetClassLongPtrW, WM_GETICON, WM_SETICON,
-    };
-
-    let (big, small) = cached_app_icons();
-    unsafe {
-        let _ = ChangeWindowMessageFilterEx(hwnd, WM_GETICON, MSGFLT_ALLOW, None);
-        if big != 0 {
-            let _ = SendMessageW(
-                hwnd,
-                WM_SETICON,
-                Some(WPARAM(ICON_BIG as usize)),
-                Some(LPARAM(big)),
-            );
-            let _ = SetClassLongPtrW(hwnd, GCLP_HICON, big);
-        }
-        if small != 0 {
-            let _ = SendMessageW(
-                hwnd,
-                WM_SETICON,
-                Some(WPARAM(ICON_SMALL as usize)),
-                Some(LPARAM(small)),
-            );
-            let _ = SetClassLongPtrW(hwnd, GCLP_HICONSM, small);
-        }
-    }
-}
+#[path = "file_picker.rs"]
+pub(crate) mod file_picker;
 
 pub(crate) fn attach_window(host: &Host, options: &Options, window: &mut Window, cx: &mut App) {
     if let Ok(handle) = window.window_handle()
@@ -143,7 +42,7 @@ pub(crate) fn attach_window(host: &Host, options: &Options, window: &mut Window,
             crate::hotkey::install_key_context(hwnd);
             file_drop::install(host, hwnd);
             alcor_service::admin::window_relaunch(&host.config().identifier, hwnd);
-            apply_window_icon(hwnd);
+            crate::shell::alcor_runtime::apply_window_icon(hwnd);
             crate::window_motion::install(hwnd, crate::shell::resync_visibility);
             crate::activation::install(hwnd);
             if !options.test {

@@ -1,5 +1,6 @@
 //! The process details pane: the selected row looked up in the snapshot, or this computer's parts.
 use super::*;
+use crate::frontend::widgets::{ButtonExt, Tone};
 use crate::frontend::charts::{bit_rate, byte_rate};
 use crate::frontend::units::{ByteUnit, ByteUnitExt};
 use alcor_core::ExtraCounters;
@@ -13,9 +14,9 @@ mod sheet;
 
 impl Desktop {
     /// Whether the process page shows its details pane now: only when enabled
-    /// and a process (or multi-selection) is actually selected.
+    /// (or temporarily revealed for a picked/explicit row) and a process is selected.
     pub(in crate::frontend) fn details_shown(&self) -> bool {
-        if self.process.details_mode == DetailsMode::Closed {
+        if self.process.details_mode == DetailsMode::Closed && !self.process.details_ephemeral {
             return false;
         }
         if !self.picked_rows().is_empty() {
@@ -32,6 +33,7 @@ impl Desktop {
             DetailsMode::Closed => DetailsMode::Closed,
             DetailsMode::Open | DetailsMode::Auto => DetailsMode::Auto,
         };
+        self.process.details_ephemeral = false;
         self.process.details_mode = normalized;
         self.prefs.set("detailsPanel", normalized.key());
     }
@@ -58,10 +60,11 @@ impl Desktop {
             .collect();
         self.open_popup(items, window, cx);
     }
-    /// A row asked for its details: a hidden pane opens in selection mode.
+    /// A row asked for its details (crosshair window pick, double-click/Enter,
+    /// or context menu): opens ephemerally without overwriting `Closed`.
     pub(in crate::frontend) fn reveal_details(&mut self) {
         if self.process.details_mode == DetailsMode::Closed {
-            self.set_details_mode(DetailsMode::Auto);
+            self.process.details_ephemeral = true;
         }
     }
 }
@@ -261,7 +264,13 @@ impl Desktop {
     /// join are sampled at once; not for the pane while paused, as that
     /// would move the list held still.
     pub(in crate::frontend) fn sync_extra_counters(&self, fill: bool) {
-        let rows = if columns::Preferences::load(&self.prefs).needs_extra_counters() {
+        let shown = columns::Preferences::load(&self.prefs);
+        crate::commands::set_signature_checks(
+            self.host.app(),
+            shown.shows_signatures()
+                || alcor_view_logic::name_marks::Shown::load(&self.prefs).signature,
+        );
+        let rows = if shown.needs_extra_counters() {
             ExtraCounters::All
         } else if self.nav.page == Page::Processes && self.details_shown() {
             let pids = |members: &mut dyn Iterator<Item = &alcor_core::ProcessRow>| {
@@ -306,11 +315,24 @@ impl Desktop {
         let target = self
             .details_pick(key)
             .and_then(|picked| picked.process)
-            .map(|p| (p.pid, p.path.as_deref().map(str::to_owned)));
-        if let Some((pid, path)) = target {
+            .map(|p| {
+                let path = p.path.as_deref().map(str::to_owned);
+                (p.pid, path, p.signature.is_none())
+            });
+        if let Some((pid, path, unchecked)) = target {
             // Past the latest few, only this row's details stay.
             if self.held.details.len() > 8 {
                 self.held.details.retain(|held, _| held == key);
+                self.held.signatures.retain(|held, _| held == key);
+            }
+            if unchecked && let Some(path) = path.clone() {
+                self.request(
+                    crate::app_command::AppCommand::CheckSignature { path },
+                    Some(Answer::Signature(key.to_owned())),
+                    crate::app_command::RequestMeta::default(),
+                    window,
+                    cx,
+                );
             }
             self.request(
                 crate::app_command::AppCommand::ProcessDetails { pid, path },
@@ -547,16 +569,45 @@ impl Desktop {
         let mono = theme::mono_font();
         let mut subtitle = div().mt(px(2.)).text_color(p.muted).child(if picked.group {
             format!(
-                "{} · {}",
+                "{} {}",
                 process.name,
                 tr!("details.group.count", count = picked.members.len())
             )
+        } else if let Some(role) = process
+            .subprocess
+            .as_deref()
+            .filter(|s| s.work_units.is_empty())
+            .and_then(|s| s.role)
+            .and_then(model::subprocess_role_text)
+        {
+            format!("{} {role}", process.name)
         } else {
             process.name.to_string()
         });
         if let Some(company) = process.company.as_deref().filter(|c| !c.is_empty()) {
             subtitle = subtitle.child(company.to_owned());
         }
+        let inspector = (!picked.group && process.create_time.0 > 0).then(|| {
+            self.details_icon_button(
+                "process-inspector",
+                "SearchIcon",
+                label("details.inspector.title"),
+                FrontendAction::Dialog(
+                    "inspector".into(),
+                    json!({
+                        "pid": process.pid,
+                        "createTime": process.create_time,
+                        "name": process.name,
+                    }),
+                ),
+                px(14.),
+                cx,
+            )
+            .child(crate::frontend::layout::anchor_probe(
+                "process-inspector",
+                self.nav.anchors.clone(),
+            ))
+        });
         let controls = div()
             .flex()
             .flex_col()
@@ -566,6 +617,7 @@ impl Desktop {
                 div()
                     .flex()
                     .gap(px(2.))
+                    .children(inspector)
                     .child(self.details_icon_button(
                         "copy-process-details",
                         "CopyIcon",
@@ -632,12 +684,17 @@ impl Desktop {
             );
         // A leak alert comes first after the heading: it is why to look here.
         let leak = self.leak_card(&picked.members, cx);
+        let member_pids: Vec<u32> = picked.members.iter().map(|m| m.pid).collect();
+        let win_ctrl = (self.options.fixture.is_none())
+            .then(|| self.details_window_control(process.pid, &member_pids, cx))
+            .flatten();
         let mut body = div()
             .flex()
             .flex_col()
             .child(head)
             .children(leak)
-            .child(charts);
+            .child(charts)
+            .children(win_ctrl);
 
         let hosted = self.hosted_service_list(&picked.members);
         if !hosted.is_empty() {
@@ -645,8 +702,19 @@ impl Desktop {
                 .child(self.details_section_title(tr!("details.services", count = hosted.len())))
                 .child(self.details_services(&hosted, cx));
         }
+        if !picked.group
+            && let Some(units) = process
+                .subprocess
+                .as_deref()
+                .map(|s| s.work_units.as_slice())
+                .filter(|u| !u.is_empty())
+        {
+            body = body
+                .child(self.details_section_title(tr!("details.tasks", count = units.len())))
+                .child(self.details_tasks(units));
+        }
 
-        let sheet = self.details_sheet(picked, info);
+        let sheet = self.details_sheet(key, picked, info);
         // One name width for every section, so the readings line up.
         let names = self.fact_name_width(
             [
@@ -728,6 +796,194 @@ impl Desktop {
         body.into_any_element()
     }
 
+    /// Embedded external Window Control section inside the right-hand Process Inspector drawer
+    /// (appears automatically for processes or app groups with a controllable visible window).
+    fn details_window_control(
+        &self,
+        pid: u32,
+        member_pids: &[u32],
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let p = self.nav.palette;
+        let hwnd = self
+            .process
+            .picked_window_hwnd
+            .filter(|(p_id, _)| {
+                *p_id == u64::from(pid) || member_pids.iter().any(|&mp| u64::from(mp) == *p_id)
+            })
+            .map(|(_, h)| h)
+            .or_else(|| crate::shell::alcor_window_ctrl::find_primary_window_for_pids(member_pids))?;
+        let win = crate::shell::alcor_window_ctrl::query_window_state(hwnd)?;
+        if !win.controllable {
+            return None;
+        }
+        let cur_opacity = self
+            .overlay
+            .inspector_win_opacity_preview
+            .filter(|(h, _)| *h == hwnd)
+            .map(|(_, v)| v)
+            .unwrap_or(win.opacity_pct);
+        let is_modified = win.topmost || cur_opacity < 100;
+        let top_now = win.topmost;
+
+        let pin_btn = self
+            .btn_small(
+                "inspector-win-topmost",
+                label("processes.window.topmost"),
+                Some("PinIcon"),
+                if top_now { Tone::Accent } else { Tone::Plain },
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                let next = !top_now;
+                if let Err(code) =
+                    crate::shell::alcor_window_ctrl::set_window_topmost_async(hwnd, next)
+                {
+                    let key = if code == "protected" {
+                        "processes.window.protected"
+                    } else {
+                        "processes.window.accessDenied"
+                    };
+                    this.notify_toast(widgets::ToastKind::Error, label(key));
+                } else if next
+                    && let Some(main_hwnd) = this.host.hwnd()
+                {
+                    use windows::Win32::UI::WindowsAndMessaging::{
+                        HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos,
+                    };
+                    let _ = unsafe {
+                        SetWindowPos(
+                            main_hwnd,
+                            Some(HWND_TOPMOST),
+                            0,
+                            0,
+                            0,
+                            0,
+                            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                        )
+                    };
+                }
+                cx.notify();
+            }));
+
+        let restore_btn = self
+            .btn_small(
+                "inspector-win-restore",
+                label("processes.window.restoreDefaults"),
+                Some("RestartIcon"),
+                Tone::Plain,
+            )
+            .inert(!is_modified)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.overlay.inspector_win_opacity_preview = None;
+                let _ = crate::shell::alcor_window_ctrl::restore_window_async(hwnd);
+                cx.notify();
+            }));
+
+        let slider = self.slider(
+            "inspector-win-opacity",
+            f32::from(cur_opacity),
+            20.0,
+            100.0,
+            1.0,
+            132.0,
+            format!("{cur_opacity}%"),
+            false,
+            move |this, val, _, _| {
+                let pct = val.round().clamp(20.0, 100.0) as u8;
+                this.overlay.inspector_win_opacity_preview = Some((hwnd, pct));
+                let _ = crate::shell::alcor_window_ctrl::set_window_opacity_async(hwnd, pct);
+            },
+            move |this, val, _, _| {
+                let pct = val.round().clamp(20.0, 100.0) as u8;
+                this.overlay.inspector_win_opacity_preview = Some((hwnd, pct));
+                if let Err(code) =
+                    crate::shell::alcor_window_ctrl::set_window_opacity_async(hwnd, pct)
+                {
+                    let key = if code == "protected" {
+                        "processes.window.protected"
+                    } else {
+                        "processes.window.accessDenied"
+                    };
+                    this.notify_toast(widgets::ToastKind::Error, label(key));
+                }
+            },
+            cx,
+        );
+
+        let dim_text = format!("{} × {}", win.width, win.height);
+        Some(
+            div()
+                .mt(px(12.))
+                .p(px(10.))
+                .rounded(px(8.))
+                .border_1()
+                .border_color(p.stroke)
+                .bg(p.layer)
+                .flex()
+                .flex_col()
+                .gap(px(8.))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.))
+                                .text_size(theme::font(12.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(p.ink)
+                                .child(label("details.section.windowControl"))
+                                .when(win.hung, |d| {
+                                    d.child(
+                                        div()
+                                            .px(px(6.))
+                                            .py(px(1.))
+                                            .rounded(px(4.))
+                                            .bg(p.danger.opacity(0.14))
+                                            .text_size(theme::font(11.))
+                                            .text_color(p.danger)
+                                            .child(label("processes.window.hung")),
+                                    )
+                                }),
+                        )
+                        .child(
+                            div()
+                                .text_size(theme::font(11.5))
+                                .font_family(theme::mono_font())
+                                .text_color(p.muted)
+                                .child(dim_text),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(pin_btn)
+                        .child(restore_btn),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .text_size(theme::font(12.))
+                                .text_color(p.muted)
+                                .child(label("processes.window.opacity")),
+                        )
+                        .child(slider),
+                )
+                .into_any_element(),
+        )
+    }
+
     /// The width of the fact names' box: the longest name on one line, at
     /// least `FACT_NAME_WIDTH` and at most `FACT_NAME_SHARE` of the content.
     fn fact_name_width<'a>(
@@ -788,6 +1044,7 @@ impl Desktop {
                         .text_color(p.faint)
                         .child(fact.text)
                         .into_any_element(),
+                    Look::Alert => div().text_color(p.io).child(fact.text).into_any_element(),
                     Look::Hinted(id, tip) => div()
                         .id(SharedString::from(id))
                         .child(fact.text)
@@ -921,6 +1178,25 @@ impl Desktop {
         list.into_any_element()
     }
 
+    fn details_tasks(&self, units: &[alcor_core::WorkUnit]) -> AnyElement {
+        let p = self.nav.palette;
+        let mut list = div().flex().flex_col().gap(px(2.));
+        for unit in units {
+            list = list.child(
+                div()
+                    .w_full()
+                    .px(px(8.))
+                    .py(px(3.))
+                    .rounded(px(4.))
+                    .text_size(theme::font(13.))
+                    .line_height(relative(1.4))
+                    .text_color(p.ink)
+                    .child(unit.title.to_string()),
+            );
+        }
+        list.into_any_element()
+    }
+
     /// An app group's processes, busiest first; a click opens one on its own.
     fn details_members(
         &self,
@@ -937,8 +1213,31 @@ impl Desktop {
         let mut list = div().flex().flex_col().gap(px(2.)).font_features(tabular());
         for member in sorted {
             let pid = member.pid;
-            let tip = tr!("details.group.open", pid = pid);
+            let pid_text = format!("{} {pid}", label("processes.column.pid.label"));
+            let sub = model::subprocess_label(member);
+            let open_tip = tr!("details.group.open", pid = pid);
+            let tip = match &sub {
+                Some(sub) => format!("{sub}  {open_tip}"),
+                None => open_tip,
+            };
             let target = json!({"pid": pid, "createTime": member.create_time.0});
+            let lead = match sub {
+                Some(sub) => div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_baseline()
+                    .gap(px(6.))
+                    .child(div().flex_1().min_w_0().truncate().child(sub))
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_size(theme::font(12.))
+                            .text_color(p.faint)
+                            .child(pid_text),
+                    ),
+                None => div().flex_1().min_w_0().overflow_hidden().child(pid_text),
+            };
             list = list.child(
                 Button::new(SharedString::from(format!(
                     "group-member-{}",
@@ -955,13 +1254,7 @@ impl Desktop {
                 .hover(move |style| style.bg(p.hover))
                 .accessibility_label(tip.clone())
                 .tooltip(move |window, cx| widgets::tooltip(tip.clone(), window, cx))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .child(format!("{} {pid}", label("processes.column.pid.label"))),
-                )
+                .child(lead)
                 .child(
                     div()
                         .w(px(56.))
@@ -1123,7 +1416,7 @@ impl Desktop {
             .child(controls)
     }
 
-    fn details_process_icon(
+    pub(in crate::frontend) fn details_process_icon(
         &self,
         process: &alcor_core::ProcessRow,
         _window: &mut Window,

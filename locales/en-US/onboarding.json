@@ -22,7 +22,7 @@
     "title": "Display and refresh",
     "body": "Choose the navigation position, animations and refresh rate.",
     "nav": "Navigation position",
-    "navHint": "The side pane shows only icons by default and expands to show page names.",
+    "navHint": "The side pane shows only icons when collapsed and expands to show page names.",
     "motion": "Interface animations",
     "motionHint": "Transitions when switching pages and opening menus and dialogs.",
     "chart": "Chart animations",
@@ -69,7 +69,7 @@
   },
   "privilege": {
     "title": "Privileged service (optional)",
-    "body": "By default, Alcor runs as a standard user, so it can't read information about some system processes or end or adjust them. The optional privileged service runs in the background as SYSTEM. With it, Alcor can:",
+    "body": "Alcor runs as a standard user, so it can't read information about some system processes or end or adjust them. The optional privileged service runs in the background as SYSTEM. With it, Alcor can:",
     "bodyElevated": "Alcor is running as administrator, so process management does not need the privileged service; kernel sensors and Task Manager replacement still do. The optional privileged service runs in the background as SYSTEM. With it, Alcor can:",
     "features": {
       "end": "End, suspend or resume other users' processes (except critical system processes)",
@@ -93,7 +93,7 @@
     "needsService": "Install and start the privileged service first. An existing service that cannot connect can be updated in Settings.",
     "configureService": "Set up service",
     "enable": "Enable kernel sensors",
-    "later": "Off by default. Select Next to skip this option and enable it later in Settings → Permissions.",
+    "later": "Select Next to skip this option and enable it later in Settings → Permissions.",
     "manage": "View readings on the Performance page and turn sensors off in Settings → Permissions. Turning them off does not uninstall the shared driver."
   },
   "taskManager": {
@@ -115,7 +115,7 @@
     "ai": "Turn on Settings → AI access to let AI clients on this computer read processes, performance and history through MCP",
     "reopen": "This guide can be reopened anytime from the About page."
   },
-  "administrator": "Allow Alcor to run automatically as administrator to manage other users’ processes and startup items. Off by default; Windows requests authorization when first enabled.",
+  "administrator": "Allow Alcor to run automatically as administrator to manage other users’ processes and startup items. Windows requests authorization when first enabled.",
   "permissions": {
     "title": "Welcome to Alcor",
     "body": "Enable recommended permissions to unlock full process visibility, kernel hardware sensors, and elevated controls.",
@@ -132,10 +132,10 @@
     "title": "Core Features",
     "body": "Explore Alcor's built-in monitoring, taskbar widgets, and hardware instant replay below:",
     "desktopHint": "Floating performance overlay with custom placement and live game FPS display.",
-    "mediaTitle": "Taskbar media widget",
+    "mediaTitle": "Taskbar player",
     "mediaHint": "Shows the playing track with marquee scrolling and an interactive seekbar.",
     "taskbarHint": "Displays live system metrics directly on the Windows taskbar.",
-    "lockKeysTitle": "Lock-key HUD",
+    "lockKeysTitle": "Lock-key alerts",
     "lockKeysHint": "Shows status notifications when Caps, Num, or Scroll Lock toggles.",
     "screenshotTitle": "Quick screenshot",
     "screenshotHint": "Zero idle overhead; captures a lossless PNG instantly when the hotkey is pressed.",

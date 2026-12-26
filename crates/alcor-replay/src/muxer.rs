@@ -2,8 +2,10 @@ use crate::audio::{AudioChunk, TARGET_CHANNELS, TARGET_SAMPLE_RATE};
 use crate::capability::VideoCodec;
 use crate::encoder::EncodedVideoPacket;
 use crate::ring_buffer::ReplaySegment;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc;
 use windows::Win32::Media::MediaFoundation::{
     IMFAttributes, IMFSinkWriter, MF_MT_AUDIO_AVG_BYTES_PER_SECOND, MF_MT_AUDIO_BITS_PER_SAMPLE,
     MF_MT_AUDIO_BLOCK_ALIGNMENT, MF_MT_AUDIO_NUM_CHANNELS, MF_MT_AUDIO_SAMPLES_PER_SECOND,
@@ -285,6 +287,137 @@ fn plan_audio_stream<'a>(
     ops
 }
 
+/// Stateful sample-counted scheduler for live MP4 recording audio chunks.
+/// Guarantees strictly monotonic `start_frame` values across chunks, bridges
+/// silence gaps, trims overlaps, and stays pause-aware.
+struct LiveAudioScheduler {
+    sr: u32,
+    channels: usize,
+    written_frames: u64,
+}
+
+impl LiveAudioScheduler {
+    fn new(sr: u32, channels: usize) -> Self {
+        Self {
+            sr: sr.max(1),
+            channels: channels.max(1),
+            written_frames: 0,
+        }
+    }
+
+    fn schedule_chunk<'a>(
+        &mut self,
+        chunk: &'a AudioChunk,
+        origin_qpc_us: u64,
+        total_paused_us: u64,
+    ) -> Vec<PlannedAudioSample<'a>> {
+        let mut ops = Vec::with_capacity(4);
+        let chunk_ch = chunk.channels.max(1) as usize;
+        let chunk_sr = chunk.sample_rate.max(1) as u64;
+        let (total_frames, is_silent) = if !chunk.pcm_f32.is_empty() {
+            (chunk.pcm_f32.len() / chunk_ch, false)
+        } else if chunk.silent_frames > 0 {
+            (chunk.silent_frames as usize, true)
+        } else {
+            return ops;
+        };
+        if total_frames == 0 {
+            return ops;
+        }
+
+        let eff_origin = origin_qpc_us.saturating_add(total_paused_us);
+        let chunk_dur_us = ((total_frames as u64) * 1_000_000) / chunk_sr;
+        let chunk_end_qpc = chunk.qpc_us.saturating_add(chunk_dur_us);
+        if chunk_end_qpc <= eff_origin {
+            return ops;
+        }
+
+        let mut start_frame = 0usize;
+        let effective_qpc = if chunk.qpc_us < eff_origin {
+            let skip_us = eff_origin - chunk.qpc_us;
+            let skip_f = ((skip_us as u128 * chunk_sr as u128) / 1_000_000) as usize;
+            if skip_f >= total_frames {
+                return ops;
+            }
+            start_frame = skip_f;
+            eff_origin
+        } else {
+            chunk.qpc_us
+        };
+
+        let rel_us = effective_qpc.saturating_sub(eff_origin);
+        let target_frame = ((rel_us as u128 * self.sr as u128) / 1_000_000) as u64;
+        let tolerance_frames = (self.sr as u64 * 20) / 1000;
+
+        if target_frame > self.written_frames.saturating_add(tolerance_frames) {
+            let gap = (target_frame - self.written_frames).min(self.sr as u64 * 5);
+            push_silence_ops(&mut ops, self.sr, &mut self.written_frames, gap);
+        } else if self.written_frames > target_frame.saturating_add(tolerance_frames) {
+            let overlap = (self.written_frames - target_frame) as usize;
+            if start_frame + overlap >= total_frames {
+                return ops;
+            }
+            start_frame += overlap;
+        }
+
+        let rem_frames = total_frames - start_frame;
+        if rem_frames == 0 {
+            return ops;
+        }
+
+        if is_silent {
+            push_silence_ops(
+                &mut ops,
+                self.sr,
+                &mut self.written_frames,
+                rem_frames as u64,
+            );
+        } else if chunk_ch == self.channels {
+            let slice = &chunk.pcm_f32[start_frame * self.channels..];
+            let sample_rel_us = ((self.written_frames as u128 * 1_000_000) / self.sr as u128) as u64;
+            ops.push(PlannedAudioSample {
+                rel_us: sample_rel_us,
+                start_frame: self.written_frames,
+                frames: rem_frames,
+                payload: AudioPayload::StereoF32(slice),
+            });
+            self.written_frames = self.written_frames.saturating_add(rem_frames as u64);
+        } else {
+            let mut tmp = Vec::with_capacity(rem_frames * self.channels);
+            for f in start_frame..total_frames {
+                let l = chunk.pcm_f32[f * chunk_ch];
+                let r = if chunk_ch >= 2 {
+                    chunk.pcm_f32[f * chunk_ch + 1]
+                } else {
+                    l
+                };
+                tmp.push(l);
+                tmp.push(r);
+            }
+            let sample_rel_us = ((self.written_frames as u128 * 1_000_000) / self.sr as u128) as u64;
+            ops.push(PlannedAudioSample {
+                rel_us: sample_rel_us,
+                start_frame: self.written_frames,
+                frames: rem_frames,
+                payload: AudioPayload::OwnedStereoF32(tmp),
+            });
+            self.written_frames = self.written_frames.saturating_add(rem_frames as u64);
+        }
+        ops
+    }
+
+    fn pad_trailing(&mut self, video_end_us: u64) -> Vec<PlannedAudioSample<'static>> {
+        let mut ops = Vec::new();
+        let target_frames = ((video_end_us as u128 * self.sr as u128) / 1_000_000) as u64;
+        let tolerance_frames = (self.sr as u64 * 20) / 1000;
+        if target_frames > self.written_frames.saturating_add(tolerance_frames) {
+            let pad = (target_frames - self.written_frames).min(self.sr as u64 * 3);
+            push_silence_ops(&mut ops, self.sr, &mut self.written_frames, pad);
+        }
+        ops
+    }
+}
+
 /// Exports buffered video+audio segments to a standard fast-start MP4 file via MF SinkWriter.
 ///
 /// Video and audio samples are interleaved in chronological timestamp order without cloning
@@ -510,6 +643,475 @@ pub fn export_segments_to_mp4(
     Ok(())
 }
 
+/// Minimum free space kept on the destination volume during live recording (1 GiB).
+pub const RECORD_MIN_FREE_BYTES: u64 = 1_073_741_824;
+
+/// Queries available free bytes on the volume hosting `dir` via Win32 `GetDiskFreeSpaceExW`.
+pub fn available_disk_bytes(dir: &Path) -> Option<u64> {
+    use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+    let wide: Vec<u16> = dir
+        .as_os_str()
+        .to_string_lossy()
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let mut free_avail = 0u64;
+    unsafe {
+        GetDiskFreeSpaceExW(
+            PCWSTR(wide.as_ptr()),
+            Some(&mut free_avail),
+            None,
+            None,
+        )
+        .ok()?;
+    }
+    Some(free_avail)
+}
+
+enum LiveRecMsg {
+    Video(EncodedVideoPacket),
+    Audio(AudioChunk),
+    Pause(u64),
+    Resume(u64),
+    Finish(mpsc::Sender<anyhow::Result<PathBuf>>),
+}
+
+/// Incremental streaming MP4 recorder using a dedicated Media Foundation `IMFSinkWriter`
+/// thread. Writes directly to `.<stem>.part.mp4` and atomically renames to `<stem>.mp4` on
+/// clean finalization, keeping RAM flat even for multi-hour 4K60 recordings.
+pub struct LiveMp4Recorder {
+    tx: Option<mpsc::Sender<LiveRecMsg>>,
+    handle: Option<std::thread::JoinHandle<()>>,
+    pub final_path: PathBuf,
+    pub recorded_ms: Arc<AtomicU64>,
+    pub bytes_written: Arc<AtomicU64>,
+    pub disk_low: Arc<AtomicBool>,
+    pub write_failed: Arc<AtomicBool>,
+}
+
+impl LiveMp4Recorder {
+    #[allow(clippy::too_many_arguments)]
+    pub fn start(
+        final_path: PathBuf,
+        codec: VideoCodec,
+        width: u32,
+        height: u32,
+        fps: u32,
+        bitrate_mbps: u32,
+        is_10bit_hdr: bool,
+        sequence_header: Option<Vec<u8>>,
+        with_audio: bool,
+    ) -> anyhow::Result<Self> {
+        if let Some(parent) = final_path.parent() {
+            std::fs::create_dir_all(parent)?;
+            if let Some(free) = available_disk_bytes(parent)
+                && free < RECORD_MIN_FREE_BYTES
+            {
+                return Err(anyhow::anyhow!("disk_low"));
+            }
+        }
+        let stem = final_path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("Record");
+        let part_path = final_path.with_file_name(format!(".{stem}.part.mp4"));
+
+        let (tx, rx) = mpsc::channel::<LiveRecMsg>();
+        let (init_tx, init_rx) = mpsc::channel::<anyhow::Result<()>>();
+        let recorded_ms = Arc::new(AtomicU64::new(0));
+        let bytes_written = Arc::new(AtomicU64::new(0));
+        let disk_low = Arc::new(AtomicBool::new(false));
+        let write_failed = Arc::new(AtomicBool::new(false));
+
+        let rec_ms_c = recorded_ms.clone();
+        let bytes_c = bytes_written.clone();
+        let disk_low_c = disk_low.clone();
+        let fail_c = write_failed.clone();
+        let final_c = final_path.clone();
+        let part_c = part_path.clone();
+
+        let handle = std::thread::Builder::new()
+            .name("alcor-rec-writer".into())
+            .spawn(move || {
+                alcor_core::qos::apply_background_eco_qos();
+                let _com = ComGuard::init_mta();
+                unsafe {
+                    if let Err(e) = MFStartup(MF_VERSION, MFSTARTUP_LITE) {
+                        let _ = init_tx.send(Err(anyhow::anyhow!("MFStartup failed: {e}")));
+                        return;
+                    }
+                    let writer_init: anyhow::Result<(IMFSinkWriter, u32, Option<u32>)> = (|| {
+                        let wide_url: Vec<u16> = part_c
+                            .as_os_str()
+                            .to_string_lossy()
+                            .encode_utf16()
+                            .chain(std::iter::once(0))
+                            .collect();
+                        let mut attrs: Option<IMFAttributes> = None;
+                        MFCreateAttributes(&mut attrs, 2)?;
+                        if let Some(ref a) = attrs {
+                            let _ = a.SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1);
+                            let _ = a.SetUINT32(&MF_SINK_WRITER_DISABLE_THROTTLING, 1);
+                        }
+                        let writer: IMFSinkWriter = MFCreateSinkWriterFromURL(
+                            PCWSTR(wide_url.as_ptr()),
+                            None,
+                            attrs.as_ref(),
+                        )?;
+
+                        let video_subtype = match codec {
+                            VideoCodec::Av1 => MFVideoFormat_AV1,
+                            VideoCodec::Hevc => MFVideoFormat_HEVC,
+                            VideoCodec::H264 => MFVideoFormat_H264,
+                        };
+                        let v_type = MFCreateMediaType()?;
+                        v_type.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
+                        v_type.SetGUID(&MF_MT_SUBTYPE, &video_subtype)?;
+                        v_type.SetUINT32(
+                            &MF_MT_AVG_BITRATE,
+                            bitrate_mbps.saturating_mul(1_000_000),
+                        )?;
+                        v_type.SetUINT64(
+                            &MF_MT_FRAME_SIZE,
+                            ((width as u64) << 32) | (height as u64),
+                        )?;
+                        v_type.SetUINT64(&MF_MT_FRAME_RATE, ((fps as u64) << 32) | 1u64)?;
+                        v_type.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, (1u64 << 32) | 1u64)?;
+                        v_type.SetUINT32(
+                            &MF_MT_INTERLACE_MODE,
+                            MFVideoInterlace_Progressive.0 as u32,
+                        )?;
+                        if is_10bit_hdr {
+                            let _ = v_type.SetUINT32(
+                                &MF_MT_VIDEO_PRIMARIES,
+                                MFVideoPrimaries_BT2020.0 as u32,
+                            );
+                            let _ = v_type.SetUINT32(
+                                &MF_MT_TRANSFER_FUNCTION,
+                                MFVideoTransFunc_2084.0 as u32,
+                            );
+                            let _ = v_type.SetUINT32(
+                                &MF_MT_YUV_MATRIX,
+                                MFVideoTransferMatrix_BT2020_10.0 as u32,
+                            );
+                        } else {
+                            let _ = v_type.SetUINT32(
+                                &MF_MT_VIDEO_PRIMARIES,
+                                MFVideoPrimaries_BT709.0 as u32,
+                            );
+                            let _ = v_type.SetUINT32(
+                                &MF_MT_TRANSFER_FUNCTION,
+                                MFVideoTransFunc_709.0 as u32,
+                            );
+                            let _ = v_type.SetUINT32(
+                                &MF_MT_YUV_MATRIX,
+                                MFVideoTransferMatrix_BT709.0 as u32,
+                            );
+                        }
+                        let _ = v_type.SetUINT32(
+                            &MF_MT_VIDEO_NOMINAL_RANGE,
+                            MFNominalRange_16_235.0 as u32,
+                        );
+                        if let Some(ref hdr) = sequence_header
+                            && !hdr.is_empty()
+                        {
+                            let _ = v_type.SetBlob(&MF_MT_MPEG_SEQUENCE_HEADER, hdr);
+                        }
+                        let video_stream_idx = writer.AddStream(&v_type)?;
+                        writer.SetInputMediaType(video_stream_idx, &v_type, None)?;
+
+                        let sr = TARGET_SAMPLE_RATE;
+                        let ch = TARGET_CHANNELS as u32;
+                        let audio_stream_idx = if with_audio {
+                            let a_out = MFCreateMediaType()?;
+                            a_out.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)?;
+                            a_out.SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_AAC)?;
+                            a_out.SetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND, sr)?;
+                            a_out.SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, ch)?;
+                            a_out.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 16)?;
+                            a_out.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, 24000)?;
+
+                            let a_in = MFCreateMediaType()?;
+                            a_in.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)?;
+                            a_in.SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_Float)?;
+                            a_in.SetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND, sr)?;
+                            a_in.SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, ch)?;
+                            a_in.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 32)?;
+                            a_in.SetUINT32(&MF_MT_AUDIO_BLOCK_ALIGNMENT, ch * 4)?;
+                            a_in.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, sr * ch * 4)?;
+
+                            if let Ok(idx) = writer.AddStream(&a_out) {
+                                if writer.SetInputMediaType(idx, &a_in, None).is_ok() {
+                                    Some(idx)
+                                } else {
+                                    None
+                                }
+                            } else {
+                                None
+                            }
+                        } else {
+                            None
+                        };
+
+                        writer.BeginWriting()?;
+                        Ok((writer, video_stream_idx, audio_stream_idx))
+                    })();
+
+                    let (writer, video_idx, audio_idx) = match writer_init {
+                        Ok(w) => {
+                            let _ = init_tx.send(Ok(()));
+                            w
+                        }
+                        Err(e) => {
+                            let _ = std::fs::remove_file(&part_c);
+                            let _ = MFShutdown();
+                            let _ = init_tx.send(Err(e));
+                            return;
+                        }
+                    };
+
+                    let nominal_frame_us = (1_000_000u64 / fps.max(1) as u64).max(1_000);
+                    let mut origin_qpc_us: Option<u64> = None;
+                    let mut paused_since_qpc: Option<u64> = None;
+                    let mut total_paused_us: u64 = 0;
+                    let mut awaiting_keyframe = true;
+                    let mut last_video_pts: Option<u64> = None;
+                    let mut audio_sched =
+                        LiveAudioScheduler::new(TARGET_SAMPLE_RATE, TARGET_CHANNELS as usize);
+                    let mut wrote_any_video = false;
+                    let mut last_stat_check = std::time::Instant::now();
+                    let mut last_disk_check = std::time::Instant::now();
+                    let mut finish_reply: Option<mpsc::Sender<anyhow::Result<PathBuf>>> = None;
+
+                    while let Ok(msg) = rx.recv() {
+                        match msg {
+                            LiveRecMsg::Pause(qpc) => {
+                                if paused_since_qpc.is_none() {
+                                    paused_since_qpc = Some(qpc);
+                                }
+                            }
+                            LiveRecMsg::Resume(qpc) => {
+                                if let Some(ps) = paused_since_qpc.take() {
+                                    total_paused_us =
+                                        total_paused_us.saturating_add(qpc.saturating_sub(ps));
+                                    awaiting_keyframe = true;
+                                }
+                            }
+                            LiveRecMsg::Video(pkt) => {
+                                if paused_since_qpc.is_some()
+                                    || disk_low_c.load(Ordering::Relaxed)
+                                    || fail_c.load(Ordering::Relaxed)
+                                {
+                                    continue;
+                                }
+                                if awaiting_keyframe {
+                                    if !pkt.is_keyframe {
+                                        continue;
+                                    }
+                                    awaiting_keyframe = false;
+                                }
+                                let origin = *origin_qpc_us.get_or_insert(pkt.qpc_us);
+                                let raw_rel = pkt
+                                    .qpc_us
+                                    .saturating_sub(origin)
+                                    .saturating_sub(total_paused_us);
+                                let pts = match last_video_pts {
+                                    Some(prev) => raw_rel.max(prev.saturating_add(1_000)),
+                                    None => 0,
+                                };
+                                let dur = pkt
+                                    .duration_us
+                                    .clamp(1_000, nominal_frame_us.saturating_mul(2));
+                                let write_ok = (|| -> anyhow::Result<()> {
+                                    let buf = MFCreateMemoryBuffer(pkt.data.len() as u32)?;
+                                    let mut ptr = std::ptr::null_mut();
+                                    buf.Lock(&mut ptr, None, None)?;
+                                    std::ptr::copy_nonoverlapping(
+                                        pkt.data.as_ptr(),
+                                        ptr,
+                                        pkt.data.len(),
+                                    );
+                                    buf.Unlock()?;
+                                    buf.SetCurrentLength(pkt.data.len() as u32)?;
+                                    let sample = MFCreateSample()?;
+                                    sample.AddBuffer(&buf)?;
+                                    sample.SetSampleTime((pts as i64) * 10)?;
+                                    sample.SetSampleDuration((dur as i64) * 10)?;
+                                    if pkt.is_keyframe {
+                                        let _ = sample.SetUINT32(
+                                            &windows::Win32::Media::MediaFoundation::MFSampleExtension_CleanPoint,
+                                            1,
+                                        );
+                                    }
+                                    writer.WriteSample(video_idx, &sample)?;
+                                    Ok(())
+                                })();
+                                if write_ok.is_err() {
+                                    fail_c.store(true, Ordering::Release);
+                                } else {
+                                    last_video_pts = Some(pts);
+                                    wrote_any_video = true;
+                                    rec_ms_c.store(pts / 1_000, Ordering::Release);
+                                }
+
+                                if last_stat_check.elapsed() >= std::time::Duration::from_secs(1) {
+                                    last_stat_check = std::time::Instant::now();
+                                    if let Ok(md) = std::fs::metadata(&part_c) {
+                                        bytes_c.store(md.len(), Ordering::Release);
+                                    }
+                                }
+                                if last_disk_check.elapsed() >= std::time::Duration::from_secs(3) {
+                                    last_disk_check = std::time::Instant::now();
+                                    if let Some(parent) = part_c.parent()
+                                        && let Some(free) = available_disk_bytes(parent)
+                                        && free < RECORD_MIN_FREE_BYTES
+                                    {
+                                        disk_low_c.store(true, Ordering::Release);
+                                    }
+                                }
+                            }
+                            LiveRecMsg::Audio(chunk) => {
+                                let Some(a_idx) = audio_idx else { continue };
+                                let Some(origin) = origin_qpc_us else { continue };
+                                if paused_since_qpc.is_some()
+                                    || awaiting_keyframe
+                                    || disk_low_c.load(Ordering::Relaxed)
+                                    || fail_c.load(Ordering::Relaxed)
+                                {
+                                    continue;
+                                }
+                                let ops =
+                                    audio_sched.schedule_chunk(&chunk, origin, total_paused_us);
+                                for op in &ops {
+                                    let _ = write_planned_audio_sample(
+                                        &writer,
+                                        a_idx,
+                                        TARGET_SAMPLE_RATE,
+                                        TARGET_CHANNELS as usize,
+                                        op,
+                                        1.0,
+                                    );
+                                }
+                            }
+                            LiveRecMsg::Finish(reply) => {
+                                if let (Some(a_idx), Some(v_end)) = (audio_idx, last_video_pts) {
+                                    let tail_ops = audio_sched.pad_trailing(v_end);
+                                    for op in &tail_ops {
+                                        let _ = write_planned_audio_sample(
+                                            &writer,
+                                            a_idx,
+                                            TARGET_SAMPLE_RATE,
+                                            TARGET_CHANNELS as usize,
+                                            op,
+                                            1.0,
+                                        );
+                                    }
+                                }
+                                finish_reply = Some(reply);
+                                break;
+                            }
+                        }
+                    }
+
+                    let fin_res: anyhow::Result<PathBuf> = if wrote_any_video {
+                        let fin = writer.Finalize();
+                        drop(writer);
+                        let _ = MFShutdown();
+                        match fin {
+                            Ok(()) => {
+                                if let Err(e) = std::fs::rename(&part_c, &final_c) {
+                                    Err(anyhow::anyhow!("rename failed: {e}"))
+                                } else {
+                                    Ok(final_c.clone())
+                                }
+                            }
+                            Err(e) => {
+                                let _ = std::fs::remove_file(&part_c);
+                                Err(anyhow::anyhow!("finalize failed: {e}"))
+                            }
+                        }
+                    } else {
+                        drop(writer);
+                        let _ = MFShutdown();
+                        let _ = std::fs::remove_file(&part_c);
+                        Err(anyhow::anyhow!("no_frames"))
+                    };
+                    if let Some(reply) = finish_reply {
+                        let _ = reply.send(fin_res);
+                    }
+                }
+            })
+            .map_err(|e| anyhow::anyhow!("spawn writer failed: {e}"))?;
+
+        match init_rx.recv() {
+            Ok(Ok(())) => Ok(Self {
+                tx: Some(tx),
+                handle: Some(handle),
+                final_path,
+                recorded_ms,
+                bytes_written,
+                disk_low,
+                write_failed,
+            }),
+            Ok(Err(e)) => {
+                let _ = handle.join();
+                Err(e)
+            }
+            Err(_) => {
+                let _ = handle.join();
+                Err(anyhow::anyhow!("writer init aborted"))
+            }
+        }
+    }
+
+    pub fn push_video(&self, pkt: EncodedVideoPacket) {
+        if let Some(ref tx) = self.tx {
+            let _ = tx.send(LiveRecMsg::Video(pkt));
+        }
+    }
+
+    pub fn push_audio(&self, chunk: AudioChunk) {
+        if let Some(ref tx) = self.tx {
+            let _ = tx.send(LiveRecMsg::Audio(chunk));
+        }
+    }
+
+    pub fn pause(&self, qpc_us: u64) {
+        if let Some(ref tx) = self.tx {
+            let _ = tx.send(LiveRecMsg::Pause(qpc_us));
+        }
+    }
+
+    pub fn resume(&self, qpc_us: u64) {
+        if let Some(ref tx) = self.tx {
+            let _ = tx.send(LiveRecMsg::Resume(qpc_us));
+        }
+    }
+
+    pub fn finish(mut self) -> anyhow::Result<PathBuf> {
+        let (rtx, rrx) = mpsc::channel();
+        if let Some(tx) = self.tx.take() {
+            let _ = tx.send(LiveRecMsg::Finish(rtx));
+        }
+        if let Some(h) = self.handle.take() {
+            let _ = h.join();
+        }
+        rrx.recv().unwrap_or_else(|_| Err(anyhow::anyhow!("writer dropped")))
+    }
+}
+
+impl Drop for LiveMp4Recorder {
+    fn drop(&mut self) {
+        if let Some(tx) = self.tx.take() {
+            let (rtx, _rrx) = mpsc::channel();
+            let _ = tx.send(LiveRecMsg::Finish(rtx));
+        }
+        if let Some(h) = self.handle.take() {
+            let _ = h.join();
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -543,5 +1145,63 @@ mod tests {
         // Silent / noise-floor-only clip -> untouched (1.0)
         let silent = vec![0.0004f32; 9_600];
         assert!((compute_clip_makeup_gain(&[make_op(silent)]) - 1.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn live_audio_scheduler_advances_start_frame_monotonically_with_gaps_and_pause() {
+        let mut sched = LiveAudioScheduler::new(48_000, 2);
+        let origin = 1_000_000u64;
+        // 20ms stereo chunk (960 frames) at t=0
+        let c1 = AudioChunk {
+            qpc_us: origin,
+            sample_rate: 48_000,
+            channels: 2,
+            pcm_f32: vec![0.25f32; 960 * 2],
+            silent_frames: 0,
+        };
+        let ops1 = sched.schedule_chunk(&c1, origin, 0);
+        assert_eq!(ops1.len(), 1);
+        assert_eq!(ops1[0].start_frame, 0);
+        assert_eq!(ops1[0].frames, 960);
+
+        // Next contiguous chunk at t=20ms -> start_frame must be 960, NOT 0!
+        let c2 = AudioChunk {
+            qpc_us: origin + 20_000,
+            sample_rate: 48_000,
+            channels: 2,
+            pcm_f32: vec![0.25f32; 960 * 2],
+            silent_frames: 0,
+        };
+        let ops2 = sched.schedule_chunk(&c2, origin, 0);
+        assert_eq!(ops2.len(), 1);
+        assert_eq!(ops2[0].start_frame, 960);
+        assert_eq!(ops2[0].frames, 960);
+
+        // 100ms gap at t=140ms -> bridges 100ms silence then emits audio at frame 6720
+        let c3 = AudioChunk {
+            qpc_us: origin + 140_000,
+            sample_rate: 48_000,
+            channels: 2,
+            pcm_f32: vec![0.25f32; 960 * 2],
+            silent_frames: 0,
+        };
+        let ops3 = sched.schedule_chunk(&c3, origin, 0);
+        assert!(ops3.len() >= 2, "expected silence bridge + audio chunk");
+        assert_eq!(ops3[0].start_frame, 1920);
+        let last = ops3.last().unwrap();
+        assert_eq!(last.start_frame, 6720);
+        assert_eq!(last.frames, 960);
+
+        // Pause of 500ms: chunk at origin + 660ms with total_paused=500ms -> rel=160ms (frame 7680)
+        let c4 = AudioChunk {
+            qpc_us: origin + 660_000,
+            sample_rate: 48_000,
+            channels: 2,
+            pcm_f32: vec![0.25f32; 960 * 2],
+            silent_frames: 0,
+        };
+        let ops4 = sched.schedule_chunk(&c4, origin, 500_000);
+        assert_eq!(ops4.len(), 1);
+        assert_eq!(ops4[0].start_frame, 7680);
     }
 }

@@ -28,6 +28,12 @@ impl Context {
         }
     }
 
+    pub fn shutdown(&self) {
+        self.network.shutdown();
+        self.sensors.shutdown();
+        self.disk.shutdown();
+    }
+
     #[cfg(test)]
     pub fn testing() -> Self {
         Self {
@@ -81,8 +87,16 @@ pub fn execute(operation: Operation, context: &Context, client_pid: u32) -> Repl
             return Reply::Handles(crate::handles::scan_local(paths));
         }
         Operation::NetworkSnapshot => return Reply::Network(context.network.snapshot()),
+        Operation::MemorySnapshot {} => return Reply::Memory(context.sensors.memory()),
+        Operation::SmuTableSample {} => {
+            return Reply::SmuTable(Box::new(crate::sensors::sample_smu_table(
+                |at, tolerance| context.sensors.table_reference(at, tolerance),
+            )));
+        }
         Operation::SensorSnapshot {} => {
-            return Reply::Sensors(Box::new(context.sensors.snapshot()));
+            let mut frame = context.sensors.snapshot();
+            frame.memory_snapshot_available = true;
+            return Reply::Sensors(Box::new(frame));
         }
         Operation::FpsControl {
             enabled,

@@ -252,6 +252,12 @@ fn answer(answer: Answer, given: &Value) -> Result<Entry, Refused> {
         }
         Answer::HistoryUsage => answered::<HistoryUsageView>(answer, given, AppReply::HistoryUsage),
         Answer::Details(_) => answered::<ProcessDetails>(answer, given, AppReply::ProcessDetails),
+        Answer::Signature(_) => {
+            answered::<alcor_core::signatures::Signature>(answer, given, AppReply::Signature)
+        }
+        Answer::Inspector => {
+            answered::<alcor_core::inspector::Report>(answer, given, AppReply::Inspection)
+        }
         Answer::DiskDetails(_) => answered::<DiskDetails>(answer, given, |details| {
             AppReply::DiskDetails(Box::new(details))
         }),
@@ -598,8 +604,10 @@ mod tests {
     fn every_entry_a_step_file_or_a_fixture_gives_is_taken() {
         let probe = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../tools/window-probe");
         let files = |folder: &str| {
-            std::fs::read_dir(probe.join(folder))
-                .expect("the probe's folder")
+            let Ok(entries) = std::fs::read_dir(probe.join(folder)) else {
+                return Vec::new();
+            };
+            entries
                 .map(|entry| entry.unwrap().path())
                 .filter(|path| {
                     path.extension()

@@ -8,7 +8,7 @@
 //! sample and the history files: it never samples again, wakes the interface
 //! or touches a disk's details.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -21,7 +21,7 @@ use alcor_core::services::ServiceInfo;
 use alcor_core::startup::StartupItem;
 use alcor_core::{BirthTime, ProcessBirthMs, Snapshot};
 use alcor_service::user_pipe;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::native_runtime::Host;
 
@@ -278,18 +278,6 @@ impl Sources for HostSources {
             .clone()
     }
 
-    fn history(&self, read: &mut dyn FnMut(&Path)) {
-        // Held while reading: the folder is not moved meanwhile.
-        let dir = self.host.history_dir().read();
-        if dir.is_dir() {
-            read(&dir);
-        }
-    }
-
-    fn recording(&self) -> bool {
-        self.host.history_dir().recording_allowed && self.host.settings().get().history
-    }
-
     fn services(&self) -> Result<Vec<ServiceInfo>, String> {
         alcor_app::commands::list_services(&self.host.app().services)
             .map_err(|_| "The list of Windows services could not be read.".to_owned())
@@ -309,6 +297,486 @@ impl Sources for HostSources {
 
     fn folders(&self) -> &[(String, &'static str)] {
         &self.folders
+    }
+
+    fn gaming_telemetry(&self) -> Value {
+        let (etw_snap, cached_rtss) = crate::shell::alcor_telemetry::latest_fps_for_telemetry();
+        let settings = self.host.settings().get();
+        let rtss_snap = cached_rtss.or_else(|| {
+            if settings.alcor.rtss.enabled {
+                crate::shell::alcor_rtss::poll_sample(&settings.alcor.rtss)
+            } else {
+                None
+            }
+        });
+        let r1 = |v: f32| (v > 0.0 && v.is_finite()).then(|| (v * 10.0).round() / 10.0);
+        let r2 = |v: f32| (v > 0.0 && v.is_finite()).then(|| (v * 100.0).round() / 100.0);
+        if let Some(r) = rtss_snap {
+            return json!({
+                "source": "rtss",
+                "fps": r1(r.fps),
+                "frametimeMs": r2(r.frametime_ms),
+                "low1Fps": r1(r.low_1_fps),
+                "low01Fps": r1(r.low_01_fps),
+                "avgFps": r1(r.avg_fps),
+                "graphicsApi": r.api,
+            });
+        }
+        if let Some(f) = etw_snap.filter(|f| f.active) {
+            return json!({
+                "source": "etw",
+                "fps": r1(f.fps),
+                "low1Fps": r1(f.fps_1_percent_low),
+                "frametimeMs": r2(f.frametime_ms),
+                "processName": if f.process_name.is_empty() { None } else { Some(f.process_name) },
+            });
+        }
+        json!({ "source": "idle", "fps": null })
+    }
+
+    fn system_specs(&self) -> Value {
+        static CACHED_INV: std::sync::OnceLock<alcor_core::hardware::HardwareInventory> =
+            std::sync::OnceLock::new();
+        let inv = CACHED_INV.get_or_init(alcor_core::hardware::collect_hardware_inventory);
+        json!({
+            "boardManufacturer": inv.board_manufacturer,
+            "boardProduct": inv.board_product,
+            "osName": inv.os_name,
+            "osDetail": inv.os_detail,
+            "memoryModules": inv.memory_modules,
+            "monitors": inv.monitors,
+            "audioDevices": inv.audio_devices,
+        })
+    }
+
+    fn recording_status(&self) -> Value {
+        crate::shell::alcor_runtime::mcp_recording_status(&self.host)
+    }
+
+    fn health_audit(&self) -> Value {
+        let hung = crate::shell::alcor_window_ctrl::scan_hung_pids();
+        let startup_missing: Vec<Value> = self
+            .startup()
+            .into_iter()
+            .filter(|s| !s.exists)
+            .map(|s| {
+                json!({
+                    "name": s.name,
+                    "location": s.location,
+                    "enabled": s.enabled,
+                })
+            })
+            .collect();
+        let (leaks, top_net): (Value, Vec<Value>) = if let Some(snap) = self.snapshot() {
+            let mut net_rows: Vec<_> = snap
+                .processes
+                .iter()
+                .filter(|p| p.net_received.saturating_add(p.net_sent) > 0)
+                .collect();
+            net_rows.sort_by(|a, b| {
+                b.net_received
+                    .saturating_add(b.net_sent)
+                    .cmp(&a.net_received.saturating_add(a.net_sent))
+            });
+            let top: Vec<Value> = net_rows
+                .into_iter()
+                .take(10)
+                .map(|p| {
+                    json!({
+                        "pid": p.pid,
+                        "name": p.name.as_ref(),
+                        "rxKiBps": (p.net_received as f64 / 1024.0 * 10.0).round() / 10.0,
+                        "txKiBps": (p.net_sent as f64 / 1024.0 * 10.0).round() / 10.0,
+                    })
+                })
+                .collect();
+            let leaks_val = serde_json::to_value(&snap.leaks).unwrap_or(Value::Array(vec![]));
+            (leaks_val, top)
+        } else {
+            (Value::Array(vec![]), vec![])
+        };
+        json!({
+            "hungWindows": hung.into_iter().map(|(pid, _)| json!({ "pid": pid })).collect::<Vec<_>>(),
+            "missingStartupItems": startup_missing,
+            "leaks": leaks,
+            "topNetworkProcesses": top_net,
+        })
+    }
+
+    fn monitor_layout(&self) -> Value {
+        let s = self.host.settings().get();
+        json!({
+            "desktopMonitor": {
+                "enabled": s.desktop_monitor.enabled,
+                "minimalMode": s.alcor.desktop_minimal_mode,
+                "minimalForm": s.alcor.desktop_minimal_form,
+                "activePresetId": s.alcor.desktop_active_preset_id,
+                "minimalActivePresetId": s.alcor.desktop_minimal_active_preset_id,
+                "presets": s.alcor.desktop_presets.iter().map(|p| json!({ "id": p.id, "name": p.name })).collect::<Vec<_>>(),
+                "minimalPresets": s.alcor.desktop_minimal_presets.iter().map(|p| json!({ "id": p.id, "name": p.name, "form": p.form })).collect::<Vec<_>>(),
+                "minimalStripGroups": s.alcor.desktop_minimal_strip_groups,
+                "minimalStripSeparator": s.alcor.desktop_minimal_strip_separator,
+                "opacity": s.desktop_monitor.opacity,
+                "minimalOpacity": s.alcor.desktop_minimal_opacity,
+            },
+            "taskbarMonitor": {
+                "enabled": s.taskbar_monitor.enabled,
+                "style": s.taskbar_monitor.style,
+                "place": s.taskbar_monitor.place,
+                "opacity": s.taskbar_monitor.opacity,
+                "display": s.taskbar_monitor.display,
+            },
+            "taskbarMedia": {
+                "enabled": s.alcor.media.enabled,
+                "place": s.alcor.media.place,
+                "display": s.alcor.media.display,
+            },
+        })
+    }
+
+    fn execute_control(&self, query: &Query) -> Result<Value, answers::Refused> {
+        let settings = self.host.settings().get();
+        match query {
+            Query::ConfigureDesktopMonitor { payload } => {
+                if !settings.alcor.mcp_allow_components {
+                    return Err((
+                        Refusal::Unavailable,
+                        "Permission denied: enable 'Components & capture control' in Alcor Settings -> Permissions & system -> AI access (MCP).".to_owned(),
+                    ));
+                }
+                let updated = self
+                    .host
+                    .settings()
+                    .update(|s| {
+                        if let Some(v) = payload.get("enabled").and_then(Value::as_bool) {
+                            s.desktop_monitor.enabled = v;
+                        }
+                        if let Some(v) = payload.get("minimalMode").and_then(Value::as_bool) {
+                            s.alcor.desktop_minimal_mode = v;
+                        }
+                        if let Some(form) = payload.get("minimalForm").and_then(Value::as_str) {
+                            s.alcor.desktop_minimal_form = match form {
+                                "strip" => alcor_app::settings::MinimalLayoutForm::Strip,
+                                _ => alcor_app::settings::MinimalLayoutForm::Grid,
+                            };
+                        }
+                        if let Some(pid) = payload.get("presetId").and_then(Value::as_str) {
+                            if s.alcor.desktop_minimal_mode {
+                                s.apply_minimal_desktop_preset(pid);
+                            } else {
+                                s.apply_desktop_preset(pid);
+                            }
+                        }
+                        if let Some(v) = payload.get("opacity").and_then(Value::as_u64) {
+                            let op = (v as u8).clamp(5, 100);
+                            if s.alcor.desktop_minimal_mode {
+                                s.alcor.desktop_minimal_opacity = op;
+                            } else {
+                                s.desktop_monitor.opacity = op;
+                            }
+                        }
+                        if let Some(v) = payload.get("transparent").and_then(Value::as_bool) {
+                            if s.alcor.desktop_minimal_mode {
+                                s.alcor.desktop_minimal_transparent = v;
+                            } else {
+                                s.alcor.desktop_transparent = v;
+                            }
+                        }
+                        if let Some(v) = payload.get("fontScalePct").and_then(Value::as_u64) {
+                            let sc = (v as u8).clamp(65, 180);
+                            if s.alcor.desktop_minimal_mode {
+                                s.alcor.desktop_minimal_font_scale_pct = sc;
+                            } else {
+                                s.alcor.desktop_font_scale_pct = sc;
+                            }
+                        }
+                        if let Some(v) = payload.get("sectionGap").and_then(Value::as_u64) {
+                            let gap = (v as u8).min(24);
+                            if s.alcor.desktop_minimal_mode {
+                                s.alcor.desktop_minimal_section_gap = gap;
+                            } else {
+                                s.alcor.desktop_section_gap = gap;
+                            }
+                        }
+                        if let Some(v) = payload.get("stripSeparator").and_then(Value::as_bool) {
+                            s.alcor.desktop_minimal_strip_separator = v;
+                        }
+                        if let Some(raw_groups) = payload.get("stripGroups")
+                            && let Ok(groups) = serde_json::from_value::<
+                                Vec<alcor_app::settings::MinimalStripGroup>,
+                            >(raw_groups.clone())
+                            && !groups.is_empty()
+                        {
+                            s.alcor.desktop_minimal_strip_groups = groups;
+                        }
+                        if s.alcor.desktop_minimal_mode {
+                            s.sync_active_minimal_preset_from_live();
+                        } else {
+                            s.sync_active_desk_preset_from_live();
+                        }
+                    })
+                    .map_err(|e| (Refusal::Unavailable, format!("{e:?}")))?;
+                crate::shell::alcor_runtime::apply_settings(&self.host, &updated.alcor);
+                self.host
+                    .emit(crate::native_runtime::HostEvent::AlcorSettingsChanged);
+                Ok(json!({ "ok": true, "layout": self.monitor_layout() }))
+            }
+            Query::ConfigureTaskbarMonitor { payload } => {
+                if !settings.alcor.mcp_allow_components {
+                    return Err((
+                        Refusal::Unavailable,
+                        "Permission denied: enable 'Components & capture control' in Alcor Settings -> Permissions & system -> AI access (MCP).".to_owned(),
+                    ));
+                }
+                if let Some(st) = payload.get("style").and_then(Value::as_str)
+                    && !matches!(
+                        st,
+                        "plain" | "stacked" | "pills" | "curves" | "graphs"
+                    )
+                {
+                    return Err((
+                        Refusal::Invalid,
+                        format!("Unsupported taskbar monitor style '{st}'."),
+                    ));
+                }
+                if let Some(pl) = payload.get("place").and_then(Value::as_str)
+                    && !matches!(pl, "tray" | "start")
+                {
+                    return Err((
+                        Refusal::Invalid,
+                        format!("Unsupported taskbar monitor place '{pl}' (expected 'tray' or 'start')."),
+                    ));
+                }
+                let updated = self
+                    .host
+                    .settings()
+                    .update(|s| {
+                        if let Some(v) = payload.get("enabled").and_then(Value::as_bool) {
+                            s.taskbar_monitor.enabled = v;
+                        }
+                        if let Some(st) = payload.get("style").and_then(Value::as_str) {
+                            s.taskbar_monitor.style =
+                                alcor_app::settings::TaskbarStyle::from(st.to_string());
+                        }
+                        if let Some(pl) = payload.get("place").and_then(Value::as_str) {
+                            s.taskbar_monitor.place =
+                                alcor_app::settings::TaskbarPlace::from(pl.to_string());
+                        }
+                        if let Some(op) = payload.get("opacity").and_then(Value::as_u64) {
+                            s.taskbar_monitor.opacity = (op as u8).min(100);
+                        }
+                        // Enforce left/right opposite coupling with Taskbar Media Player on the same display.
+                        if alcor_app::settings::same_taskbar_display(
+                            &s.taskbar_monitor.display,
+                            &s.alcor.media.display,
+                        ) && s.alcor.media.place == s.taskbar_monitor.place
+                        {
+                            s.alcor.media.place =
+                                alcor_app::settings::opposite_taskbar_place(s.taskbar_monitor.place);
+                        }
+                    })
+                    .map_err(|e| (Refusal::Unavailable, format!("{e:?}")))?;
+                crate::shell::apply_taskbar_monitor(&self.host, &updated.taskbar_monitor);
+                crate::shell::alcor_runtime::apply_settings(&self.host, &updated.alcor);
+                self.host
+                    .emit(crate::native_runtime::HostEvent::AlcorSettingsChanged);
+                Ok(json!({ "ok": true, "layout": self.monitor_layout() }))
+            }
+            Query::ControlCapture { action } => {
+                if !settings.alcor.mcp_allow_components {
+                    return Err((
+                        Refusal::Unavailable,
+                        "Permission denied: enable 'Components & capture control' in Alcor Settings -> Permissions & system -> AI access (MCP).".to_owned(),
+                    ));
+                }
+                if !matches!(
+                    action.as_str(),
+                    "startRecord"
+                        | "stopRecord"
+                        | "pauseRecord"
+                        | "toggleReplay"
+                        | "saveReplay"
+                        | "screenshot"
+                ) {
+                    return Err((
+                        Refusal::Invalid,
+                        format!(
+                            "Unsupported capture action '{action}' (expected one of: startRecord, stopRecord, pauseRecord, toggleReplay, saveReplay, screenshot)."
+                        ),
+                    ));
+                }
+                let host = self.host.clone();
+                let act = action.clone();
+                std::thread::spawn(move || match act.as_str() {
+                    "startRecord" => {
+                        if !crate::shell::alcor_runtime::is_recording() {
+                            crate::shell::alcor_runtime::toggle_record(&host);
+                        }
+                    }
+                    "stopRecord" => {
+                        if crate::shell::alcor_runtime::is_recording() {
+                            crate::shell::alcor_runtime::toggle_record(&host);
+                        }
+                    }
+                    "pauseRecord" => crate::shell::alcor_runtime::toggle_record_pause(&host),
+                    "toggleReplay" => crate::shell::alcor_runtime::toggle_replay(&host),
+                    "saveReplay" => crate::shell::alcor_runtime::save_replay(&host),
+                    "screenshot" => crate::shell::alcor_runtime::take_screenshot(&host),
+                    _ => {}
+                });
+                Ok(json!({ "ok": true, "dispatched": action }))
+            }
+            Query::SetProcessPriority {
+                pid,
+                priority,
+                efficiency_mode,
+            } => {
+                if !settings.alcor.mcp_allow_processes {
+                    return Err((
+                        Refusal::Unavailable,
+                        "Permission denied: enable 'Process scheduling & rules' in Alcor Settings -> Permissions & system -> AI access (MCP).".to_owned(),
+                    ));
+                }
+                let snap = self
+                    .snapshot()
+                    .ok_or_else(|| (Refusal::Unavailable, "No snapshot yet.".to_owned()))?;
+                let proc_row = snap
+                    .processes
+                    .iter()
+                    .find(|p| p.pid == *pid)
+                    .ok_or_else(|| (Refusal::Invalid, format!("Process PID {pid} not found.")))?;
+                if protocol::is_mcp_protected_process(*pid, &proc_row.name) {
+                    return Err((
+                        Refusal::Invalid,
+                        format!("Blocked by Alcor safety policy: '{}' (PID {pid}) is a protected Windows core or Alcor process.", proc_row.name),
+                    ));
+                }
+                if let Some(pr) = priority {
+                    let level = match pr.as_str() {
+                        "idle" => alcor_core::actions::Priority::Idle,
+                        "belowNormal" => alcor_core::actions::Priority::BelowNormal,
+                        "normal" => alcor_core::actions::Priority::Normal,
+                        "aboveNormal" => alcor_core::actions::Priority::AboveNormal,
+                        "high" => alcor_core::actions::Priority::High,
+                        _ => {
+                            return Err((
+                                Refusal::Invalid,
+                                "Unsupported priority level.".to_owned(),
+                            ));
+                        }
+                    };
+                    alcor_core::actions::set_priority(*pid, proc_row.create_time, level)
+                        .map_err(|e| (Refusal::Unavailable, format!("{e:?}")))?;
+                }
+                if let Some(eco) = efficiency_mode {
+                    alcor_core::actions::set_efficiency_mode(*pid, proc_row.create_time, *eco)
+                        .map_err(|e| (Refusal::Unavailable, format!("{e:?}")))?;
+                }
+                Ok(json!({ "ok": true, "pid": pid }))
+            }
+            Query::UpdateGameRules {
+                add_whitelist,
+                remove_whitelist,
+                add_blacklist,
+                remove_blacklist,
+            } => {
+                if !settings.alcor.mcp_allow_processes {
+                    return Err((
+                        Refusal::Unavailable,
+                        "Permission denied: enable 'Process scheduling & rules' in Alcor Settings -> Permissions & system -> AI access (MCP).".to_owned(),
+                    ));
+                }
+                let validate_rule_exe = |raw: &str, check_protected: bool| -> Result<String, answers::Refused> {
+                    let clean = raw.trim();
+                    if clean.is_empty()
+                        || clean.len() > 128
+                        || clean.contains(['\\', '/', '\0', '\r', '\n'])
+                    {
+                        return Err((
+                            Refusal::Invalid,
+                            format!("Invalid executable name '{raw}'."),
+                        ));
+                    }
+                    if check_protected && protocol::is_mcp_protected_process(u32::MAX, clean) {
+                        return Err((
+                            Refusal::Invalid,
+                            format!("Blocked by Alcor safety policy: '{clean}' is a protected Windows core or Alcor process."),
+                        ));
+                    }
+                    Ok(clean.to_string())
+                };
+                let add_wl = add_whitelist
+                    .as_deref()
+                    .map(|s| validate_rule_exe(s, true))
+                    .transpose()?;
+                let rem_wl = remove_whitelist
+                    .as_deref()
+                    .map(|s| validate_rule_exe(s, false))
+                    .transpose()?;
+                let add_bl = add_blacklist
+                    .as_deref()
+                    .map(|s| validate_rule_exe(s, true))
+                    .transpose()?;
+                let rem_bl = remove_blacklist
+                    .as_deref()
+                    .map(|s| validate_rule_exe(s, false))
+                    .transpose()?;
+
+                let updated = self
+                    .host
+                    .settings()
+                    .update(|s| {
+                        if let Some(ref exe) = add_wl {
+                            s.alcor
+                                .game_rules
+                                .blacklist
+                                .retain(|x| !x.eq_ignore_ascii_case(exe));
+                            if !s
+                                .alcor
+                                .game_rules
+                                .whitelist
+                                .iter()
+                                .any(|x| x.eq_ignore_ascii_case(exe))
+                            {
+                                s.alcor.game_rules.whitelist.push(exe.clone());
+                            }
+                        }
+                        if let Some(ref exe) = rem_wl {
+                            s.alcor
+                                .game_rules
+                                .whitelist
+                                .retain(|x| !x.eq_ignore_ascii_case(exe));
+                        }
+                        if let Some(ref exe) = add_bl {
+                            s.alcor
+                                .game_rules
+                                .whitelist
+                                .retain(|x| !x.eq_ignore_ascii_case(exe));
+                            if !s
+                                .alcor
+                                .game_rules
+                                .blacklist
+                                .iter()
+                                .any(|x| x.eq_ignore_ascii_case(exe))
+                            {
+                                s.alcor.game_rules.blacklist.push(exe.clone());
+                            }
+                        }
+                        if let Some(ref exe) = rem_bl {
+                            s.alcor
+                                .game_rules
+                                .blacklist
+                                .retain(|x| !x.eq_ignore_ascii_case(exe));
+                        }
+                    })
+                    .map_err(|e| (Refusal::Unavailable, format!("{e:?}")))?;
+                crate::shell::alcor_runtime::apply_settings(&self.host, &updated.alcor);
+                self.host
+                    .emit(crate::native_runtime::HostEvent::AlcorSettingsChanged);
+                Ok(json!({ "ok": true, "gameRules": updated.alcor.game_rules }))
+            }
+            _ => Err((Refusal::Invalid, "Not a control query.".to_owned())),
+        }
     }
 }
 
@@ -388,7 +856,7 @@ impl mcp::Backend for Bridge {
 fn unreachable_reason(identifier: &str, code: u32) -> String {
     match code {
         2 if crate::instance::running(identifier) => {
-            "AI access is turned off in Alcor. Turn it on in Alcor under Settings > AI access, then try again.".to_owned()
+            "AI access (MCP) is turned off in Alcor. Turn it on under Settings > Permissions & system, then try again.".to_owned()
         }
         2 => "Alcor is not running. Start Alcor, then try again.".to_owned(),
         121 | 231 | 1460 => "Alcor is busy answering another request. Try again.".to_owned(),

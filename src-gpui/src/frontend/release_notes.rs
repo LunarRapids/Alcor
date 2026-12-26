@@ -236,16 +236,17 @@ mod tests {
         for (title, kind) in [
             ("升级提示", Kind::Upgrade),
             ("Upgrading", Kind::Upgrade),
-            ("Hinweise zur Aktualisierung", Kind::Upgrade),
             ("已知限制", Kind::Known),
             ("Known issues", Kind::Known),
-            ("既知の問題", Kind::Known),
             ("破坏性变更", Kind::Breaking),
+            ("Breaking changes", Kind::Breaking),
+            ("性能", Kind::Performance),
             ("Performance", Kind::Performance),
-            ("Производительность", Kind::Performance),
-            ("修正", Kind::Fix),
-            ("Nouvelles fonctionnalités", Kind::Feature),
-            ("Cambios incluidos", Kind::Other),
+            ("修复", Kind::Fix),
+            ("Fixes", Kind::Fix),
+            ("新功能", Kind::Feature),
+            ("Features", Kind::Feature),
+            ("Other updates", Kind::Other),
         ] {
             let note = parse(&format!("### {title}\n\n- x\n"));
             assert_eq!(note.groups[0].kind, kind, "{title}");

@@ -73,7 +73,7 @@
     "rule1": "Respect the privacy of others.",
     "rule2": "Think before running, and verify the command and arguments.",
     "rule3": "With great power comes great responsibility.",
-    "identityWithPrivileges": "{identity} · All privileges",
+    "identityWithPrivileges": "{identity} (All privileges)",
     "confirm": "Run anyway"
   }
 }

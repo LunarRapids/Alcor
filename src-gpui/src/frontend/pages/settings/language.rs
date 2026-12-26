@@ -51,7 +51,7 @@ impl Desktop {
 
     pub(super) fn vitals_mode_setting(&self, cx: &mut Context<Self>) -> AnyElement {
         let modes = ["auto", "show", "hide"];
-        let current = self.prefs.get::<String>("vitalsMode", "auto".into());
+        let current = self.prefs.get::<String>("vitalsMode", "hide".into());
         self.select(
             "settings-vitals-mode",
             label("settings.vitals.title"),
@@ -113,7 +113,7 @@ impl Desktop {
                     .flex()
                     .items_center()
                     .border_1()
-                    .border_color(p.stroke)
+                    .border_color(if focused { p.accent } else { p.stroke })
                     .rounded(px(4.))
                     .bg(p.control_face)
                     .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
@@ -150,9 +150,7 @@ impl Desktop {
                                     .aria_label(label(title)),
                             ),
                     )
-                    .child(self.spin_button(setting, id, &group, focused || held, window, cx))
-                    // `:focus-visible`: the 2 px ring in the text colour.
-                    .when(focused, |d| d.child(widgets::focus_ring(p.ink, px(1.)))),
+                    .child(self.spin_button(setting, id, &group, focused || held, window, cx)),
             )
             .child(div().text_color(p.ink).child(unit))
             .into_any_element();

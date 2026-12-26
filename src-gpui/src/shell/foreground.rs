@@ -90,7 +90,7 @@ pub fn show_main(app: &Host) {
         if let Ok(hwnd) = window.hwnd() {
             crate::window_state::prepare_show(hwnd);
             crate::window_motion::show(hwnd);
-            crate::platform::apply_window_icon(hwnd);
+            super::alcor_runtime::apply_window_icon(hwnd);
         }
         let _ = window.set_focus();
     }

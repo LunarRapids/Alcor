@@ -19,7 +19,7 @@ function files(dir, names) {
 
 test("development identifier matches the Rust derivation", () => {
   // The same vector as alcor_app::config's development_profiles test.
-  assert.equal(developmentIdentifier("D:/Projects/Alcor", release), `${release}.devbuild.2d4d646ed1c5`);
+  assert.equal(developmentIdentifier("D:/Projects/Alcor", release), `${release}.devbuild.32e6cd7fd12b`);
   assert.equal(developmentIdentifier("d:\\projects\\alcor", release), developmentIdentifier("D:/Projects/Alcor", release));
   assert.equal(launchIdentifier(["--hidden", "--identifier", `${release}.test.a`]), `${release}.test.a`);
 });

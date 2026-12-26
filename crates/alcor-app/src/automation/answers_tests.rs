@@ -1,7 +1,6 @@
-use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use alcor_core::hardware::{NicInfo, NicStats};
+use alcor_core::hardware::{BatteryInfo, BatteryStats, GpuInfo, GpuStats, NicInfo, NicStats};
 use alcor_core::process::ProcessRow;
 use alcor_core::services::ServiceInfo;
 use alcor_core::sessions::LogonSession;
@@ -16,7 +15,6 @@ const HOME: &str = r"C:\Users\Contoso";
 
 struct Fake {
     snapshot: Option<Arc<Snapshot>>,
-    history: Option<PathBuf>,
     services: Result<Vec<ServiceInfo>, String>,
     startup: Vec<StartupItem>,
     folders: Vec<(String, &'static str)>,
@@ -25,16 +23,6 @@ struct Fake {
 impl Sources for Fake {
     fn snapshot(&self) -> Option<Arc<Snapshot>> {
         self.snapshot.clone()
-    }
-
-    fn history(&self, read: &mut dyn FnMut(&Path)) {
-        if let Some(dir) = &self.history {
-            read(dir);
-        }
-    }
-
-    fn recording(&self) -> bool {
-        self.history.is_some()
     }
 
     fn services(&self) -> Result<Vec<ServiceInfo>, String> {
@@ -56,6 +44,18 @@ impl Sources for Fake {
     fn folders(&self) -> &[(String, &'static str)] {
         &self.folders
     }
+
+    fn gaming_telemetry(&self) -> Value {
+        json!({ "fps": 144.0, "low1Fps": 112.0, "source": "etw" })
+    }
+
+    fn system_specs(&self) -> Value {
+        json!({ "boardProduct": "Contoso Z790", "osName": "Windows 11" })
+    }
+
+    fn recording_status(&self) -> Value {
+        json!({ "recording": false, "replay": true, "encoder": "NVENC AV1" })
+    }
 }
 
 fn row(pid: u32, ppid: u32, name: &str, cpu: f32, memory_mib: u64) -> ProcessRow {
@@ -63,7 +63,6 @@ fn row(pid: u32, ppid: u32, name: &str, cpu: f32, memory_mib: u64) -> ProcessRow
         pid,
         ppid,
         name: name.into(),
-        // A child starts after its parent.
         create_time: ProcessBirthMs(NOW - 60_000 + i64::from(pid)),
         cpu,
         private_ws: memory_mib << 20,
@@ -71,8 +70,6 @@ fn row(pid: u32, ppid: u32, name: &str, cpu: f32, memory_mib: u64) -> ProcessRow
     }
 }
 
-/// A machine whose every private detail is filled in, to show that none of
-/// it is answered.
 fn machine() -> Fake {
     let mut snapshot = Snapshot {
         timestamp: NOW - 500,
@@ -97,6 +94,33 @@ fn machine() -> Fake {
         info: Arc::new(nic),
         rx: 2048,
         tx: 1024,
+    }];
+    let mut gpu_info = GpuInfo::default();
+    gpu_info.name = "Contoso RTX 4060".into();
+    gpu_info.dedicated_total = 8 << 30;
+    snapshot.hardware.gpus = vec![GpuStats {
+        info: Arc::new(gpu_info),
+        util: 42.5,
+        dedicated_used: 2 << 30,
+        temperature: Some(61.0),
+        board_power: Some(85.0),
+        clock_mhz: Some(2100.0),
+        ..Default::default()
+    }];
+    snapshot.hardware.batteries = vec![BatteryStats {
+        info: Arc::new(BatteryInfo {
+            serial: "SECRET-SERIAL-999".into(),
+            designed_capacity: Some(80_000),
+            full_capacity: Some(74_000),
+            cycle_count: Some(120),
+            ..Default::default()
+        }),
+        percent: 78.0,
+        rate: Some(-16_400),
+        state: "discharging",
+        plugged_in: false,
+        remaining: Some(15_600),
+        ..Default::default()
     }];
     snapshot.sessions = vec![LogonSession {
         id: 1,
@@ -128,575 +152,234 @@ fn machine() -> Fake {
     ];
     let startup = vec![StartupItem {
         id: "run|Tool".into(),
-        name: "Tool".into(),
-        entry: "Tool".into(),
-        command: format!(r#""{HOME}\Tool\tool.exe" --token secret"#),
-        path: Some(format!(r"{HOME}\Tool\tool.exe")),
-        location: "run",
+        name: "Contoso Tool".into(),
+        publisher: Some("Contoso".into()),
+        command: format!(r#""{HOME}\tool.exe" --secret-flag"#),
+        path: Some(format!(r"{HOME}\tool.exe")),
+        location: "registry",
         enabled: true,
+        machine: false,
         exists: true,
         ..Default::default()
     }];
     Fake {
         snapshot: Some(Arc::new(snapshot)),
-        history: None,
         services: Ok(services),
         startup,
         folders: vec![
             (format!(r"{HOME}\AppData\Local"), "LOCALAPPDATA"),
-            (HOME.to_owned(), "USERPROFILE"),
+            (HOME.into(), "USERPROFILE"),
         ],
     }
 }
 
-fn ask(fake: &Fake, query: Query) -> Result<Value, Refused> {
-    answer(&query, fake)
-}
-
-fn recorded_answer(
-    tag: &str,
-    query: Query,
-    record: impl FnOnce(&mut history::HistoryRecorder),
-) -> Value {
-    let dir = std::env::temp_dir().join(format!("alcor-mcp-{tag}-{}", std::process::id()));
-    history::prepare_directory(&dir, None).unwrap();
-    let mut fake = machine();
-    fake.history = Some(dir.clone());
-    let mut recorder = history::HistoryRecorder::new(dir.clone());
-    record(&mut recorder);
-    let result = ask(&fake, query);
-    drop(recorder);
-    std::fs::remove_dir_all(dir).unwrap();
-    result.unwrap()
-}
-
-fn record_cpu(recorder: &mut history::HistoryRecorder, timestamp: i64, cpu: f32) {
-    let mut sample = Snapshot {
-        timestamp,
-        ..Default::default()
-    };
-    sample.system.cpu = cpu;
-    recorder.record(&sample);
-}
-
-fn keys(value: &Value, out: &mut Vec<String>) {
-    match value {
-        Value::Object(map) => {
-            for (key, value) in map {
-                out.push(key.clone());
-                keys(value, out);
-            }
-        }
-        Value::Array(items) => items.iter().for_each(|v| keys(v, out)),
-        _ => {}
-    }
-}
-
 #[test]
-fn no_answer_names_the_account_its_folders_addresses_or_command_lines() {
+fn answers_never_leak_private_fields() {
     let fake = machine();
-    let queries = [
-        Query::Overview,
-        Query::Processes {
-            sort: ProcessSort::Cpu,
-            limit: 100,
-            name: None,
-            by_name: false,
-        },
-        Query::Processes {
-            sort: ProcessSort::Memory,
-            limit: 100,
-            name: None,
-            by_name: true,
-        },
-        Query::Process { pid: 100 },
-        Query::Services {
-            state: None,
-            name: None,
-            limit: 300,
-        },
-        Query::Startup,
-    ];
-    for query in queries {
-        let answer = ask(&fake, query.clone()).unwrap();
-        let text = answer.to_string();
-        for secret in [
-            "Contoso\\\\",
-            "alice",
-            "CONTOSO-PC",
-            "secret",
-            "02-00-5E",
-            "192.0.2.",
-            "2001:db8",
-            "svchost.exe -k",
-            "AUTHORITY",
-        ] {
-            assert!(!text.contains(secret), "{query:?} answers {secret}: {text}");
-        }
-        let mut names = Vec::new();
-        keys(&answer, &mut names);
-        for name in names {
-            assert!(
-                ![
-                    "command",
-                    "commandline",
-                    "arguments",
-                    "account",
-                    "user",
-                    "username",
-                    "domain",
-                    "title",
-                    "windowtitle",
-                    "mac",
-                    "ipv4",
-                    "ipv6",
-                    "addresses",
-                    "connections",
-                    "serial",
-                    "environment",
-                    "sessions",
-                ]
-                .contains(&name.to_lowercase().as_str()),
-                "{query:?} answers `{name}`"
-            );
-        }
-    }
-}
-
-#[test]
-fn paths_write_the_users_folders_as_variables() {
-    let fake = machine();
-    let process = ask(&fake, Query::Process { pid: 100 }).unwrap();
-    assert_eq!(process["path"], r"%LOCALAPPDATA%\Browser\browser.exe");
-    let startup = ask(&fake, Query::Startup).unwrap();
-    assert_eq!(
-        startup["items"][0]["program"],
-        r"%USERPROFILE%\Tool\tool.exe"
-    );
-}
-
-#[test]
-fn shared_program_paths_omit_the_file_servers_address() {
-    for (program, private) in [
-        (r"\\192.0.2.44\software\viewer.exe", "192.0.2.44"),
-        (
-            r"\\?\UNC\ContosoServer\software\viewer.exe",
-            "ContosoServer",
-        ),
-        (r"D:\Users\ContosoOther\viewer.exe", "ContosoOther"),
-    ] {
-        let mut fake = machine();
-        fake.startup[0].path = Some(program.into());
-        let snapshot = Arc::get_mut(fake.snapshot.as_mut().unwrap()).unwrap();
-        let process = snapshot
-            .processes
-            .iter_mut()
-            .find(|p| p.pid == 100)
-            .unwrap();
-        process.path = Some(program.into());
-        for query in [Query::Startup, Query::Process { pid: 100 }] {
-            let reply = ask(&fake, query).unwrap().to_string();
-            assert!(reply.contains("viewer.exe"));
-            assert!(!reply.contains(private));
-        }
-    }
-}
-
-#[test]
-fn startup_reports_administrative_access_for_a_current_user_task() {
-    let mut fake = machine();
-    fake.startup[0].location = "userTask";
-    for needs_admin in [false, true] {
-        fake.startup[0].machine = needs_admin;
-        let reply = ask(&fake, Query::Startup).unwrap();
-        let item = &reply["items"][0];
-        assert_eq!(item["needsAdmin"], needs_admin);
-        assert!(item.get("allUsers").is_none());
-    }
-}
-
-#[test]
-fn processes_are_sorted_limited_and_grouped_by_name() {
-    let fake = machine();
-    let top = ask(
-        &fake,
-        Query::Processes {
-            sort: ProcessSort::Cpu,
-            limit: 2,
-            name: None,
-            by_name: false,
-        },
-    )
-    .unwrap();
-    assert_eq!(top["matched"], 5);
-    assert_eq!(top["shown"], 2);
-    assert_eq!(top["processes"][0]["pid"], 100);
-    assert_eq!(top["processes"][1]["pid"], 200);
-    // Not measured: null, and said why.
-    assert!(top["processes"][0]["networkKiBps"].is_null());
-    assert!(top["note"].is_string());
-
-    let programs = ask(
-        &fake,
-        Query::Processes {
-            sort: ProcessSort::Cpu,
-            limit: 10,
-            name: Some("BROWSER".into()),
-            by_name: true,
-        },
-    )
-    .unwrap();
-    assert_eq!(programs["groups"], 1);
-    assert_eq!(programs["programs"][0]["processes"], 3);
-    assert_eq!(programs["programs"][0]["cpuPercent"], 45.);
-    assert_eq!(programs["programs"][0]["memoryMiB"], 1400.);
-
-    let memory = ask(
-        &fake,
-        Query::Processes {
-            sort: ProcessSort::Memory,
-            limit: 10,
-            name: None,
-            by_name: true,
-        },
-    )
-    .unwrap();
-    assert_eq!(memory["programs"][0]["name"], "editor.exe");
-}
-
-#[test]
-fn a_process_names_its_parent_and_children() {
-    let fake = machine();
-    let browser = ask(&fake, Query::Process { pid: 100 }).unwrap();
-    assert_eq!(browser["parent"]["name"], "System");
-    assert_eq!(browser["children"]["count"], 2);
-    assert_eq!(
-        browser["children"]["names"],
-        serde_json::json!(["browser.exe"])
-    );
-    assert_eq!(browser["startedAt"], "2026-12-04T14:31:05+08:00");
-    let gone = ask(&fake, Query::Process { pid: 999 }).unwrap_err();
-    assert_eq!(gone.0, Refusal::Unavailable);
-}
-
-#[test]
-fn client_names_strip_controls_fold_whitespace_and_bound_unicode() {
-    let mut snapshot = Snapshot {
-        processes: vec![
-            row(100, 4, "Contoso.exe", 0., 0),
-            row(101, 100, "alcor.exe", 0., 0),
-        ],
-        ..Default::default()
-    };
-    let name = |s: &Snapshot| client_of(s, 101);
-    let controls = "\0\u{85}\u{61c}\u{200e}\u{200f}\u{202a}\u{202b}\u{202c}\u{202d}\u{202e}\u{2066}\u{2067}\u{2068}\u{2069}";
-    let (left, right, wide) = ("程", "序", "界"); // i18n-ignore: synthetic descriptions.
-    snapshot.processes[0].description =
-        Some(format!("  {left}{controls}{right}  \u{2003} Contoso  ").into());
-    assert_eq!(name(&snapshot), Some(format!("{left}{right} Contoso")));
-    snapshot.processes[0].description = Some(wide.repeat(64).into());
-    assert_eq!(name(&snapshot).unwrap(), wide.repeat(64));
-    snapshot.processes[0].description = Some(wide.repeat(65).into());
-    assert_eq!(name(&snapshot).unwrap(), format!("{}…", wide.repeat(63)));
-    snapshot.processes[0].description = Some(controls.into());
-    assert_eq!(name(&snapshot).as_deref(), Some("Contoso.exe"));
-    snapshot.processes[0].name = controls.into();
-    assert_eq!(name(&snapshot), None);
-}
-
-#[test]
-fn the_client_is_the_bridges_parent_past_shells() {
-    let mut snapshot = Snapshot::default();
-    let mut client = row(300, 4, "Claude.exe", 0., 0);
-    client.description = Some("Claude".into());
-    snapshot.processes = vec![
-        row(4, 0, "System", 0., 0),
-        client,
-        row(310, 300, "cmd.exe", 0., 0),
-        row(320, 310, "alcor.exe", 0., 0),
-        row(330, 300, "alcor.exe", 0., 0),
-        row(340, 4, "editor.exe", 0., 0),
-        row(350, 340, "alcor.exe", 0., 0),
-    ];
-    assert_eq!(client_of(&snapshot, 320).as_deref(), Some("Claude"));
-    assert_eq!(client_of(&snapshot, 330).as_deref(), Some("Claude"));
-    // No description: the name.
-    assert_eq!(client_of(&snapshot, 350).as_deref(), Some("editor.exe"));
-    // Not sampled yet.
-    assert_eq!(client_of(&snapshot, 999), None);
-    // A parent ID reused by a later process is not the parent.
-    snapshot.processes.push(row(361, 370, "alcor.exe", 0., 0));
-    snapshot.processes.push(row(370, 4, "late.exe", 0., 0));
-    assert_eq!(client_of(&snapshot, 361), None);
-}
-
-#[test]
-fn services_are_filtered_by_state_and_name() {
-    let fake = machine();
-    let running = ask(
-        &fake,
-        Query::Services {
-            state: Some("running".into()),
-            name: None,
-            limit: 10,
-        },
-    )
-    .unwrap();
-    assert_eq!(running["total"], 2);
-    assert_eq!(running["matched"], 1);
-    assert_eq!(running["services"][0]["name"], "Dnscache");
-    assert_eq!(running["services"][0]["pid"], 1200);
-    let named = ask(
-        &fake,
-        Query::Services {
-            state: None,
-            name: Some("updater".into()),
-            limit: 10,
-        },
-    )
-    .unwrap();
-    assert_eq!(named["services"][0]["name"], "ContosoUpdate");
-    assert!(named["services"][0]["pid"].is_null());
-}
-
-#[test]
-fn what_is_not_there_yet_is_refused_as_unavailable() {
-    let mut fake = machine();
-    fake.services = Err("The service manager could not be opened.".into());
-    assert_eq!(
-        ask(
+    let outputs = [
+        answer(&Query::Overview, &fake).unwrap(),
+        answer(&Query::HardwareTelemetry, &fake).unwrap(),
+        answer(&Query::SystemSpecs, &fake).unwrap(),
+        answer(&Query::RecordingStatus, &fake).unwrap(),
+        answer(
+            &Query::Processes {
+                sort: ProcessSort::Cpu,
+                limit: 10,
+                name: None,
+                by_name: false,
+            },
             &fake,
-            Query::Services {
+        )
+        .unwrap(),
+        answer(&Query::Process { pid: 100 }, &fake).unwrap(),
+        answer(
+            &Query::Services {
                 state: None,
                 name: None,
-                limit: 10
-            }
+                limit: 50,
+            },
+            &fake,
         )
-        .unwrap_err()
-        .0,
-        Refusal::Unavailable
-    );
-    // No history folder.
-    for query in [
-        Query::HistoryMetrics {
-            from: NOW - 1000,
-            to: NOW,
-        },
-        Query::HistoryEvents {
-            from: NOW - 1000,
-            to: NOW,
-            limit: 5,
-        },
-        Query::HistoryMoment { at: NOW, limit: 5 },
+        .unwrap(),
+        answer(&Query::Startup, &fake).unwrap(),
+    ];
+    let text = outputs
+        .iter()
+        .map(Value::to_string)
+        .collect::<Vec<_>>()
+        .join("\n");
+    for forbidden in [
+        "alice",
+        "CONTOSO-PC",
+        "192.0.2.10",
+        "2001:db8::10",
+        "02-00-5E-10-00-01",
+        "SECRET-SERIAL-999",
+        "--secret-flag",
+        "--token",
+        HOME,
     ] {
-        assert_eq!(ask(&fake, query).unwrap_err().0, Refusal::Unavailable);
+        assert!(!text.contains(forbidden), "leaked {forbidden}");
     }
-    // The overview still answers, without a recorded range.
-    let overview = ask(&fake, Query::Overview).unwrap();
-    assert_eq!(overview["history"]["recording"], false);
-    assert!(overview["history"]["from"].is_null());
-    fake.snapshot = None;
-    assert_eq!(
-        ask(&fake, Query::Overview).unwrap_err().0,
-        Refusal::Unavailable
-    );
+    assert!(text.contains("%LOCALAPPDATA%"));
+    assert!(text.contains("%USERPROFILE%"));
 }
 
 #[test]
-fn ranges_must_run_forward_and_stay_within_400_days() {
+fn overview_and_alcor_tools_return_live_telemetry_and_no_history() {
     let fake = machine();
-    for (from, to) in [
-        (NOW, NOW),
-        (NOW, NOW - 1),
-        (NOW - MAX_RANGE_MS - 1, NOW),
-        (i64::MIN, i64::MAX),
-        (i64::MIN + 1, i64::MAX - 1),
-        (i64::MAX, i64::MIN),
-    ] {
-        assert_eq!(
-            ask(&fake, Query::HistoryEvents { from, to, limit: 5 })
-                .unwrap_err()
-                .0,
-            Refusal::Invalid
-        );
-    }
-    assert!(range(i64::MIN, i64::MIN + MAX_RANGE_MS).is_ok());
-    assert!(range(i64::MAX - MAX_RANGE_MS, i64::MAX).is_ok());
+    let ov = answer(&Query::Overview, &fake).unwrap();
+    assert!(ov.get("history").is_none());
+    assert_eq!(ov["batteries"][0]["watts"], -16.4);
+    assert_eq!(ov["batteries"][0]["healthPercent"], 92.5);
+    assert_eq!(ov["gpus"][0]["index"], 0);
+
+    let hw = answer(&Query::HardwareTelemetry, &fake).unwrap();
+    assert_eq!(hw["gaming"]["fps"], 144.0);
+    assert_eq!(hw["gpus"][0]["name"], "Contoso RTX 4060");
+
+    let specs = answer(&Query::SystemSpecs, &fake).unwrap();
+    assert_eq!(specs["inventory"]["boardProduct"], "Contoso Z790");
+
+    let rec = answer(&Query::RecordingStatus, &fake).unwrap();
+    assert_eq!(rec["encoder"], "NVENC AV1");
 }
 
 #[test]
-fn default_series_returns_cpu_values_from_a_recorded_day() {
-    let query = crate::automation::tools::query(
-        "get_history_series",
-        &serde_json::json!({"keys": ["cpu"]}),
-        NOW,
-        &|_| 0,
+fn processes_sort_group_and_filter() {
+    let fake = machine();
+    let grouped = answer(
+        &Query::Processes {
+            sort: ProcessSort::Cpu,
+            limit: 10,
+            name: None,
+            by_name: true,
+        },
+        &fake,
     )
     .unwrap();
-    let result = recorded_answer("day", query, |rec| {
-        for at in [NOW - 20_000, NOW - 15_000, NOW - 10_000] {
-            record_cpu(rec, at, 37.);
-        }
-    });
-    let at = result["at"].as_array().unwrap();
-    let means = result["series"]["cpu"]["mean"].as_array().unwrap();
-    assert!(!at.is_empty() && at.len() <= 60);
-    assert_eq!(means.len(), at.len());
-    assert!(means.iter().any(|v| v.as_f64() == Some(37.)));
-    assert_eq!(result["bucketSeconds"], 1800);
+    assert_eq!(grouped["programs"][0]["name"], "browser.exe");
+    assert_eq!(grouped["programs"][0]["processes"], 3);
+    assert_eq!(grouped["programs"][0]["cpuPercent"], 45.0);
 }
 
 #[test]
-fn long_series_combines_core_buckets_and_keeps_gaps() {
-    let from = NOW - MAX_RANGE_MS;
-    let query = Query::HistorySeries {
-        keys: [
-            "cpu",
-            "cpuPeak",
-            "cpuKernel",
-            "cpuClock",
-            "cpuPower",
-            "cpuTemp",
-            "cpuVoltage",
-            "memUsed",
-        ]
-        .map(String::from)
-        .to_vec(),
-        from,
-        to: NOW,
-        points: 2,
-    };
-    let result = recorded_answer("long", query, |rec| {
-        for (at, cpu) in [
-            (from + 5000, 20.),
-            (from + 86_400_000, 60.),
-            (NOW - 15_000, 80.),
-            (NOW - 10_000, 80.),
-        ] {
-            record_cpu(rec, at, cpu);
-        }
-    });
-    assert_eq!(
-        result["at"],
-        json!([iso(from, 8 * 3600), iso(from + MAX_RANGE_MS / 2, 8 * 3600)])
-    );
-    assert_eq!(result["bucketSeconds"], MAX_RANGE_MS / 2 / 1000);
-    assert_eq!(result["series"]["cpu"]["mean"], json!([40., 80.]));
-    assert_eq!(result["series"]["cpu"]["max"], json!([60., 80.]));
-    assert_eq!(result["series"]["cpuVoltage"]["mean"], json!([null, null]));
-    assert_eq!(result["series"]["cpuVoltage"]["max"], json!([null, null]));
-    assert!(!result["gaps"].as_array().unwrap().is_empty());
-}
-
-#[test]
-fn half_second_series_keeps_the_mean_and_peak_within_the_point_limit() {
-    let from = NOW - 4000;
-    for (tag, points) in [("dense", 4), ("raw", 20)] {
-        let query = Query::HistorySeries {
-            keys: vec!["cpu".into(), "cpuClock".into()],
-            from,
-            to: NOW,
-            points,
-        };
-        let result = recorded_answer(tag, query, |rec| {
-            for i in 0..=8 {
-                let mut sample = Snapshot {
-                    timestamp: from + i * 500,
-                    ..Default::default()
-                };
-                sample.system.cpu = if i % 2 == 0 { 20. } else { 80. };
-                sample.hardware.cpu_mhz = (i == 0).then_some(1500);
-                rec.record(&sample);
-            }
-        });
-        let cpu = &result["series"]["cpu"];
-        let n = result["at"].as_array().unwrap().len();
-        assert!(n > 0 && n <= points);
-        assert_eq!(cpu["max"].as_array().unwrap().len(), n);
-        if points == 4 {
-            assert_eq!(cpu["mean"], json!([50., 50., 50., 40.]));
-            assert_eq!(cpu["max"], json!([80., 80., 80., 80.]));
-            let clock = &result["series"]["cpuClock"];
-            assert_eq!(clock["mean"], json!([1500., null, null, null]));
-            assert_eq!(clock["max"], clock["mean"]);
-        } else {
-            assert_eq!(n, 9);
-            assert_eq!(cpu["max"], cpu["mean"]);
-        }
-    }
-}
-
-#[test]
-fn historical_memory_ranking_selects_before_the_500_row_limit() {
-    let from = NOW - 10_000;
-    let query = Query::HistoryProcesses {
-        from,
-        to: NOW,
-        sort: HistorySort::Memory,
-        limit: 1,
-    };
-    let result = recorded_answer("rank", query, |rec| {
-        rec.configure(history::Recording {
-            processes: 0,
-            ..Default::default()
-        });
-        let mut sample = Snapshot {
-            timestamp: from,
-            processes: (1..=500)
-                .map(|pid| row(pid, 0, "worker.exe", 5., 1))
-                .collect(),
-            ..Default::default()
-        };
-        sample.processes.push(row(501, 0, "large.exe", 0., 800));
-        rec.record(&sample);
-        rec.stop(false);
-    });
-    assert_eq!(result["listed"], 500);
-    assert_eq!(result["processes"][0]["pid"], 501);
-    assert_eq!(result["processes"][0]["memoryPeakMiB"], 800.);
-}
-
-#[test]
-fn an_empty_history_folder_answers_with_nothing_recorded() {
-    let dir = std::env::temp_dir().join(format!("alcor-automation-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+fn process_groups_and_child_names_use_the_same_case_mapping_as_search() {
     let mut fake = machine();
-    fake.history = Some(dir.clone());
-    let metrics = ask(
-        &fake,
-        Query::HistoryMetrics {
-            from: NOW - 3_600_000,
-            to: NOW,
+    let snapshot = Arc::get_mut(fake.snapshot.as_mut().unwrap()).unwrap();
+    let base = snapshot.processes[0].clone();
+    let make = |pid: u32, ppid: u32, name: &str, cpu: f32, mem_mb: u64| {
+        let mut p = base.clone();
+        p.pid = pid;
+        p.ppid = ppid;
+        p.name = name.into();
+        p.cpu = cpu;
+        p.private_ws = mem_mb << 20;
+        p.counters_pending = false;
+        p
+    };
+    snapshot.processes = vec![
+        make(4, 0, "System", 1., 1),
+        make(10, 4, "Éditeur.exe", 7., 20),
+        make(11, 4, "éditeur.EXE", 3., 30),
+        make(12, 4, "Editeur.exe", 5., 10),
+    ];
+    let result = answer(
+        &Query::Processes {
+            sort: ProcessSort::Cpu,
+            limit: 1,
+            name: Some("ÉDITEUR".into()),
+            by_name: true,
         },
+        &fake,
     )
     .unwrap();
-    assert_eq!(metrics["metrics"], serde_json::json!([]));
-    let series = ask(
-        &fake,
-        Query::HistorySeries {
-            keys: vec!["cpu".into()],
-            from: NOW - 3_600_000,
-            to: NOW,
-            points: 10,
+    assert_eq!(result["matched"], 2);
+    assert_eq!(result["groups"], 1);
+    assert_eq!(result["programs"][0]["name"], "Éditeur.exe");
+    assert_eq!(result["programs"][0]["cpuPercent"], 10.);
+    let parent = answer(&Query::Process { pid: 4 }, &fake).unwrap();
+    assert_eq!(parent["children"]["count"], 3);
+    assert_eq!(parent["children"]["names"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn pending_processes_contribute_identity_but_no_counter_readings() {
+    let mut fake = machine();
+    let snapshot = Arc::get_mut(fake.snapshot.as_mut().unwrap()).unwrap();
+    let base = snapshot.processes[0].clone();
+    let make = |pid: u32, name: &str, cpu: f32, mem_mb: u64, pending: bool| {
+        let mut p = base.clone();
+        p.pid = pid;
+        p.ppid = 4;
+        p.name = name.into();
+        p.cpu = cpu;
+        p.private_ws = mem_mb << 20;
+        p.counters_pending = pending;
+        p.gpu = if pending { 50. } else { 5. };
+        p.gpu_dedicated = Some(if pending { 700 << 20 } else { 30 << 20 });
+        p.gpu_shared = None;
+        p
+    };
+    let pending = make(10, "new.exe", 90., 900, true);
+    let sibling = make(11, "mixed.exe", 50., 500, true);
+    let measured = make(12, "mixed.exe", 0., 20, false);
+    snapshot.processes = vec![pending, sibling, measured];
+
+    let details = answer(&Query::Process { pid: 10 }, &fake).unwrap();
+    assert_eq!(details["pid"], 10);
+    for key in [
+        "session",
+        "windowsComponent",
+        "suspended",
+        "efficiencyMode",
+        "basePriority",
+        "cpuPercent",
+        "cpuTimeSeconds",
+        "privateMemoryMiB",
+        "workingSetMiB",
+        "commitMiB",
+        "ioReadKiBps",
+        "ioWriteKiBps",
+        "gpuPercent",
+        "gpuDedicatedMiB",
+        "gpuSharedMiB",
+        "threads",
+        "handles",
+    ] {
+        assert_eq!(details.get(key), Some(&Value::Null), "{key}");
+        let told = answer(&Query::Process { pid: 12 }, &fake).unwrap();
+        assert_eq!(told[key].is_null(), key == "gpuSharedMiB", "{key}");
+    }
+    let list = answer(
+        &Query::Processes {
+            sort: ProcessSort::Cpu,
+            limit: 3,
+            name: None,
+            by_name: false,
         },
-    );
-    assert_eq!(series.unwrap_err().0, Refusal::Unavailable);
-    let processes = ask(
         &fake,
-        Query::HistoryProcesses {
-            from: NOW - 3_600_000,
-            to: NOW,
-            sort: HistorySort::Cpu,
-            limit: 5,
-        },
     )
     .unwrap();
-    assert_eq!(processes["processes"], serde_json::json!([]));
-    assert_eq!(
-        ask(&fake, Query::HistoryMoment { at: NOW, limit: 5 })
-            .unwrap_err()
-            .0,
-        Refusal::Unavailable
-    );
-    let _ = std::fs::remove_dir_all(dir);
+    let groups = answer(
+        &Query::Processes {
+            sort: ProcessSort::Memory,
+            limit: 2,
+            name: None,
+            by_name: true,
+        },
+        &fake,
+    )
+    .unwrap();
+    let mixed = &groups["programs"][0];
+    assert_eq!(mixed["processes"], 2);
+    assert_eq!(mixed["cpuPercent"], 0.);
+    assert_eq!(mixed["memoryMiB"], 20.);
+    assert_eq!(mixed["gpuPercent"], 5.);
+    assert_eq!(mixed["gpuMemoryMiB"], 30.);
+    for key in ["cpuPercent", "memoryMiB", "gpuPercent", "gpuMemoryMiB"] {
+        let unmeasured = Some(&Value::Null);
+        assert_eq!(list["processes"][1].get(key), unmeasured, "{key}");
+        assert_eq!(groups["programs"][1].get(key), unmeasured, "{key}");
+    }
 }

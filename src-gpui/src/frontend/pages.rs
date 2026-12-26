@@ -150,7 +150,7 @@ impl Desktop {
                                             .relative()
                                             // The accent header separator, over the
                                             // table's own (its component colour).
-                                            .when(filtered, |d| {
+                                            .when(filtered && !self.shows_treemap(), |d| {
                                                 d.child(
                                                     div()
                                                         .absolute()
@@ -222,7 +222,7 @@ impl Desktop {
                         let udp = items.iter().filter(|c| c.protocol == "udp").count();
                         Some((
                             format!(
-                                "{} {} · {} {} · {} {}",
+                                "{} {}   {} {}   {} {}",
                                 label("connections.filter.listen.label"),
                                 listen,
                                 label("connections.filter.established.label"),
@@ -408,7 +408,6 @@ impl Desktop {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.reveal_details();
         if let Some(key) = key
             && self
                 .process
@@ -419,6 +418,7 @@ impl Desktop {
         {
             self.act(FrontendAction::Select(key.into()), window, cx);
         }
+        self.reveal_details();
         cx.notify();
     }
 
@@ -597,6 +597,16 @@ impl Desktop {
             "diskPage" => {
                 self.perf.disk_page = DevicePage::saved(value.as_str().unwrap_or_default());
             }
+            alcor_view_logic::name_marks::HUNG
+            | alcor_view_logic::name_marks::SIGNATURE
+            | alcor_view_logic::name_marks::X86
+            | alcor_view_logic::name_marks::ELEVATED => {
+                self.prefs.set(key, value.as_bool().unwrap_or(true));
+                self.sync_extra_counters(false);
+                self.rebuild_rows(false, cx);
+                cx.notify();
+                return;
+            }
             DISK_RAW_HEX => self.perf.disk_raw_hex = value.as_bool().unwrap_or(false),
             star::REMIND => {
                 // Turned off while its card shows: the card leaves.
@@ -701,11 +711,22 @@ impl Desktop {
             self.process.sections.iter().collect::<Vec<_>>(),
         );
         self.rebuild_rows(false, cx);
-        self.reveal_details();
+        if self.shows_treemap()
+            && let Some(row) = self.process.rows.iter().find(|row| {
+                row.section.is_none() && row.members().any(|p| model::identity(p) == identity)
+            })
+        {
+            let key = row.key.clone();
+            self.process.last_select = None;
+            self.act(FrontendAction::Select(key), window, cx);
+            self.reveal_details();
+            return;
+        }
         self.process.last_select = None;
         self.act(FrontendAction::Select(identity.clone()), window, cx);
+        self.reveal_details();
         // In the middle of the list, clear of the headings held at its top;
         // a row that shows already stays where it is.
-        self.bring_into_view(identity, ScrollStrategy::Center, cx);
+        self.bring_into_view(identity, ScrollStrategy::Center, false, cx);
     }
 }

@@ -1,15 +1,11 @@
-//! The tools an AI client sees, and how their arguments become a `Query`.
+//! The read-only Alcor MCP tools and argument validation into `Query`.
 //!
 //! Descriptions and messages are written for the model, in English, like log
-//! text: they are not interface text and do not go through `locales/`. The
-//! tools carry no `title` (clients show it to the user) for the same reason.
+//! text: they are not interface text and do not go through `locales/`.
 
 use serde_json::{Map, Value, json};
 
-use super::format::parse_time;
-use super::protocol::{HistorySort, ProcessSort, Query};
-
-const DAY_MS: i64 = 24 * 3600 * 1000;
+use super::protocol::{ProcessSort, Query};
 
 struct Tool {
     name: &'static str,
@@ -17,13 +13,6 @@ struct Tool {
     /// Each argument: name, JSON Schema.
     arguments: fn() -> Vec<(&'static str, Value)>,
     required: &'static [&'static str],
-}
-
-fn time_argument(what: &str) -> Value {
-    json!({
-        "type": "string",
-        "description": format!("{what}: ISO 8601 date and time, e.g. 2026-12-04T14:30:00+08:00. Without an offset it is the computer's local time; \"now\" is the current time."),
-    })
 }
 
 fn limit_argument(default: usize, max: usize) -> Value {
@@ -35,26 +24,34 @@ fn limit_argument(default: usize, max: usize) -> Value {
     })
 }
 
-fn range_arguments() -> Vec<(&'static str, Value)> {
-    vec![
-        (
-            "from",
-            time_argument("Start of the range; 24 hours before `to` when left out"),
-        ),
-        ("to", time_argument("End of the range; now when left out")),
-    ]
-}
-
 const TOOLS: &[Tool] = &[
     Tool {
         name: "get_overview",
-        description: "Current state of this Windows computer as Alcor measures it: CPU, memory, disks, network adapters, GPUs, batteries, process counts, suspected handle or process leaks, and the time range of recorded history. Call it first: it also gives the computer's current local time, which the history tools take times in.",
+        description: "Current live overview of this Windows computer as Alcor measures it: CPU, memory, disks, network adapters, GPUs (in Windows Task Manager order), batteries (charge, signed power watts, remaining time), process counts, and suspected handle or process leaks.",
+        arguments: Vec::new,
+        required: &[],
+    },
+    Tool {
+        name: "get_hardware_telemetry",
+        description: "Detailed real-time Alcor hardware and gaming telemetry: CPU kernel temperature/power/throttling, every GPU with full Windows Task Manager model name, usage, VRAM, temperature, clock, power and fan speed, battery power and estimated remaining runtime, plus active foreground game and dual-engine FPS / 1% Low / 0.1% Low / frame time / graphics API.",
+        arguments: Vec::new,
+        required: &[],
+    },
+    Tool {
+        name: "get_system_specs",
+        description: "Static hardware and OS specification summary from Alcor's System page: operating system, motherboard, CPU, memory modules, GPUs, displays, storage drives, audio devices, and battery design/full-charge health.",
+        arguments: Vec::new,
+        required: &[],
+    },
+    Tool {
+        name: "get_recording_status",
+        description: "Current status of Alcor's hardware Recording & Instant Replay engine: whether manual recording is active/paused/duration, whether Instant Replay is active, detected GPU hardware encoder (NVENC/AMF/QSV & codec), target monitor, and quality settings.",
         arguments: Vec::new,
         required: &[],
     },
     Tool {
         name: "list_processes",
-        description: "Running processes from Alcor's latest sample, sorted by the use of one resource, highest first. CPU is percent of the whole machine; memory is the private working set. byName adds up the processes of each program (for example every chrome.exe).",
+        description: "Running processes from Alcor's latest sample, sorted by the use of one resource, highest first. CPU is percent of the whole machine; memory is the private working set. byName adds up the processes of each program (for example every chrome.exe). null means not measured, as for a process that has just started.",
         arguments: || {
             vec![
                 (
@@ -76,7 +73,7 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "get_process",
-        description: "Details of one running process by its PID: path, publisher and version, parent and children, CPU, memory, disk, network and GPU use, threads, handles, and whether it is elevated, suspended or in efficiency mode.",
+        description: "Details of one running process by its PID: path, publisher, version and digital signature, parent and children, CPU, memory, disk, network and GPU use, threads, handles, and whether it is elevated, not responding, suspended or in efficiency mode. null means not known or not measured, as for a process that has just started.",
         arguments: || {
             vec![(
                 "pid",
@@ -84,66 +81,6 @@ const TOOLS: &[Tool] = &[
             )]
         },
         required: &["pid"],
-    },
-    Tool {
-        name: "list_history_metrics",
-        description: "The metrics Alcor recorded in its history over a time range, with the keys get_history_series takes and their units.",
-        arguments: range_arguments,
-        required: &[],
-    },
-    Tool {
-        name: "get_history_series",
-        description: "Recorded values of up to eight metrics over a time range, averaged into at most `points` buckets, with each bucket's mean and maximum, and the periods with nothing recorded. list_history_metrics names the keys.",
-        arguments: || {
-            let mut arguments = vec![
-                (
-                    "keys",
-                    json!({"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": 8, "description": "Metric keys from list_history_metrics."}),
-                ),
-                (
-                    "points",
-                    json!({"type": "integer", "minimum": 1, "maximum": 200, "description": "Most buckets to return; 60 when left out."}),
-                ),
-            ];
-            arguments.extend(range_arguments());
-            arguments
-        },
-        required: &["keys"],
-    },
-    Tool {
-        name: "find_history_events",
-        description: "Periods in the recorded history of high CPU, memory, GPU, disk or network use or high CPU temperature, newest first, each with its peak and the program that used the most; also the periods with nothing recorded.",
-        arguments: || {
-            let mut arguments = range_arguments();
-            arguments.push(("limit", limit_argument(20, 50)));
-            arguments
-        },
-        required: &[],
-    },
-    Tool {
-        name: "get_history_processes",
-        description: "Processes over a recorded time range, ranked by average or peak CPU, peak memory, disk or network totals, or average GPU.",
-        arguments: || {
-            let mut arguments = range_arguments();
-            arguments.push((
-                "sortBy",
-                json!({"type": "string", "enum": ["cpu", "cpuPeak", "memory", "disk", "network", "gpu"], "description": "The ranking; cpu (average) when left out."}),
-            ));
-            arguments.push(("limit", limit_argument(15, 100)));
-            arguments
-        },
-        required: &[],
-    },
-    Tool {
-        name: "get_history_moment",
-        description: "What Alcor recorded at one moment: the system's readings and the processes using the most CPU then.",
-        arguments: || {
-            vec![
-                ("at", time_argument("The moment")),
-                ("limit", limit_argument(15, 100)),
-            ]
-        },
-        required: &["at"],
     },
     Tool {
         name: "list_services",
@@ -165,8 +102,100 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "list_startup_items",
-        description: "Programs set to start when the user signs in, whether each is enabled, and whether changing it requires administrator rights (needsAdmin).",
+        description: "Programs set to start at sign-in or boot, and scheduled tasks that run at set times: whether each is enabled, what starts a scheduled task (triggers: boot, logon, time, daily, weekly, monthly), whether the target executable still exists, and whether changing it requires administrator rights (needsAdmin).",
         arguments: Vec::new,
+        required: &[],
+    },
+    Tool {
+        name: "get_fault_trace_summary",
+        description: "Read-only summary from Alcor's System Fault Trace: locked abnormal shutdown/crash/freeze incidents, boot hardware/driver/power configuration diffs, recent Windows fault events (Kernel-Power, WHEA, TDR), and Minidump index.",
+        arguments: Vec::new,
+        required: &[],
+    },
+    Tool {
+        name: "get_stutter_trace_summary",
+        description: "Read-only summary from Alcor's Game Stutter Trace: active tracked game, detected fixed-time periodic stutter patterns across runs, and recent frametime spike events with hardware and background process culprits.",
+        arguments: Vec::new,
+        required: &[],
+    },
+    Tool {
+        name: "get_health_audit",
+        description: "Read-only system health audit: unresponsive (hung) application windows, suspected handle/process leaks, broken startup entries whose target file no longer exists, and top live network bandwidth processes.",
+        arguments: Vec::new,
+        required: &[],
+    },
+    Tool {
+        name: "get_monitor_layout",
+        description: "Current Desktop Monitor configuration (Standard & Minimal Grid/Strip modes, saved presets, active mode/form, opacity, font scale) and Taskbar Monitor / Media Player layout settings.",
+        arguments: Vec::new,
+        required: &[],
+    },
+    Tool {
+        name: "configure_desktop_monitor",
+        description: "Requires 'Components & capture control' permission. Configure Alcor's Desktop Monitor: toggle enabled, switch Standard vs Minimal mode, switch Minimal Grid vs Single-Row Strip, apply a preset, adjust opacity/transparent/fontScalePct/sectionGap, or design Minimal Strip groups.",
+        arguments: || {
+            vec![
+                ("enabled", json!({"type": "boolean"})),
+                ("minimalMode", json!({"type": "boolean"})),
+                ("minimalForm", json!({"type": "string", "enum": ["grid", "strip"]})),
+                ("presetId", json!({"type": "string"})),
+                ("opacity", json!({"type": "integer", "minimum": 5, "maximum": 100})),
+                ("transparent", json!({"type": "boolean"})),
+                ("fontScalePct", json!({"type": "integer", "minimum": 65, "maximum": 180})),
+                ("sectionGap", json!({"type": "integer", "minimum": 0, "maximum": 24})),
+                ("stripSeparator", json!({"type": "boolean"})),
+                ("stripGroups", json!({"type": "array", "items": {"type": "object"}})),
+            ]
+        },
+        required: &[],
+    },
+    Tool {
+        name: "configure_taskbar_monitor",
+        description: "Requires 'Components & capture control' permission. Configure Alcor's Taskbar Monitor: enabled, style (labels/curves/capsules/figures), place (start/tray), and background opacity (0..100).",
+        arguments: || {
+            vec![
+                ("enabled", json!({"type": "boolean"})),
+                ("style", json!({"type": "string", "enum": ["labels", "curves", "capsules", "figures"]})),
+                ("place", json!({"type": "string", "enum": ["start", "tray"]})),
+                ("opacity", json!({"type": "integer", "minimum": 0, "maximum": 100})),
+            ]
+        },
+        required: &[],
+    },
+    Tool {
+        name: "control_capture",
+        description: "Requires 'Components & capture control' permission. Trigger Alcor screen recording, pause/resume, Instant Replay toggle/save, or quick screenshot.",
+        arguments: || {
+            vec![(
+                "action",
+                json!({"type": "string", "enum": ["startRecord", "stopRecord", "pauseRecord", "toggleReplay", "saveReplay", "screenshot"]}),
+            )]
+        },
+        required: &["action"],
+    },
+    Tool {
+        name: "set_process_priority",
+        description: "Requires 'Process scheduling & rules' permission. Adjust priority or EcoQoS efficiency mode of a non-system, non-Alcor process by PID.",
+        arguments: || {
+            vec![
+                ("pid", json!({"type": "integer", "minimum": 5})),
+                ("priority", json!({"type": "string", "enum": ["idle", "belowNormal", "normal", "aboveNormal", "high"]})),
+                ("efficiencyMode", json!({"type": "boolean"})),
+            ]
+        },
+        required: &["pid"],
+    },
+    Tool {
+        name: "update_game_rules",
+        description: "Requires 'Process scheduling & rules' permission. Add or remove an executable filename in Alcor's custom game whitelist or blacklist.",
+        arguments: || {
+            vec![
+                ("addWhitelist", json!({"type": "string"})),
+                ("removeWhitelist", json!({"type": "string"})),
+                ("addBlacklist", json!({"type": "string"})),
+                ("removeBlacklist", json!({"type": "string"})),
+            ]
+        },
         required: &[],
     },
 ];
@@ -180,6 +209,14 @@ pub fn list() -> Value {
                 .into_iter()
                 .map(|(name, schema)| (name.to_owned(), schema))
                 .collect();
+            let is_write = matches!(
+                tool.name,
+                "configure_desktop_monitor"
+                    | "configure_taskbar_monitor"
+                    | "control_capture"
+                    | "set_process_priority"
+                    | "update_game_rules"
+            );
             json!({
                 "name": tool.name,
                 "description": tool.description,
@@ -190,9 +227,9 @@ pub fn list() -> Value {
                     "additionalProperties": false,
                 },
                 "annotations": {
-                    "readOnlyHint": true,
+                    "readOnlyHint": !is_write,
                     "destructiveHint": false,
-                    "idempotentHint": true,
+                    "idempotentHint": !is_write,
                     "openWorldHint": false,
                 },
             })
@@ -209,13 +246,12 @@ pub enum CallError {
     Arguments(String),
 }
 
-/// The query a tool call asks. `now` is Unix milliseconds; `offset_at`
-/// gives local time's offset from UTC in seconds at a moment.
+/// Validates arguments and constructs the `Query` for a tool call.
 pub fn query(
     name: &str,
     arguments: &Value,
-    now: i64,
-    offset_at: &dyn Fn(i64) -> i32,
+    _now: i64,
+    _offset_at: &dyn Fn(i64) -> i32,
 ) -> Result<Query, CallError> {
     let tool = TOOLS
         .iter()
@@ -243,13 +279,12 @@ pub fn query(
             return Err(bad(format!("`{required}` is required.")));
         }
     }
-    let args = Args {
-        given,
-        now,
-        offset_at,
-    };
+    let args = Args { given };
     Ok(match name {
         "get_overview" => Query::Overview,
+        "get_hardware_telemetry" => Query::HardwareTelemetry,
+        "get_system_specs" => Query::SystemSpecs,
+        "get_recording_status" => Query::RecordingStatus,
         "list_processes" => Query::Processes {
             sort: args.choice(
                 "sortBy",
@@ -270,62 +305,6 @@ pub fn query(
             pid: u32::try_from(args.integer("pid")?.unwrap_or(-1))
                 .map_err(|_| bad("`pid` is a process ID."))?,
         },
-        "list_history_metrics" => {
-            let (from, to) = args.range()?;
-            Query::HistoryMetrics { from, to }
-        }
-        "get_history_series" => {
-            let (from, to) = args.range()?;
-            let keys = match given.get("keys") {
-                Some(Value::Array(keys)) => keys
-                    .iter()
-                    .map(|k| k.as_str().map(str::to_owned))
-                    .collect::<Option<Vec<_>>>()
-                    .ok_or_else(|| bad("`keys` is a list of metric keys."))?,
-                _ => return Err(bad("`keys` is a list of metric keys.")),
-            };
-            if keys.is_empty() || keys.len() > 8 {
-                return Err(bad("Ask for one to eight metric keys."));
-            }
-            Query::HistorySeries {
-                keys,
-                from,
-                to,
-                points: args.count("points", 60, 200)?,
-            }
-        }
-        "find_history_events" => {
-            let (from, to) = args.range()?;
-            Query::HistoryEvents {
-                from,
-                to,
-                limit: args.limit(20, 50)?,
-            }
-        }
-        "get_history_processes" => {
-            let (from, to) = args.range()?;
-            Query::HistoryProcesses {
-                from,
-                to,
-                sort: args.choice(
-                    "sortBy",
-                    HistorySort::Cpu,
-                    &[
-                        ("cpu", HistorySort::Cpu),
-                        ("cpuPeak", HistorySort::CpuPeak),
-                        ("memory", HistorySort::Memory),
-                        ("disk", HistorySort::Disk),
-                        ("network", HistorySort::Network),
-                        ("gpu", HistorySort::Gpu),
-                    ],
-                )?,
-                limit: args.limit(15, 100)?,
-            }
-        }
-        "get_history_moment" => Query::HistoryMoment {
-            at: args.time("at")?.unwrap_or(now),
-            limit: args.limit(15, 100)?,
-        },
         "list_services" => Query::Services {
             state: match args.text("state")?.as_deref() {
                 None | Some("all") => None,
@@ -336,6 +315,31 @@ pub fn query(
             limit: args.limit(50, 300)?,
         },
         "list_startup_items" => Query::Startup,
+        "get_fault_trace_summary" => Query::FaultTraceSummary,
+        "get_stutter_trace_summary" => Query::StutterTraceSummary,
+        "get_health_audit" => Query::HealthAudit,
+        "get_monitor_layout" => Query::MonitorLayout,
+        "configure_desktop_monitor" => Query::ConfigureDesktopMonitor {
+            payload: Value::Object(given.clone()),
+        },
+        "configure_taskbar_monitor" => Query::ConfigureTaskbarMonitor {
+            payload: Value::Object(given.clone()),
+        },
+        "control_capture" => Query::ControlCapture {
+            action: args.text("action")?.unwrap_or_default(),
+        },
+        "set_process_priority" => Query::SetProcessPriority {
+            pid: u32::try_from(args.integer("pid")?.unwrap_or(-1))
+                .map_err(|_| bad("`pid` is a process ID."))?,
+            priority: args.text("priority")?,
+            efficiency_mode: given.get("efficiencyMode").and_then(Value::as_bool),
+        },
+        "update_game_rules" => Query::UpdateGameRules {
+            add_whitelist: args.text("addWhitelist")?,
+            remove_whitelist: args.text("removeWhitelist")?,
+            add_blacklist: args.text("addBlacklist")?,
+            remove_blacklist: args.text("removeBlacklist")?,
+        },
         _ => return Err(CallError::Unknown),
     })
 }
@@ -346,8 +350,6 @@ fn bad(message: impl Into<String>) -> CallError {
 
 struct Args<'a> {
     given: &'a Map<String, Value>,
-    now: i64,
-    offset_at: &'a dyn Fn(i64) -> i32,
 }
 
 impl Args<'_> {
@@ -418,28 +420,6 @@ impl Args<'_> {
                 }),
         }
     }
-
-    fn time(&self, name: &str) -> Result<Option<i64>, CallError> {
-        match self.text(name)? {
-            None => Ok(None),
-            Some(text) => parse_time(&text, self.now, self.offset_at)
-                .map(Some)
-                .ok_or_else(|| {
-                    bad(format!(
-                        "`{name}` is not a time: {text:?}. Write ISO 8601, e.g. 2026-12-04T14:30:00+08:00."
-                    ))
-                }),
-        }
-    }
-
-    fn range(&self) -> Result<(i64, i64), CallError> {
-        let to = self.time("to")?.unwrap_or(self.now);
-        let from = self.time("from")?.unwrap_or(to - DAY_MS);
-        if from >= to {
-            return Err(bad("`from` must be before `to`."));
-        }
-        Ok((from, to))
-    }
 }
 
 #[cfg(test)]
@@ -458,8 +438,17 @@ mod tests {
         let tools = listed["tools"].as_array().unwrap();
         assert_eq!(tools.len(), TOOLS.len());
         for tool in tools {
-            assert_eq!(tool["annotations"]["readOnlyHint"], true);
-            assert_eq!(tool["annotations"]["destructiveHint"], false);
+            let name = tool["name"].as_str().unwrap();
+            let is_write = matches!(
+                name,
+                "configure_desktop_monitor"
+                    | "configure_taskbar_monitor"
+                    | "control_capture"
+                    | "set_process_priority"
+                    | "update_game_rules"
+            );
+            assert_eq!(tool["annotations"]["readOnlyHint"], !is_write, "{name}");
+            assert_eq!(tool["annotations"]["destructiveHint"], false, "{name}");
             assert_eq!(tool["inputSchema"]["type"], "object");
             for required in tool["inputSchema"]["required"].as_array().unwrap() {
                 let required = required.as_str().unwrap();
@@ -468,7 +457,6 @@ mod tests {
                     "{required}"
                 );
             }
-            // Model-facing only: no title a client would show.
             assert!(tool.get("title").is_none());
         }
     }
@@ -478,8 +466,8 @@ mod tests {
         for tool in TOOLS {
             let arguments = match tool.name {
                 "get_process" => json!({"pid": 4}),
-                "get_history_series" => json!({"keys": ["cpu"]}),
-                "get_history_moment" => json!({"at": "now"}),
+                "control_capture" => json!({"action": "screenshot"}),
+                "set_process_priority" => json!({"pid": 1234, "priority": "normal"}),
                 _ => json!({}),
             };
             assert!(ask(tool.name, arguments).is_ok(), "{}", tool.name);
@@ -501,36 +489,13 @@ mod tests {
             })
         );
         assert_eq!(
-            ask("find_history_events", json!({})),
-            Ok(Query::HistoryEvents {
-                from: NOW - DAY_MS,
-                to: NOW,
-                limit: 20
-            })
+            ask("get_hardware_telemetry", json!({})),
+            Ok(Query::HardwareTelemetry)
         );
+        assert_eq!(ask("get_system_specs", json!({})), Ok(Query::SystemSpecs));
         assert_eq!(
-            ask(
-                "get_history_processes",
-                json!({"from": "2026-12-04T13:32:05+08:00", "to": "2026-12-04T14:32:05", "sortBy": "cpuPeak"})
-            ),
-            Ok(Query::HistoryProcesses {
-                from: NOW - 3_600_000,
-                to: NOW,
-                sort: HistorySort::CpuPeak,
-                limit: 15
-            })
-        );
-        assert_eq!(
-            ask(
-                "get_history_series",
-                json!({"keys": ["cpu", "mem"], "points": 30})
-            ),
-            Ok(Query::HistorySeries {
-                keys: vec!["cpu".into(), "mem".into()],
-                from: NOW - DAY_MS,
-                to: NOW,
-                points: 30
-            })
+            ask("get_recording_status", json!({})),
+            Ok(Query::RecordingStatus)
         );
     }
 
@@ -543,12 +508,6 @@ mod tests {
             ("list_processes", json!({"limit": 101})),
             ("get_process", json!({})),
             ("get_process", json!({"pid": -1})),
-            ("get_history_series", json!({"keys": []})),
-            ("find_history_events", json!({"from": "yesterday"})),
-            (
-                "find_history_events",
-                json!({"from": "2026-12-05T00:00:00Z", "to": "2026-12-04T00:00:00Z"}),
-            ),
             ("list_services", json!({"state": "paused"})),
             ("get_overview", json!([1])),
         ] {
@@ -559,6 +518,10 @@ mod tests {
         }
         assert_eq!(
             ask("kill_process", json!({"pid": 4})),
+            Err(CallError::Unknown)
+        );
+        assert_eq!(
+            ask("find_history_events", json!({})),
             Err(CallError::Unknown)
         );
     }

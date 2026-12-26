@@ -440,21 +440,25 @@ impl Desktop {
     }
 
     pub(super) fn sensors_card(&self, window: &mut Window, cx: &mut Context<Self>) -> SectionCard {
-        let p = self.nav.palette;
         let enabled = self.held.settings.kernel_sensors;
         let busy = self.overlay.busy.contains("sensors");
-        let status = if busy {
-            label("settings.sensors.preparing")
+        let raw_state = self
+            .snapshot
+            .as_ref()
+            .and_then(|s| s.hardware.cpu_sensors.as_ref().map(|c| c.state.as_str()))
+            .unwrap_or("pending");
+        let (status, tone) = if busy {
+            (label("settings.sensors.preparing"), "busy")
         } else if enabled {
-            alcor_core::i18n::text(&format!(
-                "performance.cpu.sensorState.{}",
-                self.snapshot
-                    .as_ref()
-                    .and_then(|s| s.hardware.cpu_sensors.as_ref().map(|c| c.state.as_str()))
-                    .unwrap_or("pending")
-            ))
+            let text = alcor_core::i18n::text(&format!("performance.cpu.sensorState.{raw_state}"));
+            let t = match raw_state {
+                "ready" => "ok",
+                "pending" => "busy",
+                _ => "warn",
+            };
+            (text, t)
         } else {
-            label("settings.sensors.off")
+            (label("settings.administrator.off"), "off")
         };
         let driver = self
             .btn(
@@ -487,16 +491,9 @@ impl Desktop {
             "kernelSensors",
             self.glyph("BoltIcon"),
             label("settings.sensors.title"),
-            Some(
-                div()
-                    .flex()
-                    .flex_col()
-                    .child(label("settings.sensors.desc"))
-                    .child(div().text_color(p.muted).child(status.clone()))
-                    .into_any_element(),
-            ),
+            Some(label("settings.sensors.desc").into_any_element()),
             self.overlay.errors.get("sensors").cloned(),
-            vec![driver, switch],
+            vec![self.state_pill(status.clone(), tone), driver, switch],
         );
         SectionCard::new(
             element,
@@ -521,26 +518,26 @@ impl Desktop {
         let installed = detected.is_some();
         let status = alcor_rtss::status(&rtss);
 
-        let status_line = if !installed {
-            label("components.alcor.rtss.statusNotInstalled")
+        let (status_line, status_tone) = if !installed {
+            (label("components.alcor.rtss.statusNotInstalled"), "warn")
         } else if !rtss.enabled {
-            label("components.alcor.rtss.statusDisabled")
+            (label("components.alcor.rtss.statusDisabled"), "off")
         } else {
             match status {
                 alcor_rtss::RtssStatus::Connected { .. } => {
-                    label("components.alcor.rtss.statusConnected")
+                    (label("components.alcor.rtss.statusConnected"), "ok")
                 }
                 alcor_rtss::RtssStatus::PausedByPower => {
-                    label("components.alcor.rtss.statusPausedDc")
+                    (label("components.alcor.rtss.statusPausedDc"), "warn")
                 }
                 alcor_rtss::RtssStatus::UacCancelled => {
-                    label("components.alcor.rtss.statusUacCancelled")
+                    (label("components.alcor.rtss.statusUacCancelled"), "warn")
                 }
                 alcor_rtss::RtssStatus::NotRunning { .. } => {
-                    label("components.alcor.rtss.statusNotRunning")
+                    (label("components.alcor.rtss.statusNotRunning"), "off")
                 }
                 alcor_rtss::RtssStatus::NotInstalled => {
-                    label("components.alcor.rtss.statusNotInstalled")
+                    (label("components.alcor.rtss.statusNotInstalled"), "warn")
                 }
             }
         };
@@ -684,50 +681,18 @@ impl Desktop {
             )
             .into_any_element();
 
-        let status_dot = if !installed {
-            p.io
-        } else if matches!(status, alcor_rtss::RtssStatus::Connected { .. }) && rtss.enabled {
-            hsla(142. / 360., 0.72, 0.42, 1.0)
-        } else {
-            p.muted
-        };
-        let desc_block = div()
-            .flex()
-            .flex_col()
-            .gap(px(6.))
-            .child(div().line_height(px(18.)).child(desc.clone()))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(6.))
-                            .px(px(8.))
-                            .py(px(2.))
-                            .rounded_full()
-                            .bg(p.layer)
-                            .border_1()
-                            .border_color(p.stroke)
-                            .text_size(theme::font(11.5))
-                            .line_height(px(16.))
-                            .text_color(if !installed { p.io } else { p.ink })
-                            .child(div().size(px(6.)).rounded_full().bg(status_dot))
-                            .child(status_line.clone()),
-                    ),
-            )
-            .into_any_element();
-
         SectionCard::new(
             self.setting_card(
                 "rtssSampling",
                 self.glyph("GaugeIcon"),
                 title.clone(),
-                Some(desc_block),
+                Some(desc.clone().into_any_element()),
                 None,
-                vec![site_btn, switch],
+                vec![
+                    self.state_pill(status_line.clone(), status_tone),
+                    site_btn,
+                    switch,
+                ],
                 Some(body),
             ),
             [title, desc, status_line, path_lbl, tip_txt, "RTSS".into()],
@@ -744,18 +709,13 @@ impl Desktop {
         let enabled = self.held.settings.alcor.telemetry_shm_enabled;
         let title = label("settings.telemetryApi.title");
         let desc = label("settings.telemetryApi.desc");
-        let status_lbl = if enabled {
-            label("settings.telemetryApi.active")
+        let (status_lbl, status_tone) = if enabled {
+            (label("settings.telemetryApi.active"), "ok")
         } else {
-            label("settings.telemetryApi.inactive")
-        };
-        let status_dot = if enabled {
-            hsla(142. / 360., 0.72, 0.42, 1.0)
-        } else {
-            p.muted
+            (label("settings.telemetryApi.inactive"), "off")
         };
         let copy_btn = self
-            .btn_small(
+            .btn(
                 "alcor-telemetry-copy-name",
                 label("settings.telemetryApi.copyName"),
                 Some("CopyIcon"),
@@ -791,36 +751,17 @@ impl Desktop {
             .child(
                 div()
                     .flex()
-                    .flex_wrap()
                     .items_center()
-                    .gap(px(8.))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(6.))
-                            .px(px(8.))
-                            .py(px(2.))
-                            .rounded_full()
-                            .bg(p.layer)
-                            .border_1()
-                            .border_color(p.stroke)
-                            .text_size(theme::font(11.5))
-                            .line_height(px(16.))
-                            .text_color(p.ink)
-                            .child(div().size(px(6.)).rounded_full().bg(status_dot))
-                            .child(status_lbl.clone()),
-                    )
                     .child(
                         div()
                             .px(px(8.))
                             .py(px(2.))
                             .rounded(px(6.))
-                            .bg(p.layer)
+                            .bg(p.layer_strong)
                             .border_1()
                             .border_color(p.stroke)
                             .text_size(theme::font(11.5))
-                            .font_family("Consolas")
+                            .font_family(theme::mono_font())
                             .text_color(p.muted)
                             .child(TELEMETRY_SHM_NAME),
                     ),
@@ -834,7 +775,11 @@ impl Desktop {
                 title.clone(),
                 Some(desc_block),
                 None,
-                vec![copy_btn, switch],
+                vec![
+                    self.state_pill(status_lbl.clone(), status_tone),
+                    copy_btn,
+                    switch,
+                ],
             ),
             [
                 title,
@@ -981,7 +926,7 @@ impl Desktop {
         controls.push(
             self.btn("taskmgr-open-native", "", None, Tone::Plain)
                 .accessibility_label(open_label.clone())
-                .child(div().flex_shrink_0().child(self.glyph("ExternalLinkIcon")))
+                .child(div().flex_shrink_0().child(self.glyph("ExternalIcon")))
                 .child(div().min_w_0().whitespace_normal().child(open_label))
                 .max_w_full()
                 .h_auto()

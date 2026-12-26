@@ -461,19 +461,21 @@ impl Desktop {
                     )
                     .child(gp_select),
             )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .child(
-                        div()
-                            .text_size(theme::font(12.))
-                            .text_color(p.muted)
-                            .child(label("settings.power.gamePlanAcOnly")),
-                    )
-                    .child(gp_ac_only),
-            )
+            .when(has_battery, |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .text_size(theme::font(12.))
+                                .text_color(p.muted)
+                                .child(label("settings.power.gamePlanAcOnly")),
+                        )
+                        .child(gp_ac_only),
+                )
+            })
             .into_any_element();
         let gp_card = SectionCard::new(
             self.setting_card(

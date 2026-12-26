@@ -12,6 +12,7 @@ use super::RUNTIME;
 use crate::settings::{DeskAnchor, DesktopMonitor};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::time::Duration;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::{
     ClientToScreen, GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL,
@@ -627,12 +628,12 @@ pub(crate) fn show(
         let target_y = y - (origin.y - frame.top);
         let target_w = width + (frame.right - frame.left) - client.right;
         let target_h = height + (frame.bottom - frame.top) - client.bottom;
-        // A test instance's monitor stays beneath the desktop's windows.
+        // Desktop monitor always stays topmost in normal runs; test instances stay beneath desktop windows.
         let test = std::env::args().any(|arg| arg == "--test");
         let z_same = !test
-            && ((wanted & (WS_EX_TOPMOST.0 as isize)) != 0) == monitor.topmost
+            && ((wanted & (WS_EX_TOPMOST.0 as isize)) != 0)
             && IsWindowVisible(hwnd).as_bool()
-            && (!monitor.topmost || !has_visible_window_above(hwnd));
+            && !has_visible_window_above(hwnd);
         if !style_changed
             && z_same
             && frame.left == target_x
@@ -648,13 +649,7 @@ pub(crate) fn show(
         }
         let _ = SetWindowPos(
             hwnd,
-            Some(if test {
-                HWND_BOTTOM
-            } else if monitor.topmost {
-                HWND_TOPMOST
-            } else {
-                HWND_NOTOPMOST
-            }),
+            Some(if test { HWND_BOTTOM } else { HWND_TOPMOST }),
             target_x,
             target_y,
             target_w,
@@ -763,6 +758,37 @@ pub(crate) fn reassert_topmost(window: super::WindowHandle, topmost: bool) {
 pub(crate) fn position(window: super::WindowHandle) -> (i32, i32) {
     let origin = client_origin(window.0);
     (origin.x, origin.y)
+}
+
+/// How long a window that lost its size again is left with the one it has:
+/// a program or a driver that insists on another is not fought every frame.
+const REFIT_PAUSE: Duration = Duration::from_secs(2);
+
+/// The window's client area, physical pixels; none while it is hidden or
+/// minimised, when its size says nothing.
+pub(crate) fn client(window: super::WindowHandle) -> Option<(i32, i32)> {
+    let mut client = RECT::default();
+    unsafe { GetClientRect(window.0, &mut client) }.ok()?;
+    (client.right > 0 && client.bottom > 0 && visible(window))
+        .then_some((client.right, client.bottom))
+}
+
+/// The monitor's client size in physical pixels for logical `(width, height)` at `scale`.
+pub(crate) fn client_size(width: f32, height: f32, scale: f32) -> (i32, i32) {
+    (
+        (width * scale).ceil() as i32,
+        (height * scale).ceil() as i32,
+    )
+}
+
+/// Whether a window last given `wanted` is to be given it again, its client
+/// area being `client` now. `since`: how long ago that was last done.
+pub(crate) fn lost_size(
+    client: Option<(i32, i32)>,
+    wanted: (i32, i32),
+    since: Option<Duration>,
+) -> bool {
+    client.is_some_and(|client| client != wanted) && since.is_none_or(|since| since >= REFIT_PAUSE)
 }
 
 /// Whether the desktop monitor window is currently visible.

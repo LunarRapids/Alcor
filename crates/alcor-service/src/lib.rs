@@ -11,6 +11,7 @@ pub mod folder;
 pub mod fps_etw;
 mod handles;
 mod holders;
+pub mod inspector;
 mod install;
 mod layout;
 mod network;
@@ -19,6 +20,7 @@ mod owner;
 mod pe_version;
 mod pipe;
 mod pipe_server;
+pub mod platform;
 mod poller;
 mod protocol;
 mod registration;
@@ -37,7 +39,7 @@ pub use background::{NetworkClient, RuleRunner};
 pub use diagnostics::ServiceDiagnostics;
 pub use disk::DiskClient;
 pub use driver::{DriverError, ForeignDriverReason};
-pub use fps_etw::{FpsSnapshot, poll_fps_snapshot, request_fps_control, resolve_foreground_game_pid};
+pub use fps_etw::{FpsSnapshot, resolve_foreground_game_pid};
 pub use install::{
     Damage, ManageServiceAction, RepairAction, ServiceState, ServiceStatus, manage, status,
 };
@@ -71,7 +73,7 @@ const REMOVE_ARG: &str = "--alcor-service-remove";
 /// installed service in the same elevation.
 const REFRESH_ARG: &str = "--alcor-service-refresh";
 const VERSION: &str = env!("CARGO_PKG_VERSION");
-const PROTOCOL: u32 = 13;
+const PROTOCOL: u32 = 14;
 
 /// Handle service/helper modes before starting the native UI, its singleton or sampler.
 pub fn run_mode() -> Option<i32> {
@@ -88,6 +90,7 @@ pub fn run_mode() -> Option<i32> {
             }))
         }
         Some(handles::WORKER_ARG) if args.len() == 2 => Some(handles::worker(&args[1]) as i32),
+        Some(inspector::WORKER_ARG) if args.len() == 2 => Some(inspector::worker(&args[1]) as i32),
         Some(SERVICE_ARG) if args.len() == 1 => {
             alcor_core::diagnostics::capture_helper_failures();
             Some(server::dispatch().map_or_else(|e| e as i32, |_| 0))
@@ -112,6 +115,7 @@ pub fn run_mode() -> Option<i32> {
             | REMOVE_ARG
             | REFRESH_ARG
             | handles::WORKER_ARG
+            | inspector::WORKER_ARG
             | driver::MANAGE_ARG
             | driver::REPLACE_ARG
             | driver::CLEANUP_ARG,
@@ -149,6 +153,33 @@ fn remove_for_uninstall() -> i32 {
             }
             _ => 1,
         },
+    }
+}
+
+/// Client helper used by Alcor Desktop Monitor to toggle ETW FPS.
+/// Runs directly in-process when elevated (zero IPC, always active), and routes
+/// through `AlcorPrivileged` service when running as standard user.
+pub fn request_fps_control(enabled: bool, target_pid: Option<u32>) -> bool {
+    if alcor_core::privilege::is_elevated() {
+        return fps_etw::local_set_enabled(enabled, target_pid);
+    }
+    matches!(
+        request(Operation::FpsControl {
+            enabled,
+            target_pid,
+        }),
+        Ok(Some(Reply::Done))
+    )
+}
+
+/// Client helper used by Alcor Desktop Monitor to poll the latest ETW FPS snapshot.
+pub fn poll_fps_snapshot(target_pid: Option<u32>) -> FpsSnapshot {
+    if alcor_core::privilege::is_elevated() {
+        return fps_etw::local_snapshot(target_pid);
+    }
+    match request(Operation::FpsSnapshot { target_pid }) {
+        Ok(Some(Reply::Fps(snap))) => snap,
+        _ => FpsSnapshot::default(),
     }
 }
 
@@ -267,6 +298,25 @@ pub fn disk_details(index: u32) -> alcor_core::hardware::disk_details::DiskDetai
         win32_error: None,
     });
     local
+}
+
+/// Frames of a power table that is not decoded, for a support report. Asked
+/// for by the user only; it takes a second or two.
+pub fn smu_table_sample() -> alcor_core::hardware::SmuTableSample {
+    use alcor_core::hardware::{SmuSampleState, SmuTableSample};
+    let state = match route(Operation::SmuTableSample {}) {
+        Ok(Routed::Replied(reply)) => match *reply {
+            Reply::SmuTable(sample) => return sensors::with_candidates(*sample),
+            _ => SmuSampleState::Unavailable,
+        },
+        Ok(Routed::Absent) => SmuSampleState::ServiceUnavailable,
+        Ok(Routed::Outdated) => SmuSampleState::ServiceOutdated,
+        Err(_) => SmuSampleState::Unavailable,
+    };
+    SmuTableSample {
+        state,
+        ..Default::default()
+    }
 }
 
 /// None means no service is installed. Once connected, never retry a mutation

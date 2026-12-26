@@ -32,6 +32,7 @@ pub(in crate::frontend) enum ModalKind {
     Task,
     TaskDanger,
     FileLock,
+    Inspector,
     Columns,
     Visibility,
     GameRules,
@@ -63,6 +64,7 @@ impl ModalKind {
             "task" => Some(Self::Task),
             "taskDanger" => Some(Self::TaskDanger),
             "filelock" => Some(Self::FileLock),
+            "inspector" => Some(Self::Inspector),
             "columns" => Some(Self::Columns),
             "visibility" => Some(Self::Visibility),
             "gameRules" => Some(Self::GameRules),
@@ -95,6 +97,7 @@ impl ModalKind {
             Self::Task => "task",
             Self::TaskDanger => "taskDanger",
             Self::FileLock => "filelock",
+            Self::Inspector => "inspector",
             Self::Columns => "columns",
             Self::Visibility => "visibility",
             Self::GameRules => "gameRules",
@@ -365,6 +368,10 @@ impl Desktop {
             .into_iter()
             .chain(self.overlay.below.drain(..));
         for modal in closed.collect::<Vec<_>>() {
+            if modal.kind == ModalKind::Inspector {
+                self.held.forget(&Answer::Inspector);
+                self.overlay.inspector_table = None;
+            }
             self.forget_dialog(modal.id);
         }
     }
@@ -411,6 +418,10 @@ impl Desktop {
                 window,
                 cx,
             );
+        }
+        if closed.kind == ModalKind::Inspector {
+            self.held.forget(&Answer::Inspector);
+            self.overlay.inspector_table = None;
         }
         if matches!(closed.kind, ModalKind::Task | ModalKind::Columns) {
             self.overlay.input_subscriptions.clear();
@@ -915,9 +926,17 @@ impl Desktop {
                 let dialog = self.surface(dialog, id, 620., 16., window, cx);
                 self.filelock_dialog(dialog, &modal, window, cx)
             }
-            ModalKind::Update | ModalKind::WhatsNew => {
+            ModalKind::Inspector => {
+                let dialog = self.surface(dialog, id, 960., 16., window, cx);
+                self.inspector_dialog(dialog, &modal, window, cx)
+            }
+            ModalKind::Update => {
                 let dialog = self.surface(dialog, id, 620., 32., window, cx);
                 self.update_dialog(dialog, &modal, window, cx)
+            }
+            ModalKind::WhatsNew => {
+                let dialog = self.surface(dialog, id, 600., 28., window, cx);
+                self.whats_new_dialog(dialog, &modal, window, cx)
             }
             ModalKind::Note => {
                 let dialog = self.surface(dialog, id, 420., 16., window, cx);

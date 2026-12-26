@@ -26,6 +26,18 @@ pub fn cpu_temperature(hw: &Hardware) -> Option<f64> {
         })
 }
 
+/// Net battery power across all batteries in watts: negative while
+/// discharging (whole-system DC draw on battery), positive while charging,
+/// 0 when idle/full. A missing rate makes the net power unknown.
+pub fn battery_power(batteries: &[alcor_core::hardware::BatteryStats]) -> Option<f64> {
+    batteries.first()?;
+    let sum_mw = batteries
+        .iter()
+        .map(|battery| battery.rate.map(i64::from))
+        .sum::<Option<i64>>()?;
+    Some(sum_mw as f64 / 1000.0)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum SeriesKey {
     SystemCpu,
@@ -36,7 +48,12 @@ pub enum SeriesKey {
     TotalsDisk,
     TotalsNetwork,
     TotalsGpu,
+    TotalsBatteryPower,
     CpuTemperature,
+    /// The hottest memory module's.
+    MemoryTemperature,
+    /// A motherboard fan, by its channel.
+    BoardFan(u8),
     CpuMhz,
     PowerPackage,
     PowerCores,
@@ -54,9 +71,13 @@ pub enum SeriesKey {
     GpuDedicatedUsed(String),
     GpuSharedUsed(String),
     GpuTemperature(String),
+    GpuHotspot(String),
+    GpuMemoryTemperature(String),
     GpuFanRpm(String),
     GpuPower(String),
     GpuBoardPower(String),
+    GpuInstantPower(String),
+    GpuAveragePower(String),
     GpuClockMhz(String),
     GpuMemoryClockMhz(String),
     NpuUtil(String),
@@ -122,7 +143,9 @@ impl SeriesKey {
             "totals.disk" => Some(Self::TotalsDisk),
             "totals.network" => Some(Self::TotalsNetwork),
             "totals.gpu" => Some(Self::TotalsGpu),
+            "totals.batteryPower" => Some(Self::TotalsBatteryPower),
             "derived.cpuTemperature" => Some(Self::CpuTemperature),
+            "derived.memoryTemperature" => Some(Self::MemoryTemperature),
             "hardware.cpuMhz" => Some(Self::CpuMhz),
             "hardware.power.package" => Some(Self::PowerPackage),
             "hardware.power.cores" => Some(Self::PowerCores),
@@ -134,6 +157,9 @@ impl SeriesKey {
                 }
                 if let Some(rest) = key.strip_prefix("system.coreKernel.") {
                     return rest.parse::<usize>().ok().map(Self::CoreKernel);
+                }
+                if let Some(rest) = key.strip_prefix("derived.boardFan.") {
+                    return rest.parse::<u8>().ok().map(Self::BoardFan);
                 }
                 if let Some(rest) = key.strip_prefix("process.") {
                     let (id, metric) = rest.rsplit_once('.')?;
@@ -213,9 +239,13 @@ impl SeriesKey {
             "dedicatedUsed" => Some(Self::GpuDedicatedUsed(id.to_owned())),
             "sharedUsed" => Some(Self::GpuSharedUsed(id.to_owned())),
             "temperature" => Some(Self::GpuTemperature(id.to_owned())),
+            "hotspot" => Some(Self::GpuHotspot(id.to_owned())),
+            "memoryTemperature" => Some(Self::GpuMemoryTemperature(id.to_owned())),
             "fanRpm" => Some(Self::GpuFanRpm(id.to_owned())),
             "power" => Some(Self::GpuPower(id.to_owned())),
             "boardPower" => Some(Self::GpuBoardPower(id.to_owned())),
+            "instantPower" => Some(Self::GpuInstantPower(id.to_owned())),
+            "averagePower" => Some(Self::GpuAveragePower(id.to_owned())),
             "clockMhz" => Some(Self::GpuClockMhz(id.to_owned())),
             "memoryClockMhz" => Some(Self::GpuMemoryClockMhz(id.to_owned())),
             _ => None,
@@ -268,20 +298,41 @@ pub(super) struct Usage {
     owner: String,
 }
 
+// The window spans 64 intervals plus a margin and one predecessor. Add
+// a size just above each power of two starting at 64, so steady streams
+// need 72 slots (144 at twice the rate). A burst then grows to the next
+// regular size, e.g. 72 -> 128, instead of doubling the extra space too.
+fn sample_capacity(required: usize) -> usize {
+    let full = required.max(8).next_power_of_two();
+    let compact = full / 2 + full / 16;
+    if full > 64 && required <= compact {
+        compact
+    } else {
+        full
+    }
+}
+
+fn append_sample<T>(values: &mut VecDeque<T>, value: T) {
+    let len = values.len();
+    if len == values.capacity() && len >= 64 {
+        values.reserve_exact(sample_capacity(len + 1) - len);
+    }
+    values.push_back(value);
+}
+
 impl Usage {
-    fn push(&mut self, cpu: f64, mem: f64, keep: usize) {
-        self.cpu.push_back(cpu);
-        self.mem.push_back(mem);
-        while self.cpu.len() > keep {
+    fn push(&mut self, cpu: f64, mem: f64, keep: usize, cap_limit: usize) {
+        while self.cpu.len() >= keep.max(1) {
             self.cpu.pop_front();
             self.mem.pop_front();
         }
-        let cap_limit = keep.saturating_mul(2).max(16);
+        append_sample(&mut self.cpu, cpu);
+        append_sample(&mut self.mem, mem);
         if self.cpu.capacity() > cap_limit {
-            self.cpu.shrink_to(keep.max(8));
+            self.cpu.shrink_to(cap_limit);
         }
         if self.mem.capacity() > cap_limit {
-            self.mem.shrink_to(keep.max(8));
+            self.mem.shrink_to(cap_limit);
         }
     }
 }
@@ -439,7 +490,7 @@ impl Timeline {
                 }
                 return;
             }
-            list.push_back((now, Some(value)));
+            append_sample(list, (now, Some(value)));
             while list.len() > 2 && list[1].0 < oldest {
                 list.pop_front();
             }
@@ -517,6 +568,14 @@ impl Timeline {
             if let Some(v) = finite_opt(gpu.temperature) {
                 push_some(SeriesKey::GpuTemperature(id.clone()), v);
             }
+            if let Some(details) = gpu.details.as_deref() {
+                if let Some(v) = finite_opt(details.hotspot_c) {
+                    push_some(SeriesKey::GpuHotspot(id.clone()), v);
+                }
+                if let Some(v) = finite_opt(details.memory_c) {
+                    push_some(SeriesKey::GpuMemoryTemperature(id.clone()), v);
+                }
+            }
             if let Some(v) = gpu.fan_rpm.map(f64::from) {
                 push_some(SeriesKey::GpuFanRpm(id.clone()), v);
             }
@@ -525,6 +584,14 @@ impl Timeline {
             }
             if let Some(v) = finite_opt(gpu.board_power) {
                 push_some(SeriesKey::GpuBoardPower(id.clone()), v);
+            }
+            if let Some(details) = gpu.details.as_deref().filter(|d| !d.power_held) {
+                if let Some(v) = finite_opt(details.instant_watts) {
+                    push_some(SeriesKey::GpuInstantPower(id.clone()), v);
+                }
+                if let Some(v) = finite_opt(details.average_watts) {
+                    push_some(SeriesKey::GpuAveragePower(id.clone()), v);
+                }
             }
             if let Some(v) = finite_opt(gpu.clock_mhz) {
                 push_some(SeriesKey::GpuClockMhz(id.clone()), v);
@@ -565,6 +632,18 @@ impl Timeline {
         if let Some(v) = cpu_temperature(hw) {
             push_some(SeriesKey::CpuTemperature, v);
         }
+        let memory = hw.memory_sensors.as_deref();
+        if let Some(v) = memory.and_then(|memory| memory.hottest_celsius()) {
+            push_some(SeriesKey::MemoryTemperature, f64::from(v));
+        }
+        for fan in hw.cpu_sensors.iter().flat_map(|s| &s.board_fans) {
+            if let Some(v) = finite(fan.rpm) {
+                push_some(SeriesKey::BoardFan(fan.channel), v);
+            }
+        }
+        if let Some(v) = battery_power(&hw.batteries) {
+            push_some(SeriesKey::TotalsBatteryPower, v);
+        }
         if let Some(v) = disk_rate(&hw.disks) {
             push_some(SeriesKey::TotalsDisk, v);
         }
@@ -582,18 +661,17 @@ impl Timeline {
         }
 
         self.push_usage(snapshot, now, oldest);
-        let keep = self.times.len();
-        let sample_cap_limit = keep.saturating_mul(2).max(16);
+        let sample_cap_limit = sample_capacity(self.times.len() + 4);
         self.samples.retain(|_, list| {
             if list.back().map(|p| p.0) != Some(now) {
-                list.push_back((now, None));
+                append_sample(list, (now, None));
                 while list.len() > 2 && list[1].0 < oldest {
                     list.pop_front();
                 }
             }
             let alive = list.iter().any(|(_, v)| v.is_some());
             if alive && list.capacity() > sample_cap_limit {
-                list.shrink_to(list.len().max(8));
+                list.shrink_to(sample_cap_limit);
             }
             alive
         });
@@ -606,22 +684,24 @@ impl Timeline {
     /// Records every process and app, dropping exited ones.
     fn push_usage(&mut self, snapshot: &Snapshot, now: f64, oldest: f64) {
         // Sparse samples join up here too (see `push`).
-        self.times.push_back(now);
+        append_sample(&mut self.times, now);
         while self.times.len() > 2 && self.times[1] < oldest {
             self.times.pop_front();
         }
         let keep = self.times.len();
-        let time_cap_limit = keep.saturating_mul(2).max(16);
-        if self.times.capacity() > time_cap_limit {
-            self.times.shrink_to(keep.max(8));
+        // Reclaim the larger buffers after a cadence change. Leave room
+        // for the next append and jitter so the queues do not oscillate.
+        let cap_limit = sample_capacity(keep + 4);
+        if self.times.capacity() > cap_limit {
+            self.times.shrink_to(cap_limit);
         }
         self.tick = self.tick.wrapping_add(1);
         let tick = self.tick;
         for p in &snapshot.processes {
             let usage = if let Some(key) = p.instance_key.as_deref()
-                && self.processes.contains_key(key)
+                && let Some(usage) = self.processes.get_mut(key)
             {
-                self.processes.get_mut(key).expect("checked process key")
+                usage
             } else {
                 self.processes.entry(identity(p)).or_default()
             };
@@ -650,7 +730,7 @@ impl Timeline {
                     p.private_ws as f64,
                 )
             };
-            usage.push(cpu, mem, keep);
+            usage.push(cpu, mem, keep, cap_limit);
         }
         self.processes.retain(|_, usage| usage.tick == tick);
         let proc_cap_limit = self.processes.len().saturating_mul(2).max(64);
@@ -662,7 +742,8 @@ impl Timeline {
         // Each app's totals, the user group of its first member and whether
         // another member belongs to another group.
         let users = UserGroups::new(&snapshot.sessions);
-        let mut totals: HashMap<&str, (f64, f64, usize, bool)> = HashMap::new();
+        let mut totals: HashMap<&str, (f64, f64, usize, bool)> =
+            HashMap::with_capacity(self.groups.len());
         for usage in self.processes.values() {
             if let Some(app) = &usage.app {
                 let group = users.group_of_session(usage.session);
@@ -673,33 +754,32 @@ impl Timeline {
             }
         }
         for (app, (cpu, mem, group, several)) in totals {
-            if !self.groups.contains_key(app) {
-                self.groups.insert(app.to_owned(), Usage::default());
-            }
-            if let Some(usage) = self.groups.get_mut(app) {
-                if several {
-                    // Another user started the app: its history so far is
-                    // that of the user who ran it alone.
-                    if !self.shared.contains_key(app) {
-                        let alone = (!usage.owner.is_empty()).then(|| {
-                            (
-                                usage.owner.clone(),
-                                Usage {
-                                    cpu: usage.cpu.clone(),
-                                    mem: usage.mem.clone(),
-                                    ..Default::default()
-                                },
-                            )
-                        });
-                        self.shared
-                            .insert(app.to_owned(), alone.into_iter().collect());
-                    }
-                } else if usage.owner != users.groups[group].id {
-                    usage.owner.clone_from(&users.groups[group].id);
+            let usage = match self.groups.get_mut(app) {
+                Some(usage) => usage,
+                None => self.groups.entry(app.to_owned()).or_default(),
+            };
+            if several {
+                // Another user started the app: its history so far is
+                // that of the user who ran it alone.
+                if !self.shared.contains_key(app) {
+                    let alone = (!usage.owner.is_empty()).then(|| {
+                        (
+                            usage.owner.clone(),
+                            Usage {
+                                cpu: usage.cpu.clone(),
+                                mem: usage.mem.clone(),
+                                ..Default::default()
+                            },
+                        )
+                    });
+                    self.shared
+                        .insert(app.to_owned(), alone.into_iter().collect());
                 }
-                usage.tick = tick;
-                usage.push(cpu, mem, keep);
+            } else if usage.owner != users.groups[group].id {
+                usage.owner.clone_from(&users.groups[group].id);
             }
+            usage.tick = tick;
+            usage.push(cpu, mem, keep, cap_limit);
         }
         self.groups.retain(|_, usage| usage.tick == tick);
         let group_cap_limit = self.groups.len().saturating_mul(2).max(64);
@@ -738,7 +818,7 @@ impl Timeline {
                 });
             let usage = &mut list[index].1;
             usage.tick = tick;
-            usage.push(cpu, mem, keep);
+            usage.push(cpu, mem, keep, cap_limit);
         }
         self.shared.retain(|_, list| {
             list.retain(|(_, usage)| usage.tick == tick);
@@ -756,6 +836,65 @@ mod tests {
     use super::*;
     use alcor_core::{ProcessBirthMs, ProcessRow};
     use std::sync::Arc;
+
+    #[test]
+    fn rolling_series_keep_the_predecessor_and_grow_for_bursts() {
+        let mut timeline = Timeline::new();
+        let mut snap = Snapshot {
+            processes: vec![ProcessRow {
+                pid: 1,
+                instance_key: Some(Arc::from("1:1000")),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let key = SeriesKey::ProcessCpu("1:1000".into());
+        for step in 1..=180 {
+            snap.timestamp = step * 1000;
+            snap.processes[0].cpu = step as f32;
+            snap.processes[0].stale = step == 155;
+            timeline.push(&snap, 1000.);
+        }
+        let values = timeline.points(&key).unwrap();
+        assert_eq!(values.len(), 66);
+        assert_eq!(values[0], (115000., Some(115.)));
+        assert_eq!(values[40], (155000., None));
+        assert_eq!(values[65], (180000., Some(180.)));
+        assert!(timeline.processes["1:1000"].cpu.capacity() <= 72);
+        assert!(timeline.samples[&SeriesKey::SystemCpu].capacity() <= 72);
+        assert!(
+            timeline
+                .groups
+                .values()
+                .all(|group| group.mem.capacity() <= 72)
+        );
+        for step in 1..=20 {
+            snap.timestamp += 250;
+            snap.processes[0].cpu = step as f32;
+            timeline.push(&snap, 1000.);
+        }
+        let values = timeline.points(&key).unwrap();
+        assert_eq!(values.len(), 81);
+        assert_eq!(values[0], (120000., Some(120.)));
+        assert_eq!(values[80], (185000., Some(20.)));
+        assert_eq!(timeline.times.capacity(), 128);
+
+        for _ in 0..160 {
+            snap.timestamp += 500;
+            timeline.push(&snap, 1000.);
+        }
+        assert_eq!(timeline.times.len(), 130);
+        assert_eq!(timeline.times.capacity(), 144);
+        assert_eq!(timeline.processes["1:1000"].cpu.len(), 130);
+        for _ in 0..80 {
+            snap.timestamp += 1000;
+            timeline.push(&snap, 1000.);
+        }
+        assert_eq!(timeline.times.len(), 66);
+        assert_eq!(timeline.times.capacity(), 72);
+        assert_eq!(timeline.processes["1:1000"].cpu.capacity(), 72);
+        assert_eq!(timeline.samples[&SeriesKey::SystemCpu].capacity(), 72);
+    }
 
     #[test]
     fn burst_processes_and_slower_cadence_reclaim_excess_timeline_capacity() {

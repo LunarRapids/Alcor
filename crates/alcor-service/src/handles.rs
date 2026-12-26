@@ -116,7 +116,7 @@ pub(crate) fn worker(argument: &str) -> u32 {
     0
 }
 
-struct Worker {
+pub(crate) struct Worker {
     child: Child,
     output: ChildStdout,
     _job: Handle,
@@ -124,7 +124,7 @@ struct Worker {
 }
 
 impl Worker {
-    fn spawn(mut command: Command) -> Result<Self, u32> {
+    pub(crate) fn spawn(mut command: Command) -> Result<Self, u32> {
         let job = Handle(unsafe { CreateJobObjectW(None, None) }.map_err(win)?);
         let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
         limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
@@ -176,7 +176,14 @@ impl Worker {
         Ok(worker)
     }
 
-    fn read(&mut self) -> Result<Vec<ScanEvent>, u32> {
+    pub(crate) fn read<T: serde::de::DeserializeOwned>(&mut self) -> Result<Vec<T>, u32> {
+        self.read_bounded(MAX_LINE)
+    }
+
+    pub(crate) fn read_bounded<T: serde::de::DeserializeOwned>(
+        &mut self,
+        max_line: usize,
+    ) -> Result<Vec<T>, u32> {
         let mut available = 0;
         unsafe {
             PeekNamedPipe(
@@ -198,19 +205,29 @@ impl Worker {
             return Err(109);
         }
         self.buffer.extend_from_slice(&data[..n]);
-        if self.buffer.len() > MAX_LINE {
+        decode_lines(&mut self.buffer, max_line)
+    }
+}
+
+fn decode_lines<T: serde::de::DeserializeOwned>(
+    buffer: &mut Vec<u8>,
+    max_line: usize,
+) -> Result<Vec<T>, u32> {
+    let mut result = Vec::new();
+    while let Some(end) = buffer.iter().position(|&b| b == b'\n') {
+        if end > max_line {
             return Err(87);
         }
-        let mut result = Vec::new();
-        while let Some(end) = self.buffer.iter().position(|&b| b == b'\n') {
-            let line = &self.buffer[..end];
-            if let Some(json) = line.strip_prefix(PREFIX.as_bytes()) {
-                result.push(serde_json::from_slice(json).map_err(|_| 87u32)?);
-            }
-            self.buffer.drain(..=end);
+        let line = &buffer[..end];
+        if let Some(json) = line.strip_prefix(PREFIX.as_bytes()) {
+            result.push(serde_json::from_slice(json).map_err(|_| 87u32)?);
         }
-        Ok(result)
+        buffer.drain(..=end);
     }
+    if buffer.len() > max_line {
+        return Err(87);
+    }
+    Ok(result)
 }
 
 impl Drop for Worker {
@@ -281,7 +298,7 @@ fn run(
                 report.summary.error = Some(HandleFailure::TimeLimit);
                 break 'restart;
             }
-            match worker.read() {
+            match worker.read::<ScanEvent>() {
                 Ok(events) => {
                     for event in events {
                         activity = Instant::now();

@@ -334,6 +334,7 @@ unsafe extern "system" fn procedure(
                     Some(target) => WindowPickOutcome::Picked {
                         pid: u64::from(target.pid),
                         create_time: target.create_time.map(Into::into),
+                        hwnd: (target.hwnd != 0).then_some(target.hwnd),
                     },
                     None => WindowPickOutcome::Cancelled,
                 }

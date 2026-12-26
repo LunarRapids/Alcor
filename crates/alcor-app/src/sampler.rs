@@ -79,6 +79,8 @@ pub enum Control {
         fill: bool,
     },
     SetPaused(bool),
+    /// Power transitions also stop rules and the independent sensor clock.
+    Standby(bool),
     /// Take a sample now (e.g. right after ending a process, or on show).
     Refresh,
     /// Tells what the window is currently doing.
@@ -127,6 +129,11 @@ impl Schedule {
 
     fn wait(&self, now: Instant) -> Duration {
         self.next_tick.saturating_duration_since(now)
+    }
+
+    /// Start a new grid after wake. Keep the minimum gap on a quick off/on.
+    fn resume(&mut self, now: Instant) {
+        self.next_tick = now.max(self.last_sample + MIN_SAMPLE_GAP);
     }
 
     /// A changed cadence counts from the last sample.
@@ -245,6 +252,7 @@ impl Sampler {
                 let mut minimized = BACKGROUND_INTERVAL;
                 let mut tray = BACKGROUND_INTERVAL;
                 let mut paused = false;
+                let mut standby = false;
                 let mut schedule = Schedule::new(Instant::now(), interval);
                 let mut last_cache_sweep = Instant::now();
                 // Both immediately sampled and deferred actions need an
@@ -252,7 +260,13 @@ impl Sampler {
                 let mut owed = None;
 
                 loop {
-                    let received = rx.recv_timeout(schedule.wait(Instant::now()));
+                    // Stay responsive to shutdown and control barriers without
+                    // waking for expired ticks while suspended or in standby.
+                    let received = if standby {
+                        rx.recv().map_err(|_| RecvTimeoutError::Disconnected)
+                    } else {
+                        rx.recv_timeout(schedule.wait(Instant::now()))
+                    };
                     let state = window.as_ref().map_or(WindowState::Shown, |probe| probe());
                     let forced = match received {
                         Ok(Control::SetKernelSensors(enabled)) => {
@@ -291,6 +305,16 @@ impl Sampler {
                         Ok(Control::SetPaused(p)) => {
                             paused = p;
                             schedule.restart(cadence(state, paused, interval, minimized, tray));
+                            continue;
+                        }
+                        Ok(Control::Standby(sleeping)) => {
+                            standby = sleeping;
+                            if sleeping {
+                                sensors.disable();
+                            } else {
+                                schedule.resume(Instant::now());
+                            }
+                            log::info!("sampler: standby={sleeping}");
                             continue;
                         }
                         Ok(Control::Shutdown(reply)) => {
@@ -348,17 +372,34 @@ impl Sampler {
                         continue;
                     }
                     // Low-power deep sleep gate when main window is hidden:
-                    // - Display off: sleep 30s (woken instantly by WM_POWERBROADCAST on display wake)
-                    // - Totally idle (no monitors, no rules, no flyout, hidden tray icon): sleep 30s
-                    // - Fullscreen active without Desktop Monitor: back off to 3s check
+                    // - Display off (with no Fault Trace / Telemetry SHM): sleep 120s (woken instantly by WM_POWERBROADCAST on display wake)
+                    // - Totally idle (no monitors, no rules, no flyout, hidden tray icon, no active background telemetry): sleep 120s
+                    // - Fullscreen active without Desktop Monitor or active background telemetry: back off to 3-5s check
                     let flyout_open = alcor_core::qos::is_flyout_open();
-                    let hw_mask = if main_visible || flyout_open {
+                    let bg_flags = alcor_core::qos::background_telemetry_flags();
+                    let fault_trace_on = (bg_flags & alcor_core::qos::BG_FAULT_TRACE) != 0;
+                    let stutter_trace_on = (bg_flags & alcor_core::qos::BG_STUTTER_TRACE) != 0;
+                    let telemetry_shm_on = (bg_flags & alcor_core::qos::BG_TELEMETRY_SHM) != 0;
+                    let drain_alert_on = (bg_flags & alcor_core::qos::BG_DRAIN_ALERT) != 0
+                        && !alcor_core::qos::is_on_ac_power();
+                    let game_running_for_stutter = stutter_trace_on
+                        && alcor_core::game_detect::active_foreground_game().is_some();
+                    let bg_telemetry_active = fault_trace_on
+                        || telemetry_shm_on
+                        || drain_alert_on
+                        || game_running_for_stutter;
+                    let mut hw_mask = if main_visible || flyout_open {
                         alcor_core::qos::HW_ALL
                     } else {
                         alcor_core::qos::monitor_hardware_mask()
                     };
+                    if game_running_for_stutter {
+                        hw_mask |= alcor_core::qos::HW_GPUS
+                            | alcor_core::qos::HW_DISKS
+                            | alcor_core::qos::HW_NICS;
+                    }
                     if !main_visible && !forced {
-                        if !alcor_core::qos::is_display_on() {
+                        if !alcor_core::qos::is_display_on() && !fault_trace_on && !telemetry_shm_on {
                             sensors.disable();
                             // Woken instantaneously by WM_POWERBROADCAST on display wake.
                             schedule.tick(now, Duration::from_secs(120));
@@ -367,8 +408,10 @@ impl Sampler {
                         if !flyout_open
                             && !rules.has_active_rules()
                             && hw_mask == 0
+                            && !alcor_core::qos::is_taskbar_monitor_active()
                             && !alcor_core::qos::tray_live_readings()
                             && !alcor_core::qos::is_gamebar_active()
+                            && !bg_telemetry_active
                         {
                             sensors.disable();
                             // Woken instantaneously by Control::Refresh / SetWindowState.
@@ -377,6 +420,7 @@ impl Sampler {
                         }
                         if alcor_core::qos::is_fullscreen_active()
                             && !alcor_core::qos::is_gamebar_active()
+                            && !bg_telemetry_active
                         {
                             sensors.disable();
                             let fs_sleep = if alcor_core::qos::dc_hardware_power_save_active() {
@@ -394,6 +438,12 @@ impl Sampler {
                     if forced {
                         owed = Some(now);
                     }
+                    if standby {
+                        continue;
+                    }
+                    let Some(epoch) = alcor_core::standby::active() else {
+                        continue;
+                    };
                     if forced && !schedule.demand(now, period) {
                         schedule.owe();
                         continue;
@@ -401,10 +451,19 @@ impl Sampler {
 
                     let stale_after = schedule.taken(now, forced, period);
                     collector.set_background(background);
-                    let skip_procs = !main_visible && !flyout_open && !rules.has_active_rules();
+                    let need_procs_bg =
+                        fault_trace_on || drain_alert_on || game_running_for_stutter;
+                    let skip_procs = !main_visible
+                        && !flyout_open
+                        && !rules.has_active_rules()
+                        && !need_procs_bg;
                     collector.set_skip_processes(skip_procs);
                     collector.set_hardware_mask(hw_mask);
                     let mut builder = collector.sample_unsealed();
+                    // A slow provider can finish after an entire sleep/wake cycle.
+                    if !epoch.current() {
+                        continue;
+                    }
                     let snapshot = builder.snapshot_mut();
                     // Skip privileged-service IPC + PawnIO MSR/SMBus reads when hidden and no monitor needs sensors.
                     // Under DC hardware power save, pace slow-changing kernel sensor IPC to >= 4s.
@@ -429,6 +488,9 @@ impl Sampler {
                         power.apply(&mut snapshot.processes, logical_cpus, Instant::now());
                     }
                     let snapshot = builder.seal();
+                    if !epoch.current() {
+                        continue;
+                    }
                     if !snapshot.processes.is_empty() {
                         rules.observe(&snapshot.processes);
                     }
@@ -603,6 +665,23 @@ mod tests {
         assert_eq!(pending, Some(second));
         assert!(publish_refresh(&mut pending, Some(second)));
         assert_eq!(pending, None);
+    }
+
+    #[test]
+    fn standby_resume_starts_a_new_grid_and_respects_the_minimum_gap() {
+        let now = Instant::now();
+        let period = Duration::from_secs(30);
+        let mut schedule = Schedule::new(now, period);
+        let last = now + MIN_SAMPLE_GAP;
+        schedule.taken(last, false, period);
+        schedule.resume(last);
+        assert_eq!(schedule.wait(last), MIN_SAMPLE_GAP);
+        let wake = last + Duration::from_secs(7200);
+        schedule.resume(wake);
+        assert_eq!(schedule.wait(wake), Duration::ZERO);
+        schedule.tick(wake, period);
+        schedule.taken(wake, false, period);
+        assert_eq!(schedule.wait(wake), period);
     }
 
     #[test]

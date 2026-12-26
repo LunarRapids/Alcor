@@ -7,25 +7,25 @@
 mod alcor;
 mod desk_designer;
 mod names;
+mod offset;
 mod swap;
 mod thresholds;
 mod value_format;
 
 pub(in crate::frontend) use desk_designer::DeskDesignerState;
-pub(crate) use desk_designer::desk_designer_is_dirty;
 pub(in crate::frontend) use names::NAME_BOX;
 
 use super::section_rail::{RailEntry, RailSection, SectionCard};
 use super::*;
 use crate::frontend::monitors::{
     Kind, Monitor, PagePreviews, absent_name, arrange, arranged, device_kind, devices,
-    main_gpu_key, metric_color, metric_key, with_kinds, with_metrics,
+    main_gpu_key, metric_color, metric_key, offered, with_kinds, with_metrics,
 };
 use crate::frontend::reorder::{Flow, Lift, Lifted, Unseen};
 use crate::frontend::shift;
 use crate::frontend::widgets::Tone;
 use crate::settings::{
-    DeskStyle, MONITOR_OPACITIES, Metric, Reading, TaskbarStyle, TrayIcon, TrayMenu,
+    DeskStyle, Metric, Reading, TaskbarStyle, TrayIcon, TrayMenu,
 };
 
 /// A component of the page: its key (`components.*` texts), its icon and
@@ -103,17 +103,14 @@ const THRESHOLDS_GLYPH: &str = "WarningIcon";
 /// The height of a style's preview: the taskbar's middle band, up to
 /// Large's 44 px.
 const STYLE_PREVIEW: f32 = 44.;
-/// The least width of a style card in a row of four; with less room the
-/// cards go two by two.
-const STYLE_CARD: f32 = 150.;
 const STYLE_GAP: f32 = 6.;
 /// The height of a desktop monitor style's preview: its first group and a
 /// part of the next.
 const DESK_PREVIEW: f32 = 128.;
 
 /// The taskbar monitor's styles, as saved, in the order offered.
-pub(in crate::frontend) const TASKBAR_STYLES: [&str; 4] =
-    ["labels", "curves", "capsules", "figures"];
+pub(in crate::frontend) const TASKBAR_STYLES: [&str; 5] =
+    ["labels", "graphs", "curves", "capsules", "figures"];
 
 /// What a control of the taskbar monitor's panel does.
 #[derive(Clone, Debug, PartialEq)]
@@ -128,6 +125,8 @@ pub(in crate::frontend) enum TaskbarChoice {
     /// The display whose taskbar it sits on, by its key; empty for the
     /// primary display.
     Display(String),
+    /// Which side of the taskbar it sits on (automatically swaps the taskbar media player).
+    Place(crate::settings::TaskbarPlace),
     /// The components page in the window.
     Settings,
     Hide,
@@ -344,6 +343,34 @@ impl Desktop {
         let icon_terms = looks
             .iter()
             .map(|(name, _)| label(&format!("components.tray.icon.{name}")));
+        let middle_actions = [
+            crate::settings::TrayMiddleAction::None,
+            crate::settings::TrayMiddleAction::ToggleDesktopMonitor,
+            crate::settings::TrayMiddleAction::QuickScreenshot,
+            crate::settings::TrayMiddleAction::ToggleRecord,
+            crate::settings::TrayMiddleAction::SaveReplay,
+        ];
+        let cur_mid = self.held.settings.alcor.tray_middle_action;
+        let mid_sel = middle_actions.iter().position(|a| *a == cur_mid).or(Some(0));
+        let mid_labels = vec![
+            label("components.tray.middle.none"),
+            label("components.tray.middle.desktop"),
+            label("components.tray.middle.screenshot"),
+            label("components.tray.middle.record"),
+            label("components.tray.middle.replay"),
+        ];
+        let middle_select = self.select(
+            "setting-trayMiddle",
+            label("components.tray.middle.title"),
+            mid_labels,
+            mid_sel,
+            tray_hidden,
+            move |this, idx, window, cx| {
+                let act = middle_actions[idx];
+                this.send_alcor_update(|a| a.tray_middle_action = act, window, cx);
+            },
+            cx,
+        );
         vec![
             self.setting_text(
                 "trayIcon",
@@ -367,6 +394,14 @@ impl Desktop {
                 "components.tray.menu.title",
                 "components.tray.menu.desc",
                 vec![menu],
+            )
+            .disabled(tray_hidden),
+            self.setting_text(
+                "trayMiddle",
+                "BoltIcon",
+                "components.tray.middle.title",
+                "components.tray.middle.desc",
+                vec![middle_select],
             )
             .disabled(tray_hidden),
             self.setting_text(
@@ -425,10 +460,25 @@ impl Desktop {
             {
                 return Vec::new();
             }
-            let _ = &mut only;
-            return vec![only];
+            only.metrics.retain(|&metric| {
+                offered(snapshot, metric, None)
+                    || chosen
+                        .iter()
+                        .any(|r| r.metric == metric && r.device.is_none())
+            });
+            return if only.metrics.is_empty() {
+                Vec::new()
+            } else {
+                vec![only]
+            };
         };
         let devices = devices(snapshot, kind);
+        if kind == "fan"
+            && devices.is_empty()
+            && !chosen.iter().any(|r| r.metric == Metric::BoardFan)
+        {
+            return Vec::new();
+        }
         let mut rows = match devices.as_slice() {
             [] => vec![row(group.into(), group_title, String::new(), None)],
             [only] => {
@@ -439,7 +489,7 @@ impl Desktop {
                         .into_iter()
                         .filter(|part| !part.is_empty())
                         .collect::<Vec<_>>()
-                        .join(" · ")
+                        .join(" ")
                 };
                 vec![row(group.into(), group_title, detail, None)]
             }
@@ -452,7 +502,7 @@ impl Desktop {
                     let is_main = main.as_deref() == Some(device.key.as_str());
                     let mut gpu = row(
                         format!("gpu-{index}"),
-                        format!("GPU {index} · {}", device.name),
+                        format!("GPU {index} {}", device.name),
                         device.detail.clone(),
                         (!is_main).then(|| device.key.clone()),
                     );
@@ -498,6 +548,17 @@ impl Desktop {
                 Some(key.to_owned()),
             ));
         }
+        for row in &mut rows {
+            row.metrics.retain(|&metric| {
+                offered(snapshot, metric, row.device.as_deref())
+                    || chosen.iter().any(|r| {
+                        r.metric == metric
+                            && (r.device == row.device
+                                || (row.alias.is_some() && r.device == row.alias))
+                    })
+            });
+        }
+        rows.retain(|row| !row.metrics.is_empty());
         rows
     }
 
@@ -1731,94 +1792,54 @@ impl Desktop {
             },
         );
         let desk_off = !monitor.enabled;
-        let pure_transparent = self.held.settings.alcor.desktop_transparent;
-        let opacity_choices: Vec<u8> = MONITOR_OPACITIES.iter().copied().filter(|v| *v > 0).collect();
-        let opacity_sel = opacity_choices
-            .iter()
-            .position(|value| *value == monitor.opacity)
-            .or_else(|| (!opacity_choices.is_empty()).then_some(opacity_choices.len() - 1));
-        let opacity = self.select(
+        let is_minimal = self.held.settings.alcor.desktop_minimal_mode;
+        let pure_transparent = if is_minimal {
+            self.held.settings.alcor.desktop_minimal_transparent
+        } else {
+            self.held.settings.alcor.desktop_transparent
+        };
+        let cur_desk_op = if is_minimal {
+            self.held.settings.alcor.desktop_minimal_opacity.clamp(5, 100)
+        } else {
+            monitor.opacity.clamp(5, 100)
+        };
+        let opacity = self.slider(
             "components-desktop-opacity",
-            label("components.desktop.opacity.title"),
-            opacity_choices
-                .iter()
-                .map(|value| format!("{value}%"))
-                .collect(),
-            opacity_sel,
+            f32::from(cur_desk_op),
+            5.0,
+            100.0,
+            1.0,
+            150.0,
+            format!("{cur_desk_op}%"),
             desk_off || pure_transparent,
-            move |this, index, window, cx| {
-                this.desk_look(
-                    DesktopMonitorPatch {
-                        opacity: Some(opacity_choices[index]),
-                        ..Default::default()
-                    },
-                    window,
-                    cx,
-                );
+            move |this, val, _, cx| {
+                let op = val.round().clamp(5.0, 100.0) as u8;
+                if is_minimal {
+                    this.held.settings.settings.alcor.desktop_minimal_opacity = op;
+                } else {
+                    this.held.settings.settings.desktop_monitor.opacity = op;
+                }
+                this.sync_desk_monitor(cx);
+            },
+            move |this, val, window, cx| {
+                let op = val.round().clamp(5.0, 100.0) as u8;
+                if is_minimal {
+                    this.send_alcor_update(|a| a.desktop_minimal_opacity = op, window, cx);
+                } else {
+                    this.desk_look(
+                        DesktopMonitorPatch {
+                            opacity: Some(op),
+                            ..Default::default()
+                        },
+                        window,
+                        cx,
+                    );
+                }
             },
             cx,
         );
         let p = self.nav.palette;
         let locked_and_through = monitor.locked && monitor.click_through;
-        let behavior_toggle_row = |top_divider: bool,
-                                   title: String,
-                                   desc: String,
-                                   ctrl: AnyElement| {
-            div()
-                .w_full()
-                .py(px(8.))
-                .when(top_divider, |d| d.border_t_1().border_color(p.stroke))
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(px(14.))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .gap(px(4.))
-                        .child(
-                            div()
-                                .text_size(theme::font(13.))
-                                .line_height(px(18.))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(if desk_off { p.muted } else { p.ink })
-                                .child(title),
-                        )
-                        .child(
-                            div()
-                                .text_size(theme::font(12.))
-                                .line_height(px(17.))
-                                .text_color(p.muted)
-                                .child(desc),
-                        ),
-                )
-                .child(div().flex_shrink_0().child(ctrl))
-                .into_any_element()
-        };
-        let topmost_title = label("components.desktop.topmost.title");
-        let topmost_toggle = self.toggle(
-            "desktopTopmost",
-            topmost_title.clone(),
-            monitor.topmost,
-            desk_off,
-            |this, v, window, cx| {
-                this.request(
-                    crate::app_command::AppCommand::SetDesktopMonitor(DesktopMonitorPatch {
-                        topmost: Some(v),
-                        ..Default::default()
-                    }),
-                    Some(Answer::Settings),
-                    crate::app_command::RequestMeta::default(),
-                    window,
-                    cx,
-                );
-            },
-            window,
-            cx,
-        );
         let lock_title = label("components.alcor.desk.lockAndThroughTitle");
         let lock_desc = if locked_and_through {
             label("components.alcor.desk.lockAndThroughOnDesc")
@@ -1846,55 +1867,53 @@ impl Desktop {
             window,
             cx,
         );
-        let behavior_body = div()
+        let lock_sub_row = div()
+            .w_full()
+            .when(desk_off, |d| d.opacity(0.48))
             .flex()
-            .flex_col()
-            .gap(px(2.))
-            .child(behavior_toggle_row(
-                false,
-                topmost_title.clone(),
-                label("components.alcor.desk.topmostDesc"),
-                topmost_toggle,
-            ))
-            .child(behavior_toggle_row(
-                true,
-                lock_title.clone(),
-                lock_desc,
-                lock_toggle,
-            ))
+            .items_center()
+            .justify_between()
+            .gap(px(14.))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .child(
+                        div()
+                            .text_size(theme::font(13.))
+                            .line_height(px(18.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(if desk_off { p.muted } else { p.ink })
+                            .child(lock_title.clone()),
+                    )
+                    .child(
+                        div()
+                            .text_size(theme::font(12.))
+                            .line_height(px(17.))
+                            .text_color(p.muted)
+                            .child(lock_desc),
+                    ),
+            )
+            .child(div().flex_shrink_0().child(lock_toggle))
             .into_any_element();
-        let behavior_title = label("components.desktop.windowBehavior");
-        let behavior_card = SectionCard::new(
-            self.setting_card(
-                "desktopBehavior",
-                self.glyph("PinIcon"),
-                behavior_title.clone(),
-                None,
-                None,
-                Vec::new(),
-                Some(behavior_body),
-            ),
-            [behavior_title, topmost_title, lock_title],
-        )
-        .disabled(desk_off);
 
+        let desk_title = label("components.desktop.title");
         let mut cards = vec![SectionCard::new(
-            self.setting(
+            self.setting_card(
                 "desktopMonitor",
                 self.glyph("ComputerIcon"),
-                label("components.desktop.title"),
+                desk_title.clone(),
                 None,
                 None,
                 vec![enabled],
+                Some(lock_sub_row),
             ),
-            [label("components.desktop.title")],
+            [desk_title, lock_title],
         )];
-        cards.extend(self.alcor_desktop_extra_cards(
-            opacity,
-            behavior_card,
-            window,
-            cx,
-        ));
+        cards.extend(self.alcor_desktop_extra_cards(opacity, window, cx));
         cards
     }
 
@@ -2018,7 +2037,7 @@ impl Desktop {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> (Vec<SectionCard>, Vec<AnyElement>) {
-        use crate::settings::{TaskbarMonitorPatch, TaskbarSize};
+        use crate::settings::{TaskbarMonitorPatch, TaskbarPlace, TaskbarSize};
         let monitor = self.held.settings.taskbar_monitor.clone();
         let command = "set_taskbar_monitor";
         let enabled = self.setting_toggle(
@@ -2035,11 +2054,35 @@ impl Desktop {
             cx,
         );
         let tb_off = !monitor.enabled;
+        let place = self.segments_disabled(
+            "setting-taskbarPlace",
+            [
+                ("start", TaskbarPlace::Start),
+                ("tray", TaskbarPlace::Tray),
+            ]
+            .iter()
+            .map(|&(name, place_val)| {
+                (
+                    label(&format!("components.taskbar.place.{name}")),
+                    None,
+                    FrontendAction::Invoke(crate::app_command::UiCommand::SetTaskbarMonitor(
+                        TaskbarMonitorPatch {
+                            place: Some(place_val),
+                            ..Default::default()
+                        },
+                    )),
+                    monitor.place == place_val,
+                )
+            })
+            .collect(),
+            tb_off,
+            cx,
+        );
         let labels = monitor.style == TaskbarStyle::Labels;
         let previews = self.page_previews(window);
         let style = self.style_card(monitor.style, &previews, cx).disabled(tb_off);
         let format = self
-            .format_card(&monitor.format, &previews, cx)
+            .format_card(&monitor.format, &previews, window, cx)
             .disabled(tb_off);
         let rows = self.segments_disabled(
             "setting-taskbarRows",
@@ -2108,21 +2151,32 @@ impl Desktop {
             tb_off,
             cx,
         );
-        let opacity = self.select(
+        let tb_opacity_applicable = matches!(
+            monitor.style,
+            TaskbarStyle::Curves | TaskbarStyle::Capsules
+        );
+        let tb_opacity_disabled = tb_off || !tb_opacity_applicable;
+        let cur_tb_op = monitor.opacity.min(100);
+        let opacity = self.slider(
             "components-taskbar-opacity",
-            label("components.taskbar.opacity.title"),
-            MONITOR_OPACITIES
-                .iter()
-                .map(|value| format!("{value}%"))
-                .collect(),
-            MONITOR_OPACITIES
-                .iter()
-                .position(|value| *value == monitor.opacity),
-            tb_off,
-            move |this, index, window, cx| {
+            f32::from(cur_tb_op),
+            0.0,
+            100.0,
+            1.0,
+            150.0,
+            format!("{cur_tb_op}%"),
+            tb_opacity_disabled,
+            move |this, val, window, cx| {
+                let op = val.round().clamp(0.0, 100.0) as u8;
+                this.held.settings.settings.taskbar_monitor.opacity = op;
+                crate::shell::apply_taskbar_monitor(&this.host, &this.held.settings.taskbar_monitor);
+                let _ = (window, cx);
+            },
+            move |this, val, window, cx| {
+                let op = val.round().clamp(0.0, 100.0) as u8;
                 this.change_monitor(
                     crate::frontend::monitors::MonitorPatch::Taskbar(TaskbarMonitorPatch {
-                        opacity: Some(MONITOR_OPACITIES[index]),
+                        opacity: Some(op),
                         ..Default::default()
                     }),
                     window,
@@ -2158,6 +2212,15 @@ impl Desktop {
                 "components.taskbar.desc",
                 vec![enabled],
             ),
+            self.taskbar_place_card(place, tb_off, window, cx),
+            self.setting_text(
+                "taskbarDisplay",
+                "DisplayIcon",
+                "components.taskbar.display.title",
+                "components.taskbar.display.desc",
+                vec![display],
+            )
+            .disabled(tb_off),
             self.metric_card(
                 "taskbarMetrics",
                 Monitor::Taskbar,
@@ -2211,18 +2274,14 @@ impl Desktop {
                 "taskbarOpacity",
                 "EyeIcon",
                 "components.taskbar.opacity.title",
-                "components.taskbar.opacity.desc",
+                if tb_opacity_applicable {
+                    "components.taskbar.opacity.desc"
+                } else {
+                    "components.taskbar.opacity.onlyCards"
+                },
                 vec![opacity],
             )
-            .disabled(tb_off),
-            self.setting_text(
-                "taskbarDisplay",
-                "DisplayIcon",
-                "components.taskbar.display.title",
-                "components.taskbar.display.desc",
-                vec![display],
-            )
-            .disabled(tb_off),
+            .disabled(tb_opacity_disabled),
         ]);
         cards.extend(
             self.alcor_taskbar_interaction_cards(window, cx)
@@ -2272,14 +2331,13 @@ impl Desktop {
             div()
                 .flex()
                 .gap(px(STYLE_GAP))
-                .flex_grow(1.)
-                .flex_basis(px(2. * STYLE_CARD + STYLE_GAP))
+                .w_full()
                 .min_w_0()
                 .children(cards)
         };
         let body = div()
             .flex()
-            .flex_wrap()
+            .flex_col()
             .gap(px(STYLE_GAP))
             .child(pair(cards))
             .child(pair(second))

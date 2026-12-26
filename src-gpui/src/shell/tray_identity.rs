@@ -50,7 +50,7 @@ mod tests {
         // Freeze the identity format so a later release cannot silently reset it.
         assert_eq!(
             expected,
-            GUID::from_u128(0x0caa9b7e_74ed_8890_a7b4_8161052a40f6)
+            GUID::from_u128(0x80b72189_66a3_8627_919f_4b4b36875656)
         );
         for path in [
             r"c:\program files\alcor\ALCOR.EXE",

@@ -41,6 +41,7 @@ mod window_state;
 
 include!(concat!(env!("OUT_DIR"), "/taskmgr-assets.rs"));
 
+use alcor_core::signatures::SignatureStore;
 use alcor_core::{Collector, MetaStore, Snapshot, services::ServiceCatalog};
 use alcor_service::RuleRunner;
 use native_runtime::{Channel, Host};
@@ -78,6 +79,10 @@ pub struct AppState {
     elevated: bool,
     task_manager_start: bool,
     meta: Arc<MetaStore>,
+    signatures: Arc<SignatureStore>,
+    /// Whether signatures may be checked in the background: not in a test
+    /// instance, which would read the desktop's programs beside every check.
+    signature_checks: bool,
     services: ServiceCatalog,
     rules: Arc<RuleRunner>,
 }
@@ -270,7 +275,16 @@ pub fn run() -> anyhow::Result<()> {
             alcor_core::privilege::enable_debug_privilege();
         }
     }
+    let local_data = paths.app_local_data_dir()?;
     let meta = alcor_core::diagnostics::startup_phase("host.metadata", MetaStore::new);
+    // A fixture's programs are made up: there is nothing to check.
+    let signatures = if options.fixture.is_some() {
+        SignatureStore::inactive()
+    } else {
+        SignatureStore::new(Some(local_data.join("signatures.json")))
+    };
+    let signature_checks =
+        !options.test || std::env::var_os("ALCOR_TEST_SIGNATURES").is_some_and(|v| v == "1");
     let rules = Arc::new(RuleRunner::spawn(elevated));
     let sampler = if options.fixture.is_some() {
         log::info!(target: "alcor_startup", "phase=host.sampler; fixture=true; native_collection=false");
@@ -279,12 +293,14 @@ pub fn run() -> anyhow::Result<()> {
         Sampler::spawn(
             {
                 let meta = meta.clone();
+                let signatures = signatures.clone();
                 let test = options.test;
                 move || {
                     let mut collector =
                         alcor_core::diagnostics::startup_phase("collector.construct", || {
                             Collector::new(meta)
                         });
+                    collector.set_signatures(signatures);
                     if !test {
                         let owned = collector.enable_process_network(
                             NETWORK_SESSION.get().expect("network identity initialized"),
@@ -305,43 +321,20 @@ pub fn run() -> anyhow::Result<()> {
         elevated,
         task_manager_start,
         meta,
+        signatures,
+        signature_checks,
         services: ServiceCatalog::default(),
         rules,
     };
-    let local_data = paths.app_local_data_dir()?;
     let saved = settings.get();
-    let default = local_data.join("history");
-    let configured = saved.history_dir.as_deref().unwrap_or(&default);
-    // Settings that could not be read say where history goes and whether it
-    // is recorded: nothing is this run, and no folder is made for the
-    // defaults standing in.
     let unread = settings.unread();
-    let history = if unread {
-        configured.to_owned()
-    } else {
-        match alcor_core::history::prepare_directory(&default, saved.history_dir.as_deref()) {
-            Ok(actual) => {
-                if actual != configured
-                    && let Err(e) = settings.update(|s| s.history_dir = Some(actual.clone()))
-                {
-                    alcor_core::diagnostics::file_failure("history save directory", &actual, &e);
-                }
-                actual
-            }
-            Err(e) => {
-                alcor_core::diagnostics::file_failure("history prepare directory", configured, &e);
-                configured.to_owned()
-            }
-        }
-    };
-    let record_history = !unread
-        && (!options.test || std::env::var_os("ALCOR_TEST_HISTORY").is_some_and(|v| v == "1"));
     // Before the interface restores a disk's details page and reads for it.
     disk_reads::install(&local_data);
+    let history_path = local_data.join("history");
     let history_dir = HistoryDir {
-        path: RwLock::new(history.clone()),
-        default,
-        recording_allowed: record_history,
+        path: RwLock::new(history_path.clone()),
+        default: history_path,
+        recording_allowed: false,
     };
     let (updates, update_worker) = updater::init_updates(&options.identifier, unread);
     let host = Host::new(
@@ -354,15 +347,6 @@ pub fn run() -> anyhow::Result<()> {
         updates,
     );
     let state = host.app();
-    if record_history {
-        state.sampler.send(Control::SetHistoryOptions(
-            history.clone(),
-            saved.history_options(),
-        ));
-        state
-            .sampler
-            .send(Control::SetHistoryDir(saved.history.then_some(history)));
-    }
     if !options.test {
         state.rules.set_rules(saved.rules.clone());
         if platform::KERNEL_SENSORS_SUPPORTED {
@@ -387,8 +371,9 @@ pub fn run() -> anyhow::Result<()> {
             Ok(())
         }
     })));
-    // AI / MCP external control disabled in Alcor Enhanced Edition.
-    let _ = saved.ai_access;
+    if !options.test {
+        automation::apply(&host, saved.ai_access);
+    }
     if task_manager_start && !options.test {
         let host = host.clone();
         std::thread::spawn(move || {

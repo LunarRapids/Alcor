@@ -51,7 +51,9 @@ fn disk(index: u32) -> Disk {
         temperature: Some((37., None)),
         temperature_at: None,
         temperature_supported: true,
+        temperature_refusals: Some(0),
         temperature_transfers: None,
+        thermometer: Thermometer::Property,
     }
 }
 pub(super) fn counters(second: i64, bytes: i64) -> DISK_PERFORMANCE {
@@ -319,7 +321,7 @@ fn a_disk_behind_a_vendor_storage_driver_is_never_asked_for_its_temperature() {
             info,
             controller.map(String::from),
         );
-        let never = |_: HANDLE| -> Option<(f32, Option<f32>)> {
+        let never = |_: HANDLE, _: &mut Thermometer| -> Reading {
             panic!("temperature query sent to a vendor storage driver")
         };
         assert!(
@@ -378,30 +380,30 @@ fn a_declining_nvme_disk_is_asked_again_only_after_a_rescan_or_reopen() {
     let mut asked = 0;
     d.sample_with_queries(
         |_| Ok(counters(1, 100)),
-        |_| {
+        |_, _| {
             asked += 1;
-            None
+            Err(None)
         },
     );
     d.temperature_at = None;
     d.sample_with_queries(
         |_| Ok(counters(2, 300)),
-        |_| {
+        |_, _| {
             asked += 1;
-            None
+            Err(None)
         },
     );
-    assert_eq!(asked, 1);
+    assert_eq!(asked, 2);
     d.arm_temperature();
     d.temperature_at = None;
     d.sample_with_queries(
         |_| Ok(counters(3, 500)),
-        |_| {
+        |_, _| {
             asked += 1;
-            Some((41., Some(70.)))
+            Ok((41., Some(70.)))
         },
     );
-    assert_eq!(asked, 2);
+    assert_eq!(asked, 3);
     assert_eq!(d.temperature, Some((41., Some(70.))));
     {
         let handle = d.handle.as_ref().unwrap();
@@ -410,12 +412,12 @@ fn a_declining_nvme_disk_is_asked_again_only_after_a_rescan_or_reopen() {
     }
     d.sample_with_queries(
         |_| Ok(counters(4, 700)),
-        |_| {
+        |_, _| {
             asked += 1;
-            Some((42., None))
+            Ok((42., None))
         },
     );
-    assert_eq!(asked, 3);
+    assert_eq!(asked, 4);
     assert_eq!(d.temperature, Some((42., None)));
 }
 
@@ -441,9 +443,9 @@ fn sample_power(
     d.temperature_at = None;
     d.sample_with_power(
         |_| read,
-        |_| {
+        |_, _| {
             asked.set(asked.get() + 1);
-            Some((30. + asked.get() as f32, None))
+            Ok((30. + asked.get() as f32, None))
         },
         |_| working,
     );
@@ -503,7 +505,7 @@ fn live_power_state() {
     for (index, found) in discovery::disks() {
         let (info, _) = found
             .handle
-            .read(|raw, _| Ok(describe(raw, index, Vec::new())))
+            .read(|raw, _| Ok(describe(raw, index, Vec::new(), &mut Default::default())))
             .unwrap();
         let report = found.handle.read(|raw, _| {
             let mut on = windows::core::BOOL(0);
@@ -633,7 +635,7 @@ fn live_sync_disks() -> SyncDisks {
         let handle =
             DeviceHandle::open(&format!(r"\\.\PhysicalDrive{index}")).unwrap_or(found.handle);
         let (info, _) = handle
-            .read(|raw, _| Ok(describe(raw, index, vols.clone())))
+            .read(|raw, _| Ok(describe(raw, index, vols.clone(), &mut Default::default())))
             .unwrap_or_else(|_| (unknown_disk(index, vols), None));
         disks.push(Disk::new(Some(handle), info, found.controller));
     }
@@ -869,6 +871,7 @@ impl worker::DiskWorkerOps for MockOps {
             };
         }
         worker::SampleOutput {
+            capacity: None,
             active: Some(10.0),
             read: Some(n as u64 * 1024),
             write: Some(n as u64 * 512),
@@ -1581,7 +1584,7 @@ fn thread_label_handles_multibyte_controller_names() {
     let target = worker::DiskTarget::Interface {
         key: "k".into(),
         path: "p".into(),
-        controller: Some("存储控制器驱动名称超过十二字节".into()),
+        controller: Some("\u{5b58}\u{50a8}\u{63a7}\u{5236}\u{5668}\u{9a71}\u{52a8}\u{540d}\u{79f0}\u{8d85}\u{8fc7}\u{5341}\u{4e8c}\u{5b57}\u{8282}".into()),
     };
     let label = target.thread_label();
     assert!(label.starts_with("alcor-disk-"));

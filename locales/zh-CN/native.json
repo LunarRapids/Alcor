@@ -53,19 +53,45 @@
     "status": {
       "replayOn": "即时回放已开启",
       "replayOff": "即时回放已关闭",
-      "replaySaved": "已保存回放: {name}",
-      "hotkeyBusy": "快捷键被占用: {key}",
+      "replaySaving": "正在保存回放…",
+      "replaySaved": "已保存回放：{name}",
+      "replaySaveFailed": "回放保存失败：{reason}",
+      "replayFailed": "回放失败：{reason}",
+      "recordStarted": "开始录制屏幕",
+      "recordPaused": "录制已暂停",
+      "recordResumed": "继续录制屏幕",
+      "recordSaving": "正在保存录制…",
+      "recordSaved": "已保存录制：{name}",
+      "recordSavedModeChanged": "显示模式变更，已保存录制：{name}",
+      "recordSavedDisplaySwitched": "显示器变更，已保存录制：{name}",
+      "recordSavedDiskLow": "磁盘空间不足，已保存录制：{name}",
+      "recordFailed": "录制失败：{reason}",
+      "hotkeyBusy": "快捷键被占用：{key}",
       "desktopOn": "桌面监控已开启",
       "desktopOff": "桌面监控已关闭",
-      "presetSwitched": "已切换预设: {name}",
-      "screenshotSaved": "已保存截图: {name}",
+      "presetSwitched": "已切换预设：{name}",
+      "screenshotSaved": "已保存截图：{name}",
+      "screenshotSavedAndCopied": "已保存截图并复制：{name}",
       "screenshotFailed": "截图失败，请稍后重试",
-      "batteryReplay": "已切换电池供电 · 即时回放运行中",
+      "screenshotFailedReason": "截图失败：{reason}",
+      "batteryReplay": "已切换电池供电，即时回放运行中",
       "stopReplayBtn": "关闭回放",
       "dismissToday": "今日不再提示"
     },
+    "reason": {
+      "noEncoder": "当前显卡不支持硬件编码",
+      "noFrames": "暂无可保存的画面",
+      "diskLow": "磁盘剩余空间不足",
+      "dirUnwritable": "保存目录不可写",
+      "displayUnavailable": "目标显示器不可用",
+      "captureFailed": "无法捕获屏幕画面",
+      "encodeFailed": "编码失败",
+      "writeFailed": "写入文件失败",
+      "replayNotRunning": "即时回放未开启",
+      "unknown": "发生未知错误"
+    },
     "drain": {
-      "toast": "离电高耗电提醒 · {name} 持续占用 CPU {cpu}%",
+      "toast": "离电高耗电提醒：{name} 持续占用 CPU {cpu}%",
       "viewProcess": "查看进程",
       "ignoreOnce": "忽略本次"
     }
@@ -77,9 +103,21 @@
     "tooltip": "CPU {cpu}%  内存 {memory}%",
     "showDesktop": "开启桌面监控",
     "hideDesktop": "关闭桌面监控",
+    "startRecord": "开始录制屏幕",
+    "stopRecord": "停止录制 ({time})",
+    "pauseRecord": "暂停录制",
+    "resumeRecord": "继续录制",
     "startReplay": "开启即时回放",
     "stopReplay": "关闭即时回放",
-    "saveReplay": "保存即时回放"
+    "saveReplay": "保存即时回放",
+    "screenshot": "快捷截图",
+    "cyclePreset": "切换桌面监控预设",
+    "quickRecord": "录制",
+    "quickReplay": "回放",
+    "quickSaveReplay": "保存回放",
+    "quickScreenshot": "截图",
+    "quickPreset": "切换预设",
+    "restoreWindows": "还原已修改的窗口 ({count})"
   },
   "startup": {
     "managed": "此应用不允许手动更改该启动任务。",
@@ -334,5 +372,21 @@
     "notReady": "管理员启动授权尚未就绪。",
     "taskRejected": "Windows 任务计划程序未能创建管理员启动任务，管理员运行未开启。可能受到 360 等安全软件的计划任务防护：可查看对应的拦截记录，确认是 Alcor 的操作后允许本次修改，再重试；若无对应记录，请提供 Alcor 诊断日志。",
     "revokedRestartFailed": "管理员启动授权已撤销。当前进程仍以管理员权限运行；退出后重新打开 Alcor 可按普通权限启动。"
+  },
+  "faultTrace": {
+    "summaryDump": "检测到异常重启并发现 {count} 份系统崩溃报告",
+    "summaryWhea": "检测到异常重启并存在硬件报错事件（WHEA）",
+    "summaryTdr": "检测到异常重启并伴随显卡驱动重置事件",
+    "summaryPower": "检测到上次异常断电或硬冻结，已自动锁定重启前采样现场",
+    "evPower41": "Kernel-Power 41（异常断电或硬冻结重启）",
+    "evEvent6008": "EventLog 6008（上次系统意外关闭）",
+    "evBugcheck": "{provider} 1001（系统错误检查 / 蓝屏重启）",
+    "evTdr4101": "Display 4101（显卡驱动无响应并已重置 TDR）",
+    "evWhea": "{provider} {id}（硬件错误报告 WHEA）",
+    "evDisk": "{provider} {id}（磁盘控制器超时或重试）",
+    "aiPrompt": "这是由 Alcor「故障追踪」导出的电脑故障诊断包（已自动脱敏用户路径）。\n请完整检查压缩包内的 timeline.jsonl、config_snapshot.json、windows_events.json、minidumps_index.json 与 self_diagnostics.json，调查本次电脑故障的原因。\n\n分析要求：\n1. 定位故障发生的具体时间，建立完整时间轴；重点核查故障前 5 秒、30 秒、5 分钟与 30 分钟的硬件状态变化。\n2. 交叉验证不同指标（CPU/GPU 温度功耗显存、内存提交、磁盘读写延迟、系统事件与配置变更），不要孤立下结论。\n3. 区分游戏进程崩溃、显卡驱动重置（TDR）、Windows 蓝屏、系统硬冻结与突然断电；区分根因与强制关机产生的后续事件（如 Kernel-Power 41）。\n4. 不要因为某项指标没有报错就直接断定对应硬件正常，也不要仅凭经验直接武断归因；请按证据强弱排序可能原因，分别列出支持与反对证据。\n5. 给出具体的单变量排查建议（每次只改一个变量）。\n6. 最终简明总结：目前已确认的事实、最值得怀疑的原因、可排除的方向，以及下一步最值得做的验证动作。\n"
+  },
+  "stutterTrace": {
+    "aiPrompt": "这是由 Alcor「游戏卡顿追踪」导出的诊断包（已自动脱敏用户路径）。\n请完整检查 stutter_events.json、config_snapshot.json 与 windows_events.json，定位游戏异常卡顿或固定周期顿卡的触发原因。\n\n分析要求：\n1. 对齐同一游戏多局运行的相对时间（sinceBootSecs / sinceLaunchSecs / sinceGameEnteredSecs），判断卡顿是否具有固定周期或固定节点。\n2. 对比卡顿瞬间前后的逐帧帧时间、每核 CPU 峰值、GPU/显存占用、磁盘活动与后台抢占进程，区分本地硬件/进程阻塞、驱动中断延迟与网络抖动。\n3. 对比不同 experimentTag（测试标签）下的卡顿次数、峰值帧时间与 1% Low，评估每次控制变量实验的效果。\n4. 按证据强弱排序可能原因，区分“同时出现”与“真正因果”，给出下一步只改一个变量的排查建议。\n"
   }
 }

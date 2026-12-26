@@ -1,11 +1,12 @@
 //! Genuine Windows 11 DWM Acrylic floating popup windows (`DirectComposition` +
-//! `ACCENT_ENABLE_ACRYLICBLURBEHIND` + `DWMWCP_ROUND`) with smooth 60fps slide+fade animations:
-//! 1. **Lock Keys Flyout** — 1:1 FluentFlyout `LockWindow.xaml` replica (`160 × 50 DIP`,
-//!    outline padlock + centered 14px label + `60 × 3 DIP` system-accent bar, slide+fade
-//!    enter/exit cubic easing, suppressed in fullscreen games).
-//! 2. **Always-Topmost System Status & Interactive Battery Notification Flyout** (spec §4.6):
-//!    Pinned `HWND_TOPMOST` (NEVER suppressed in fullscreen), adaptive width, smooth slide-down
-//!    enter & slide-up exit animations, and clickable action buttons on laptop battery alert.
+//! `ACCENT_ENABLE_ACRYLICBLURBEHIND` + `DWMWCP_ROUND`):
+//! 1. **Lock Keys Flyout** — FluentFlyout `LockWindow` replica (`160 × 50 DIP`).
+//! 2. **Collision-Free Multi-Slot Status & Interactive Toasts** (up to 3 simultaneous
+//!    slots with per-channel in-place deduplication, sticky saving state, vertical
+//!    stacking across shared screen anchors, interactive-toast protection, and strict
+//!    click-through / zero-readback quiet mode over fullscreen games).
+//! 3. **Corner Recording Timer Badge** (`WDA_EXCLUDEFROMCAPTURE` so DXGI recording &
+//!    screenshots never capture it, 1 FPS update, zero overhead when idle).
 
 use super::alcor_render::{
     Canvas, DCompSurface, apply_win11_acrylic_popup, rgb_hex, system_accent_rgb,
@@ -14,14 +15,16 @@ use super::taskbar_draw::Painter;
 use alcor_media::lock_keys::{LockKeyEvent, LockKeyKind};
 use crate::settings::PopupPosition;
 use std::cell::RefCell;
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU8, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 use windows::Win32::Foundation::{
-    CloseHandle, HANDLE, HWND, LPARAM, LRESULT, POINT, RECT, WAIT_OBJECT_0, WPARAM,
+    CloseHandle, HANDLE, HWND, LPARAM, LRESULT, POINT, RECT, TRUE, WAIT_OBJECT_0, WPARAM,
 };
 use windows::Win32::Graphics::Gdi::{
-    GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint,
+    EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITOR_DEFAULTTOPRIMARY, MONITORINFO,
+    MONITORINFOEXW, MonitorFromPoint,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::{
@@ -35,22 +38,30 @@ use windows::Win32::UI::WindowsAndMessaging::{
     HWND_TOPMOST, IDC_ARROW, IsWindowVisible, KillTimer, LoadCursorW, MA_NOACTIVATE,
     MA_NOACTIVATEANDEAT, MSG, MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx, PM_REMOVE,
     PeekMessageW, PostMessageW, PostQuitMessage, QS_ALLINPUT, RegisterClassW, SPI_GETWORKAREA,
-    SW_HIDE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER,
-    SWP_SHOWWINDOW, SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow, SystemParametersInfoW,
-    TranslateMessage, WM_APP, WM_ERASEBKGND, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE,
-    WM_NCHITTEST, WM_PAINT, WM_QUIT, WM_TIMER, WNDCLASSW, WS_EX_NOACTIVATE,
-    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    SW_HIDE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE,
+    SWP_NOZORDER, SWP_SHOWWINDOW, SetTimer, SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos,
+    ShowWindow, SystemParametersInfoW, TranslateMessage, WINDOW_DISPLAY_AFFINITY, WM_APP,
+    WM_ERASEBKGND, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_NCHITTEST, WM_PAINT, WM_QUIT,
+    WM_TIMER, WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
-use windows::core::{PCWSTR, w};
+use windows::core::{BOOL, PCWSTR, w};
 
 const MSG_SHOW_LOCK: u32 = WM_APP + 221;
 const MSG_SHOW_STATUS: u32 = WM_APP + 222;
 const MSG_CLOSE_POPUPS: u32 = WM_APP + 223;
 const MSG_HIDE_STATUS: u32 = WM_APP + 224;
+const MSG_UPDATE_REC_IND: u32 = WM_APP + 225;
+const MSG_UPDATE_REC_COUNTDOWN: u32 = WM_APP + 226;
 
 const TIMER_HIDE_LOCK: usize = 11;
-const TIMER_HIDE_STATUS: usize = 12;
+const TIMER_HIDE_STATUS_BASE: usize = 20; // 20, 21, 22
 const TIMER_KEEP_TOPMOST: usize = 13;
+
+const STATUS_SLOT_COUNT: usize = 3;
+const STACK_GAP_DIP: f32 = 8.0;
+/// `WDA_EXCLUDEFROMCAPTURE` (Windows 10 2004+): visible to human eyes, invisible to DXGI/GDI capture.
+const WDA_EXCLUDEFROMCAPTURE_FLAG: u32 = 0x0000_0011;
 
 unsafe fn reassert_topmost_if_obscured(hwnd: HWND) {
     if hwnd.0.is_null() || !unsafe { IsWindowVisible(hwnd).as_bool() } {
@@ -171,8 +182,8 @@ fn compute_popup_origin(
     (x, y, signed_slide)
 }
 
-const ANIM_TICK_AC_MS: i32 = 8; // 125 Hz via CREATE_WAITABLE_TIMER_HIGH_RESOLUTION on AC
-const ANIM_TICK_DC_MS: i32 = 16; // 60 Hz power-saving animation on battery DC
+const ANIM_TICK_AC_MS: i32 = 8; // 125 Hz on AC
+const ANIM_TICK_DC_MS: i32 = 16; // 60 Hz on battery DC
 const ENTER_MS: f32 = 160.0;
 const EXIT_MS: f32 = 140.0;
 
@@ -180,6 +191,7 @@ const EXIT_MS: f32 = 140.0;
 pub enum StatusTone {
     Info,
     Success,
+    Warn,
     Error,
 }
 
@@ -192,8 +204,10 @@ pub struct PopupAction {
 
 #[derive(Clone)]
 struct StatusPayload {
+    channel: String,
     text: String,
     tone: StatusTone,
+    /// `0` means sticky (stays visible until replaced on the same channel or dismissed).
     duration_ms: u32,
     position: PopupPosition,
     actions: Vec<PopupAction>,
@@ -201,14 +215,50 @@ struct StatusPayload {
 }
 
 impl StatusPayload {
-    fn is_interactive(&self) -> bool {
-        !self.actions.is_empty() || self.on_body_click.is_some()
+    fn has_buttons(&self) -> bool {
+        !self.actions.is_empty()
     }
+
+    fn is_interactive(&self, fullscreen: bool) -> bool {
+        if !self.actions.is_empty() {
+            return true;
+        }
+        // In fullscreen games, keep body-click toasts strictly click-through so mouse lock/focus
+        // in games (e.g. League of Legends) is NEVER interrupted.
+        !fullscreen && self.on_body_click.is_some()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct RecIndicatorState {
+    visible: bool,
+    paused: bool,
+    elapsed_secs: u64,
+    position: PopupPosition,
+}
+
+impl Default for RecIndicatorState {
+    fn default() -> Self {
+        Self {
+            visible: false,
+            paused: false,
+            elapsed_secs: 0,
+            position: PopupPosition::TopRight,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct RecCountdownState {
+    remaining: u8,
+    target_monitor: String,
 }
 
 struct SharedPopups {
     lock_payload: Mutex<Option<LockKeyEvent>>,
-    status_payload: Mutex<Option<StatusPayload>>,
+    status_queue: Mutex<VecDeque<StatusPayload>>,
+    rec_indicator: Mutex<RecIndicatorState>,
+    rec_countdown: Mutex<RecCountdownState>,
     lock_duration_ms: AtomicU32,
     lock_position: AtomicU8,
     lock_acrylic: AtomicBool,
@@ -229,7 +279,9 @@ impl AlcorPopupsHandle {
     ) -> Self {
         let shared = Arc::new(SharedPopups {
             lock_payload: Mutex::new(None),
-            status_payload: Mutex::new(None),
+            status_queue: Mutex::new(VecDeque::with_capacity(8)),
+            rec_indicator: Mutex::new(RecIndicatorState::default()),
+            rec_countdown: Mutex::new(RecCountdownState::default()),
             lock_duration_ms: AtomicU32::new(lock_duration_ms.clamp(500, 10_000)),
             lock_position: AtomicU8::new(lock_position.as_u8()),
             lock_acrylic: AtomicBool::new(lock_acrylic),
@@ -268,6 +320,85 @@ impl AlcorPopupsHandle {
         self.shared.dark_mode.store(dark_mode, Ordering::Release);
     }
 
+    /// Updates the `WDA_EXCLUDEFROMCAPTURE` corner recording timer badge (zero overhead when hidden).
+    pub fn update_record_indicator(
+        &self,
+        visible: bool,
+        paused: bool,
+        elapsed_secs: u64,
+        position: PopupPosition,
+    ) {
+        let next = RecIndicatorState {
+            visible,
+            paused,
+            elapsed_secs,
+            position,
+        };
+        let changed = {
+            let mut g = self
+                .shared
+                .rec_indicator
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if *g == next {
+                false
+            } else {
+                *g = next;
+                true
+            }
+        };
+        if !changed {
+            return;
+        }
+        let raw = self.hwnd.load(Ordering::Acquire);
+        if raw != 0 {
+            unsafe {
+                let _ = PostMessageW(
+                    Some(HWND(raw as *mut _)),
+                    MSG_UPDATE_REC_IND,
+                    WPARAM(0),
+                    LPARAM(0),
+                );
+            }
+        }
+    }
+
+    /// Shows (`remaining = 3..=1`) or hides (`remaining = 0`) the centered
+    /// `WDA_EXCLUDEFROMCAPTURE` recording countdown overlay on `target_monitor`.
+    pub fn update_record_countdown(&self, remaining: u8, target_monitor: String) {
+        let next = RecCountdownState {
+            remaining,
+            target_monitor,
+        };
+        let changed = {
+            let mut g = self
+                .shared
+                .rec_countdown
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if *g == next {
+                false
+            } else {
+                *g = next;
+                true
+            }
+        };
+        if !changed {
+            return;
+        }
+        let raw = self.hwnd.load(Ordering::Acquire);
+        if raw != 0 {
+            unsafe {
+                let _ = PostMessageW(
+                    Some(HWND(raw as *mut _)),
+                    MSG_UPDATE_REC_COUNTDOWN,
+                    WPARAM(0),
+                    LPARAM(0),
+                );
+            }
+        }
+    }
+
     pub fn show_lock_key(&self, ev: LockKeyEvent) {
         *self
             .shared
@@ -287,12 +418,47 @@ impl AlcorPopupsHandle {
         }
     }
 
-    /// Always-topmost status toast at top-center (NEVER suppressed in fullscreen games).
-    pub fn show_status(&self, text: impl Into<String>, tone: StatusTone, duration_ms: u32) {
-        self.show_status_clickable_at(text, tone, duration_ms, PopupPosition::TopCenter, None);
+    fn enqueue_status(&self, payload: StatusPayload) {
+        {
+            let mut q = self
+                .shared
+                .status_queue
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            // Coalesce queued duplicates on the same channel before waking UI thread.
+            if let Some(existing) = q.iter_mut().find(|p| p.channel == payload.channel) {
+                *existing = payload;
+            } else {
+                if q.len() >= 8 {
+                    q.pop_front();
+                }
+                q.push_back(payload);
+            }
+        }
+        let raw = self.hwnd.load(Ordering::Acquire);
+        if raw != 0 {
+            unsafe {
+                let _ = PostMessageW(
+                    Some(HWND(raw as *mut _)),
+                    MSG_SHOW_STATUS,
+                    WPARAM(0),
+                    LPARAM(0),
+                );
+            }
+        }
     }
 
-    /// Always-topmost status toast at a configurable screen anchor position.
+    pub fn show_status(&self, text: impl Into<String>, tone: StatusTone, duration_ms: u32) {
+        self.show_channel_status(
+            "general",
+            text,
+            tone,
+            duration_ms,
+            PopupPosition::TopCenter,
+            None,
+        );
+    }
+
     pub fn show_status_at(
         &self,
         text: impl Into<String>,
@@ -300,11 +466,9 @@ impl AlcorPopupsHandle {
         duration_ms: u32,
         position: PopupPosition,
     ) {
-        self.show_status_clickable_at(text, tone, duration_ms, position, None);
+        self.show_channel_status("general", text, tone, duration_ms, position, None);
     }
 
-    /// Always-topmost status toast with an optional body click callback and configurable position.
-    /// When `on_body_click` is `None`, the toast stays strictly click-through (`WS_EX_TRANSPARENT`).
     pub fn show_status_clickable_at(
         &self,
         text: impl Into<String>,
@@ -313,32 +477,37 @@ impl AlcorPopupsHandle {
         position: PopupPosition,
         on_body_click: Option<Arc<dyn Fn() + Send + Sync>>,
     ) {
-        *self
-            .shared
-            .status_payload
-            .lock()
-            .unwrap_or_else(|e| e.into_inner()) = Some(StatusPayload {
+        self.show_channel_status("general", text, tone, duration_ms, position, on_body_click);
+    }
+
+    /// Channel-aware status toast: same channel updates in-place (zero stacking flicker);
+    /// different channels at the same screen anchor stack vertically without overlapping.
+    /// Pass `duration_ms == 0` for a sticky in-progress indicator (e.g. "Saving replay...").
+    pub fn show_channel_status(
+        &self,
+        channel: impl Into<String>,
+        text: impl Into<String>,
+        tone: StatusTone,
+        duration_ms: u32,
+        position: PopupPosition,
+        on_body_click: Option<Arc<dyn Fn() + Send + Sync>>,
+    ) {
+        let clamped_dur = if duration_ms == 0 {
+            0
+        } else {
+            duration_ms.clamp(500, 15_000)
+        };
+        self.enqueue_status(StatusPayload {
+            channel: channel.into(),
             text: text.into(),
             tone,
-            duration_ms: duration_ms.clamp(500, 15_000),
+            duration_ms: clamped_dur,
             position,
             actions: Vec::new(),
             on_body_click,
         });
-        let raw = self.hwnd.load(Ordering::Acquire);
-        if raw != 0 {
-            unsafe {
-                let _ = PostMessageW(
-                    Some(HWND(raw as *mut _)),
-                    MSG_SHOW_STATUS,
-                    WPARAM(0),
-                    LPARAM(0),
-                );
-            }
-        }
     }
 
-    /// Always-topmost interactive Win11 Acrylic notification with clickable buttons.
     pub fn show_status_with_actions(
         &self,
         text: impl Into<String>,
@@ -346,10 +515,16 @@ impl AlcorPopupsHandle {
         duration_ms: u32,
         actions: Vec<PopupAction>,
     ) {
-        self.show_status_with_actions_at(text, tone, duration_ms, PopupPosition::TopCenter, actions);
+        self.show_channel_actions(
+            "action",
+            text,
+            tone,
+            duration_ms,
+            PopupPosition::TopCenter,
+            actions,
+        );
     }
 
-    /// Always-topmost interactive Win11 Acrylic notification at a configurable screen anchor.
     pub fn show_status_with_actions_at(
         &self,
         text: impl Into<String>,
@@ -358,32 +533,29 @@ impl AlcorPopupsHandle {
         position: PopupPosition,
         actions: Vec<PopupAction>,
     ) {
-        *self
-            .shared
-            .status_payload
-            .lock()
-            .unwrap_or_else(|e| e.into_inner()) = Some(StatusPayload {
+        self.show_channel_actions("action", text, tone, duration_ms, position, actions);
+    }
+
+    pub fn show_channel_actions(
+        &self,
+        channel: impl Into<String>,
+        text: impl Into<String>,
+        tone: StatusTone,
+        duration_ms: u32,
+        position: PopupPosition,
+        actions: Vec<PopupAction>,
+    ) {
+        self.enqueue_status(StatusPayload {
+            channel: channel.into(),
             text: text.into(),
             tone,
-            duration_ms: duration_ms.clamp(500, 15_000),
+            duration_ms: duration_ms.clamp(1000, 15_000),
             position,
             actions,
             on_body_click: None,
         });
-        let raw = self.hwnd.load(Ordering::Acquire);
-        if raw != 0 {
-            unsafe {
-                let _ = PostMessageW(
-                    Some(HWND(raw as *mut _)),
-                    MSG_SHOW_STATUS,
-                    WPARAM(0),
-                    LPARAM(0),
-                );
-            }
-        }
     }
 
-    /// Dismisses any currently visible status / interactive notification popup.
     #[allow(dead_code)]
     pub fn dismiss_status(&self) {
         let raw = self.hwnd.load(Ordering::Acquire);
@@ -444,11 +616,54 @@ impl Default for AnimState {
     }
 }
 
+struct StatusSlot {
+    hwnd: HWND,
+    dcomp: Option<DCompSurface>,
+    canvas: Option<Canvas>,
+    scratch: Vec<u8>,
+    w: i32,
+    h: i32,
+    anim: AnimState,
+    active: Option<StatusPayload>,
+    btn_rects: Vec<[f32; 4]>,
+    hover_btn: Option<usize>,
+    fullscreen_quiet: bool,
+    seq: u64,
+}
+
+impl StatusSlot {
+    fn new(hwnd: HWND) -> Self {
+        Self {
+            hwnd,
+            dcomp: None,
+            canvas: None,
+            scratch: Vec::new(),
+            w: 300,
+            h: 44,
+            anim: AnimState::default(),
+            active: None,
+            btn_rects: Vec::new(),
+            hover_btn: None,
+            fullscreen_quiet: false,
+            seq: 0,
+        }
+    }
+
+    fn is_live(&self) -> bool {
+        matches!(self.anim.phase, AnimPhase::Entering | AnimPhase::Visible)
+    }
+
+    fn is_hidden(&self) -> bool {
+        matches!(self.anim.phase, AnimPhase::Hidden)
+    }
+}
+
 struct PopupsCtx {
     shared: Arc<SharedPopups>,
     painter: Painter,
     anim_timer: HANDLE,
     anim_armed: bool,
+    seq_counter: u64,
     lock_hwnd: HWND,
     lock_dcomp: Option<DCompSurface>,
     lock_canvas: Option<Canvas>,
@@ -456,17 +671,23 @@ struct PopupsCtx {
     lock_w: i32,
     lock_h: i32,
     lock_anim: AnimState,
-    status_hwnd: HWND,
-    status_dcomp: Option<DCompSurface>,
-    status_canvas: Option<Canvas>,
-    status_scratch: Vec<u8>,
-    status_w: i32,
-    status_h: i32,
-    status_anim: AnimState,
-    status_active: Option<StatusPayload>,
-    status_btn_rects: Vec<[f32; 4]>,
-    status_hover_btn: Option<usize>,
-    status_fullscreen_quiet: bool,
+    lock_pos: PopupPosition,
+    slots: [StatusSlot; STATUS_SLOT_COUNT],
+    rec_hwnd: HWND,
+    rec_dcomp: Option<DCompSurface>,
+    rec_scratch: Vec<u8>,
+    rec_state: RecIndicatorState,
+    rec_w: i32,
+    rec_h: i32,
+    countdown_hwnd: HWND,
+    countdown_dcomp: Option<DCompSurface>,
+    countdown_canvas: Option<Canvas>,
+    countdown_scratch: Vec<u8>,
+    countdown_anim: AnimState,
+    countdown_remaining: u8,
+    countdown_w: i32,
+    countdown_h: i32,
+    countdown_fs_quiet: bool,
 }
 
 thread_local! {
@@ -502,40 +723,22 @@ fn run_popups_thread(shared: Arc<SharedPopups>, hwnd_out: Arc<AtomicIsize>) {
         let _ = RegisterClassW(&wc);
     }
 
-    // WS_EX_NOREDIRECTIONBITMAP + DirectComposition SwapChain allows DWM Acrylic blur to
-    // shine cleanly behind every pixel rendered by our premultiplied Canvas!
     let ex_pass = WS_EX_NOREDIRECTIONBITMAP
         | WS_EX_TOPMOST
         | WS_EX_TOOLWINDOW
         | WS_EX_NOACTIVATE
         | WS_EX_TRANSPARENT;
-    let lock_hwnd = unsafe {
+
+    let make_win = |title: PCWSTR, w: i32, h: i32| unsafe {
         CreateWindowExW(
             ex_pass,
             cls,
-            w!("AlcorLockFlyout"),
+            title,
             WS_POPUP,
             0,
             0,
-            160,
-            50,
-            None,
-            None,
-            Some(hinst.into()),
-            None,
-        )
-        .unwrap_or_default()
-    };
-    let status_hwnd = unsafe {
-        CreateWindowExW(
-            ex_pass,
-            cls,
-            w!("AlcorStatusFlyout"),
-            WS_POPUP,
-            0,
-            0,
-            300,
-            44,
+            w,
+            h,
             None,
             None,
             Some(hinst.into()),
@@ -544,21 +747,39 @@ fn run_popups_thread(shared: Arc<SharedPopups>, hwnd_out: Arc<AtomicIsize>) {
         .unwrap_or_default()
     };
 
+    let lock_hwnd = make_win(w!("AlcorLockFlyout"), 160, 50);
     if lock_hwnd.0.is_null() {
         return;
     }
-
-    // Lazily initialize DirectComposition surfaces on first popup (sharing a single
-    // minimum-power iGPU D3D11 device) so startup uses zero extra GPU memory or contexts.
-    let lock_dcomp: Option<DCompSurface> = None;
-    let status_dcomp: Option<DCompSurface> = None;
+    let s0 = make_win(w!("AlcorStatusFlyout0"), 300, 44);
+    let s1 = make_win(w!("AlcorStatusFlyout1"), 300, 44);
+    let s2 = make_win(w!("AlcorStatusFlyout2"), 300, 44);
+    let rec_hwnd = make_win(w!("AlcorRecordBadge"), 92, 28);
+    if !rec_hwnd.0.is_null() {
+        unsafe {
+            let _ = SetWindowDisplayAffinity(
+                rec_hwnd,
+                WINDOW_DISPLAY_AFFINITY(WDA_EXCLUDEFROMCAPTURE_FLAG),
+            );
+        }
+    }
+    let countdown_hwnd = make_win(w!("AlcorRecordCountdown"), 196, 196);
+    if !countdown_hwnd.0.is_null() {
+        unsafe {
+            let _ = SetWindowDisplayAffinity(
+                countdown_hwnd,
+                WINDOW_DISPLAY_AFFINITY(WDA_EXCLUDEFROMCAPTURE_FLAG),
+            );
+        }
+        strip_transparent_hud_frame(countdown_hwnd);
+    }
 
     let anim_timer = unsafe {
         CreateWaitableTimerExW(
             None,
             PCWSTR::null(),
             CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
-            0x001F0003, // TIMER_ALL_ACCESS
+            0x001F0003,
         )
         .unwrap_or_default()
     };
@@ -568,24 +789,31 @@ fn run_popups_thread(shared: Arc<SharedPopups>, hwnd_out: Arc<AtomicIsize>) {
         painter,
         anim_timer,
         anim_armed: false,
+        seq_counter: 0,
         lock_hwnd,
-        lock_dcomp,
+        lock_dcomp: None,
         lock_canvas: None,
         lock_scratch: Vec::new(),
         lock_w: 160,
         lock_h: 50,
         lock_anim: AnimState::default(),
-        status_hwnd,
-        status_dcomp,
-        status_canvas: None,
-        status_scratch: Vec::new(),
-        status_w: 300,
-        status_h: 44,
-        status_anim: AnimState::default(),
-        status_active: None,
-        status_btn_rects: Vec::new(),
-        status_hover_btn: None,
-        status_fullscreen_quiet: false,
+        lock_pos: PopupPosition::TopCenter,
+        slots: [StatusSlot::new(s0), StatusSlot::new(s1), StatusSlot::new(s2)],
+        rec_hwnd,
+        rec_dcomp: None,
+        rec_scratch: Vec::new(),
+        rec_state: RecIndicatorState::default(),
+        rec_w: 92,
+        rec_h: 28,
+        countdown_hwnd,
+        countdown_dcomp: None,
+        countdown_canvas: None,
+        countdown_scratch: Vec::new(),
+        countdown_anim: AnimState::default(),
+        countdown_remaining: 0,
+        countdown_w: 196,
+        countdown_h: 196,
+        countdown_fs_quiet: false,
     });
     let raw = &mut *ctx as *mut PopupsCtx;
     POPUPS_PTR.with(|c| *c.borrow_mut() = raw);
@@ -627,16 +855,14 @@ fn run_popups_thread(shared: Arc<SharedPopups>, hwnd_out: Arc<AtomicIsize>) {
             let _ = CancelWaitableTimer(anim_timer);
             let _ = CloseHandle(anim_timer);
         }
-        if !status_hwnd.0.is_null() {
-            let _ = DestroyWindow(status_hwnd);
+        for h in [s0, s1, s2, rec_hwnd, countdown_hwnd, lock_hwnd] {
+            if !h.0.is_null() {
+                let _ = DestroyWindow(h);
+            }
         }
-        let _ = DestroyWindow(lock_hwnd);
     }
 }
 
-/// Returns `(primary_hmonitor, work_area, dpi_scale)` for the CURRENT primary display
-/// (always anchored at virtual desktop origin `(0, 0)`), so popups immediately follow
-/// primary monitor switches with the exact DPI and GPU of the new primary display.
 fn primary_monitor_info() -> (HMONITOR, RECT, f32) {
     unsafe {
         let hmon = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
@@ -674,6 +900,153 @@ fn primary_monitor_info() -> (HMONITOR, RECT, f32) {
     }
 }
 
+/// Resolves `(HMONITOR, rcMonitor, rcWork, dpi_scale)` for a recording target
+/// (`"primary"` or `"device:\\\\.\\DISPLAY2"`), falling back to the primary display.
+fn monitor_info_for_target(target_monitor: &str) -> (HMONITOR, RECT, RECT, f32) {
+    struct Search {
+        want_device: String,
+        found: Option<(HMONITOR, RECT, RECT)>,
+    }
+    unsafe extern "system" fn find_mon(
+        hmon: HMONITOR,
+        _: HDC,
+        _: *mut RECT,
+        lparam: LPARAM,
+    ) -> BOOL {
+        let search = unsafe { &mut *(lparam.0 as *mut Search) };
+        let mut info = MONITORINFOEXW::default();
+        info.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
+        if unsafe { GetMonitorInfoW(hmon, (&raw mut info).cast()) }.as_bool() {
+            let end = info
+                .szDevice
+                .iter()
+                .position(|&c| c == 0)
+                .unwrap_or(info.szDevice.len());
+            let name = String::from_utf16_lossy(&info.szDevice[..end]);
+            if name.eq_ignore_ascii_case(&search.want_device) {
+                search.found = Some((hmon, info.monitorInfo.rcMonitor, info.monitorInfo.rcWork));
+                return BOOL(0);
+            }
+        }
+        TRUE
+    }
+
+    let resolved = if let Some(dev) = target_monitor.strip_prefix("device:")
+        && !dev.trim().is_empty()
+    {
+        let mut search = Search {
+            want_device: dev.trim().to_string(),
+            found: None,
+        };
+        unsafe {
+            let _ = EnumDisplayMonitors(
+                None,
+                None,
+                Some(find_mon),
+                LPARAM((&raw mut search) as isize),
+            );
+        }
+        search.found
+    } else {
+        None
+    };
+
+    let (hmon, full_rc, work_rc) = resolved.unwrap_or_else(|| unsafe {
+        let hmon = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
+        let mut mi = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if GetMonitorInfoW(hmon, &mut mi).as_bool() {
+            (hmon, mi.rcMonitor, mi.rcWork)
+        } else {
+            let (_, wa, _) = primary_monitor_info();
+            (hmon, wa, wa)
+        }
+    });
+    let mut dpi_x = 96u32;
+    let mut dpi_y = 96u32;
+    let s = unsafe {
+        if GetDpiForMonitor(hmon, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y).is_ok()
+            && dpi_x >= 96
+        {
+            dpi_x as f32 / 96.0
+        } else {
+            1.0
+        }
+    };
+    (hmon, full_rc, work_rc, s)
+}
+
+/// Reads the live Windows system Light/Dark theme (`AppsUseLightTheme`) so transparent
+/// floating HUD numerals automatically switch ink color with the OS theme.
+fn system_uses_dark_theme() -> bool {
+    use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
+    let mut light = 1u32;
+    let mut bytes = std::mem::size_of::<u32>() as u32;
+    unsafe {
+        let _ = RegGetValueW(
+            HKEY_CURRENT_USER,
+            w!(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"),
+            w!("AppsUseLightTheme"),
+            RRF_RT_REG_DWORD,
+            None,
+            Some((&raw mut light).cast()),
+            Some(&mut bytes),
+        );
+    }
+    light == 0
+}
+
+/// Strips DWM backdrop, non-client border, rounded-corner glass edge, and shadow so a
+/// DirectComposition popup window renders purely transparent per-pixel glyphs without a box.
+fn strip_transparent_hud_frame(hwnd: HWND) {
+    use windows::Win32::Graphics::Dwm::{
+        DWM_BB_ENABLE, DWM_BLURBEHIND, DWM_SYSTEMBACKDROP_TYPE, DWM_WINDOW_CORNER_PREFERENCE,
+        DWMNCRP_DISABLED, DWMSBT_NONE, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE,
+        DWMWA_NCRENDERING_POLICY, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_WINDOW_CORNER_PREFERENCE,
+        DWMWCP_DONOTROUND, DwmEnableBlurBehindWindow, DwmSetWindowAttribute,
+    };
+    unsafe {
+        let ncrp: i32 = DWMNCRP_DISABLED.0;
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_NCRENDERING_POLICY,
+            (&ncrp as *const i32).cast(),
+            std::mem::size_of_val(&ncrp) as u32,
+        );
+        let corner: DWM_WINDOW_CORNER_PREFERENCE = DWMWCP_DONOTROUND;
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            (&corner as *const DWM_WINDOW_CORNER_PREFERENCE).cast(),
+            std::mem::size_of_val(&corner) as u32,
+        );
+        let no_border: u32 = DWMWA_COLOR_NONE;
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_BORDER_COLOR,
+            (&no_border as *const u32).cast(),
+            std::mem::size_of_val(&no_border) as u32,
+        );
+        let backdrop: DWM_SYSTEMBACKDROP_TYPE = DWMSBT_NONE;
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_SYSTEMBACKDROP_TYPE,
+            (&backdrop as *const DWM_SYSTEMBACKDROP_TYPE).cast(),
+            std::mem::size_of_val(&backdrop) as u32,
+        );
+        let bb = DWM_BLURBEHIND {
+            dwFlags: DWM_BB_ENABLE,
+            fEnable: false.into(),
+            hRgnBlur: Default::default(),
+            fTransitionOnMaximized: false.into(),
+        };
+        let _ = DwmEnableBlurBehindWindow(hwnd, &bb);
+        super::alcor_render::set_window_composition_acrylic(hwnd, false, 0);
+    }
+}
+
 fn ease_out_cubic(t: f32) -> f32 {
     let inv = 1.0 - t.clamp(0.0, 1.0);
     1.0 - inv * inv * inv
@@ -685,6 +1058,415 @@ fn ease_in_cubic(t: f32) -> f32 {
 }
 
 impl PopupsCtx {
+    fn share_or_new_dcomp(&self, hwnd: HWND, hmon: HMONITOR, w: i32, h: i32) -> Option<DCompSurface> {
+        let candidates = [
+            self.lock_dcomp.as_ref(),
+            self.slots[0].dcomp.as_ref(),
+            self.slots[1].dcomp.as_ref(),
+            self.slots[2].dcomp.as_ref(),
+            self.rec_dcomp.as_ref(),
+            self.countdown_dcomp.as_ref(),
+        ];
+        for base in candidates.into_iter().flatten() {
+            if base.matches_monitor(hmon)
+                && let Ok(shared) = base.share_for_hwnd(hwnd, w, h)
+            {
+                return Some(shared);
+            }
+        }
+        DCompSurface::new_for_monitor(hwnd, hmon, w, h).ok()
+    }
+
+    /// Computes vertical pixel offset for a status slot at `pos` so it NEVER overlaps
+    /// the corner recording badge, lock-key popup, or older status slots at the same anchor.
+    fn compute_stack_offset(&self, pos: PopupPosition, my_idx: usize, s: f32) -> i32 {
+        let gap = (STACK_GAP_DIP * s).round() as i32;
+        let mut offset = 0i32;
+
+        // 1. Avoid the corner recording timer badge if visible at the same anchor.
+        if self.rec_state.visible && self.rec_state.position == pos {
+            offset += self.rec_h + gap;
+        }
+        // 2. Avoid the lock-key flyout if visible at the same anchor.
+        if matches!(
+            self.lock_anim.phase,
+            AnimPhase::Entering | AnimPhase::Visible
+        ) && self.lock_pos == pos
+        {
+            offset += self.lock_h + gap;
+        }
+        // 3. Stack after older live status slots sharing the exact same anchor.
+        let my_seq = self.slots[my_idx].seq;
+        let mut peers: Vec<(u64, i32)> = self
+            .slots
+            .iter()
+            .enumerate()
+            .filter(|(i, sl)| {
+                *i != my_idx
+                    && sl.is_live()
+                    && sl.active.as_ref().is_some_and(|p| p.position == pos)
+                    && sl.seq < my_seq
+            })
+            .map(|(_, sl)| (sl.seq, sl.h))
+            .collect();
+        peers.sort_by_key(|(seq, _)| *seq);
+        for (_, h) in peers {
+            offset += h + gap;
+        }
+
+        if pos.is_bottom() { -offset } else { offset }
+    }
+
+    /// Reflows all currently visible status slots at `pos` immediately whenever another item
+    /// at that anchor appears or disappears (lock-key, recording badge, or another toast).
+    fn reflow_anchor(&mut self, pos: PopupPosition) {
+        let (_, wa, s) = primary_monitor_info();
+        for idx in 0..STATUS_SLOT_COUNT {
+            if !self.slots[idx].is_live() {
+                continue;
+            }
+            let Some(p_pos) = self.slots[idx].active.as_ref().map(|p| p.position) else {
+                continue;
+            };
+            if p_pos != pos {
+                continue;
+            }
+            let stack_dy = self.compute_stack_offset(pos, idx, s);
+            let sl = &mut self.slots[idx];
+            let (x, y, _) =
+                compute_popup_origin(wa, sl.w, sl.h, s, pos, 24.0, 44.0, sl.fullscreen_quiet);
+            let target_y = y + stack_dy;
+            if sl.anim.base_y != target_y || sl.anim.base_x != x {
+                sl.anim.base_x = x;
+                sl.anim.base_y = target_y;
+                let dy = if matches!(sl.anim.phase, AnimPhase::Visible) {
+                    0
+                } else {
+                    sl.anim.last_dy.clamp(-40, 40)
+                };
+                unsafe {
+                    let _ = SetWindowPos(
+                        sl.hwnd,
+                        None,
+                        x,
+                        target_y + dy,
+                        0,
+                        0,
+                        SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                    );
+                }
+            }
+        }
+    }
+
+    fn update_record_indicator(&mut self) {
+        let state = *self
+            .shared
+            .rec_indicator
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let prev_pos = self.rec_state.position;
+        let prev_vis = self.rec_state.visible;
+        self.rec_state = state;
+
+        if self.rec_hwnd.0.is_null() {
+            return;
+        }
+        if !state.visible {
+            if prev_vis {
+                unsafe {
+                    let _ = ShowWindow(self.rec_hwnd, SW_HIDE);
+                }
+                self.rec_scratch.clear();
+                self.rec_scratch.shrink_to_fit();
+                if let Some(ref dcomp) = self.rec_dcomp {
+                    dcomp.trim();
+                }
+                self.reflow_anchor(prev_pos);
+            }
+            return;
+        }
+
+        let dark = self.shared.dark_mode.load(Ordering::Acquire);
+        let (primary_hmon, wa, s) = primary_monitor_info();
+        let mins = state.elapsed_secs / 60;
+        let secs = state.elapsed_secs % 60;
+        let time_text = if mins >= 60 {
+            format!("{:02}:{:02}:{:02}", mins / 60, mins % 60, secs)
+        } else {
+            format!("{:02}:{:02}", mins, secs)
+        };
+
+        let font_sz = (12.5 * s).round() as i32;
+        let text_w = self.painter.measure_text(&time_text, font_sz, true) as f32;
+        let w = (28.0 * s + text_w + 12.0 * s).clamp(74.0 * s, 148.0 * s).ceil() as i32;
+        let h = (28.0 * s).round() as i32;
+        self.rec_w = w;
+        self.rec_h = h;
+
+        // Compact high-contrast pill (no acrylic readback so zero DWM game-flip interference,
+        // and explicitly suppress Win11's automatic 1px light border stroke).
+        apply_win11_acrylic_popup(self.rec_hwnd, dark, false);
+        unsafe {
+            let no_border: u32 = windows::Win32::Graphics::Dwm::DWMWA_COLOR_NONE;
+            let _ = windows::Win32::Graphics::Dwm::DwmSetWindowAttribute(
+                self.rec_hwnd,
+                windows::Win32::Graphics::Dwm::DWMWA_BORDER_COLOR,
+                (&no_border as *const u32).cast(),
+                std::mem::size_of_val(&no_border) as u32,
+            );
+        }
+
+        let mut canvas = Canvas::new(w, h);
+        let bg = if dark {
+            rgb_hex(0x1C1D22)
+        } else {
+            rgb_hex(0x22242A)
+        };
+        canvas.fill_rounded_rect([0.0, 0.0, w as f32, h as f32], 0.0, bg, 0.88);
+
+        let cy = h as f32 * 0.5;
+        if state.paused {
+            let amber = rgb_hex(0xF5A623);
+            let bar_w = (2.6 * s).max(2.0);
+            let bar_h = 9.0 * s;
+            let bx = 11.0 * s;
+            let by = cy - bar_h * 0.5;
+            canvas.fill_rounded_rect([bx, by, bx + bar_w, by + bar_h], 1.0, amber, 0.98);
+            canvas.fill_rounded_rect(
+                [bx + bar_w + 2.5 * s, by, bx + bar_w * 2.0 + 2.5 * s, by + bar_h],
+                1.0,
+                amber,
+                0.98,
+            );
+        } else {
+            canvas.fill_circle(14.5 * s, cy, 4.0 * s, rgb_hex(0xFF4757), 0.98);
+        }
+
+        canvas.draw_text(
+            &self.painter,
+            &time_text,
+            font_sz,
+            true,
+            [26.0 * s, cy + self.painter.cap_height(font_sz) * 0.44],
+            rgb_hex(0xFFFFFF),
+            0.96,
+        );
+
+        if self
+            .rec_dcomp
+            .as_ref()
+            .is_some_and(|d| !d.matches_monitor(primary_hmon))
+        {
+            self.rec_dcomp = None;
+        }
+        if self.rec_dcomp.is_none() {
+            self.rec_dcomp = self.share_or_new_dcomp(self.rec_hwnd, primary_hmon, w, h);
+        }
+        if let Some(ref mut dcomp) = self.rec_dcomp {
+            canvas.to_bgra_bytes_alpha_into(&mut self.rec_scratch, false, 1.0);
+            dcomp.present(w, h, &self.rec_scratch);
+        }
+
+        let (x, y, _) = compute_popup_origin(wa, w, h, s, state.position, 24.0, 44.0, true);
+        unsafe {
+            let _ = SetWindowDisplayAffinity(
+                self.rec_hwnd,
+                WINDOW_DISPLAY_AFFINITY(WDA_EXCLUDEFROMCAPTURE_FLAG),
+            );
+            let _ = SetWindowPos(
+                self.rec_hwnd,
+                Some(HWND_TOPMOST),
+                x,
+                y,
+                w,
+                h,
+                SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOOWNERZORDER,
+            );
+        }
+        if !prev_vis || prev_pos != state.position {
+            if prev_vis && prev_pos != state.position {
+                self.reflow_anchor(prev_pos);
+            }
+            self.reflow_anchor(state.position);
+        }
+    }
+
+    fn update_record_countdown(&mut self) {
+        let state = self
+            .shared
+            .rec_countdown
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        self.countdown_remaining = state.remaining;
+
+        if self.countdown_hwnd.0.is_null() {
+            return;
+        }
+        if state.remaining == 0 {
+            self.countdown_anim.phase = AnimPhase::Hidden;
+            self.countdown_canvas = None;
+            self.countdown_scratch.clear();
+            self.countdown_scratch.shrink_to_fit();
+            unsafe {
+                let _ = ShowWindow(self.countdown_hwnd, SW_HIDE);
+            }
+            if let Some(ref dcomp) = self.countdown_dcomp {
+                dcomp.trim();
+            }
+            self.sync_anim_timer();
+            return;
+        }
+
+        let sys_dark = system_uses_dark_theme();
+        let fs_quiet = alcor_core::qos::is_fullscreen_active();
+        self.countdown_fs_quiet = fs_quiet;
+        let (hmon, mon_rc, _, s) = monitor_info_for_target(&state.target_monitor);
+
+        let w = (196.0 * s).round() as i32;
+        let h = (196.0 * s).round() as i32;
+        self.countdown_w = w;
+        self.countdown_h = h;
+
+        // Pure transparent floating HUD: no background card, no acrylic sheet, no 1px border.
+        strip_transparent_hud_frame(self.countdown_hwnd);
+
+        let mut canvas = Canvas::new(w, h);
+        let ink = if sys_dark {
+            rgb_hex(0xFFFFFF)
+        } else {
+            rgb_hex(0x16181F)
+        };
+        let halo = if sys_dark {
+            rgb_hex(0x000000)
+        } else {
+            rgb_hex(0xFFFFFF)
+        };
+
+        let digit = state.remaining.clamp(1, 9).to_string();
+        let font_sz = (116.0 * s).round() as i32;
+        let text_w = self.painter.measure_text(&digit, font_sz, true) as f32;
+        let cap_h = self.painter.cap_height(font_sz);
+        let tx = ((w as f32 - text_w) * 0.5).max(0.0);
+        let ty = h as f32 * 0.43 + cap_h * 0.46;
+
+        // Subtle inverse soft halo keeps pure floating digits crisp over busy light or dark scenes.
+        let hr = (2.2 * s).max(1.5);
+        let hd = hr * 0.72;
+        for (dx, dy, a) in [
+            (-hr, 0.0, 0.16),
+            (hr, 0.0, 0.16),
+            (0.0, -hr, 0.16),
+            (0.0, hr, 0.22),
+            (-hd, -hd, 0.11),
+            (hd, -hd, 0.11),
+            (-hd, hd, 0.13),
+            (hd, hd, 0.13),
+        ] {
+            canvas.draw_text(
+                &self.painter,
+                &digit,
+                font_sz,
+                true,
+                [tx + dx, ty + dy],
+                halo,
+                a,
+            );
+        }
+        canvas.draw_text(&self.painter, &digit, font_sz, true, [tx, ty], ink, 0.98);
+
+        // Three scaled bottom step pills (3 -> 2 -> 1 crimson indicators).
+        let pill_w = 26.0 * s;
+        let pill_h = 5.5 * s;
+        let pill_gap = 9.0 * s;
+        let total_w = pill_w * 3.0 + pill_gap * 2.0;
+        let px0 = (w as f32 - total_w) * 0.5;
+        let py = h as f32 - 26.0 * s - pill_h;
+        let lit_count = usize::from(state.remaining.min(3));
+        let rec_red = rgb_hex(0xFF4757);
+        let unlit_alpha = if sys_dark { 0.30 } else { 0.24 };
+        let pad = 1.6 * s;
+        for i in 0..3 {
+            let x0 = px0 + i as f32 * (pill_w + pill_gap);
+            let lit = i < lit_count;
+            canvas.fill_rounded_rect(
+                [x0 - pad, py - pad, x0 + pill_w + pad, py + pill_h + pad],
+                (pill_h + pad * 2.0) * 0.5,
+                halo,
+                0.20,
+            );
+            canvas.fill_rounded_rect(
+                [x0, py, x0 + pill_w, py + pill_h],
+                pill_h * 0.5,
+                if lit { rec_red } else { ink },
+                if lit { 0.98 } else { unlit_alpha },
+            );
+        }
+
+        let x = mon_rc.left + (mon_rc.right - mon_rc.left - w) / 2;
+        let y = mon_rc.top + (mon_rc.bottom - mon_rc.top - h) / 2;
+        let slide = if fs_quiet { 0 } else { (8.0 * s).round() as i32 };
+
+        self.countdown_canvas = Some(canvas);
+        self.countdown_anim = AnimState {
+            phase: if fs_quiet {
+                AnimPhase::Visible
+            } else {
+                AnimPhase::Entering
+            },
+            started: Instant::now(),
+            base_x: x,
+            base_y: y,
+            slide_px: slide,
+            last_dy: slide,
+        };
+
+        if self
+            .countdown_dcomp
+            .as_ref()
+            .is_some_and(|d| !d.matches_monitor(hmon))
+        {
+            self.countdown_dcomp = None;
+        }
+        if self.countdown_dcomp.is_none() {
+            self.countdown_dcomp = self.share_or_new_dcomp(self.countdown_hwnd, hmon, w, h);
+        }
+        if let (Some(dcomp), Some(c)) = (&mut self.countdown_dcomp, &self.countdown_canvas) {
+            c.to_bgra_bytes_alpha_into(
+                &mut self.countdown_scratch,
+                false,
+                if fs_quiet { 1.0 } else { 0.18 },
+            );
+            dcomp.present(w, h, &self.countdown_scratch);
+        }
+
+        unsafe {
+            let _ = SetWindowDisplayAffinity(
+                self.countdown_hwnd,
+                WINDOW_DISPLAY_AFFINITY(WDA_EXCLUDEFROMCAPTURE_FLAG),
+            );
+            let _ = SetWindowPos(
+                self.countdown_hwnd,
+                Some(HWND_TOPMOST),
+                x,
+                y + slide,
+                w,
+                h,
+                SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOOWNERZORDER | SWP_FRAMECHANGED,
+            );
+            if !fs_quiet {
+                let keep_ms = if alcor_core::qos::is_on_ac_power() {
+                    250
+                } else {
+                    600
+                };
+                SetTimer(Some(self.lock_hwnd), TIMER_KEEP_TOPMOST, keep_ms, None);
+            }
+        }
+        self.sync_anim_timer();
+    }
+
     fn show_lock(&mut self, ev: LockKeyEvent) {
         let dark = self.shared.dark_mode.load(Ordering::Acquire);
         let acrylic = self.shared.lock_acrylic.load(Ordering::Acquire);
@@ -710,7 +1492,6 @@ impl PopupsCtx {
         apply_win11_acrylic_popup(self.lock_hwnd, dark, acrylic);
 
         let mut canvas = Canvas::new(w, h);
-        // Match left Taskbar Monitor / Win11 flyout surface (#FAFAFC light / #282930 dark)
         let bg = if dark {
             rgb_hex(0x282930)
         } else {
@@ -730,7 +1511,6 @@ impl PopupsCtx {
         };
         let accent = system_accent_rgb(dark);
 
-        // Exact LockWindow.xaml visual proportions: 20px outline padlock left + centered 14px text + 60x3 bottom accent bar
         let icon_sz = 20.0 * s;
         let icon_cx = 16.0 * s + icon_sz * 0.5;
         let cy = h as f32 * 0.43;
@@ -770,7 +1550,19 @@ impl PopupsCtx {
         self.lock_canvas = Some(canvas);
 
         let pos = PopupPosition::from_u8(self.shared.lock_position.load(Ordering::Acquire));
-        let (x, y, slide) = compute_popup_origin(wa, w, h, s, pos, 24.0, 44.0, false);
+        self.lock_pos = pos;
+        let gap = (STACK_GAP_DIP * s).round() as i32;
+        let rec_off = if self.rec_state.visible && self.rec_state.position == pos {
+            if pos.is_bottom() {
+                -(self.rec_h + gap)
+            } else {
+                self.rec_h + gap
+            }
+        } else {
+            0
+        };
+        let (x, base_y, slide) = compute_popup_origin(wa, w, h, s, pos, 24.0, 44.0, false);
+        let y = base_y + rec_off;
 
         let already_visible = matches!(
             self.lock_anim.phase,
@@ -790,7 +1582,6 @@ impl PopupsCtx {
             last_dy: start_dy,
         };
 
-        // Ensure DComp surface is bound directly to the GPU driving the current primary monitor.
         if self
             .lock_dcomp
             .as_ref()
@@ -799,12 +1590,7 @@ impl PopupsCtx {
             self.lock_dcomp = None;
         }
         if self.lock_dcomp.is_none() && !self.lock_hwnd.0.is_null() {
-            self.lock_dcomp = self
-                .status_dcomp
-                .as_ref()
-                .filter(|base| base.matches_monitor(primary_hmon))
-                .and_then(|base| base.share_for_hwnd(self.lock_hwnd, w, h).ok())
-                .or_else(|| DCompSurface::new_for_monitor(self.lock_hwnd, primary_hmon, w, h).ok());
+            self.lock_dcomp = self.share_or_new_dcomp(self.lock_hwnd, primary_hmon, w, h);
         }
         if let (Some(dcomp), Some(c)) = (&mut self.lock_dcomp, &self.lock_canvas) {
             c.to_bgra_bytes_alpha_into(
@@ -825,9 +1611,321 @@ impl PopupsCtx {
                 SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOOWNERZORDER,
             );
             SetTimer(Some(self.lock_hwnd), TIMER_HIDE_LOCK, dur, None);
-            SetTimer(Some(self.lock_hwnd), TIMER_KEEP_TOPMOST, 250, None);
+            let keep_ms = if alcor_core::qos::is_on_ac_power() {
+                250
+            } else {
+                600
+            };
+            SetTimer(Some(self.lock_hwnd), TIMER_KEEP_TOPMOST, keep_ms, None);
         }
+        self.reflow_anchor(pos);
         self.sync_anim_timer();
+    }
+
+    fn drain_status_queue(&mut self) {
+        let pending: Vec<StatusPayload> = {
+            let mut q = self
+                .shared
+                .status_queue
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            q.drain(..).collect()
+        };
+        for payload in pending {
+            self.show_status(payload);
+        }
+    }
+
+    fn pick_status_slot(&self, channel: &str) -> usize {
+        // 1. Reuse existing slot with matching channel (in-place update, zero duplicate stacking!).
+        if let Some(i) = self
+            .slots
+            .iter()
+            .position(|sl| sl.active.as_ref().is_some_and(|p| p.channel == channel))
+        {
+            return i;
+        }
+        // 2. Pick any completely hidden slot.
+        if let Some(i) = self.slots.iter().position(StatusSlot::is_hidden) {
+            return i;
+        }
+        // 3. Pick any exiting slot.
+        if let Some(i) = self
+            .slots
+            .iter()
+            .position(|sl| matches!(sl.anim.phase, AnimPhase::Exiting))
+        {
+            return i;
+        }
+        // 4. Evict oldest non-button slot first (protecting interactive button toasts!).
+        if let Some((i, _)) = self
+            .slots
+            .iter()
+            .enumerate()
+            .filter(|(_, sl)| !sl.active.as_ref().is_some_and(StatusPayload::has_buttons))
+            .min_by_key(|(_, sl)| sl.seq)
+        {
+            return i;
+        }
+        // 5. All slots have buttons: evict the oldest.
+        self.slots
+            .iter()
+            .enumerate()
+            .min_by_key(|(_, sl)| sl.seq)
+            .map(|(i, _)| i)
+            .unwrap_or(0)
+    }
+
+    fn show_status(&mut self, payload: StatusPayload) {
+        let idx = self.pick_status_slot(&payload.channel);
+        if self.slots[idx].hwnd.0.is_null() {
+            return;
+        }
+        let in_place = self.slots[idx].is_live()
+            && self.slots[idx]
+                .active
+                .as_ref()
+                .is_some_and(|p| p.channel == payload.channel);
+        let prev_pos = self.slots[idx].active.as_ref().map(|p| p.position);
+        let pos = payload.position;
+        let fullscreen = alcor_core::qos::is_fullscreen_active();
+        let interactive = payload.is_interactive(fullscreen);
+
+        unsafe {
+            let ex = GetWindowLongPtrW(self.slots[idx].hwnd, GWL_EXSTYLE);
+            let through = WS_EX_TRANSPARENT.0 as isize;
+            let wanted = if interactive {
+                ex & !through
+            } else {
+                ex | through
+            };
+            if wanted != ex {
+                SetWindowLongPtrW(self.slots[idx].hwnd, GWL_EXSTYLE, wanted);
+            }
+        }
+
+        let dur = payload.duration_ms;
+        if !in_place {
+            self.seq_counter = self.seq_counter.wrapping_add(1);
+            self.slots[idx].seq = self.seq_counter;
+        }
+        self.slots[idx].active = Some(payload);
+        self.slots[idx].hover_btn = None;
+        self.build_status_canvas(idx, !in_place);
+
+        unsafe {
+            let timer_id = TIMER_HIDE_STATUS_BASE + idx;
+            let _ = KillTimer(Some(self.lock_hwnd), timer_id);
+            if dur > 0 {
+                SetTimer(Some(self.lock_hwnd), timer_id, dur, None);
+            }
+        }
+        if let Some(old_p) = prev_pos
+            && old_p != pos
+        {
+            self.reflow_anchor(old_p);
+        }
+        self.reflow_anchor(pos);
+    }
+
+    fn build_status_canvas(&mut self, idx: usize, animate_enter: bool) {
+        let Some(payload) = self.slots[idx].active.clone() else {
+            return;
+        };
+        let dark = self.shared.dark_mode.load(Ordering::Acquire);
+        let (primary_hmon, wa, s) = primary_monitor_info();
+        let fullscreen = alcor_core::qos::is_fullscreen_active();
+        let fs_quiet = fullscreen && !payload.has_buttons();
+        self.slots[idx].fullscreen_quiet = fs_quiet;
+
+        let font_sz = (13.0 * s).round() as i32;
+        let btn_font_sz = (12.0 * s).round() as i32;
+        let text_w = self.painter.measure_text(&payload.text, font_sz, true) as f32;
+
+        let mut btns_total_w = 0.0f32;
+        let mut btn_widths = Vec::new();
+        for act in &payload.actions {
+            let bw = (self.painter.measure_text(&act.label, btn_font_sz, true) as f32 + 18.0 * s)
+                .max(64.0 * s);
+            btn_widths.push(bw);
+            btns_total_w += bw + 6.0 * s;
+        }
+        if !btn_widths.is_empty() {
+            btns_total_w += 8.0 * s;
+        }
+
+        let max_w = ((wa.right - wa.left) as f32 * 0.92).max(260.0 * s);
+        let dot_cx = 15.0 * s;
+        let text_x = 26.0 * s;
+        let pad_r = 14.0 * s;
+        let content_w = text_x + text_w + btns_total_w + pad_r;
+        let truncated = content_w > max_w;
+        let w = content_w.clamp(72.0 * s, max_w).ceil() as i32;
+        let h = if payload.actions.is_empty() {
+            (40.0 * s).round() as i32
+        } else {
+            (48.0 * s).round() as i32
+        };
+
+        self.slots[idx].w = w;
+        self.slots[idx].h = h;
+        apply_win11_acrylic_popup(self.slots[idx].hwnd, dark, !fs_quiet);
+
+        let mut canvas = Canvas::new(w, h);
+        let bg = if dark {
+            rgb_hex(0x282930)
+        } else {
+            rgb_hex(0xFAFAFC)
+        };
+        canvas.fill_rounded_rect(
+            [0.0, 0.0, w as f32, h as f32],
+            0.0,
+            bg,
+            if fs_quiet { 0.96 } else { 0.94 },
+        );
+
+        let ink = if dark {
+            rgb_hex(0xFFFFFF)
+        } else {
+            rgb_hex(0x1A1A1A)
+        };
+        let accent = system_accent_rgb(dark);
+        let accent_luma = accent[0] * 0.299 + accent[1] * 0.587 + accent[2] * 0.114;
+        let accent_ink = if accent_luma > 0.58 {
+            rgb_hex(0x101318)
+        } else {
+            rgb_hex(0xFFFFFF)
+        };
+
+        let dot_rgb = match payload.tone {
+            StatusTone::Info => accent,
+            StatusTone::Success => rgb_hex(0x30C87B),
+            StatusTone::Warn => rgb_hex(0xF5A623),
+            StatusTone::Error => rgb_hex(0xFF5A5A),
+        };
+        canvas.fill_circle(dot_cx, h as f32 * 0.5, 4.0 * s, dot_rgb, 0.98);
+
+        let text_right = (w as f32 - pad_r - btns_total_w + 2.0 * s).max(text_x + 16.0 * s);
+        canvas.draw_text_clipped(
+            &self.painter,
+            &payload.text,
+            font_sz,
+            true,
+            [
+                text_x,
+                h as f32 * 0.5 + self.painter.cap_height(font_sz) * 0.44,
+            ],
+            [text_x - 2.0 * s, 0.0, text_right, h as f32],
+            0.0,
+            if truncated { 6.0 * s } else { 0.0 },
+            ink,
+            0.96,
+        );
+
+        self.slots[idx].btn_rects.clear();
+        if !payload.actions.is_empty() {
+            let mut bx = w as f32 - 12.0 * s - btns_total_w + 8.0 * s;
+            let btn_h = 28.0 * s;
+            let by = (h as f32 - btn_h) * 0.5;
+            for (bidx, (act, bw)) in payload.actions.iter().zip(btn_widths.iter()).enumerate() {
+                let r = [bx, by, bx + *bw, by + btn_h];
+                self.slots[idx].btn_rects.push(r);
+                let hovered = self.slots[idx].hover_btn == Some(bidx);
+                if act.primary {
+                    canvas.fill_rounded_rect(r, 5.0 * s, accent, if hovered { 0.88 } else { 1.0 });
+                } else {
+                    canvas.fill_rounded_rect(r, 5.0 * s, ink, if hovered { 0.18 } else { 0.11 });
+                }
+                let tw = self.painter.measure_text(&act.label, btn_font_sz, true) as f32;
+                let tx = bx + (*bw - tw) * 0.5;
+                let ty = by + btn_h * 0.5 + self.painter.cap_height(btn_font_sz) * 0.42;
+                canvas.draw_text(
+                    &self.painter,
+                    &act.label,
+                    btn_font_sz,
+                    true,
+                    [tx, ty],
+                    if act.primary { accent_ink } else { ink },
+                    0.96,
+                );
+                bx += *bw + 6.0 * s;
+            }
+        }
+
+        self.slots[idx].canvas = Some(canvas);
+
+        let stack_dy = self.compute_stack_offset(payload.position, idx, s);
+        let (x, base_y, slide) =
+            compute_popup_origin(wa, w, h, s, payload.position, 24.0, 44.0, fs_quiet);
+        let y = base_y + stack_dy;
+
+        if animate_enter {
+            self.slots[idx].anim = AnimState {
+                phase: AnimPhase::Entering,
+                started: Instant::now(),
+                base_x: x,
+                base_y: y,
+                slide_px: slide,
+                last_dy: slide,
+            };
+        } else {
+            self.slots[idx].anim.base_x = x;
+            self.slots[idx].anim.base_y = y;
+            self.slots[idx].anim.phase = AnimPhase::Visible;
+        }
+
+        if self.slots[idx]
+            .dcomp
+            .as_ref()
+            .is_some_and(|d| !d.matches_monitor(primary_hmon))
+        {
+            self.slots[idx].dcomp = None;
+        }
+        if self.slots[idx].dcomp.is_none() && !self.slots[idx].hwnd.0.is_null() {
+            let hwnd = self.slots[idx].hwnd;
+            self.slots[idx].dcomp = self.share_or_new_dcomp(hwnd, primary_hmon, w, h);
+        }
+        let sl = &mut self.slots[idx];
+        if let (Some(dcomp), Some(c)) = (&mut sl.dcomp, &sl.canvas) {
+            let alpha = if animate_enter { 0.15 } else { 1.0 };
+            c.to_bgra_bytes_alpha_into(&mut sl.scratch, false, alpha);
+            dcomp.present(w, h, &sl.scratch);
+        }
+
+        if animate_enter {
+            unsafe {
+                let _ = SetWindowPos(
+                    sl.hwnd,
+                    Some(HWND_TOPMOST),
+                    x,
+                    y + slide,
+                    w,
+                    h,
+                    SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOOWNERZORDER,
+                );
+                if !fs_quiet {
+                    let keep_ms = if alcor_core::qos::is_on_ac_power() {
+                        250
+                    } else {
+                        600
+                    };
+                    SetTimer(Some(self.lock_hwnd), TIMER_KEEP_TOPMOST, keep_ms, None);
+                }
+            }
+            self.sync_anim_timer();
+        } else {
+            unsafe {
+                let _ = SetWindowPos(
+                    sl.hwnd,
+                    Some(HWND_TOPMOST),
+                    x,
+                    y,
+                    w,
+                    h,
+                    SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOOWNERZORDER,
+                );
+            }
+        }
     }
 
     fn sync_anim_timer(&mut self) {
@@ -838,9 +1936,11 @@ impl PopupsCtx {
             self.lock_anim.phase,
             AnimPhase::Entering | AnimPhase::Exiting
         ) || matches!(
-            self.status_anim.phase,
+            self.countdown_anim.phase,
             AnimPhase::Entering | AnimPhase::Exiting
-        );
+        ) || self.slots.iter().any(|sl| {
+            matches!(sl.anim.phase, AnimPhase::Entering | AnimPhase::Exiting)
+        });
         if need && !self.anim_armed {
             let tick_ms = if !alcor_core::qos::dc_balanced_animations_active() {
                 ANIM_TICK_AC_MS
@@ -858,16 +1958,19 @@ impl PopupsCtx {
             }
             self.anim_armed = false;
         }
-        if matches!(self.lock_anim.phase, AnimPhase::Hidden)
-            && matches!(self.status_anim.phase, AnimPhase::Hidden)
-        {
+        let all_hidden = matches!(self.lock_anim.phase, AnimPhase::Hidden)
+            && matches!(self.countdown_anim.phase, AnimPhase::Hidden)
+            && self.slots.iter().all(StatusSlot::is_hidden);
+        if all_hidden {
             unsafe {
                 let _ = KillTimer(Some(self.lock_hwnd), TIMER_KEEP_TOPMOST);
             }
-            if let Some(ref dcomp) = self.lock_dcomp {
-                dcomp.trim();
-            } else if let Some(ref dcomp) = self.status_dcomp {
-                dcomp.trim();
+            if !self.rec_state.visible {
+                if let Some(ref dcomp) = self.lock_dcomp {
+                    dcomp.trim();
+                } else if let Some(ref dcomp) = self.slots[0].dcomp {
+                    dcomp.trim();
+                }
             }
         }
     }
@@ -880,12 +1983,50 @@ impl PopupsCtx {
             self.tick_lock_anim();
         }
         if matches!(
-            self.status_anim.phase,
+            self.countdown_anim.phase,
             AnimPhase::Entering | AnimPhase::Exiting
         ) {
-            self.tick_status_anim();
+            self.tick_countdown_anim();
+        }
+        for idx in 0..STATUS_SLOT_COUNT {
+            if matches!(
+                self.slots[idx].anim.phase,
+                AnimPhase::Entering | AnimPhase::Exiting
+            ) {
+                self.tick_status_anim(idx);
+            }
         }
         self.sync_anim_timer();
+    }
+
+    fn tick_countdown_anim(&mut self) {
+        if matches!(self.countdown_anim.phase, AnimPhase::Entering) {
+            let t = (self.countdown_anim.started.elapsed().as_secs_f32() * 1000.0) / ENTER_MS;
+            let e = ease_out_cubic(t);
+            let dy = ((1.0 - e) * self.countdown_anim.slide_px as f32).round() as i32;
+            let alpha = (0.18 + 0.82 * e).clamp(0.0, 1.0);
+            if let (Some(dcomp), Some(c)) = (&mut self.countdown_dcomp, &self.countdown_canvas) {
+                c.to_bgra_bytes_alpha_into(&mut self.countdown_scratch, false, alpha);
+                dcomp.present(self.countdown_w, self.countdown_h, &self.countdown_scratch);
+            }
+            if dy != self.countdown_anim.last_dy {
+                self.countdown_anim.last_dy = dy;
+                unsafe {
+                    let _ = SetWindowPos(
+                        self.countdown_hwnd,
+                        None,
+                        self.countdown_anim.base_x,
+                        self.countdown_anim.base_y + dy,
+                        0,
+                        0,
+                        SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                    );
+                }
+            }
+            if t >= 1.0 {
+                self.countdown_anim.phase = AnimPhase::Visible;
+            }
+        }
     }
 
     fn tick_lock_anim(&mut self) {
@@ -947,303 +2088,110 @@ impl PopupsCtx {
                     unsafe {
                         let _ = ShowWindow(self.lock_hwnd, SW_HIDE);
                     }
+                    self.reflow_anchor(self.lock_pos);
                 }
             }
             _ => {}
         }
     }
 
-    fn show_status(&mut self, payload: StatusPayload) {
-        if self.status_hwnd.0.is_null() {
-            return;
-        }
-        let interactive = payload.is_interactive();
-        unsafe {
-            let ex = GetWindowLongPtrW(self.status_hwnd, GWL_EXSTYLE);
-            let through = WS_EX_TRANSPARENT.0 as isize;
-            let wanted = if interactive {
-                ex & !through
-            } else {
-                ex | through
-            };
-            if wanted != ex {
-                SetWindowLongPtrW(self.status_hwnd, GWL_EXSTYLE, wanted);
-            }
-        }
-        let dur = payload.duration_ms;
-        self.status_active = Some(payload);
-        self.status_hover_btn = None;
-        self.build_status_canvas(true);
-        unsafe {
-            SetTimer(Some(self.lock_hwnd), TIMER_HIDE_STATUS, dur, None);
-        }
-    }
-
-    fn build_status_canvas(&mut self, animate_enter: bool) {
-        let Some(payload) = self.status_active.clone() else {
-            return;
-        };
-        let dark = self.shared.dark_mode.load(Ordering::Acquire);
-        let (primary_hmon, wa, s) = primary_monitor_info();
-        let fs_quiet = !payload.is_interactive() && alcor_core::qos::is_fullscreen_active();
-        self.status_fullscreen_quiet = fs_quiet;
-
-        let font_sz = (13.0 * s).round() as i32;
-        let btn_font_sz = (12.0 * s).round() as i32;
-        let text_w = self.painter.measure_text(&payload.text, font_sz, true) as f32;
-
-        let mut btns_total_w = 0.0f32;
-        let mut btn_widths = Vec::new();
-        for act in &payload.actions {
-            let bw = (self.painter.measure_text(&act.label, btn_font_sz, true) as f32 + 18.0 * s)
-                .max(64.0 * s);
-            btn_widths.push(bw);
-            btns_total_w += bw + 6.0 * s;
-        }
-        if !btn_widths.is_empty() {
-            btns_total_w += 8.0 * s;
-        }
-
-        let max_w = ((wa.right - wa.left) as f32 * 0.92).max(260.0 * s);
-        let dot_cx = 15.0 * s;
-        let text_x = 26.0 * s;
-        let pad_r = 14.0 * s;
-        let content_w = text_x + text_w + btns_total_w + pad_r;
-        let truncated = content_w > max_w;
-        let w = content_w.clamp(72.0 * s, max_w).ceil() as i32;
-        let h = if payload.actions.is_empty() {
-            (40.0 * s).round() as i32
-        } else {
-            (48.0 * s).round() as i32
-        };
-
-        self.status_w = w;
-        self.status_h = h;
-        // Over fullscreen games, disable DWM Acrylic backdrop readback for non-interactive status
-        // toasts so DWM never stalls game flip/DirectFlip presentation.
-        apply_win11_acrylic_popup(self.status_hwnd, dark, !fs_quiet);
-
-        let mut canvas = Canvas::new(w, h);
-        let bg = if dark {
-            rgb_hex(0x282930)
-        } else {
-            rgb_hex(0xFAFAFC)
-        };
-        canvas.fill_rounded_rect(
-            [0.0, 0.0, w as f32, h as f32],
-            0.0,
-            bg,
-            if fs_quiet { 0.96 } else { 0.94 },
-        );
-
-        let ink = if dark {
-            rgb_hex(0xFFFFFF)
-        } else {
-            rgb_hex(0x1A1A1A)
-        };
-        let accent = system_accent_rgb(dark);
-        let accent_luma = accent[0] * 0.299 + accent[1] * 0.587 + accent[2] * 0.114;
-        let accent_ink = if accent_luma > 0.58 {
-            rgb_hex(0x101318)
-        } else {
-            rgb_hex(0xFFFFFF)
-        };
-
-        let dot_rgb = match payload.tone {
-            StatusTone::Info => accent,
-            StatusTone::Success => rgb_hex(0x30C87B),
-            StatusTone::Error => rgb_hex(0xFF5A5A),
-        };
-        canvas.fill_circle(dot_cx, h as f32 * 0.5, 4.0 * s, dot_rgb, 0.98);
-
-        let text_right = (w as f32 - pad_r - btns_total_w + 2.0 * s).max(text_x + 16.0 * s);
-        canvas.draw_text_clipped(
-            &self.painter,
-            &payload.text,
-            font_sz,
-            true,
-            [
-                text_x,
-                h as f32 * 0.5 + self.painter.cap_height(font_sz) * 0.44,
-            ],
-            [text_x - 2.0 * s, 0.0, text_right, h as f32],
-            0.0,
-            if truncated { 6.0 * s } else { 0.0 },
-            ink,
-            0.96,
-        );
-
-        self.status_btn_rects.clear();
-        if !payload.actions.is_empty() {
-            let mut bx = w as f32 - 12.0 * s - btns_total_w + 8.0 * s;
-            let btn_h = 28.0 * s;
-            let by = (h as f32 - btn_h) * 0.5;
-            for (idx, (act, bw)) in payload.actions.iter().zip(btn_widths.iter()).enumerate() {
-                let r = [bx, by, bx + *bw, by + btn_h];
-                self.status_btn_rects.push(r);
-                let hovered = self.status_hover_btn == Some(idx);
-                if act.primary {
-                    canvas.fill_rounded_rect(r, 5.0 * s, accent, if hovered { 0.88 } else { 1.0 });
-                } else {
-                    canvas.fill_rounded_rect(r, 5.0 * s, ink, if hovered { 0.18 } else { 0.11 });
-                }
-                let tw = self.painter.measure_text(&act.label, btn_font_sz, true) as f32;
-                let tx = bx + (*bw - tw) * 0.5;
-                let ty = by + btn_h * 0.5 + self.painter.cap_height(btn_font_sz) * 0.42;
-                canvas.draw_text(
-                    &self.painter,
-                    &act.label,
-                    btn_font_sz,
-                    true,
-                    [tx, ty],
-                    if act.primary { accent_ink } else { ink },
-                    0.96,
-                );
-                bx += *bw + 6.0 * s;
-            }
-        }
-
-        self.status_canvas = Some(canvas);
-
-        let (x, y, slide) = compute_popup_origin(wa, w, h, s, payload.position, 24.0, 44.0, fs_quiet);
-
-        if animate_enter {
-            self.status_anim = AnimState {
-                phase: AnimPhase::Entering,
-                started: Instant::now(),
-                base_x: x,
-                base_y: y,
-                slide_px: slide,
-                last_dy: slide,
-            };
-        }
-
-        // Bind directly to the GPU driving the current primary monitor (zero cross-GPU copy).
-        if self
-            .status_dcomp
-            .as_ref()
-            .is_some_and(|d| !d.matches_monitor(primary_hmon))
+    fn tick_status_anim(&mut self, idx: usize) {
+        let mut finished_pos: Option<PopupPosition> = None;
         {
-            self.status_dcomp = None;
-        }
-        if self.status_dcomp.is_none() && !self.status_hwnd.0.is_null() {
-            self.status_dcomp = self
-                .lock_dcomp
-                .as_ref()
-                .filter(|base| base.matches_monitor(primary_hmon))
-                .and_then(|base| base.share_for_hwnd(self.status_hwnd, w, h).ok())
-                .or_else(|| {
-                    DCompSurface::new_for_monitor(self.status_hwnd, primary_hmon, w, h).ok()
-                });
-        }
-        if let (Some(dcomp), Some(c)) = (&mut self.status_dcomp, &self.status_canvas) {
-            let alpha = if animate_enter { 0.15 } else { 1.0 };
-            c.to_bgra_bytes_alpha_into(&mut self.status_scratch, false, alpha);
-            dcomp.present(w, h, &self.status_scratch);
-        }
-
-        if animate_enter {
-            unsafe {
-                let _ = SetWindowPos(
-                    self.status_hwnd,
-                    Some(HWND_TOPMOST),
-                    x,
-                    y + slide,
-                    w,
-                    h,
-                    SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOOWNERZORDER,
-                );
-                if !fs_quiet {
-                    SetTimer(Some(self.lock_hwnd), TIMER_KEEP_TOPMOST, 250, None);
+            let sl = &mut self.slots[idx];
+            match sl.anim.phase {
+                AnimPhase::Entering => {
+                    let t = (sl.anim.started.elapsed().as_secs_f32() * 1000.0) / ENTER_MS;
+                    let e = ease_out_cubic(t);
+                    let dy = ((1.0 - e) * sl.anim.slide_px as f32).round() as i32;
+                    if let (Some(dcomp), Some(c)) = (&mut sl.dcomp, &sl.canvas) {
+                        c.to_bgra_bytes_alpha_into(&mut sl.scratch, false, e);
+                        dcomp.present(sl.w, sl.h, &sl.scratch);
+                    }
+                    if dy != sl.anim.last_dy {
+                        sl.anim.last_dy = dy;
+                        unsafe {
+                            let _ = SetWindowPos(
+                                sl.hwnd,
+                                None,
+                                sl.anim.base_x,
+                                sl.anim.base_y + dy,
+                                0,
+                                0,
+                                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                            );
+                        }
+                    }
+                    if t >= 1.0 {
+                        sl.anim.phase = AnimPhase::Visible;
+                    }
                 }
+                AnimPhase::Exiting => {
+                    let t = (sl.anim.started.elapsed().as_secs_f32() * 1000.0) / EXIT_MS;
+                    let e = ease_in_cubic(t);
+                    let dy = (e * sl.anim.slide_px as f32).round() as i32;
+                    let alpha = (1.0 - e).clamp(0.0, 1.0);
+                    if let (Some(dcomp), Some(c)) = (&mut sl.dcomp, &sl.canvas) {
+                        c.to_bgra_bytes_alpha_into(&mut sl.scratch, false, alpha);
+                        dcomp.present(sl.w, sl.h, &sl.scratch);
+                    }
+                    if dy != sl.anim.last_dy {
+                        sl.anim.last_dy = dy;
+                        unsafe {
+                            let _ = SetWindowPos(
+                                sl.hwnd,
+                                None,
+                                sl.anim.base_x,
+                                sl.anim.base_y + dy,
+                                0,
+                                0,
+                                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                            );
+                        }
+                    }
+                    if t >= 1.0 {
+                        finished_pos = sl.active.as_ref().map(|p| p.position);
+                        sl.anim.phase = AnimPhase::Hidden;
+                        sl.active = None;
+                        sl.canvas = None;
+                        sl.scratch.clear();
+                        sl.scratch.shrink_to_fit();
+                        sl.btn_rects.clear();
+                        sl.hover_btn = None;
+                        unsafe {
+                            let _ = ShowWindow(sl.hwnd, SW_HIDE);
+                        }
+                    }
+                }
+                _ => {}
             }
-            self.sync_anim_timer();
-        } else if !fs_quiet {
-            unsafe { reassert_topmost_if_obscured(self.status_hwnd) };
+        }
+        if let Some(pos) = finished_pos {
+            self.reflow_anchor(pos);
         }
     }
 
-    fn tick_status_anim(&mut self) {
-        match self.status_anim.phase {
-            AnimPhase::Entering => {
-                let t = (self.status_anim.started.elapsed().as_secs_f32() * 1000.0) / ENTER_MS;
-                let e = ease_out_cubic(t);
-                let dy = ((1.0 - e) * self.status_anim.slide_px as f32).round() as i32;
-                if let (Some(dcomp), Some(c)) = (&mut self.status_dcomp, &self.status_canvas) {
-                    c.to_bgra_bytes_alpha_into(&mut self.status_scratch, false, e);
-                    dcomp.present(self.status_w, self.status_h, &self.status_scratch);
-                }
-                if dy != self.status_anim.last_dy {
-                    self.status_anim.last_dy = dy;
-                    unsafe {
-                        let _ = SetWindowPos(
-                            self.status_hwnd,
-                            None,
-                            self.status_anim.base_x,
-                            self.status_anim.base_y + dy,
-                            0,
-                            0,
-                            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
-                        );
-                    }
-                }
-                if t >= 1.0 {
-                    self.status_anim.phase = AnimPhase::Visible;
-                }
-            }
-            AnimPhase::Exiting => {
-                let t = (self.status_anim.started.elapsed().as_secs_f32() * 1000.0) / EXIT_MS;
-                let e = ease_in_cubic(t);
-                let dy = (e * self.status_anim.slide_px as f32).round() as i32;
-                let alpha = (1.0 - e).clamp(0.0, 1.0);
-                if let (Some(dcomp), Some(c)) = (&mut self.status_dcomp, &self.status_canvas) {
-                    c.to_bgra_bytes_alpha_into(&mut self.status_scratch, false, alpha);
-                    dcomp.present(self.status_w, self.status_h, &self.status_scratch);
-                }
-                if dy != self.status_anim.last_dy {
-                    self.status_anim.last_dy = dy;
-                    unsafe {
-                        let _ = SetWindowPos(
-                            self.status_hwnd,
-                            None,
-                            self.status_anim.base_x,
-                            self.status_anim.base_y + dy,
-                            0,
-                            0,
-                            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
-                        );
-                    }
-                }
-                if t >= 1.0 {
-                    self.status_anim.phase = AnimPhase::Hidden;
-                    self.status_active = None;
-                    self.status_canvas = None;
-                    self.status_scratch.clear();
-                    self.status_scratch.shrink_to_fit();
-                    self.status_btn_rects.clear();
-                    self.status_hover_btn = None;
-                    unsafe {
-                        let _ = ShowWindow(self.status_hwnd, SW_HIDE);
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-
-    fn begin_hide_status(&mut self) {
+    fn begin_hide_slot(&mut self, idx: usize) {
         if matches!(
-            self.status_anim.phase,
+            self.slots[idx].anim.phase,
             AnimPhase::Hidden | AnimPhase::Exiting
         ) {
             return;
         }
-        self.status_anim.phase = AnimPhase::Exiting;
-        self.status_anim.started = Instant::now();
+        let pos = self.slots[idx].active.as_ref().map(|p| p.position);
+        self.slots[idx].anim.phase = AnimPhase::Exiting;
+        self.slots[idx].anim.started = Instant::now();
         unsafe {
-            let _ = KillTimer(Some(self.lock_hwnd), TIMER_HIDE_STATUS);
+            let _ = KillTimer(Some(self.lock_hwnd), TIMER_HIDE_STATUS_BASE + idx);
+        }
+        if let Some(pos) = pos {
+            self.reflow_anchor(pos);
         }
         self.sync_anim_timer();
+    }
+
+    fn slot_index_for_hwnd(&self, hwnd: HWND) -> Option<usize> {
+        self.slots.iter().position(|sl| sl.hwnd == hwnd)
     }
 }
 
@@ -1257,11 +2205,12 @@ unsafe extern "system" fn popups_wndproc(
         match msg {
             WM_ERASEBKGND => Some(LRESULT(1)),
             WM_MOUSEACTIVATE => {
-                let interactive = hwnd == ctx.status_hwnd
-                    && ctx
-                        .status_active
+                let interactive = ctx.slot_index_for_hwnd(hwnd).is_some_and(|i| {
+                    ctx.slots[i]
+                        .active
                         .as_ref()
-                        .is_some_and(|p| !p.actions.is_empty());
+                        .is_some_and(StatusPayload::has_buttons)
+                });
                 Some(LRESULT(if interactive {
                     MA_NOACTIVATE as isize
                 } else {
@@ -1269,11 +2218,13 @@ unsafe extern "system" fn popups_wndproc(
                 }))
             }
             WM_NCHITTEST => {
-                let interactive = hwnd == ctx.status_hwnd
-                    && ctx
-                        .status_active
+                let fullscreen = alcor_core::qos::is_fullscreen_active();
+                let interactive = ctx.slot_index_for_hwnd(hwnd).is_some_and(|i| {
+                    ctx.slots[i]
+                        .active
                         .as_ref()
-                        .is_some_and(StatusPayload::is_interactive);
+                        .is_some_and(|p| p.is_interactive(fullscreen))
+                });
                 Some(LRESULT(if interactive {
                     HTCLIENT as isize
                 } else {
@@ -1281,52 +2232,56 @@ unsafe extern "system" fn popups_wndproc(
                 }))
             }
             WM_PAINT => {
-                // Validate update rect immediately so Windows does not infinitely re-synthesize
-                // WM_PAINT and starve WM_TIMER animations and auto-hide timers!
                 unsafe {
                     let _ = windows::Win32::Graphics::Gdi::ValidateRect(Some(hwnd), None);
                 }
                 Some(LRESULT(0))
             }
-            WM_MOUSEMOVE if hwnd == ctx.status_hwnd => {
-                let x = (lparam.0 & 0xFFFF) as i16 as f32;
-                let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
-                let hit = ctx
-                    .status_btn_rects
-                    .iter()
-                    .position(|[l, t, r, b]| x >= *l && x <= *r && y >= *t && y <= *b);
-                if hit != ctx.status_hover_btn {
-                    ctx.status_hover_btn = hit;
-                    ctx.build_status_canvas(false);
+            WM_MOUSEMOVE => {
+                if let Some(idx) = ctx.slot_index_for_hwnd(hwnd) {
+                    let x = (lparam.0 & 0xFFFF) as i16 as f32;
+                    let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
+                    let hit = ctx.slots[idx]
+                        .btn_rects
+                        .iter()
+                        .position(|[l, t, r, b]| x >= *l && x <= *r && y >= *t && y <= *b);
+                    if hit != ctx.slots[idx].hover_btn {
+                        ctx.slots[idx].hover_btn = hit;
+                        ctx.build_status_canvas(idx, false);
+                    }
+                    return Some(LRESULT(0));
                 }
-                Some(LRESULT(0))
+                None
             }
-            WM_LBUTTONUP if hwnd == ctx.status_hwnd => {
-                let x = (lparam.0 & 0xFFFF) as i16 as f32;
-                let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
-                let hit = ctx
-                    .status_btn_rects
-                    .iter()
-                    .position(|[l, t, r, b]| x >= *l && x <= *r && y >= *t && y <= *b);
-                if let Some(idx) = hit {
-                    if let Some(cb) = ctx
-                        .status_active
+            WM_LBUTTONUP => {
+                if let Some(idx) = ctx.slot_index_for_hwnd(hwnd) {
+                    let x = (lparam.0 & 0xFFFF) as i16 as f32;
+                    let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
+                    let hit = ctx.slots[idx]
+                        .btn_rects
+                        .iter()
+                        .position(|[l, t, r, b]| x >= *l && x <= *r && y >= *t && y <= *b);
+                    if let Some(bidx) = hit {
+                        if let Some(cb) = ctx.slots[idx]
+                            .active
+                            .as_ref()
+                            .and_then(|p| p.actions.get(bidx))
+                            .map(|a| a.on_click.clone())
+                        {
+                            ctx.begin_hide_slot(idx);
+                            std::thread::spawn(move || cb());
+                        }
+                    } else if let Some(cb) = ctx.slots[idx]
+                        .active
                         .as_ref()
-                        .and_then(|p| p.actions.get(idx))
-                        .map(|a| a.on_click.clone())
+                        .and_then(|p| p.on_body_click.clone())
                     {
-                        ctx.begin_hide_status();
+                        ctx.begin_hide_slot(idx);
                         std::thread::spawn(move || cb());
                     }
-                } else if let Some(cb) = ctx
-                    .status_active
-                    .as_ref()
-                    .and_then(|p| p.on_body_click.clone())
-                {
-                    ctx.begin_hide_status();
-                    std::thread::spawn(move || cb());
+                    return Some(LRESULT(0));
                 }
-                Some(LRESULT(0))
+                None
             }
             MSG_SHOW_LOCK => {
                 let ev = *ctx
@@ -1340,19 +2295,21 @@ unsafe extern "system" fn popups_wndproc(
                 Some(LRESULT(0))
             }
             MSG_SHOW_STATUS => {
-                let payload = ctx
-                    .shared
-                    .status_payload
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .clone();
-                if let Some(payload) = payload {
-                    ctx.show_status(payload);
-                }
+                ctx.drain_status_queue();
                 Some(LRESULT(0))
             }
             MSG_HIDE_STATUS => {
-                ctx.begin_hide_status();
+                for idx in 0..STATUS_SLOT_COUNT {
+                    ctx.begin_hide_slot(idx);
+                }
+                Some(LRESULT(0))
+            }
+            MSG_UPDATE_REC_IND => {
+                ctx.update_record_indicator();
+                Some(LRESULT(0))
+            }
+            MSG_UPDATE_REC_COUNTDOWN => {
+                ctx.update_record_countdown();
                 Some(LRESULT(0))
             }
             MSG_CLOSE_POPUPS => {
@@ -1374,18 +2331,29 @@ unsafe extern "system" fn popups_wndproc(
                             ctx.sync_anim_timer();
                         }
                     }
-                    TIMER_HIDE_STATUS => ctx.begin_hide_status(),
+                    id if (TIMER_HIDE_STATUS_BASE..TIMER_HIDE_STATUS_BASE + STATUS_SLOT_COUNT)
+                        .contains(&id) =>
+                    {
+                        ctx.begin_hide_slot(id - TIMER_HIDE_STATUS_BASE);
+                    }
                     TIMER_KEEP_TOPMOST => unsafe {
                         let lock_hidden = matches!(ctx.lock_anim.phase, AnimPhase::Hidden);
-                        let status_hidden = matches!(ctx.status_anim.phase, AnimPhase::Hidden);
-                        if lock_hidden && status_hidden {
+                        let countdown_hidden =
+                            matches!(ctx.countdown_anim.phase, AnimPhase::Hidden);
+                        let all_slots_hidden = ctx.slots.iter().all(StatusSlot::is_hidden);
+                        if lock_hidden && countdown_hidden && all_slots_hidden {
                             let _ = KillTimer(Some(ctx.lock_hwnd), TIMER_KEEP_TOPMOST);
                         } else if alcor_core::qos::is_display_on() {
                             if !lock_hidden {
                                 reassert_topmost_if_obscured(ctx.lock_hwnd);
                             }
-                            if !status_hidden && !ctx.status_fullscreen_quiet {
-                                reassert_topmost_if_obscured(ctx.status_hwnd);
+                            if !countdown_hidden && !ctx.countdown_fs_quiet {
+                                reassert_topmost_if_obscured(ctx.countdown_hwnd);
+                            }
+                            for sl in &ctx.slots {
+                                if !sl.is_hidden() && !sl.fullscreen_quiet {
+                                    reassert_topmost_if_obscured(sl.hwnd);
+                                }
                             }
                         }
                     },

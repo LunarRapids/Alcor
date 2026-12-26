@@ -66,7 +66,7 @@ pub fn lay_out_column(
         Style::Capsules => ("column-capsules", reserve),
         // A curve's tile keeps the room of its widest value, as on a
         // horizontal taskbar.
-        Style::Curves => ("column-curves", None),
+        Style::Curves | Style::Graphs => ("column-curves", None),
     };
     let mut column = Column {
         fonts,
@@ -86,7 +86,7 @@ pub fn lay_out_column(
     let pad = match style {
         Style::Labels => column.labels(groups),
         Style::Figures => column.figures(groups),
-        Style::Curves => column.curves(groups, &mut layout.tiles),
+        Style::Curves | Style::Graphs => column.curves(groups, &mut layout.tiles),
         Style::Capsules => column.capsules(groups, &mut layout.pills),
     };
     // The readings that fit, each whole (a tile or a capsule each), and
@@ -906,7 +906,7 @@ mod tests {
                 let [lit_left, lit_top, lit_right, lit_bottom] = lit.bounds();
                 assert!(top <= lit_top && lit_bottom <= bottom, "{style:?} {key}");
                 match style {
-                    Style::Curves => assert_eq!(lit.shape, Shape::Tile),
+                    Style::Curves | Style::Graphs => assert_eq!(lit.shape, Shape::Tile),
                     Style::Capsules => assert_eq!(lit.shape, Shape::Pill),
                     // Across the whole width: the drawing keeps it clear of
                     // the taskbar's edges.
@@ -996,6 +996,7 @@ mod tests {
             }],
             tone,
             history: vec![0.2, 0.6, 0.4],
+            pair: Vec::new(),
         }
     }
 
@@ -1011,6 +1012,7 @@ mod tests {
             cells: vec![rate("↓", down), rate("↑", up)],
             tone: Tone::Network,
             history: vec![0.1, 0.3],
+            pair: Vec::new(),
         }
     }
 
@@ -1034,8 +1036,9 @@ mod tests {
         run.x + Scaled.width(&run.text, run.size, run.value)
     }
 
-    const STYLES: [Style; 4] = [
+    const STYLES: [Style; 5] = [
         Style::Labels,
+        Style::Graphs,
         Style::Figures,
         Style::Curves,
         Style::Capsules,

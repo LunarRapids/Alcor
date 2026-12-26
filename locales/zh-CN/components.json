@@ -5,7 +5,7 @@
     "taskbar": "任务栏监控",
     "media": "任务栏播放器",
     "lockkeys": "锁定键提示",
-    "replay": "即时回放",
+    "replay": "录制与回放",
     "screenshot": "快捷截图",
     "thresholds": "阈值",
     "planned": "更多组件"
@@ -13,7 +13,7 @@
   "tray": {
     "icon": {
       "title": "托盘图标",
-      "desc": "走势按列显示最近几次采样的 CPU 占用，占比以点阵显示当前占用，数字显示百分比；三者按阈值中 CPU 利用率的设置变为琥珀色或红色，默认 80% 起为琥珀色。奔跑按 CPU 占用决定猫的跑动速度，颜色表示内存占用：70% 起琥珀色，90% 起红色。",
+      "desc": "走势按列显示最近几次采样的 CPU 占用，占比以点阵显示当前占用，数字显示百分比；三者按阈值中 CPU 利用率的设置变为琥珀色或红色。奔跑按 CPU 占用决定猫的跑动速度，颜色表示内存占用：70% 起琥珀色，90% 起红色。",
       "hidden": "不显示托盘图标",
       "logo": "应用图标",
       "load": "走势",
@@ -35,6 +35,15 @@
       "title": "托盘与组件",
       "desc": "包括托盘图标、快捷面板、关闭窗口时的行为与后台常驻时的刷新间隔。",
       "open": "打开组件页"
+    },
+    "middle": {
+      "title": "中键单击托盘图标",
+      "desc": "设置中键单击托盘图标时执行的快捷操作。",
+      "none": "无操作",
+      "desktop": "显隐桌面监控",
+      "screenshot": "快捷截图",
+      "record": "开始或停止录制",
+      "replay": "保存即时回放"
     }
   },
   "metrics": {
@@ -47,6 +56,7 @@
       "gpu": "GPU",
       "disk": "磁盘",
       "network": "网络",
+      "board": "主板",
       "battery": "电池",
       "other": "其他"
     },
@@ -54,10 +64,12 @@
       "disk": "磁盘智能显示",
       "diskDetail": "速度为合计，活动时间与温度取最高",
       "network": "全部网卡",
-      "networkDetail": "速率为合计"
+      "networkDetail": "速率为合计",
+      "board": "全部主板风扇",
+      "boardDetail": "取最高转速"
     },
     "gpuMemory": "专用显存 {memory}",
-    "gpuMain": "{memory} · 默认显卡",
+    "gpuMain": "{memory}，主显卡",
     "diskNumber": "磁盘 {index}",
     "absent": "未连接",
     "fpsGroup": "帧率",
@@ -101,6 +113,11 @@
       "short": "内存",
       "option": "用量"
     },
+    "memoryTemperature": {
+      "name": "内存温度",
+      "short": "内存",
+      "option": "温度"
+    },
     "gpu": {
       "name": "GPU",
       "short": "GPU",
@@ -112,6 +129,18 @@
       "short": "GPU",
       "option": "温度",
       "tag": "温度"
+    },
+    "gpuHotspot": {
+      "name": "GPU 热点温度",
+      "short": "热点",
+      "option": "热点温度",
+      "tag": "热点"
+    },
+    "gpuMemoryTemperature": {
+      "name": "显存温度",
+      "short": "显存",
+      "option": "显存温度",
+      "tag": "显存温度"
     },
     "gpuMemory": {
       "name": "显存",
@@ -136,6 +165,12 @@
       "short": "风扇",
       "option": "风扇",
       "tag": "风扇"
+    },
+    "boardFan": {
+      "name": "主板风扇",
+      "numbered": "风扇{index}",
+      "short": "风扇",
+      "option": "风扇"
     },
     "disk": {
       "name": "磁盘",
@@ -245,8 +280,8 @@
     "desc": "在任务栏上显示所选读数。单击显示或隐藏窗口，右键单击打开面板，可调整样式与显示的读数。",
     "place": {
       "title": "位置",
-      "desc": "“任务栏左侧”仅适用于按钮居中的 Windows 11 任务栏，在垂直任务栏上为顶部；其他情况显示在托盘旁。",
-      "tray": "托盘旁",
+      "desc": "与任务栏播放器始终分居任务栏两侧，调整其中一项时另一项自动交换至对侧。",
+      "tray": "任务栏右侧",
       "start": "任务栏左侧"
     },
     "display": {
@@ -259,8 +294,9 @@
     },
     "style": {
       "title": "样式",
-      "desc": "曲线、胶囊与大数字需要两行文字的高度，任务栏较矮时显示为标签。",
+      "desc": "曲线、双排曲线、胶囊与大数字需要两行文字的高度，任务栏较矮时显示为标签。",
       "labels": "标签",
+      "graphs": "双排曲线",
       "curves": "曲线",
       "capsules": "胶囊",
       "figures": "大数字"
@@ -277,20 +313,21 @@
     },
     "color": {
       "title": "数值颜色",
-      "desc": "标签样式的数值默认与任务栏文字同色，也可按设备着色；数值偏高时仍变为琥珀色，严重时变为红色。",
+      "desc": "标签样式的数值可与任务栏文字同色，也可按设备着色；数值偏高时仍变为琥珀色，严重时变为红色。",
       "ink": "单色",
       "tone": "彩色"
     },
     "size": {
       "title": "字号",
-      "desc": "任务栏上文字、卡片与胶囊的大小，作用于全部四种样式。",
+      "desc": "任务栏上文字、卡片与胶囊的大小，作用于全部五种样式。",
       "small": "小",
       "medium": "中",
       "large": "大"
     },
     "opacity": {
       "title": "不透明度",
-      "desc": "任务栏监控文字与卡片的不透明度；窗口不绘制底板，任务栏底色始终透出。"
+      "desc": "仅调节卡片、胶囊与曲线背景的不透明度，数值文字始终保持清晰。",
+      "onlyCards": "仅在「曲线」或「胶囊」样式下调节卡片背景不透明度，文字始终保持清晰。"
     },
     "format": {
       "title": "数值格式",
@@ -315,13 +352,13 @@
         "desc": "简洁写法省去 B 与 /s，仅写单位的首字母。"
       },
       "megabytes": {
-        "title": "速率的最小单位",
+        "title": "速率最小单位",
         "desc": "选择 {unit} 后，低于 1 {unit} 的速率也以 {unit} 显示。",
         "auto": "自动"
       },
       "decimals": {
         "title": "小数位",
-        "desc": "百分比、温度与速率保留的小数位数；自动时与桌面监控相同。",
+        "desc": "百分比、温度、功耗与速率保留的小数位数；自动时与桌面监控相同。",
         "auto": "自动",
         "none": "0 位",
         "one": "1 位"
@@ -374,8 +411,11 @@
         "write": "写入",
         "connection": "连接",
         "kind": "类型",
-        "link": "链路速度"
+        "link": "链路速度",
+        "remaining": "剩余续航",
+        "health": "健康度"
       },
+      "powerLoad": "负载",
       "received": "接收",
       "sent": "发送",
       "busiestDisk": "最繁忙：{disk}",
@@ -394,8 +434,24 @@
     },
     "font": {
       "title": "字体",
-      "desc": "任务栏监控文字的字体，与界面字体分开设置，作用于全部四种样式；字体缺少的字符改用系统字体显示。",
-      "unsuitable": "字体“{name}”无法显示读数，正在使用默认字体。"
+      "desc": "任务栏监控文字的字体，与界面字体分开设置，作用于全部五种样式；字体缺少的字符改用系统字体显示。",
+      "unsuitable": "字体“{name}”无法显示读数，正在使用系统字体。"
+    },
+    "offset": {
+      "title": "偏移",
+      "trayDesc": "监控与托盘之间留出的距离，可为其他程序放在任务栏上的小组件让出位置；按 100% 缩放计算。",
+      "startDesc": "监控与任务栏左缘之间留出的距离，可为其他程序放在任务栏上的小组件让出位置；按 100% 缩放计算。",
+      "topDesc": "监控与任务栏顶端之间留出的距离，可为其他程序放在任务栏上的小组件让出位置；按 100% 缩放计算。",
+      "unit": "px",
+      "pixels": "像素",
+      "reset": "重置",
+      "roomLeft": "可再左移 {count} px，读数仍全部显示；刻度处为最远位置。",
+      "roomRight": "可再右移 {count} px，读数仍全部显示；刻度处为最远位置。",
+      "roomUp": "可再上移 {count} px，读数仍全部显示；刻度处为最远位置。",
+      "roomDown": "可再下移 {count} px，读数仍全部显示；刻度处为最远位置。",
+      "farthest": "已在读数全部显示的最远位置。",
+      "cut": "空余不足，{count} 项读数未显示，在任务栏上以 +{count} 标出。",
+      "unknown": "任务栏监控显示后，此处标出读数全部显示的最远位置。"
     }
   },
   "planned": {
@@ -434,12 +490,12 @@
     "reported": "自动",
     "reset": "恢复默认值",
     "resetAll": "恢复全部默认值",
-    "note": "磁盘温度默认取磁盘报告的警告温度，未报告时为 70 °C；电量仅在未接通电源时判断；网络速率默认不设阈值。"
+    "note": "磁盘温度取磁盘报告的警告温度，未报告时为 70 °C；电量仅在未接通电源时判断；网络速率不设阈值时按常规显示。"
   },
   "alcor": {
     "hotkey": {
-      "listening": "请直接按键... (Esc 取消)",
-      "unbound": "未绑定（点击按键绑定）",
+      "listening": "请直接按键，按 Esc 取消",
+      "unbound": "未绑定",
       "invalid": "组合无效，请按 Ctrl/Alt/Shift+键 或 F1~F12",
       "clear": "清除",
       "conflictDuplicate": "与“{other}”快捷键重复，请修改其中一项。",
@@ -498,24 +554,24 @@
       "toggleHotkeyDesc": "按下快捷键可随时显示或隐藏桌面监控浮窗。",
       "gapLabel": "模块间距",
       "gapPx": "{px} px",
-      "gapDesc": "控制各个拼装卡片之间的留白距离（支持 0–24 px）。",
+      "gapDesc": "控制各个拼装卡片之间的留白距离。",
       "fpsIdleTitle": "无游戏时帧率卡片",
       "fpsIdleDesc": "未检测到游戏帧率时，决定如何处理纯帧率模块。",
-      "fpsIdleAlwaysShow": "始终显示（默认）",
+      "fpsIdleAlwaysShow": "始终显示",
       "fpsIdleHideShrink": "隐藏并收缩窗口",
       "fpsIdleHideKeepSlot": "仅隐藏，保留原位",
-      "fontScaleDesc": "同步缩放浮窗中的读数、标签与卡片尺寸（支持 65%–180%）。",
-      "themeDesc": "可独立于主界面，按游戏或壁纸深浅自由选择配色。",
+      "fontScaleDesc": "同步缩放浮窗中的读数、标签与卡片尺寸。",
+      "themeDesc": "可独立于主界面，按背景或画面深浅自由选择配色。",
       "pureTransparentDesc": "隐藏背景底板与毛玻璃，仅在画面上浮现清晰文字与曲线。",
       "textShadow": "纯透明文字柔影增强",
-      "textShadowDesc": "在文字下方叠加 1 px 轻量反色柔影，不加底板即可在复杂游戏画面上保持清晰。",
+      "textShadowDesc": "在文字下方叠加 1 px 轻量反色柔影，不加底板即可在复杂画面上保持清晰。",
       "textShadowDisabled": "仅在开启“纯透明背景”时生效。",
       "opacityDesc": "数值越低越通透，数值越高文字对比度越强。",
       "opacityDisabledByPure": "纯透明模式下已隐藏背景底板，此项暂不生效。",
-      "topmostDesc": "始终显示在普通窗口与游戏画面上方。",
-      "lockedDesc": "防止平时鼠标误拖移动浮窗（不影响鼠标单击交互）。",
+      "topmostDesc": "始终显示在其他窗口上方。",
+      "lockedDesc": "防止平时鼠标误拖移动浮窗，不影响鼠标单击交互。",
       "lockAndThroughTitle": "锁定位置与鼠标穿透",
-      "lockAndThroughOnDesc": "浮窗已锁定并允许鼠标直接穿透，不影响桌面与游戏点击；关闭后可拖动调整位置。",
+      "lockAndThroughOnDesc": "浮窗已锁定并允许鼠标直接穿透，不影响底层窗口操作；关闭后可拖动调整位置。",
       "lockAndThroughOffDesc": "已解锁浮窗，可直接拖动调整位置；调整完成后请重新开启。",
       "batCharging": "充电中",
       "batDischarging": "放电中",
@@ -547,7 +603,7 @@
       "autoSwitchTitle": "按游戏自动切换预设",
       "autoSwitchDesc": "进入已识别游戏时自动切换为游戏预设，离开游戏后自动切回平时预设。",
       "cycleHotkeyTitle": "预设轮换快捷键",
-      "cycleHotkeyDesc": "按下快捷键在已保存的监控预设间依次切换，默认留空不启用。",
+      "cycleHotkeyDesc": "按下快捷键在已保存的监控预设间依次切换，留空不启用。",
       "gamePreset": "游戏时预设",
       "gamePresetDesc": "前台运行已识别游戏时自动应用的监控方案。",
       "idlePreset": "平时预设",
@@ -566,7 +622,7 @@
       "saveCurrentPreset": "保存至当前预设",
       "saveAsPreset": "另存为新预设…",
       "colsBadge": "{n}列",
-      "colsTip": "单击切换此分组卡片的内部列数（1–4 列）",
+      "colsTip": "单击切换此分组卡片的内部列数",
       "unsavedTitle": "保存布局修改？",
       "unsavedDesc": "当前拼装画布有尚未保存的调整，关闭前是否保存？",
       "unsavedContinue": "继续编辑",
@@ -628,41 +684,42 @@
       "mFpsAvg": "RTSS 平均帧率",
       "mBattery": "电池电量",
       "mBatteryPower": "电池功率",
-      "mBatteryRemaining": "电池续航"
+      "mBatteryRemaining": "电池续航",
+      "zoomFit": "适配"
     },
     "metricTip": {
-      "cpu": "处理器当前总体利用率（0%–100%）。",
+      "cpu": "处理器当前总体利用率。",
       "cpuTemperature": "处理器实时温度，需先开启内核传感器。",
       "cpuClock": "处理器当前运行主频。",
       "cpuPower": "处理器实时耗电功率，需先开启内核传感器。",
-      "memory": "物理内存当前利用率（0%–100%）。",
+      "memory": "物理内存当前利用率。",
       "memoryUsed": "当前实际已使用的内存容量。",
-      "gpu": "显卡当前渲染利用率（0%–100%）。",
+      "gpu": "显卡当前渲染利用率。",
       "gpuTemperature": "显卡核心实时温度。",
       "gpuMemory": "显卡专用显存利用率。",
       "gpuClock": "显卡核心当前工作频率。",
       "gpuPower": "显卡整卡实时耗电功率。",
       "gpuFan": "显卡散热风扇当前转速百分比。",
-      "disk": "硬盘实时读取与写入速度（曲线为读写双轨）。",
+      "disk": "硬盘实时读取与写入速度。",
       "diskActive": "硬盘处于读写忙碌状态的时间比例。",
       "diskTemperature": "固态或机械硬盘实时温度。",
-      "network": "网卡实时下载与上传速度（曲线为收发双轨）。",
+      "network": "网卡实时下载与上传速度。",
       "battery": "电池当前剩余电量百分比。",
       "batteryPower": "电池当前充电或放电功率，正值为充电、负值为放电。",
       "batteryRemaining": "根据当前电量与实时功率估算的剩余使用或充满时间。",
       "uptime": "电脑自本次开机以来的持续运行时间。",
       "fps": "当前前台游戏或 3D 程序的每秒画面帧数。",
       "fps_low": "最慢 1% 帧的平均帧率，越接近实时帧率画面越稳定。",
-      "fps_frametime": "每帧画面生成耗时（毫秒），曲线越平直越顺滑（需启用 RTSS）。",
-      "fps_low_01": "最慢 0.1% 帧的极端掉帧表现，便于排查瞬间卡顿（需启用 RTSS）。",
-      "fps_avg": "持续统计的平均帧率变化趋势（需启用 RTSS）。",
-      "fps_api": "当前游戏使用的图形接口（如 DirectX 12、Vulkan，需启用 RTSS）。"
+      "fps_frametime": "每帧画面生成耗时，曲线越平直越顺滑，需先启用 RTSS。",
+      "fps_low_01": "最慢 0.1% 帧的极端掉帧表现，便于排查瞬间卡顿，需先启用 RTSS。",
+      "fps_avg": "持续统计的平均帧率变化趋势，需先启用 RTSS。",
+      "fps_api": "当前游戏使用的图形接口，需先启用 RTSS。"
     },
     "order": {
       "resetOrder": "恢复默认顺序",
       "empty": "尚未启用任何监控指标",
       "taskbarPreview": "任务栏顺序预览",
-      "desktopPreview": "实时顺序预览（含大类与组内小模块顺序）",
+      "desktopPreview": "实时顺序预览",
       "dragChipTip": "按住此小模块卡片左右拖动即可调整组内显示顺序。"
     },
     "popup": {
@@ -694,12 +751,9 @@
     },
     "media": {
       "title": "任务栏播放器",
-      "density": "浓度",
-      "densityLight": "通透",
-      "densityBalanced": "均衡",
-      "densityDeep": "深邃",
+      "placeTitle": "位置",
+      "placeDesc": "与任务栏监控始终分居任务栏两侧，调整其中一项时另一项自动交换至对侧。",
       "blurBg": "背景模糊",
-      "flyoutBg": "悬浮卡片背景",
       "taskbarShow": "任务栏显示",
       "artwork": "专辑封面",
       "songTitle": "歌曲标题",
@@ -717,10 +771,15 @@
       "sourceTag": "来源标签",
       "panelTaskbar": "任务栏",
       "panelFlyout": "悬浮卡片",
-      "panelDensity": "卡片浓度",
+      "panelPlace": "位置",
       "panelDisplay": "显示选项",
       "panelSettings": "组件设置...",
-      "panelHide": "关闭播放器组件"
+      "panelHide": "关闭播放器组件",
+      "displayDesc": "指定任务栏播放器的显示屏幕；与任务栏监控同屏时自动保持左右分离。",
+      "audioMuted": "已静音",
+      "audioVolume": "媒体音量",
+      "audioOutput": "输出设备",
+      "audioDefaultDevice": "当前输出设备"
     },
     "lockkeys": {
       "title": "锁定键提示",
@@ -738,28 +797,52 @@
     "color": {
       "title": "色彩"
     },
+    "record": {
+      "title": "屏幕录制",
+      "desc": "实时录制屏幕画面与声音，可随时暂停继续，不中断即时回放。",
+      "start": "开始录制",
+      "stop": "停止录制",
+      "pause": "暂停",
+      "resume": "继续",
+      "recording": "录制中",
+      "paused": "已暂停",
+      "saving": "保存中…",
+      "countdown": "录制前倒数 3 秒",
+      "countingDown": "倒数 {secs} 秒",
+      "cancelCountdown": "取消倒数",
+      "indicator": "屏幕角落录制计时浮标",
+      "indicatorPos": "浮标位置",
+      "monitorLabel": "录制显示器",
+      "monPrimary": "主屏幕",
+      "systemAudio": "录制系统声音",
+      "captureCursor": "录制鼠标指针",
+      "hkToggle": "开始 / 停止录制",
+      "hkPause": "暂停 / 继续录制"
+    },
     "replay": {
       "title": "即时回放",
       "unsupported": "当前设备不支持",
-      "unsupportedDetail": "当前设备不支持即时回放 · {adapter}（{reason}）",
+      "unsupportedDetail": "当前设备不支持录制与回放：{adapter}，{reason}",
       "running": "运行中",
       "ready": "已就绪",
+      "saving": "保存中…",
       "start": "开启回放",
       "stop": "停止回放",
       "save": "保存回放",
       "autoGameTitle": "按游戏自动启停即时回放",
-      "autoGameDesc": "识别到游戏时自动开始录制，游戏退出后自动停止。离电时按电源与续航中的设置执行；游戏中手动关闭后，本次游戏不再自动开启。",
-      "quality": "画质参数",
+      "autoGameDesc": "识别到游戏时自动开启，游戏退出后自动停止；离电时按电源与续航中的策略执行。",
+      "quality": "画质、音频与显示器",
       "resolution": "分辨率",
       "resNative": "原生分辨率",
       "fps": "帧率",
       "bitrate": "码率",
-      "recommended": "推荐 ({mbps} Mbps)",
+      "recommended": "{mbps} Mbps",
+      "recommendedBtn": "应用推荐码率",
       "custom": "自定义…",
       "apply": "应用",
       "duration": "回放时长",
       "secondsUnit": "秒",
-      "durationDesc": "支持 10~1800 秒 · 预估占用约 {size}",
+      "durationDesc": "支持 10~1800 秒，预估占用约 {size}",
       "bufferMode": "缓冲方式",
       "bufferAuto": "自动",
       "bufferRam": "内存缓冲",
@@ -773,10 +856,10 @@
       "ramLimit4g": "内存上限 4 GB",
       "colorDesc": "系统开启 HDR 时，自动转为标准色彩可避免在普通屏幕或分享后发灰发白；保留原生 HDR 色彩可完整保留高动态亮暗细节。",
       "hdrColor": "HDR 色彩",
-      "hdrToneMap": "自动转为标准色彩（默认）",
+      "hdrToneMap": "自动转为标准色彩",
       "hdrNative": "保留原生 HDR 色彩",
-      "mixMic": "同时录制麦克风声音",
-      "mixMicDesc": "录制回放时一并收录默认麦克风声音。",
+      "mixMic": "混入麦克风",
+      "mixMicDesc": "录制与回放时一并收录系统当前麦克风声音。",
       "folders": "存储目录",
       "exportDir": "导出目录",
       "cacheDir": "缓存目录",
@@ -784,8 +867,8 @@
       "defaultCacheDir": "默认缓存目录",
       "change": "更改",
       "hotkeys": "快捷键",
-      "hkToggle": "开关回放",
-      "hkSave": "保存回放"
+      "hkToggle": "开启 / 关闭回放",
+      "hkSave": "保存即时回放"
     },
     "rtss": {
       "title": "RTSS 高精度帧率采样",
@@ -799,43 +882,65 @@
       "officialSite": "RTSS 官网",
       "deskHint": "帧时间、0.1% Low 等进阶指标需先在“设置 → 权限与系统”中安装并启用 RTSS",
       "gotoSettings": "前往设置",
-      "autoManage": "按需自动托管（插电静默启动不弹主窗，离电或退出时自动关闭）",
+      "autoManage": "按需自动托管，插电静默启动，离电或退出时自动关闭",
       "pathLabel": "RTSS 路径",
       "pathNotFound": "未自动检测到，可单击右侧手动指定 RTSS.exe",
       "tip": "仅读取 RTSS 帧率数据，监控画面仍由 Alcor 原生绘制；建议关闭 RTSS 自带的开机自启与内置叠加层，如需隐藏其托盘图标可在 Windows 任务栏设置中折叠。"
     },
     "archive": {
-      "organizeByApp": "按当前运行的应用自动分文件夹保存（如 \\Alcor\\应用名\\）"
+      "organizeByApp": "按当前运行的应用自动分文件夹保存"
     },
     "toastClick": {
       "title": "单击提示条打开文件位置",
       "desc": "单击保存成功提示时，在文件资源管理器中直接定位到已保存的文件。",
       "desktopOnly": "仅在桌面状态下可单击",
-      "always": "任意场景下均可单击（含全屏应用）",
-      "off": "关闭（默认）"
+      "always": "任意场景下均可单击",
+      "off": "关闭"
     },
     "screenshot": {
       "title": "启用快捷截图",
       "desc": "平时不占后台资源，仅在按下快捷键时截取当前屏幕高清原图。",
       "hotkeyTitle": "截图快捷键",
-      "hotkeyDesc": "可自定义任意组合键或功能键，默认为 Ctrl+F9。",
+      "hotkeyDesc": "可自定义任意组合键或功能键。",
       "captureTitle": "截取范围与鼠标指针",
       "captureDesc": "使用竖屏时自动校正画面方向；所选屏幕断开时自动改截主屏幕。",
       "colorDesc": "系统开启 HDR 时，自动转为标准色彩可避免在普通屏幕或分享后发灰发白；保留原生 HDR 色彩可完整保留高动态亮暗细节。",
-      "hdrToneMap": "自动转为标准色彩（默认）",
+      "hdrToneMap": "自动转为标准色彩",
       "hdrNative": "保留原生 HDR 色彩",
       "monitorLabel": "截取屏幕",
-      "monCursor": "鼠标所在的屏幕（默认）",
+      "monCursor": "鼠标所在的屏幕",
       "monPrimary": "仅主屏幕",
-      "monDisplayPrimary": "显示器 {index}（{width}×{height} · 主屏幕）",
-      "monDisplay": "显示器 {index}（{width}×{height}）",
-      "monDisconnected": "已断开的屏幕（自动改截主屏幕）",
+      "monDisplayPrimary": "显示器 {index} {width}×{height} 主屏幕",
+      "monDisplay": "显示器 {index} {width}×{height}",
+      "monDisconnected": "已断开的屏幕",
       "cursorLabel": "鼠标指针",
-      "cursorHidden": "不显示鼠标指针（默认）",
+      "cursorHidden": "不显示鼠标指针",
       "cursorFollow": "截图中包含鼠标指针",
       "outputTitle": "保存位置与附加操作",
       "saveDirLabel": "保存目录",
       "copyClipboard": "截图后同时复制到剪贴板"
+    },
+    "minimal": {
+      "modeTitle": "显示模式",
+      "modeDesc": "标准模式展示完整标题与曲线；极简模式隐藏文字标签，仅保留硬件图标与带单位读数，位置与预设相互独立。",
+      "modeStandard": "标准模式",
+      "modeMinimal": "极简模式",
+      "formTitle": "极简形态",
+      "formDesc": "自由网格支持多块自由排布；单行横条将所选指标横向平铺成一条紧凑状态条。",
+      "formGrid": "自由网格",
+      "formStrip": "单行横条",
+      "badgeGrid": "网格",
+      "badgeStrip": "横条",
+      "stripSepTitle": "分组竖线分隔符",
+      "stripSepDesc": "在单行横条的相邻硬件分组之间显示细竖线。",
+      "stripPreview": "单行横条预览",
+      "stripSubtitle": "单击上方预览或下方分组卡片选中分组，用左右箭头调整顺序，并在右侧勾选与排序该分组要显示的指标。",
+      "stripHint": "按 Esc 或单击取消可放弃本次修改。",
+      "stripGroupCount": "已选 {count} 个分组",
+      "stripGroupsTitle": "已选硬件分组",
+      "stripAddGroup": "添加硬件分组",
+      "stripMetricsFor": "{group} 显示指标",
+      "stripCount": "{count} 项"
     }
   }
 }

@@ -58,6 +58,7 @@ impl Desktop {
         &self,
         format: &ValueFormat,
         previews: &PagePreviews,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> super::super::section_rail::SectionCard {
         let p = self.nav.palette;
@@ -102,23 +103,62 @@ impl Desktop {
         let open = self.monitors.format_open;
         let custom = chosen.is_none();
         let toggle = SharedString::from("taskbarFormat-toggle");
-        let unfold = self
-            .btn_small(
-                toggle.clone(),
-                wording(if open { "fold" } else { "unfold" }),
-                None,
-                Tone::Ghost,
-            )
+        let custom_row = div()
+            .id(toggle.clone())
+            .mt(px(10.))
+            .py(px(8.))
+            .px(px(MARK_INSET))
+            .rounded(px(6.))
+            .border_t_1()
+            .border_color(p.stroke)
+            .cursor_pointer()
+            .hover(move |s| s.bg(p.hover))
             .aria_expanded(open)
-            .child(self.moving_icon(
-                &toggle,
-                if open { "ChevronUp" } else { "ChevronDown" },
-                Some(p.ink),
-                Some(px(12.)),
-            ))
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .font_weight(if custom {
+                        FontWeight::SEMIBOLD
+                    } else {
+                        FontWeight::MEDIUM
+                    })
+                    .text_color(if custom { p.accent } else { p.ink })
+                    .child(wording("custom")),
+            )
+            .when(custom, |row| {
+                row.child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(theme::font(12.))
+                        .text_color(p.muted)
+                        .child(summary(format, units)),
+                )
+            })
+            .when(!custom, |row| row.child(div().flex_1()))
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .text_size(theme::font(12.))
+                    .text_color(p.muted)
+                    .child(wording(if open { "fold" } else { "unfold" }))
+                    .child(self.moving_icon(
+                        &toggle,
+                        if open { "ChevronUp" } else { "ChevronDown" },
+                        Some(p.muted),
+                        Some(px(12.)),
+                    )),
+            )
             .child(self.icon_probe(&toggle))
-            .when(self.options.test, |button| {
-                button.child(crate::frontend::layout::anchor_probe(
+            .when(self.options.test, |row| {
+                row.child(crate::frontend::layout::anchor_probe(
                     toggle.clone(),
                     self.nav.anchors.clone(),
                 ))
@@ -127,41 +167,25 @@ impl Desktop {
                 this.monitors.format_open = !this.monitors.format_open;
                 cx.notify();
             }));
-        let custom_row = div()
-            .mt(px(10.))
-            .pt(px(6.))
-            // As far from the items under it as from the line above.
-            .when(open, |row| row.pb(px(6.)))
-            .pl(px(MARK_INSET + CAPTION_PADDING))
-            .border_t_1()
-            .border_color(p.stroke)
-            .flex()
-            .items_center()
-            .gap(px(MARK_GAP))
-            .child(radio_mark(custom, p))
-            .child(div().flex_shrink_0().child(wording("custom")))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .ml(px(2.))
-                    .truncate()
-                    .text_size(theme::font(12.))
-                    .text_color(p.muted)
-                    .when(custom, |row| row.child(summary(format, units))),
-            )
-            .child(unfold);
-        let items = if open {
-            self.format_items(format, units, cx)
-        } else {
-            Vec::new()
-        };
+        let folded = super::super::section_rail::folding(
+            "taskbarFormat-custom-fold".into(),
+            open,
+            0,
+            0.,
+            div()
+                .flex()
+                .flex_col()
+                .children(self.format_items(format, units, cx))
+                .into_any_element(),
+            window,
+            cx,
+        );
         let body = div()
             .flex()
             .flex_col()
             .child(div().flex().gap(px(STYLE_GAP)).children(presets))
             .child(custom_row)
-            .children(items)
+            .children(folded)
             .into_any_element();
         self.setting_with_body(
             "taskbarFormat",

@@ -1,4 +1,4 @@
-//! Static GPU metadata, matched by adapter LUID and collected once at enumeration.
+//! Static GPU metadata, matched by adapter LUID. DirectX can be queried later.
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -47,8 +47,6 @@ mod native {
 
     use super::DirectXInfo;
 
-    // Native display-stack LUID property, also used by DXGI diagnostic tools:
-    // https://github.com/fastfetch-cli/fastfetch/blob/dev/src/detection/gpu/gpu_windows.c
     const DISPLAY_ADAPTER_LUID: DEVPROPKEY = DEVPROPKEY {
         fmtid: GUID::from_u128(0x60b193cb_5276_4d0f_96fc_f173abad3ec6),
         pid: 2,
@@ -78,6 +76,10 @@ mod native {
 
     pub(crate) struct Metadata {
         pub(super) drivers: HashMap<u64, Driver>,
+        direct_x: std::cell::OnceCell<Capabilities>,
+    }
+
+    pub(crate) struct Capabilities {
         factory: Option<IDXGIFactory4>,
     }
 
@@ -85,11 +87,7 @@ mod native {
         pub fn new() -> Self {
             Self {
                 drivers: crate::diagnostics::startup_phase("gpu.metadata.pnp", drivers),
-                factory: crate::diagnostics::startup_phase(
-                    "gpu.metadata.dxgi-factory",
-                    || unsafe { CreateDXGIFactory1() },
-                )
-                .ok(),
+                direct_x: Default::default(),
             }
         }
 
@@ -98,6 +96,28 @@ mod native {
         }
 
         /// DXGI adapter description matched by LUID, used as a fallback if PnP lacks a display name.
+        pub fn adapter_description(&self, luid: LUID) -> Option<String> {
+            self.direct_x
+                .get_or_init(Capabilities::new)
+                .adapter_description(luid)
+        }
+
+        pub fn direct_x(&self, luid: LUID) -> Option<DirectXInfo> {
+            self.direct_x.get_or_init(Capabilities::new).direct_x(luid)
+        }
+    }
+
+    impl Capabilities {
+        pub fn new() -> Self {
+            Self {
+                factory: crate::diagnostics::startup_phase(
+                    "gpu.metadata.dxgi-factory",
+                    || unsafe { CreateDXGIFactory1() },
+                )
+                .ok(),
+            }
+        }
+
         pub fn adapter_description(&self, luid: LUID) -> Option<String> {
             let adapter: IDXGIAdapter =
                 unsafe { self.factory.as_ref()?.EnumAdapterByLuid(luid) }.ok()?;
@@ -110,6 +130,11 @@ mod native {
         pub fn direct_x(&self, luid: LUID) -> Option<DirectXInfo> {
             let adapter: IDXGIAdapter =
                 unsafe { self.factory.as_ref()?.EnumAdapterByLuid(luid) }.ok()?;
+            // Even the null-output capability query can load a presentation
+            // provider, independently of the adapter used to draw windows.
+            if crate::hardware::smooth_motion_enabled(unsafe { adapter.GetDesc() }.ok()?.VendorId) {
+                return None;
+            }
             // A null output tests capability without creating/retaining a D3D12 device.
             for level in [
                 D3D_FEATURE_LEVEL_12_2,
@@ -257,7 +282,6 @@ mod native {
     }
 
     pub(super) fn adapter_luid(kind: DEVPROPTYPE, bytes: &[u8]) -> Option<u64> {
-        // Native display nodes use a 64-bit property; indirect adapters use binary.
         if !matches!(
             kind,
             DEVPROP_TYPE_BINARY | DEVPROP_TYPE_INT64 | DEVPROP_TYPE_UINT64
@@ -293,7 +317,6 @@ mod native {
             dwHighDateTime: (ticks >> 32) as u32,
         };
         let mut date = SYSTEMTIME::default();
-        // Driver INF dates are calendar dates in UTC, never shifted to local time.
         unsafe { FileTimeToSystemTime(&filetime, &mut date) }.ok()?;
         Some(format!(
             "{:04}-{:02}-{:02}",
@@ -303,7 +326,7 @@ mod native {
 }
 
 #[cfg(windows)]
-pub(super) use native::Metadata;
+pub(super) use native::{Capabilities, Metadata};
 
 #[cfg(all(test, windows))]
 mod tests {
@@ -373,33 +396,5 @@ mod tests {
             "12.2"
         );
         assert!(capability(12, D3D_FEATURE_LEVEL(0)).is_none());
-    }
-
-    #[test]
-    #[ignore = "Requires live Windows graphics adapters"]
-    fn live_adapter_metadata() {
-        let started = std::time::Instant::now();
-        let mut metadata = super::Metadata::new();
-        let enumeration_ms = started.elapsed().as_secs_f64() * 1000.;
-        let ids = metadata.drivers.keys().copied().collect::<Vec<_>>();
-        assert!(
-            !ids.is_empty(),
-            "no display device exposed its adapter LUID"
-        );
-        for id in ids {
-            let started = std::time::Instant::now();
-            let luid = LUID {
-                LowPart: id as u32,
-                HighPart: (id >> 32) as i32,
-            };
-            let driver = metadata.driver(luid);
-            let direct_x = metadata.direct_x(luid);
-            println!(
-                "{}",
-                serde_json::json!({"id":id.to_string(), "driverVersion":driver.version,
-                "driverDate":driver.date, "directX":direct_x, "enumerationMs":enumeration_ms,
-                "capabilityMs":started.elapsed().as_secs_f64()*1000.})
-            );
-        }
     }
 }

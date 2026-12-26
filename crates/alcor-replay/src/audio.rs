@@ -61,10 +61,17 @@ pub struct WasapiAudioCapturer {
 }
 
 impl WasapiAudioCapturer {
-    pub fn start<F>(capture_mic: bool, on_chunk: F) -> Self
+    pub fn start<F>(capture_system: bool, capture_mic: bool, on_chunk: F) -> Self
     where
         F: Fn(AudioChunk) + Send + Sync + 'static,
     {
+        if !capture_system && !capture_mic {
+            return Self {
+                stop_flag: Arc::new(AtomicBool::new(true)),
+                stop_event_raw: 0,
+                handle: None,
+            };
+        }
         let stop_flag = Arc::new(AtomicBool::new(false));
         let stop_clone = stop_flag.clone();
         let on_chunk = Arc::new(on_chunk);
@@ -85,7 +92,11 @@ impl WasapiAudioCapturer {
                     };
                     let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
                 }
-                run_wasapi_supervisor(stop_clone, stop_event_raw, capture_mic, on_chunk);
+                if capture_system {
+                    run_wasapi_supervisor(stop_clone, stop_event_raw, capture_mic, on_chunk);
+                } else {
+                    run_mic_only_supervisor(stop_clone, stop_event_raw, on_chunk);
+                }
             })
             .ok();
 
@@ -239,6 +250,78 @@ fn run_wasapi_supervisor(
         } else {
             std::thread::sleep(std::time::Duration::from_millis(backoff_ms as u64));
         }
+    }
+
+    if let Some(h) = mic_handle {
+        let _ = h.join();
+    }
+}
+
+/// Emits 48 kHz stereo audio solely from the default microphone when system audio is muted.
+fn run_mic_only_supervisor(
+    stop: Arc<AtomicBool>,
+    stop_event_raw: isize,
+    on_chunk: Arc<dyn Fn(AudioChunk) + Send + Sync>,
+) {
+    let _com = ComGuard::init_mta();
+    let mic_ring: Arc<Mutex<Vec<f32>>> = Arc::new(Mutex::new(Vec::new()));
+    let mic_stop = stop.clone();
+    let mic_ring_c = mic_ring.clone();
+    let mic_handle = std::thread::Builder::new()
+        .name("alcor-mic".to_string())
+        .spawn(move || {
+            run_mic_capture(mic_stop, stop_event_raw, mic_ring_c);
+        })
+        .ok();
+
+    let stop_handle = HANDLE(stop_event_raw as *mut _);
+    let mut cursor_qpc = qpc_now_us();
+    while !stop.load(Ordering::Acquire) {
+        if stop_event_raw != 0 {
+            if unsafe { WaitForSingleObject(stop_handle, 20) } == WAIT_OBJECT_0 {
+                break;
+            }
+        } else {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let now = qpc_now_us();
+        let elapsed_us = now.saturating_sub(cursor_qpc);
+        let frames = ((elapsed_us as u128 * TARGET_SAMPLE_RATE as u128) / 1_000_000) as usize;
+        if frames < 240 {
+            continue;
+        }
+        let samples_needed = frames * TARGET_CHANNELS as usize;
+        let mut pcm = vec![0.0f32; samples_needed];
+        let had_mic = {
+            let mut ring = mic_ring.lock();
+            if ring.is_empty() {
+                false
+            } else {
+                let take = ring.len().min(samples_needed);
+                pcm[..take].copy_from_slice(&ring[..take]);
+                ring.drain(..take);
+                true
+            }
+        };
+        if had_mic {
+            on_chunk(AudioChunk {
+                qpc_us: cursor_qpc,
+                sample_rate: TARGET_SAMPLE_RATE,
+                channels: TARGET_CHANNELS,
+                pcm_f32: pcm,
+                silent_frames: 0,
+            });
+        } else {
+            on_chunk(AudioChunk {
+                qpc_us: cursor_qpc,
+                sample_rate: TARGET_SAMPLE_RATE,
+                channels: TARGET_CHANNELS,
+                pcm_f32: Vec::new(),
+                silent_frames: frames as u32,
+            });
+        }
+        let actual_us = ((frames as u64) * 1_000_000) / (TARGET_SAMPLE_RATE as u64);
+        cursor_qpc = cursor_qpc.saturating_add(actual_us.max(1));
     }
 
     if let Some(h) = mic_handle {

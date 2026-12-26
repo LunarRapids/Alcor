@@ -29,6 +29,30 @@ use windows::core::{PCWSTR, w};
 
 use super::alcor_rtss::RtssSample;
 
+static LATEST_FPS: Mutex<Option<FpsSnapshot>> = Mutex::new(None);
+static LATEST_RTSS: Mutex<Option<RtssSample>> = Mutex::new(None);
+
+/// Updates the cached ETW FPS snapshot read by telemetry, trace, and MCP.
+pub(crate) fn set_latest_fps(snap: Option<FpsSnapshot>) {
+    if let Ok(mut g) = LATEST_FPS.lock() {
+        *g = snap;
+    }
+}
+
+/// Updates the cached RTSS snapshot read by telemetry, trace, and MCP.
+pub(crate) fn set_latest_rtss(snap: Option<RtssSample>) {
+    if let Ok(mut g) = LATEST_RTSS.lock() {
+        *g = snap;
+    }
+}
+
+/// Returns the latest cached FPS and RTSS readings without triggering extra polls.
+pub(crate) fn latest_fps_for_telemetry() -> (Option<FpsSnapshot>, Option<RtssSample>) {
+    let fps = LATEST_FPS.lock().ok().and_then(|g| g.clone());
+    let rtss = LATEST_RTSS.lock().ok().and_then(|g| g.clone());
+    (fps, rtss)
+}
+
 /// Win32 shared-memory object name in the current user session (`Local\` namespace).
 pub const TELEMETRY_SHM_NAME: &str = r"Local\AlcorTelemetryV1";
 /// Total shared memory mapping size in bytes (`16 KiB`).

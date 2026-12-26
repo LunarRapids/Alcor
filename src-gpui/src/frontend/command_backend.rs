@@ -58,6 +58,8 @@ impl CommandBackend for LiveCommandBackend {
                 | AppCommand::AlcorImportDeskPreset { .. }
                 | AppCommand::AlcorExportFullConfig
                 | AppCommand::AlcorImportFullConfig
+                | AppCommand::AlcorExportFaultZip { .. }
+                | AppCommand::AlcorExportStutterZip { .. }
         ) {
             // `rfd::FileDialog` requires a COM STA apartment; spawn a dedicated
             // STA thread instead of running on GPUI's background pool.

@@ -285,6 +285,17 @@ fn normalized(attribute: &AtaAttribute) -> Option<u8> {
     (attribute.current <= 100).then_some(attribute.current)
 }
 
+/// ADATA firmwares that leave normalized A9 at 100 while raw byte 0 keeps the
+/// remaining-life percentage.
+fn raw_a9_firmware(model: &str, firmware: &str) -> bool {
+    let model = model.split_whitespace().collect::<Vec<_>>().join(" ");
+    [("ADATA SU800", "02K0S86D"), ("ADATA SU650", "XD0R024F")]
+        .iter()
+        .any(|(name, revision)| {
+            model.eq_ignore_ascii_case(name) && firmware.trim().eq_ignore_ascii_case(revision)
+        })
+}
+
 pub(super) fn decode(details: &DiskDetails) -> Option<AtaHealth> {
     let health = details.smart_health.as_ref()?;
     if details.nvme_health.is_some() || health.attributes.is_empty() {
@@ -369,6 +380,18 @@ pub(super) fn decode(details: &DiskDetails) -> Option<AtaHealth> {
                 // WD/SanDisk encode the whole percentage used in raw byte 1.
                 Profile::WdSandisk => {
                     raw(attribute, 2).map(|value| 100u8.saturating_sub((value >> 8) as u8))
+                }
+                // These ADATA firmwares leave normalized A9 at 100 while raw
+                // byte 0 keeps the remaining-life percentage.
+                Profile::SiliconMotion
+                    if attribute.id == 169
+                        && attribute.current == 100
+                        && raw_a9_firmware(model, firmware) =>
+                {
+                    raw(attribute, 6)
+                        .filter(|value| (1..=99).contains(value))
+                        .map(|value| value as u8)
+                        .or_else(|| normalized(attribute))
                 }
                 _ => normalized(attribute),
             }

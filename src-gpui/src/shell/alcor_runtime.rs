@@ -17,10 +17,10 @@ use alcor_replay::capability::{
     AdmissionResult, current_primary_device_name, probe_hardware_encoder_admission,
     probe_hardware_encoder_admission_for_device,
 };
-use alcor_replay::controller::{ReplayController, ReplayNotice};
+use alcor_replay::controller::{RecordStopReason, ReplayController, ReplayNotice};
 use alcor_replay::{ReplayConfig, resolve_replay_tmp_dir};
 use alcor_app::settings::{AlcorSettings, ReplayBatteryPolicy, ToastClickMode};
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use windows::Win32::Foundation::{ERROR_HOTKEY_ALREADY_REGISTERED, HWND, LPARAM, WPARAM};
 use windows::Win32::System::Power::{POWERBROADCAST_SETTING, RegisterPowerSettingNotification};
@@ -40,23 +40,100 @@ pub(super) const HOTKEY_REPLAY_SAVE: i32 = 0x4102;
 pub(super) const HOTKEY_GAMEBAR_TOGGLE: i32 = 0x4103;
 pub(super) const HOTKEY_SCREENSHOT: i32 = 0x4104;
 pub(super) const HOTKEY_DESK_PRESET_CYCLE: i32 = 0x4105;
+pub(super) const HOTKEY_RECORD_TOGGLE: i32 = 0x4106;
+pub(super) const HOTKEY_RECORD_PAUSE: i32 = 0x4107;
+pub(super) const HOTKEY_STUTTER_MARK: i32 = 0x4108;
+pub(super) const HOTKEY_GAME_ENTERED: i32 = 0x4109;
 pub(super) const WM_APP_SYNC_ALCOR_HOTKEYS: u32 = WM_APP + 0x41;
 
 static REPLAY_ACTIVE: AtomicBool = AtomicBool::new(false);
+static REPLAY_SAVING: AtomicBool = AtomicBool::new(false);
+static RECORD_ACTIVE: AtomicBool = AtomicBool::new(false);
+static RECORD_PAUSED: AtomicBool = AtomicBool::new(false);
+static RECORD_SAVING: AtomicBool = AtomicBool::new(false);
+static RECORD_COUNTDOWN_SECS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+static RECORD_COUNTDOWN_GEN: AtomicU64 = AtomicU64::new(0);
+static RECORD_COUNTDOWN_WAKE: OnceLock<(Mutex<u64>, Condvar)> = OnceLock::new();
+static SUPPRESS_RECORD_STARTED_TOAST: AtomicBool = AtomicBool::new(false);
 static REPLAY_SUSPENDED_BY_POWER: AtomicBool = AtomicBool::new(false);
 static REPLAY_SUSPENDED_BY_DC_POLICY: AtomicBool = AtomicBool::new(false);
+static RECORD_TICK_STOP: AtomicBool = AtomicBool::new(false);
+static RECORD_TICK_WAKE: OnceLock<(Mutex<u64>, Condvar)> = OnceLock::new();
 /// Bitmask of Alcor global hotkeys that failed `RegisterHotKey` due to OS conflict:
-/// bit 0 = ReplayToggle, bit 1 = ReplaySave, bit 2 = GamebarToggle, bit 3 = Screenshot, bit 4 = PresetCycle.
-static HOTKEY_CONFLICT_MASK: AtomicU8 = AtomicU8::new(0);
+/// bit 0 = ReplayToggle, bit 1 = ReplaySave, bit 2 = GamebarToggle, bit 3 = Screenshot,
+/// bit 4 = PresetCycle, bit 5 = RecordToggle, bit 6 = RecordPause.
+static HOTKEY_CONFLICT_MASK: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(0);
 
-fn hotkey_conflict_bit(id: i32) -> u8 {
+fn hotkey_conflict_bit(id: i32) -> u16 {
     match id {
         HOTKEY_REPLAY_TOGGLE => 1 << 0,
         HOTKEY_REPLAY_SAVE => 1 << 1,
         HOTKEY_GAMEBAR_TOGGLE => 1 << 2,
         HOTKEY_SCREENSHOT => 1 << 3,
         HOTKEY_DESK_PRESET_CYCLE => 1 << 4,
+        HOTKEY_RECORD_TOGGLE => 1 << 5,
+        HOTKEY_RECORD_PAUSE => 1 << 6,
+        HOTKEY_STUTTER_MARK => 1 << 7,
+        HOTKEY_GAME_ENTERED => 1 << 8,
         _ => 0,
+    }
+}
+
+fn record_tick_signal() -> &'static (Mutex<u64>, Condvar) {
+    RECORD_TICK_WAKE.get_or_init(|| (Mutex::new(0), Condvar::new()))
+}
+
+fn notify_record_tick() {
+    let (lock, cvar) = record_tick_signal();
+    if let Ok(mut seq) = lock.lock() {
+        *seq = seq.wrapping_add(1);
+        cvar.notify_all();
+    }
+}
+
+fn record_countdown_signal() -> &'static (Mutex<u64>, Condvar) {
+    RECORD_COUNTDOWN_WAKE.get_or_init(|| (Mutex::new(0), Condvar::new()))
+}
+
+fn notify_record_countdown() {
+    let (lock, cvar) = record_countdown_signal();
+    if let Ok(mut seq) = lock.lock() {
+        *seq = seq.wrapping_add(1);
+        cvar.notify_all();
+    }
+}
+
+/// Cancels an in-flight pre-recording countdown silently (no file created, no toast).
+/// Returns `true` if a countdown was active and canceled.
+pub fn cancel_record_countdown(app: Option<&Host>) -> bool {
+    let was_active = RECORD_COUNTDOWN_SECS.swap(0, Ordering::AcqRel) > 0;
+    RECORD_COUNTDOWN_GEN.fetch_add(1, Ordering::AcqRel);
+    notify_record_countdown();
+    if let Some(st) = STATE.get() {
+        st.popups.update_record_countdown(0, String::new());
+    }
+    if was_active {
+        super::sync_tray_badge();
+        if let Some(app) = app {
+            app.emit(crate::native_runtime::HostEvent::AlcorSettingsChanged);
+        }
+    }
+    was_active
+}
+
+fn localize_media_reason(code: &str) -> String {
+    match code {
+        "no_encoder" | "unsupported" => alcor_core::tr!("alcor.reason.noEncoder"),
+        "no_frames" | "empty_buffer" => alcor_core::tr!("alcor.reason.noFrames"),
+        "disk_low" => alcor_core::tr!("alcor.reason.diskLow"),
+        "dir_unwritable" => alcor_core::tr!("alcor.reason.dirUnwritable"),
+        "display_unavailable" | "no_display" => alcor_core::tr!("alcor.reason.displayUnavailable"),
+        "capture_failed" => alcor_core::tr!("alcor.reason.captureFailed"),
+        "encode_failed" => alcor_core::tr!("alcor.reason.encodeFailed"),
+        "write_failed" => alcor_core::tr!("alcor.reason.writeFailed"),
+        "replay_not_running" => alcor_core::tr!("alcor.reason.replayNotRunning"),
+        other if other.trim().is_empty() => alcor_core::tr!("alcor.reason.unknown"),
+        other => other.to_string(),
     }
 }
 
@@ -275,6 +352,95 @@ pub fn is_replay_active() -> bool {
     REPLAY_ACTIVE.load(Ordering::Acquire)
 }
 
+pub fn is_saving_replay() -> bool {
+    REPLAY_SAVING.load(Ordering::Acquire)
+}
+
+pub fn is_recording() -> bool {
+    RECORD_ACTIVE.load(Ordering::Acquire)
+}
+
+pub fn is_record_paused() -> bool {
+    RECORD_ACTIVE.load(Ordering::Acquire) && RECORD_PAUSED.load(Ordering::Acquire)
+}
+
+pub fn is_saving_record() -> bool {
+    RECORD_SAVING.load(Ordering::Acquire)
+}
+
+/// Remaining seconds (`3`, `2`, `1`) during the pre-recording countdown, or `0` when idle.
+pub fn record_countdown_remaining() -> u8 {
+    RECORD_COUNTDOWN_SECS.load(Ordering::Acquire)
+}
+
+/// Returns `(elapsed_secs, bytes_written)` while continuous manual recording is active.
+pub fn record_progress() -> Option<(u64, u64)> {
+    if !is_recording() {
+        return None;
+    }
+    let st = STATE.get()?;
+    let (ms, bytes) = st.replay.lock().ok()?.record_progress();
+    Some((ms / 1000, bytes))
+}
+
+/// Live Recording & Instant Replay status snapshot exposed to read-only Alcor MCP.
+pub fn mcp_recording_status(app: &Host) -> serde_json::Value {
+    let rep = app.settings().get().alcor.replay;
+    let (rec_secs, rec_bytes) = record_progress().unwrap_or((0, 0));
+    let encoder = match probe_replay_admission_cached(false) {
+        AdmissionResult::Supported {
+            target,
+            backend_label,
+            ..
+        } => serde_json::json!({
+            "supported": true,
+            "adapter": target.adapter_name,
+            "backend": backend_label,
+        }),
+        AdmissionResult::Unsupported {
+            adapter_name,
+            reason,
+        } => serde_json::json!({
+            "supported": false,
+            "adapter": adapter_name,
+            "reason": reason,
+        }),
+    };
+    serde_json::json!({
+        "recording": {
+            "active": is_recording(),
+            "paused": is_record_paused(),
+            "saving": is_saving_record(),
+            "countdownEnabled": rep.record_countdown,
+            "countdownRemaining": match record_countdown_remaining() {
+                0 => None,
+                n => Some(n),
+            },
+            "elapsedSeconds": if is_recording() { Some(rec_secs) } else { None },
+            "bytesWritten": if is_recording() { Some(rec_bytes) } else { None },
+            "indicatorVisible": rep.record_indicator,
+        },
+        "instantReplay": {
+            "active": is_replay_active(),
+            "saving": is_saving_replay(),
+            "durationSeconds": rep.duration_secs,
+            "autoWithGame": rep.auto_with_game,
+            "bufferMode": rep.buffer_mode,
+        },
+        "capture": {
+            "resolution": rep.resolution,
+            "fps": rep.fps,
+            "bitrateMbps": rep.bitrate_mbps,
+            "hdrMode": rep.hdr_mode,
+            "systemAudio": rep.capture_system_audio,
+            "microphone": rep.capture_mic,
+            "cursor": rep.capture_cursor,
+            "targetMonitor": rep.target_monitor,
+        },
+        "encoder": encoder,
+    })
+}
+
 /// Live capture parameters whose change requires restarting an active Instant Replay session.
 #[derive(Clone, PartialEq, Eq)]
 struct ReplayLiveParams {
@@ -284,7 +450,9 @@ struct ReplayLiveParams {
     fps: u32,
     bitrate_mbps: u32,
     hdr_mode: String,
+    capture_system_audio: bool,
     capture_mic: bool,
+    capture_cursor: bool,
     buffer_mode: String,
     memory_budget_mb: u32,
     disk_segment_secs: u8,
@@ -300,7 +468,9 @@ impl ReplayLiveParams {
             fps: s.fps,
             bitrate_mbps: s.bitrate_mbps,
             hdr_mode: s.hdr_mode.clone(),
+            capture_system_audio: s.capture_system_audio,
             capture_mic: s.capture_mic,
+            capture_cursor: s.capture_cursor,
             buffer_mode: s.buffer_mode.clone(),
             memory_budget_mb: s.memory_budget_mb,
             disk_segment_secs: s.disk_segment_secs,
@@ -310,6 +480,7 @@ impl ReplayLiveParams {
 }
 
 struct AlcorState {
+    main_hwnd_raw: isize,
     smtc: Arc<SmtcController>,
     media_widget: Arc<MediaWidgetHandle>,
     popups: Arc<AlcorPopupsHandle>,
@@ -340,7 +511,8 @@ pub fn init(app: &Host, main_hwnd: HWND) {
         );
     }
 
-    // Register WM_POWERBROADCAST display-off, lid-switch, and AC/DC notifications
+    // Register WTS session lock/unlock/RDP and WM_POWERBROADCAST notifications
+    super::session_power::register(main_hwnd);
     unsafe {
         let _ = RegisterPowerSettingNotification(
             windows::Win32::Foundation::HANDLE(main_hwnd.0),
@@ -359,10 +531,21 @@ pub fn init(app: &Host, main_hwnd: HWND) {
         );
     }
     let _ = alcor_core::qos::refresh_ac_power_status();
+    super::alcor_audio_ctrl::cleanup_stale_app_routes();
     crate::autostart::upgrade_legacy_run_if_needed(app);
 
     let settings = app.settings().get();
     let alcor = settings.alcor.clone();
+    // Deferred Fault Trace startup check (detects previous abnormal reboot / hard freeze
+    // and locks pre-crash evidence without slowing down cold start).
+    {
+        let ft_cfg = alcor.fault_trace.clone();
+        let _ = std::thread::Builder::new()
+            .name("alcor-fault-init".into())
+            .spawn(move || {
+                alcor_app::fault_trace::init_startup(&ft_cfg, None);
+            });
+    }
     alcor_core::game_detect::set_rules(&alcor.game_rules);
     apply_power_policy_atomics(&alcor);
     LAST_EFFECTIVE_AC.store(alcor_core::qos::is_on_ac_power(), Ordering::Release);
@@ -409,31 +592,11 @@ pub fn init(app: &Host, main_hwnd: HWND) {
     ));
     *widget_slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(media_widget.clone());
 
-    // Lock Keys + fullscreen-safe global hotkeys low-level hook
+    // Lock Keys + fullscreen-safe global hotkeys low-level hook is lazily installed by
+    // `sync_hotkeys_on_main_thread` ONLY when Lock Keys popups or at least one hotkey is active.
     let lock_suppress_fs = Arc::new(AtomicBool::new(alcor.lock_keys.suppress_in_fullscreen));
     let lock_enabled = Arc::new(AtomicBool::new(alcor.lock_keys.enabled));
-    let popups_lock = popups.clone();
     let main_hwnd_raw = main_hwnd.0 as isize;
-    let lock_hook = LockKeysHook::install(
-        lock_enabled.clone(),
-        lock_suppress_fs.clone(),
-        Arc::new(move |ev| {
-            popups_lock.show_lock_key(ev);
-        }),
-        Arc::new(move |hotkey_id| {
-            if main_hwnd_raw != 0 {
-                unsafe {
-                    let _ = PostMessageW(
-                        Some(HWND(main_hwnd_raw as *mut _)),
-                        WM_HOTKEY,
-                        WPARAM(hotkey_id as usize),
-                        LPARAM(0),
-                    );
-                }
-            }
-        }),
-    )
-    .ok();
 
     // Hardware Instant Replay controller with cold-start orphan segment sweep
     let tmp_dir = resolve_replay_tmp_dir(&alcor.replay.temp_dir);
@@ -448,12 +611,13 @@ pub fn init(app: &Host, main_hwnd: HWND) {
                 app_replay.emit(crate::native_runtime::HostEvent::AlcorSettingsChanged);
                 if !silent {
                     let rep_cfg = app_replay.settings().get().alcor.replay;
-                    // Green indicator for "enabled"
-                    popups_replay.show_status_at(
+                    popups_replay.show_channel_status(
+                        "replay_state",
                         alcor_core::tr!("alcor.status.replayOn"),
                         StatusTone::Success,
                         rep_cfg.toast_duration_ms,
                         rep_cfg.toast_position,
+                        None,
                     );
                 }
             }
@@ -462,39 +626,206 @@ pub fn init(app: &Host, main_hwnd: HWND) {
                 super::sync_tray_badge();
                 app_replay.emit(crate::native_runtime::HostEvent::AlcorSettingsChanged);
                 let rep_cfg = app_replay.settings().get().alcor.replay;
-                // Red indicator for "disabled"
-                popups_replay.show_status_at(
+                popups_replay.show_channel_status(
+                    "replay_state",
                     alcor_core::tr!("alcor.status.replayOff"),
                     StatusTone::Error,
                     rep_cfg.toast_duration_ms,
                     rep_cfg.toast_position,
+                    None,
+                );
+            }
+            ReplayNotice::SavingReplay => {
+                REPLAY_SAVING.store(true, Ordering::Release);
+                app_replay.emit(crate::native_runtime::HostEvent::AlcorSettingsChanged);
+                let rep_cfg = app_replay.settings().get().alcor.replay;
+                popups_replay.show_channel_status(
+                    "replay_save",
+                    alcor_core::tr!("alcor.status.replaySaving"),
+                    StatusTone::Info,
+                    0, // Sticky until Saved / SaveError replaces it in place.
+                    rep_cfg.toast_position,
+                    None,
                 );
             }
             ReplayNotice::Saved(path) => {
+                REPLAY_SAVING.store(false, Ordering::Release);
+                app_replay.emit(crate::native_runtime::HostEvent::AlcorSettingsChanged);
                 let fname = path
                     .file_name()
                     .and_then(|n| n.to_str())
-                    .unwrap_or("replay.mp4");
+                    .unwrap_or("Replay.mp4");
                 let rep_cfg = app_replay.settings().get().alcor.replay;
                 let on_click = build_reveal_click_callback(&path, rep_cfg.toast_click_mode);
-                popups_replay.show_status_clickable_at(
+                popups_replay.show_channel_status(
+                    "replay_save",
                     alcor_core::tr!("alcor.status.replaySaved", name = fname),
-                    StatusTone::Info,
+                    StatusTone::Success,
                     rep_cfg.toast_duration_ms,
                     rep_cfg.toast_position,
                     on_click,
                 );
             }
-            ReplayNotice::SaveError(msg) => {
+            ReplayNotice::SaveError(code) => {
                 // Export failed while capture session stays running: do NOT mark REPLAY_ACTIVE false!
-                popups_replay.show_status(msg, StatusTone::Info, 4000);
+                REPLAY_SAVING.store(false, Ordering::Release);
+                app_replay.emit(crate::native_runtime::HostEvent::AlcorSettingsChanged);
+                let rep_cfg = app_replay.settings().get().alcor.replay;
+                let reason = localize_media_reason(&code);
+                popups_replay.show_channel_status(
+                    "replay_save",
+                    alcor_core::tr!("alcor.status.replaySaveFailed", reason = reason),
+                    StatusTone::Error,
+                    rep_cfg.toast_duration_ms,
+                    rep_cfg.toast_position,
+                    None,
+                );
             }
-            ReplayNotice::Error(msg) => {
-                alcor_core::diagnostics::warn("instant replay", &msg);
+            ReplayNotice::Error(code) => {
+                alcor_core::diagnostics::warn("instant replay", &code);
                 REPLAY_ACTIVE.store(false, Ordering::Release);
+                REPLAY_SAVING.store(false, Ordering::Release);
                 super::sync_tray_badge();
                 app_replay.emit(crate::native_runtime::HostEvent::AlcorSettingsChanged);
-                popups_replay.show_status(msg, StatusTone::Info, 4500);
+                let rep_cfg = app_replay.settings().get().alcor.replay;
+                let reason = localize_media_reason(&code);
+                popups_replay.show_channel_status(
+                    "replay_state",
+                    alcor_core::tr!("alcor.status.replayFailed", reason = reason),
+                    StatusTone::Error,
+                    rep_cfg.toast_duration_ms,
+                    rep_cfg.toast_position,
+                    None,
+                );
+            }
+            ReplayNotice::RecordStarted => {
+                RECORD_ACTIVE.store(true, Ordering::Release);
+                RECORD_PAUSED.store(false, Ordering::Release);
+                RECORD_SAVING.store(false, Ordering::Release);
+                notify_record_tick();
+                super::sync_tray_badge();
+                app_replay.emit(crate::native_runtime::HostEvent::AlcorSettingsChanged);
+                let suppress_toast = SUPPRESS_RECORD_STARTED_TOAST.swap(false, Ordering::AcqRel);
+                if !suppress_toast {
+                    let rep_cfg = app_replay.settings().get().alcor.replay;
+                    popups_replay.show_channel_status(
+                        "record_state",
+                        alcor_core::tr!("alcor.status.recordStarted"),
+                        StatusTone::Success,
+                        rep_cfg.toast_duration_ms,
+                        rep_cfg.toast_position,
+                        None,
+                    );
+                }
+            }
+            ReplayNotice::RecordPaused => {
+                RECORD_PAUSED.store(true, Ordering::Release);
+                notify_record_tick();
+                app_replay.emit(crate::native_runtime::HostEvent::AlcorSettingsChanged);
+                let rep_cfg = app_replay.settings().get().alcor.replay;
+                popups_replay.show_channel_status(
+                    "record_state",
+                    alcor_core::tr!("alcor.status.recordPaused"),
+                    StatusTone::Warn,
+                    rep_cfg.toast_duration_ms,
+                    rep_cfg.toast_position,
+                    None,
+                );
+            }
+            ReplayNotice::RecordResumed => {
+                RECORD_PAUSED.store(false, Ordering::Release);
+                notify_record_tick();
+                app_replay.emit(crate::native_runtime::HostEvent::AlcorSettingsChanged);
+                let rep_cfg = app_replay.settings().get().alcor.replay;
+                popups_replay.show_channel_status(
+                    "record_state",
+                    alcor_core::tr!("alcor.status.recordResumed"),
+                    StatusTone::Success,
+                    rep_cfg.toast_duration_ms,
+                    rep_cfg.toast_position,
+                    None,
+                );
+            }
+            ReplayNotice::RecordSaving => {
+                RECORD_ACTIVE.store(false, Ordering::Release);
+                RECORD_PAUSED.store(false, Ordering::Release);
+                RECORD_SAVING.store(true, Ordering::Release);
+                notify_record_tick();
+                super::sync_tray_badge();
+                app_replay.emit(crate::native_runtime::HostEvent::AlcorSettingsChanged);
+                let rep_cfg = app_replay.settings().get().alcor.replay;
+                popups_replay.show_channel_status(
+                    "record_save",
+                    alcor_core::tr!("alcor.status.recordSaving"),
+                    StatusTone::Info,
+                    0, // Sticky until RecordSaved / RecordError replaces it in place.
+                    rep_cfg.toast_position,
+                    None,
+                );
+            }
+            ReplayNotice::RecordSaved { path, reason } => {
+                RECORD_ACTIVE.store(false, Ordering::Release);
+                RECORD_PAUSED.store(false, Ordering::Release);
+                RECORD_SAVING.store(false, Ordering::Release);
+                notify_record_tick();
+                super::sync_tray_badge();
+                app_replay.emit(crate::native_runtime::HostEvent::AlcorSettingsChanged);
+                let fname = path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("Record.mp4");
+                let rep_cfg = app_replay.settings().get().alcor.replay;
+                let on_click = build_reveal_click_callback(&path, rep_cfg.toast_click_mode);
+                let (text, tone, dur) = match reason {
+                    RecordStopReason::Manual => (
+                        alcor_core::tr!("alcor.status.recordSaved", name = fname),
+                        StatusTone::Success,
+                        rep_cfg.toast_duration_ms,
+                    ),
+                    RecordStopReason::DisplayModeChanged => (
+                        alcor_core::tr!("alcor.status.recordSavedModeChanged", name = fname),
+                        StatusTone::Warn,
+                        rep_cfg.toast_duration_ms,
+                    ),
+                    RecordStopReason::DisplaySwitched => (
+                        alcor_core::tr!("alcor.status.recordSavedDisplaySwitched", name = fname),
+                        StatusTone::Warn,
+                        rep_cfg.toast_duration_ms,
+                    ),
+                    RecordStopReason::DiskLow => (
+                        alcor_core::tr!("alcor.status.recordSavedDiskLow", name = fname),
+                        StatusTone::Warn,
+                        rep_cfg.toast_duration_ms,
+                    ),
+                };
+                popups_replay.show_channel_status(
+                    "record_save",
+                    text,
+                    tone,
+                    dur,
+                    rep_cfg.toast_position,
+                    on_click,
+                );
+            }
+            ReplayNotice::RecordError(code) => {
+                alcor_core::diagnostics::warn("screen recording", &code);
+                SUPPRESS_RECORD_STARTED_TOAST.store(false, Ordering::Release);
+                RECORD_ACTIVE.store(false, Ordering::Release);
+                RECORD_PAUSED.store(false, Ordering::Release);
+                RECORD_SAVING.store(false, Ordering::Release);
+                notify_record_tick();
+                super::sync_tray_badge();
+                app_replay.emit(crate::native_runtime::HostEvent::AlcorSettingsChanged);
+                let rep_cfg = app_replay.settings().get().alcor.replay;
+                let reason = localize_media_reason(&code);
+                popups_replay.show_channel_status(
+                    "record_save",
+                    alcor_core::tr!("alcor.status.recordFailed", reason = reason),
+                    StatusTone::Error,
+                    rep_cfg.toast_duration_ms,
+                    rep_cfg.toast_position,
+                    None,
+                );
             }
             ReplayNotice::DcSuppressedToday(date_str) => {
                 let unsaved = app_replay.settings().change(move |s| {
@@ -506,12 +837,13 @@ pub fn init(app: &Host, main_hwnd: HWND) {
     });
 
     let _ = STATE.set(AlcorState {
+        main_hwnd_raw,
         smtc,
         media_widget,
         popups,
         lock_suppress_fs,
         lock_enabled,
-        _lock_hook: Mutex::new(lock_hook),
+        _lock_hook: Mutex::new(None),
         replay: Mutex::new(replay),
         active_replay_params: Mutex::new(None),
         cached_admission: Mutex::new(None),
@@ -529,6 +861,7 @@ pub fn init(app: &Host, main_hwnd: HWND) {
         LID_CLOSED.load(Ordering::Acquire),
     );
     spawn_game_automation_worker(app);
+    spawn_record_indicator_worker(app);
 
     // If Instant Replay was enabled before shutdown/restart, automatically restore it
     // once the desktop shell (DWM/DXGI + WASAPI) is ready (unless DC PauseAndRelease applies).
@@ -550,6 +883,20 @@ fn apply_power_policy_atomics(alcor: &AlcorSettings) {
         alcor.power.dc_sleep_fps_monitor,
         alcor.power.dc_balanced_animations,
     );
+    let mut bg = 0u8;
+    if alcor.fault_trace.enabled {
+        bg |= alcor_core::qos::BG_FAULT_TRACE;
+    }
+    if alcor.stutter_trace.enabled {
+        bg |= alcor_core::qos::BG_STUTTER_TRACE;
+    }
+    if alcor.telemetry_shm_enabled {
+        bg |= alcor_core::qos::BG_TELEMETRY_SHM;
+    }
+    if alcor.power.drain_alert_enabled {
+        bg |= alcor_core::qos::BG_DRAIN_ALERT;
+    }
+    alcor_core::qos::set_background_telemetry_flags(bg);
 }
 
 fn build_reveal_click_callback(
@@ -674,17 +1021,29 @@ fn schedule_boot_replay_restore(app: &Host) {
 
 pub fn shutdown() {
     GAME_AUTO_STOP.store(true, Ordering::Release);
+    RECORD_TICK_STOP.store(true, Ordering::Release);
+    cancel_record_countdown(None);
     notify_game_auto();
+    notify_record_tick();
     clear_runtime_desk_preset_override();
     restore_saved_power_plan();
+    super::alcor_audio_ctrl::reset_all_tracked_app_routes();
+    alcor_app::stutter_trace::stop_deep_trace();
+    if let Some(host) = super::RUNTIME.host.get() {
+        let ft_cfg = host.settings().get().alcor.fault_trace;
+        alcor_app::fault_trace::mark_clean_shutdown(&ft_cfg);
+    }
     super::alcor_telemetry::shutdown();
     alcor_rtss::shutdown();
     if let Some(st) = STATE.get() {
         if let Ok(mut rep) = st.replay.lock() {
-            // Silent stop preserves `alcor.replay.enabled` so Instant Replay auto-resumes on next boot!
-            rep.stop_silent();
+            // Finalizes any open manual recording and silently stops Instant Replay
+            // (preserving `alcor.replay.enabled` for next boot).
+            rep.shutdown_all();
         }
         REPLAY_ACTIVE.store(false, Ordering::Release);
+        RECORD_ACTIVE.store(false, Ordering::Release);
+        RECORD_PAUSED.store(false, Ordering::Release);
         st.media_widget.close();
         st.popups.close();
         if let Ok(mut hook) = st._lock_hook.lock() {
@@ -744,11 +1103,10 @@ pub fn apply_settings(app: &Host, alcor: &AlcorSettings) {
             alcor.lock_keys.acrylic_enabled,
             is_dark,
         );
-        // If Instant Replay is currently active and the user changed a live recording parameter
-        // (FPS, resolution, bitrate, HDR, duration, mic, buffer mode, or monitor), seamlessly
-        // restart the session so the new settings take effect immediately.
+        // If Instant Replay is currently active (and Manual Recording is NOT active) and the user
+        // changed a live capture parameter, seamlessly restart Replay so new settings take effect.
         let next_params = ReplayLiveParams::from_settings(&alcor.replay);
-        let (should_restart, preserve_device) = if is_replay_active() {
+        let (should_restart, preserve_device) = if is_replay_active() && !is_recording() {
             st.active_replay_params
                 .lock()
                 .ok()
@@ -766,7 +1124,7 @@ pub fn apply_settings(app: &Host, alcor: &AlcorSettings) {
         if should_restart {
             let cfg = ReplayConfig::from(&alcor.replay);
             if let Ok(mut rep) = st.replay.lock() {
-                if rep.is_active() {
+                if rep.is_active() && !rep.is_recording() {
                     rep.restart_with_config(cfg, preserve_device);
                     if let Ok(mut cur) = st.active_replay_params.lock() {
                         *cur = Some(next_params);
@@ -774,6 +1132,7 @@ pub fn apply_settings(app: &Host, alcor: &AlcorSettings) {
                 }
             }
         }
+        notify_record_tick();
     }
     if let Some(hwnd) = app.get_window("main").and_then(|w| w.hwnd().ok()) {
         // Marshal RegisterHotKey onto main_hwnd's owning UI thread: Win32 rejects
@@ -803,13 +1162,116 @@ pub fn sync_theme(app: &Host) {
     }
 }
 
+/// Loads the cached `(big, small)` HICON handles for Alcor from the embedded
+/// PE icon resource (`1`), falling back to parsing the bundled `icon.ico` bytes
+/// in memory so the icon is never lost even if resource lookup fails.
+fn cached_app_icons() -> (isize, isize) {
+    use std::sync::OnceLock;
+    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateIconFromResourceEx, GetSystemMetrics, IMAGE_ICON, LR_DEFAULTCOLOR, LR_SHARED,
+        LoadImageW, LookupIconIdFromDirectoryEx, SM_CXICON, SM_CXSMICON, SM_CYICON, SM_CYSMICON,
+    };
+    use windows::core::PCWSTR;
+
+    static ICONS: OnceLock<(isize, isize)> = OnceLock::new();
+    *ICONS.get_or_init(|| unsafe {
+        let big_w = GetSystemMetrics(SM_CXICON).max(48);
+        let big_h = GetSystemMetrics(SM_CYICON).max(48);
+        let sm_w = GetSystemMetrics(SM_CXSMICON).max(16);
+        let sm_h = GetSystemMetrics(SM_CYSMICON).max(16);
+
+        let mut big_hicon = 0isize;
+        let mut sm_hicon = 0isize;
+
+        if let Ok(module) = GetModuleHandleW(None) {
+            let resource = PCWSTR(1usize as *const u16);
+            let flags = LR_DEFAULTCOLOR | LR_SHARED;
+            if let Ok(big) =
+                LoadImageW(Some(module.into()), resource, IMAGE_ICON, big_w, big_h, flags)
+            {
+                big_hicon = big.0 as isize;
+            }
+            if let Ok(small) =
+                LoadImageW(Some(module.into()), resource, IMAGE_ICON, sm_w, sm_h, flags)
+            {
+                sm_hicon = small.0 as isize;
+            }
+        }
+
+        if big_hicon == 0 || sm_hicon == 0 {
+            const RAW_ICO: &[u8] = include_bytes!("../../../resources/icons/icon.ico");
+            let load_from_ico = |w: i32, h: i32| -> isize {
+                let offset =
+                    LookupIconIdFromDirectoryEx(RAW_ICO.as_ptr(), true, w, h, LR_DEFAULTCOLOR);
+                if offset > 0 && (offset as usize) < RAW_ICO.len() {
+                    CreateIconFromResourceEx(
+                        &RAW_ICO[offset as usize..],
+                        true,
+                        0x00030000,
+                        w,
+                        h,
+                        LR_DEFAULTCOLOR,
+                    )
+                    .map(|h| h.0 as isize)
+                    .unwrap_or(0)
+                } else {
+                    0
+                }
+            };
+            if big_hicon == 0 {
+                big_hicon = load_from_ico(big_w, big_h);
+            }
+            if sm_hicon == 0 {
+                sm_hicon = load_from_ico(sm_w, sm_h);
+            }
+        }
+        (big_hicon, sm_hicon)
+    })
+}
+
+/// Applies Alcor's embedded icon directly onto both the main HWND (`WM_SETICON`)
+/// and its window class (`GCLP_HICON` / `GCLP_HICONSM`), and permits `WM_GETICON`
+/// across UIPI so Medium-integrity Explorer always renders the Alcor taskbar icon
+/// even when Alcor runs elevated or after Explorer restarts.
+pub(crate) fn apply_window_icon(hwnd: windows::Win32::Foundation::HWND) {
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        ChangeWindowMessageFilterEx, GCLP_HICON, GCLP_HICONSM, ICON_BIG, ICON_SMALL, MSGFLT_ALLOW,
+        SendMessageW, SetClassLongPtrW, WM_GETICON, WM_SETICON,
+    };
+
+    let (big, small) = cached_app_icons();
+    unsafe {
+        let _ = ChangeWindowMessageFilterEx(hwnd, WM_GETICON, MSGFLT_ALLOW, None);
+        if big != 0 {
+            let _ = SendMessageW(
+                hwnd,
+                WM_SETICON,
+                Some(WPARAM(ICON_BIG as usize)),
+                Some(LPARAM(big)),
+            );
+            let _ = SetClassLongPtrW(hwnd, GCLP_HICON, big);
+        }
+        if small != 0 {
+            let _ = SendMessageW(
+                hwnd,
+                WM_SETICON,
+                Some(WPARAM(ICON_SMALL as usize)),
+                Some(LPARAM(small)),
+            );
+            let _ = SetClassLongPtrW(hwnd, GCLP_HICONSM, small);
+        }
+    }
+}
+
 /// Forwarded from main_wndproc when Explorer finishes initializing or restarts (`TaskbarCreated`).
 pub fn on_taskbar_created(app: &Host) {
     if let Some(hwnd) = app
         .get_window("main")
         .and_then(|window| window.hwnd().ok())
     {
-        crate::platform::apply_window_icon(hwnd);
+        apply_window_icon(hwnd);
     }
     if let Some(st) = STATE.get() {
         let settings = app.settings().get();
@@ -832,6 +1294,7 @@ pub fn on_display_change(app: &Host) {
         if let Ok(mut cached) = st.cached_admission.lock() {
             *cached = None;
         }
+        st.media_widget.notify_display_change();
     }
     let generation = DISPLAY_CHANGE_GEN.fetch_add(1, Ordering::AcqRel) + 1;
     let app_c = app.clone();
@@ -864,6 +1327,30 @@ pub fn on_display_change(app: &Host) {
                 }
             };
             if !switched_primary {
+                // Also handle Scheme 1 unplug of an explicitly selected fixed device even when
+                // Windows' primary display itself did not change.
+                let target_mon = app_c.settings().get().alcor.replay.target_monitor;
+                if let Some(dev) = target_mon.strip_prefix("device:") {
+                    let connected = alcor_screenshot::list_connected_displays()
+                        .iter()
+                        .any(|d| d.device_name.eq_ignore_ascii_case(dev));
+                    if !connected {
+                        if let Some(st) = STATE.get() {
+                            if is_recording() {
+                                if let Ok(mut rep) = st.replay.lock() {
+                                    rep.stop_recording(RecordStopReason::DisplaySwitched);
+                                }
+                            }
+                            if is_replay_active() {
+                                switch_replay_to_primary_after_display_change(
+                                    &app_c,
+                                    st,
+                                    &new_primary,
+                                );
+                            }
+                        }
+                    }
+                }
                 return;
             }
 
@@ -877,64 +1364,89 @@ pub fn on_display_change(app: &Host) {
                 app_c.emit(crate::native_runtime::HostEvent::AlcorSettingsChanged);
             }
 
-            // 2. If Instant Replay was active, silently restart recording from scratch on the
-            //    new primary display (zero prompt popup).
-            if !is_replay_active() {
-                return;
-            }
-            let Some(st) = STATE.get() else { return };
-            let already_on_new = st
-                .replay
-                .lock()
-                .ok()
-                .and_then(|rep| rep.captured_device_name())
-                .is_some_and(|cur| cur.eq_ignore_ascii_case(&new_primary));
-            if already_on_new {
-                return;
+            // 2. Scheme 1 for Recording & Replay:
+            //    If the user selected a specific `device:` monitor that is still connected,
+            //    neither Recording nor Replay is affected by a primary-display switch.
+            let target_mon = app_c.settings().get().alcor.replay.target_monitor;
+            if let Some(dev) = target_mon.strip_prefix("device:") {
+                let still_connected = alcor_screenshot::list_connected_displays()
+                    .iter()
+                    .any(|d| d.device_name.eq_ignore_ascii_case(dev));
+                if still_connected {
+                    return;
+                }
             }
 
-            match probe_hardware_encoder_admission_for_device(&new_primary) {
-                AdmissionResult::Supported { .. } => {
-                    let replay_settings = app_c.settings().get().alcor.replay;
-                    let cfg = ReplayConfig::from(&replay_settings);
-                    if let Ok(mut rep) = st.replay.lock() {
-                        if rep.is_active() {
-                            rep.switch_to_device(cfg, new_primary);
-                        }
-                    }
+            let Some(st) = STATE.get() else { return };
+            // Conservative policy for Manual Recording: finalize & save immediately with amber toast.
+            if is_recording() {
+                if let Ok(mut rep) = st.replay.lock() {
+                    rep.stop_recording(RecordStopReason::DisplaySwitched);
                 }
-                AdmissionResult::Unsupported {
-                    adapter_name,
-                    reason,
-                } => {
-                    if let Ok(mut rep) = st.replay.lock() {
-                        if rep.is_active() {
-                            rep.stop_silent();
-                        }
-                    }
-                    REPLAY_ACTIVE.store(false, Ordering::Release);
-                    persist_replay_enabled(&app_c, false);
-                    super::sync_tray_badge();
-                    app_c.emit(crate::native_runtime::HostEvent::AlcorSettingsChanged);
-                    st.popups.show_status(
-                        format!("{adapter_name}: {reason}"),
-                        StatusTone::Info,
-                        4500,
-                    );
-                }
+            }
+
+            // Instant Replay silently switches to the new primary display.
+            if is_replay_active() {
+                switch_replay_to_primary_after_display_change(&app_c, st, &new_primary);
             }
         })
         .ok();
 }
 
+fn switch_replay_to_primary_after_display_change(app_c: &Host, st: &AlcorState, new_primary: &str) {
+    let already_on_new = st
+        .replay
+        .lock()
+        .ok()
+        .and_then(|rep| rep.captured_device_name())
+        .is_some_and(|cur| cur.eq_ignore_ascii_case(new_primary));
+    if already_on_new {
+        return;
+    }
+
+    match probe_hardware_encoder_admission_for_device(new_primary) {
+        AdmissionResult::Supported { .. } => {
+            let replay_settings = app_c.settings().get().alcor.replay;
+            let cfg = ReplayConfig::from(&replay_settings);
+            if let Ok(mut rep) = st.replay.lock() {
+                if rep.is_active() {
+                    rep.switch_to_device(cfg, new_primary.to_string());
+                }
+            }
+        }
+        AdmissionResult::Unsupported {
+            adapter_name,
+            reason,
+        } => {
+            if let Ok(mut rep) = st.replay.lock() {
+                if rep.is_active() {
+                    rep.stop_silent();
+                }
+            }
+            REPLAY_ACTIVE.store(false, Ordering::Release);
+            persist_replay_enabled(app_c, false);
+            super::sync_tray_badge();
+            app_c.emit(crate::native_runtime::HostEvent::AlcorSettingsChanged);
+            let rep_cfg = app_c.settings().get().alcor.replay;
+            st.popups.show_channel_status(
+                "replay_state",
+                alcor_core::tr!(
+                    "alcor.status.replayFailed",
+                    reason = format!("{adapter_name}: {reason}")
+                ),
+                StatusTone::Error,
+                rep_cfg.toast_duration_ms,
+                rep_cfg.toast_position,
+                None,
+            );
+        }
+    }
+}
+
 pub(super) fn sync_hotkeys_on_main_thread(main_hwnd: HWND, app: &Host, notify_conflict: bool) {
     let alcor = app.settings().get().alcor;
-    let has_ll_hook = STATE
-        .get()
-        .and_then(|st| st._lock_hook.lock().ok().map(|g| g.is_some()))
-        .unwrap_or(false);
     let mut ll_list = Vec::new();
-    let mut conflict_mask: u8 = 0;
+    let mut conflict_mask: u16 = 0;
     let mut reg = |id: i32, combo: &str, name: &str| {
         unsafe {
             let _ = UnregisterHotKey(Some(main_hwnd), id);
@@ -945,50 +1457,61 @@ pub(super) fn sync_hotkeys_on_main_thread(main_hwnd: HWND, app: &Host, notify_co
         }
         match parse_hotkey(trimmed) {
             Ok(acc) => {
-                if has_ll_hook {
-                    // Use ONLY our dedicated WH_KEYBOARD_LL hook with paired key-down + key-up
-                    // suppression so games NEVER see an orphaned F10 key-up (which triggers
-                    // SC_KEYMENU and temporarily stalls game keyboard input).
-                    ll_list.push(LlHotkey {
-                        id,
-                        mods: acc.modifiers() & 0x0F,
-                        vk: u16::from(acc.virtual_key()),
-                        consume: true,
-                    });
-                    log::info!("alcor hotkey registered (LL): {name} = {trimmed}");
-                } else {
-                    let mods = HOT_KEY_MODIFIERS(acc.modifiers()) | MOD_NOREPEAT;
-                    let res = unsafe {
-                        RegisterHotKey(Some(main_hwnd), id, mods, u32::from(acc.virtual_key()))
-                    };
-                    match res {
-                        Ok(()) => {
-                            log::info!("alcor hotkey registered: {name} = {trimmed}");
-                        }
-                        Err(e) => {
-                            conflict_mask |= hotkey_conflict_bit(id);
-                            let code = (e.code().0 as u32) & 0xFFFF;
-                            log::warn!(
-                                "alcor hotkey RegisterHotKey failed: {name} = {trimmed} (code={code})"
-                            );
-                            if notify_conflict && code == ERROR_HOTKEY_ALREADY_REGISTERED.0 {
-                                if let Some(st) = STATE.get() {
-                                    st.popups.show_status(
-                                        alcor_core::tr!("alcor.status.hotkeyBusy", key = trimmed),
-                                        StatusTone::Info,
-                                        3000,
-                                    );
-                                }
+                // Primary path: Win32 kernel RegisterHotKey (MOD_NOREPEAT).
+                // Processed in kernel before game DirectInput / Riot Vanguard / ACE, preventing
+                // in-game F10 conflicts (e.g. League of Legends report key) and surviving UIPI.
+                let mods = HOT_KEY_MODIFIERS(acc.modifiers()) | MOD_NOREPEAT;
+                let res = unsafe {
+                    RegisterHotKey(Some(main_hwnd), id, mods, u32::from(acc.virtual_key()))
+                };
+                match res {
+                    Ok(()) => {
+                        log::info!("alcor hotkey registered (Win32): {name} = {trimmed}");
+                    }
+                    Err(e) => {
+                        conflict_mask |= hotkey_conflict_bit(id);
+                        let code = (e.code().0 as u32) & 0xFFFF;
+                        log::warn!(
+                            "alcor hotkey RegisterHotKey failed: {name} = {trimmed} (code={code})"
+                        );
+                        if notify_conflict && code == ERROR_HOTKEY_ALREADY_REGISTERED.0 {
+                            if let Some(st) = STATE.get() {
+                                st.popups.show_channel_status(
+                                    "hotkey_busy",
+                                    alcor_core::tr!("alcor.status.hotkeyBusy", key = trimmed),
+                                    StatusTone::Warn,
+                                    3000,
+                                    app.settings().get().alcor.replay.toast_position,
+                                    None,
+                                );
                             }
                         }
                     }
                 }
+                // Secondary fallback: non-consuming WH_KEYBOARD_LL (300ms dedup in handle_hotkey).
+                // Never swallows keys (`consume: false`) so F10 / Alt never cause SC_KEYMENU stalls.
+                ll_list.push(LlHotkey {
+                    id,
+                    mods: acc.modifiers() & 0x0F,
+                    vk: u16::from(acc.virtual_key()),
+                    consume: false,
+                });
             }
             Err(e) => {
                 log::warn!("alcor hotkey parse failed: {name} = {trimmed} ({e:?})");
             }
         }
     };
+    reg(
+        HOTKEY_RECORD_TOGGLE,
+        &alcor.replay.record_hotkey_toggle,
+        "record_toggle",
+    );
+    reg(
+        HOTKEY_RECORD_PAUSE,
+        &alcor.replay.record_hotkey_pause,
+        "record_pause",
+    );
     reg(
         HOTKEY_REPLAY_TOGGLE,
         &alcor.replay.hotkey_toggle,
@@ -1012,6 +1535,23 @@ pub(super) fn sync_hotkeys_on_main_thread(main_hwnd: HWND, app: &Host, notify_co
         &alcor.desktop_preset_hotkey,
         "desk_preset_cycle",
     );
+    if alcor.stutter_trace.enabled {
+        reg(
+            HOTKEY_STUTTER_MARK,
+            &alcor.stutter_trace.mark_stutter_hotkey,
+            "stutter_mark",
+        );
+        reg(
+            HOTKEY_GAME_ENTERED,
+            &alcor.stutter_trace.mark_game_start_hotkey,
+            "game_entered",
+        );
+    } else {
+        unsafe {
+            let _ = UnregisterHotKey(Some(main_hwnd), HOTKEY_STUTTER_MARK);
+            let _ = UnregisterHotKey(Some(main_hwnd), HOTKEY_GAME_ENTERED);
+        }
+    }
     HOTKEY_CONFLICT_MASK.store(conflict_mask, Ordering::Release);
     if let Some((id, mods, vk)) = super::hotkey::active_ll_hotkey(app) {
         ll_list.push(LlHotkey {
@@ -1022,9 +1562,40 @@ pub(super) fn sync_hotkeys_on_main_thread(main_hwnd: HWND, app: &Host, notify_co
         });
     }
     if let Some(st) = STATE.get() {
-        if let Ok(hook_guard) = st._lock_hook.lock() {
-            if let Some(ref hook) = *hook_guard {
-                hook.set_hotkeys(ll_list);
+        let need_ll_hook = alcor.lock_keys.enabled || !ll_list.is_empty();
+        if let Ok(mut hook_guard) = st._lock_hook.lock() {
+            if need_ll_hook {
+                if hook_guard.is_none() {
+                    let popups_lock = st.popups.clone();
+                    let hwnd_raw = st.main_hwnd_raw;
+                    *hook_guard = LockKeysHook::install(
+                        st.lock_enabled.clone(),
+                        st.lock_suppress_fs.clone(),
+                        Arc::new(move |ev| {
+                            popups_lock.show_lock_key(ev);
+                        }),
+                        Arc::new(move |hotkey_id| {
+                            if hwnd_raw != 0 {
+                                unsafe {
+                                    let _ = PostMessageW(
+                                        Some(HWND(hwnd_raw as *mut _)),
+                                        WM_HOTKEY,
+                                        WPARAM(hotkey_id as usize),
+                                        LPARAM(0),
+                                    );
+                                }
+                            }
+                        }),
+                    )
+                    .ok();
+                }
+                if let Some(ref hook) = *hook_guard {
+                    hook.set_hotkeys(ll_list);
+                }
+            } else if hook_guard.is_some() {
+                // Uninstall WH_KEYBOARD_LL completely when Lock Keys is off and no hotkeys are bound:
+                // zero global keystroke context-switches and zero idle hook thread.
+                *hook_guard = None;
             }
         }
     }
@@ -1058,6 +1629,136 @@ pub fn toggle_replay(app: &Host) {
     app.emit(crate::native_runtime::HostEvent::AlcorSettingsChanged);
 }
 
+pub fn toggle_record(app: &Host) {
+    let Some(st) = STATE.get() else { return };
+    if is_saving_record() {
+        return;
+    }
+    if cancel_record_countdown(Some(app)) {
+        return;
+    }
+    let replay_settings = app.settings().get().alcor.replay;
+    let already_recording = st
+        .replay
+        .lock()
+        .map(|rep| rep.is_recording())
+        .unwrap_or(false);
+    if already_recording {
+        if let Ok(mut rep) = st.replay.lock() {
+            rep.stop_recording(RecordStopReason::Manual);
+        }
+        notify_record_tick();
+        super::sync_tray_badge();
+        app.emit(crate::native_runtime::HostEvent::AlcorSettingsChanged);
+        return;
+    }
+
+    let hw_supported = matches!(
+        probe_replay_admission_cached(false),
+        AdmissionResult::Supported { .. }
+    );
+    if replay_settings.record_countdown && hw_supported {
+        let my_gen = RECORD_COUNTDOWN_GEN.fetch_add(1, Ordering::AcqRel) + 1;
+        let target_monitor = replay_settings.target_monitor.clone();
+        RECORD_COUNTDOWN_SECS.store(3, Ordering::Release);
+        st.popups.update_record_countdown(3, target_monitor.clone());
+        super::sync_tray_badge();
+        app.emit(crate::native_runtime::HostEvent::AlcorSettingsChanged);
+
+        let app_c = app.clone();
+        let spawned = std::thread::Builder::new()
+            .name("alcor-rec-countdown".into())
+            .spawn(move || {
+                for step in [3u8, 2u8, 1u8] {
+                    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+                    let (lock, cvar) = record_countdown_signal();
+                    let Ok(mut guard) = lock.lock() else {
+                        return;
+                    };
+                    loop {
+                        if RECORD_COUNTDOWN_GEN.load(Ordering::Acquire) != my_gen
+                            || RECORD_TICK_STOP.load(Ordering::Acquire)
+                        {
+                            return;
+                        }
+                        let now = std::time::Instant::now();
+                        if now >= deadline {
+                            break;
+                        }
+                        let (g, _) = cvar.wait_timeout(guard, deadline - now).unwrap_or_else(|e| e.into_inner());
+                        guard = g;
+                    }
+                    drop(guard);
+
+                    if RECORD_COUNTDOWN_GEN.load(Ordering::Acquire) != my_gen
+                        || RECORD_TICK_STOP.load(Ordering::Acquire)
+                    {
+                        return;
+                    }
+                    if step > 1 {
+                        let next = step - 1;
+                        RECORD_COUNTDOWN_SECS.store(next, Ordering::Release);
+                        if let Some(st) = STATE.get() {
+                            st.popups
+                                .update_record_countdown(next, target_monitor.clone());
+                        }
+                        app_c.emit(crate::native_runtime::HostEvent::AlcorSettingsChanged);
+                    }
+                }
+
+                if RECORD_COUNTDOWN_GEN.load(Ordering::Acquire) != my_gen
+                    || RECORD_TICK_STOP.load(Ordering::Acquire)
+                {
+                    return;
+                }
+                RECORD_COUNTDOWN_SECS.store(0, Ordering::Release);
+                let Some(st) = STATE.get() else { return };
+                st.popups.update_record_countdown(0, String::new());
+                let latest_settings = app_c.settings().get().alcor.replay;
+                let cfg = ReplayConfig::from(&latest_settings);
+                SUPPRESS_RECORD_STARTED_TOAST.store(true, Ordering::Release);
+                if let Ok(mut rep) = st.replay.lock()
+                    && !rep.is_recording()
+                {
+                    rep.start_recording(cfg);
+                }
+                notify_record_tick();
+                super::sync_tray_badge();
+                app_c.emit(crate::native_runtime::HostEvent::AlcorSettingsChanged);
+            })
+            .is_ok();
+        if spawned {
+            return;
+        }
+        // Fallback: start immediately if thread spawn fails.
+        RECORD_COUNTDOWN_SECS.store(0, Ordering::Release);
+        st.popups.update_record_countdown(0, String::new());
+    }
+
+    SUPPRESS_RECORD_STARTED_TOAST.store(false, Ordering::Release);
+    let cfg = ReplayConfig::from(&replay_settings);
+    if let Ok(mut rep) = st.replay.lock()
+        && !rep.is_recording()
+    {
+        rep.start_recording(cfg);
+    }
+    notify_record_tick();
+    super::sync_tray_badge();
+    app.emit(crate::native_runtime::HostEvent::AlcorSettingsChanged);
+}
+
+pub fn toggle_record_pause(app: &Host) {
+    let Some(st) = STATE.get() else { return };
+    if !is_recording() {
+        return;
+    }
+    if let Ok(mut rep) = st.replay.lock() {
+        rep.toggle_record_pause();
+    }
+    notify_record_tick();
+    app.emit(crate::native_runtime::HostEvent::AlcorSettingsChanged);
+}
+
 pub fn save_replay(app: &Host) {
     let Some(st) = STATE.get() else { return };
     let replay_cfg = app.settings().get().alcor.replay;
@@ -1072,9 +1773,9 @@ pub fn show_status_toast(_app: &Host, tone: StatusTone, title: &str, body: &str)
     let msg = if body.is_empty() {
         title.to_owned()
     } else {
-        format!("{title} · {body}")
+        format!("{title}：{body}")
     };
-    st.popups.show_status(msg, tone, 2800);
+    st.popups.show_status(msg, tone, 2000);
 }
 
 /// Shows the Alcor floating light toast for a sustained DC high-drain background process,
@@ -1092,9 +1793,10 @@ pub fn show_drain_alert_toast(app: &Host, ev: super::alcor_drain_alert::DrainAle
     let name_view = ev.name.clone();
     let pid_ign = ev.pid;
     let birth_ign = ev.create_time;
-    st.popups.show_status_with_actions_at(
+    st.popups.show_channel_actions(
+        "drain_alert",
         text,
-        StatusTone::Info,
+        StatusTone::Warn,
         power.drain_alert_duration_ms.clamp(500, 10_000),
         power.drain_alert_position,
         vec![
@@ -1131,14 +1833,21 @@ pub fn take_screenshot(app: &Host) {
     let toast_pos = sc.toast_position;
     let toast_dur = sc.toast_duration_ms;
     alcor_screenshot::capture_async(sc, move |res| match res {
-        Ok(path) => {
-            let fname = path
+        Ok(ok) => {
+            let fname = ok
+                .path
                 .file_name()
                 .and_then(|n| n.to_str())
                 .unwrap_or("screenshot.png");
-            let on_click = build_reveal_click_callback(&path, click_mode);
-            popups.show_status_clickable_at(
-                alcor_core::tr!("alcor.status.screenshotSaved", name = fname),
+            let on_click = build_reveal_click_callback(&ok.path, click_mode);
+            let msg = if ok.copied_to_clipboard {
+                alcor_core::tr!("alcor.status.screenshotSavedAndCopied", name = fname)
+            } else {
+                alcor_core::tr!("alcor.status.screenshotSaved", name = fname)
+            };
+            popups.show_channel_status(
+                "screenshot",
+                msg,
                 StatusTone::Success,
                 toast_dur,
                 toast_pos,
@@ -1146,12 +1855,15 @@ pub fn take_screenshot(app: &Host) {
             );
         }
         Err(err) => {
-            alcor_core::diagnostics::warn("quick screenshot", &err);
-            popups.show_status_at(
-                alcor_core::tr!("alcor.status.screenshotFailed"),
+            alcor_core::diagnostics::warn("quick screenshot", &err.detail);
+            let reason = localize_media_reason(err.reason_key);
+            popups.show_channel_status(
+                "screenshot",
+                alcor_core::tr!("alcor.status.screenshotFailedReason", reason = reason),
                 StatusTone::Error,
-                toast_dur.max(2000),
+                toast_dur.max(2500),
                 toast_pos,
+                None,
             );
         }
     });
@@ -1186,13 +1898,13 @@ pub fn toggle_gamebar(app: &Host) {
     app.emit(crate::native_runtime::HostEvent::AlcorSettingsChanged);
     if let Some(st) = STATE.get() {
         let alcor_cfg = app.settings().get().alcor;
-        st.popups.show_status_at(
+        st.popups.show_channel_status(
+            "desktop_state",
             if next_enabled {
                 alcor_core::tr!("alcor.status.desktopOn")
             } else {
                 alcor_core::tr!("alcor.status.desktopOff")
             },
-            // Green for enabled, Red for disabled
             if next_enabled {
                 StatusTone::Success
             } else {
@@ -1200,6 +1912,7 @@ pub fn toggle_gamebar(app: &Host) {
             },
             alcor_cfg.desktop_toast_duration_ms,
             alcor_cfg.desktop_toast_position,
+            None,
         );
     }
 }
@@ -1234,17 +1947,20 @@ pub fn cycle_desk_preset(app: &Host) {
     app.emit(crate::native_runtime::HostEvent::AlcorSettingsChanged);
     if let Some(st) = STATE.get() {
         let alcor_cfg = app.settings().get().alcor;
-        st.popups.show_status_at(
+        st.popups.show_channel_status(
+            "desktop_preset",
             alcor_core::tr!("alcor.status.presetSwitched", name = display_name),
             StatusTone::Info,
             alcor_cfg.desktop_toast_duration_ms,
             alcor_cfg.desktop_toast_position,
+            None,
         );
     }
 }
 
 /// Handles `WM_HOTKEY` dispatched from the main window (either Win32 `RegisterHotKey`
-/// or our fullscreen-safe `WH_KEYBOARD_LL` hook); deduplicates within 300ms per ID.
+/// or our non-consuming `WH_KEYBOARD_LL` fallback); deduplicates within 300ms per ID and
+/// dispatches work asynchronously so `main_hwnd`'s message pump returns in < 0.1ms.
 pub fn handle_hotkey(app: &Host, id: i32) -> bool {
     if !matches!(
         id,
@@ -1253,15 +1969,23 @@ pub fn handle_hotkey(app: &Host, id: i32) -> bool {
             | HOTKEY_GAMEBAR_TOGGLE
             | HOTKEY_SCREENSHOT
             | HOTKEY_DESK_PRESET_CYCLE
+            | HOTKEY_RECORD_TOGGLE
+            | HOTKEY_RECORD_PAUSE
+            | HOTKEY_STUTTER_MARK
+            | HOTKEY_GAME_ENTERED
     ) {
         return false;
     }
-    static LAST_FIRED: Mutex<[(i32, Option<std::time::Instant>); 5]> = Mutex::new([
+    static LAST_FIRED: Mutex<[(i32, Option<std::time::Instant>); 9]> = Mutex::new([
         (HOTKEY_REPLAY_TOGGLE, None),
         (HOTKEY_REPLAY_SAVE, None),
         (HOTKEY_GAMEBAR_TOGGLE, None),
         (HOTKEY_SCREENSHOT, None),
         (HOTKEY_DESK_PRESET_CYCLE, None),
+        (HOTKEY_RECORD_TOGGLE, None),
+        (HOTKEY_RECORD_PAUSE, None),
+        (HOTKEY_STUTTER_MARK, None),
+        (HOTKEY_GAME_ENTERED, None),
     ]);
     if let Ok(mut table) = LAST_FIRED.lock() {
         let now = std::time::Instant::now();
@@ -1277,28 +2001,98 @@ pub fn handle_hotkey(app: &Host, id: i32) -> bool {
             }
         }
     }
-    match id {
-        HOTKEY_REPLAY_TOGGLE => {
-            toggle_replay(app);
-            true
-        }
-        HOTKEY_REPLAY_SAVE => {
-            save_replay(app);
-            true
-        }
-        HOTKEY_GAMEBAR_TOGGLE => {
-            toggle_gamebar(app);
-            true
-        }
-        HOTKEY_SCREENSHOT => {
-            take_screenshot(app);
-            true
-        }
-        HOTKEY_DESK_PRESET_CYCLE => {
-            cycle_desk_preset(app);
-            true
-        }
-        _ => false,
+    let app_async = app.clone();
+    let _ = std::thread::Builder::new()
+        .name("alcor-hk-exec".into())
+        .spawn(move || match id {
+            HOTKEY_RECORD_TOGGLE => toggle_record(&app_async),
+            HOTKEY_RECORD_PAUSE => toggle_record_pause(&app_async),
+            HOTKEY_REPLAY_TOGGLE => toggle_replay(&app_async),
+            HOTKEY_REPLAY_SAVE => save_replay(&app_async),
+            HOTKEY_GAMEBAR_TOGGLE => toggle_gamebar(&app_async),
+            HOTKEY_SCREENSHOT => take_screenshot(&app_async),
+            HOTKEY_DESK_PRESET_CYCLE => cycle_desk_preset(&app_async),
+            HOTKEY_STUTTER_MARK => {
+                let alcor = app_async.settings().get().alcor;
+                if alcor_app::stutter_trace::mark_manual_stutter(
+                    &alcor.stutter_trace,
+                    is_replay_active(),
+                ) {
+                    if let Some(st) = STATE.get() {
+                        st.popups.show_channel_status(
+                            "stutter_mark",
+                            alcor_core::tr!("system.stutter.toastMarked"),
+                            StatusTone::Info,
+                            alcor.replay.toast_duration_ms.clamp(500, 5000),
+                            alcor.replay.toast_position,
+                            None,
+                        );
+                    }
+                }
+            }
+            HOTKEY_GAME_ENTERED => {
+                let alcor = app_async.settings().get().alcor;
+                if alcor_app::stutter_trace::mark_game_entered(&alcor.stutter_trace) {
+                    if let Some(st) = STATE.get() {
+                        st.popups.show_channel_status(
+                            "game_entered",
+                            alcor_core::tr!("system.stutter.toastEntered"),
+                            StatusTone::Info,
+                            alcor.replay.toast_duration_ms.clamp(500, 5000),
+                            alcor.replay.toast_position,
+                            None,
+                        );
+                    }
+                }
+            }
+            _ => {}
+        });
+    true
+}
+
+/// Feeds a live sampler snapshot into Fault Trace & Game Stutter Trace (zero-cost when OFF).
+pub fn ingest_trace_sample(app: &Host, snap: &alcor_core::Snapshot) {
+    let alcor = app.settings().get().alcor;
+    if !alcor.fault_trace.enabled && !alcor.stutter_trace.enabled {
+        return;
+    }
+    let (etw_snap, rtss_snap) = super::alcor_telemetry::latest_fps_for_telemetry();
+    let active_game = etw_snap
+        .as_ref()
+        .filter(|f| f.active && !f.process_name.is_empty())
+        .map(|f| f.process_name.clone());
+    if alcor.fault_trace.enabled {
+        alcor_app::fault_trace::maybe_record_sample(
+            &alcor.fault_trace,
+            snap,
+            active_game.as_deref(),
+        );
+    }
+    if alcor.stutter_trace.enabled {
+        let (fps, low1, ft) = if let Some(r) = rtss_snap {
+            (
+                (r.fps > 0.0).then_some(r.fps),
+                (r.low_1_fps > 0.0).then_some(r.low_1_fps),
+                (r.frametime_ms > 0.0).then_some(r.frametime_ms),
+            )
+        } else if let Some(f) = etw_snap.filter(|f| f.active) {
+            (
+                (f.fps > 0.0).then_some(f.fps),
+                (f.fps_1_percent_low > 0.0).then_some(f.fps_1_percent_low),
+                (f.frametime_ms > 0.0).then_some(f.frametime_ms),
+            )
+        } else {
+            (None, None, None)
+        };
+        alcor_app::stutter_trace::ingest_tick(
+            &alcor.stutter_trace,
+            snap,
+            active_game.as_deref(),
+            fps,
+            low1,
+            ft,
+            is_replay_active(),
+        );
     }
 }
 
@@ -1308,19 +2102,21 @@ fn suspend_replay_for_power(app: &Host) {
     std::thread::spawn(|| {
         let _ = alcor_service::request_fps_control(false, None);
     });
-    if !is_replay_active() {
-        return;
-    }
-    let Some(st) = STATE.get() else { return };
-    if let Ok(mut rep) = st.replay.lock() {
-        if rep.is_active() {
-            REPLAY_SUSPENDED_BY_POWER.store(true, Ordering::Release);
-            rep.stop_silent();
-            REPLAY_ACTIVE.store(false, Ordering::Release);
-            drop(rep);
-            super::sync_tray_badge();
-            app.emit(crate::native_runtime::HostEvent::AlcorSettingsChanged);
-            log::info!("Instant Replay auto-paused for lid-close / display-off / sleep");
+    if let Some(st) = STATE.get() {
+        if let Ok(mut rep) = st.replay.lock() {
+            if rep.is_recording() {
+                // Save live manual recording cleanly before lid-close / sleep so footage is never corrupted.
+                rep.stop_recording(RecordStopReason::DisplaySwitched);
+            }
+            if rep.is_active() {
+                REPLAY_SUSPENDED_BY_POWER.store(true, Ordering::Release);
+                rep.stop_silent();
+                REPLAY_ACTIVE.store(false, Ordering::Release);
+                drop(rep);
+                super::sync_tray_badge();
+                app.emit(crate::native_runtime::HostEvent::AlcorSettingsChanged);
+                log::info!("Instant Replay auto-paused for lid-close / display-off / sleep");
+            }
         }
     }
 }
@@ -1433,8 +2229,11 @@ pub fn handle_power_broadcast_event(app: &Host, event: u32, lparam: isize) {
                     );
                 } else if pbs.PowerSetting == GUID_CONSOLE_DISPLAY_STATE && pbs.DataLength >= 4 {
                     let state = *(pbs.Data.as_ptr() as *const u32);
-                    // 0 = display off, 1 = on, 2 = dimmed
-                    let now_on = state != 0;
+                    // 0 = display off, 1 = on, 2 = dimmed.
+                    // Over Remote Desktop the local console display stays off while the
+                    // remote user actively views the session; never pause display-driven
+                    // sampling or replay for console display-off during RDP.
+                    let now_on = state != 0 || super::session_power::is_remote_session();
                     let was_on = alcor_core::qos::is_display_on();
                     alcor_core::qos::set_display_on(now_on);
                     if !now_on {
@@ -1598,10 +2397,13 @@ fn on_switched_to_dc(app: &Host) {
     // (works immediately without AUMID registration, visible over fullscreen, zero duplicate toast).
     let app_sup = app.clone();
     let app_stop = app.clone();
-    st.popups.show_status_with_actions(
+    let toast_pos = app.settings().get().alcor.replay.toast_position;
+    st.popups.show_channel_actions(
+        "battery_replay",
         alcor_core::tr!("alcor.status.batteryReplay"),
-        StatusTone::Info,
+        StatusTone::Warn,
         12_000,
+        toast_pos,
         vec![
             PopupAction {
                 label: alcor_core::tr!("alcor.status.stopReplayBtn"),
@@ -1632,6 +2434,64 @@ fn on_switched_to_dc(app: &Host) {
             },
         ],
     );
+}
+
+/// 1-FPS EcoQoS worker driving the WDA_EXCLUDEFROMCAPTURE corner recording timer badge.
+/// Completely parked on a Condvar (zero wakeups / 0% CPU) whenever no manual recording is active.
+fn spawn_record_indicator_worker(app: &Host) {
+    RECORD_TICK_STOP.store(false, Ordering::Release);
+    let app_c = app.clone();
+    std::thread::Builder::new()
+        .name("alcor-rec-badge".into())
+        .spawn(move || {
+            alcor_core::qos::apply_background_eco_qos();
+            let mut badge_shown = false;
+            while !RECORD_TICK_STOP.load(Ordering::Acquire) {
+                let Some(st) = STATE.get() else {
+                    std::thread::sleep(std::time::Duration::from_millis(200));
+                    continue;
+                };
+                if !is_recording() {
+                    if badge_shown {
+                        st.popups.update_record_indicator(
+                            false,
+                            false,
+                            0,
+                            app_c.settings().get().alcor.replay.record_indicator_position,
+                        );
+                        badge_shown = false;
+                    }
+                    let (lock, cvar) = record_tick_signal();
+                    if let Ok(guard) = lock.lock() {
+                        drop(cvar.wait(guard));
+                    }
+                    continue;
+                }
+                let rep_cfg = app_c.settings().get().alcor.replay;
+                let (elapsed_secs, _bytes) = record_progress().unwrap_or((0, 0));
+                let visible = rep_cfg.record_indicator;
+                let paused = is_record_paused();
+                st.popups.update_record_indicator(
+                    visible,
+                    paused,
+                    elapsed_secs,
+                    rep_cfg.record_indicator_position,
+                );
+                badge_shown = visible;
+                // Refresh UI elapsed timer when main window is open.
+                if app_c
+                    .get_window("main")
+                    .is_some_and(|w| w.is_visible().unwrap_or(false))
+                {
+                    app_c.emit(crate::native_runtime::HostEvent::AlcorSettingsChanged);
+                }
+                let (lock, cvar) = record_tick_signal();
+                if let Ok(guard) = lock.lock() {
+                    drop(cvar.wait_timeout(guard, std::time::Duration::from_millis(1000)));
+                }
+            }
+        })
+        .ok();
 }
 
 /// Lightweight EcoQoS coordinator for:

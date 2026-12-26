@@ -18,7 +18,14 @@ pub(super) const IGNORED: &str = "leakIgnored";
 /// Where the header's mark is recorded, for its menu.
 pub(super) const MARK: &str = "leak-mark";
 /// Kinds in the order a row with several shows them.
-const KINDS: [LeakKind; 3] = [LeakKind::Handles, LeakKind::Children, LeakKind::Orphans];
+const KINDS: [LeakKind; 6] = [
+    LeakKind::Handles,
+    LeakKind::Memory,
+    LeakKind::NonpagedPool,
+    LeakKind::GpuMemory,
+    LeakKind::Children,
+    LeakKind::Orphans,
+];
 const MAX_IGNORED: usize = 256;
 
 /// Which findings are shown.
@@ -101,6 +108,9 @@ impl LeakAnnotations {
 pub(super) fn kind_str(kind: LeakKind) -> &'static str {
     match kind {
         LeakKind::Handles => "handles",
+        LeakKind::Memory => "memory",
+        LeakKind::NonpagedPool => "nonpagedPool",
+        LeakKind::GpuMemory => "gpuMemory",
         LeakKind::Children => "children",
         LeakKind::Orphans => "orphans",
     }
@@ -123,6 +133,9 @@ pub(super) fn tag_label(kind: LeakKind) -> String {
 fn kind_icon(kind: LeakKind) -> &'static str {
     match kind {
         LeakKind::Handles => "HandleLeakIcon",
+        LeakKind::Memory => "MemoryIcon",
+        LeakKind::NonpagedPool => "KernelIcon",
+        LeakKind::GpuMemory => "GpuIcon",
         LeakKind::Children => "ChildLeakIcon",
         LeakKind::Orphans => "OrphanIcon",
     }
@@ -133,36 +146,77 @@ fn minutes(leak: &Leak) -> String {
     theme::quantity("performance.span.minutes", minutes)
 }
 
+fn format_leak_value(kind: LeakKind, value: f64) -> String {
+    if kind.is_bytes() {
+        theme::memory(value)
+    } else {
+        theme::count(value)
+    }
+}
+
 /// What the finding rests on, in one sentence.
 pub(super) fn describe(leak: &Leak) -> String {
-    let count = theme::count(leak.count as f64);
-    let growth = theme::count(leak.growth as f64);
     let span = minutes(leak);
     match (leak.kind, leak.evidence) {
         (LeakKind::Handles, LeakEvidence::Extreme) if leak.growth > 0 => tr!(
             "processes.leak.handlesExtremeGrowing",
-            handles = count,
-            growth = growth,
+            handles = theme::count(leak.count as f64),
+            growth = theme::count(leak.growth as f64),
             span = span
         ),
-        (LeakKind::Handles, LeakEvidence::Extreme) => {
-            tr!("processes.leak.handlesExtreme", handles = count)
-        }
+        (LeakKind::Handles, LeakEvidence::Extreme) => tr!(
+            "processes.leak.handlesExtreme",
+            handles = theme::count(leak.count as f64)
+        ),
         (LeakKind::Handles, _) => tr!(
             "processes.leak.handlesGrowing",
-            handles = count,
-            growth = growth,
+            handles = theme::count(leak.count as f64),
+            growth = theme::count(leak.growth as f64),
+            span = span
+        ),
+        (LeakKind::Memory, LeakEvidence::Extreme) => tr!(
+            "processes.leak.memoryExtreme",
+            amount = theme::memory(leak.count as f64),
+            growth = theme::memory(leak.growth as f64),
+            span = span
+        ),
+        (LeakKind::Memory, _) => tr!(
+            "processes.leak.memoryGrowing",
+            amount = theme::memory(leak.count as f64),
+            growth = theme::memory(leak.growth as f64),
+            span = span
+        ),
+        (LeakKind::GpuMemory, _) => tr!(
+            "processes.leak.gpuMemoryGrowing",
+            amount = theme::memory(leak.count as f64),
+            growth = theme::memory(leak.growth as f64),
+            span = span
+        ),
+        (LeakKind::NonpagedPool, LeakEvidence::Extreme) if leak.growth > 0 => tr!(
+            "processes.leak.nonpagedPoolExtremeGrowing",
+            amount = theme::memory(leak.count as f64),
+            growth = theme::memory(leak.growth as f64),
+            span = span
+        ),
+        (LeakKind::NonpagedPool, LeakEvidence::Extreme) => tr!(
+            "processes.leak.nonpagedPoolExtreme",
+            amount = theme::memory(leak.count as f64)
+        ),
+        (LeakKind::NonpagedPool, _) => tr!(
+            "processes.leak.nonpagedPoolGrowing",
+            amount = theme::memory(leak.count as f64),
+            growth = theme::memory(leak.growth as f64),
             span = span
         ),
         (LeakKind::Children, _) => tr!(
             "processes.leak.childrenGrowing",
-            children = count,
-            growth = growth,
+            children = theme::count(leak.count as f64),
+            growth = theme::count(leak.growth as f64),
             span = span
         ),
         (LeakKind::Orphans, _) => tr!(
             "processes.leak.orphansIdle",
-            instances = count,
+            instances = theme::count(leak.count as f64),
             name = leak.name,
             span = span
         ),
@@ -171,11 +225,31 @@ pub(super) fn describe(leak: &Leak) -> String {
 
 /// The figure a menu entry ends with.
 fn brief(leak: &Leak) -> String {
-    let count = theme::count(leak.count as f64);
     match leak.kind {
-        LeakKind::Handles => tr!("processes.leak.brief.handles", handles = count),
-        LeakKind::Children => tr!("processes.leak.brief.children", children = count),
-        LeakKind::Orphans => tr!("processes.leak.brief.orphans", instances = count),
+        LeakKind::Handles => tr!(
+            "processes.leak.brief.handles",
+            handles = theme::count(leak.count as f64)
+        ),
+        LeakKind::Memory => tr!(
+            "processes.leak.brief.memory",
+            amount = theme::memory(leak.count as f64)
+        ),
+        LeakKind::NonpagedPool => tr!(
+            "processes.leak.brief.nonpagedPool",
+            amount = theme::memory(leak.count as f64)
+        ),
+        LeakKind::GpuMemory => tr!(
+            "processes.leak.brief.gpuMemory",
+            amount = theme::memory(leak.count as f64)
+        ),
+        LeakKind::Children => tr!(
+            "processes.leak.brief.children",
+            children = theme::count(leak.count as f64)
+        ),
+        LeakKind::Orphans => tr!(
+            "processes.leak.brief.orphans",
+            instances = theme::count(leak.count as f64)
+        ),
     }
 }
 
@@ -332,6 +406,25 @@ impl Desktop {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let leak = self.members_leak(members)?.clone();
+        Some(self.render_leak_card(&leak, "leak-card", cx))
+    }
+
+    /// Performance → Memory page notice when a kernel nonpaged pool leak is active.
+    pub(super) fn nonpaged_pool_leak_card(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let leak = self
+            .leak_alerts()
+            .iter()
+            .find(|l| l.kind == LeakKind::NonpagedPool)?
+            .clone();
+        Some(self.render_leak_card(&leak, "memory-nonpaged-leak-card", cx))
+    }
+
+    fn render_leak_card(
+        &self,
+        leak: &Leak,
+        card_id: &'static str,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let kind = kind_str(leak.kind);
         let p = self.nav.palette;
         let chart = (leak.trend.len() >= 2).then(|| {
@@ -351,11 +444,13 @@ impl Desktop {
             let last = leak.trend.last().map_or(top, |&v| v as f64);
             // Precomputed once per render rather than reallocated inside `canvas` paint.
             let rise: Vec<Option<f64>> = leak.trend.iter().map(|&v| Some(v as f64 - low)).collect();
-            let span = minutes(&leak);
-            let caption = if leak.kind == LeakKind::Handles {
-                tr!("processes.leak.trend.handles", span = span)
-            } else {
-                tr!("processes.leak.trend.children", span = span)
+            let span = minutes(leak);
+            let caption = match leak.kind {
+                LeakKind::Handles => tr!("processes.leak.trend.handles", span = span),
+                LeakKind::Memory => tr!("processes.leak.trend.memory", span = span),
+                LeakKind::NonpagedPool => tr!("processes.leak.trend.nonpagedPool", span = span),
+                LeakKind::GpuMemory => tr!("processes.leak.trend.gpuMemory", span = span),
+                _ => tr!("processes.leak.trend.children", span = span),
             };
             let color = p.io;
             div()
@@ -371,7 +466,11 @@ impl Desktop {
                         .text_size(theme::font(11.))
                         .text_color(p.faint)
                         .child(caption)
-                        .child(format!("{} → {}", theme::count(low), theme::count(last))),
+                        .child(format!(
+                            "{} → {}",
+                            format_leak_value(leak.kind, low),
+                            format_leak_value(leak.kind, last)
+                        )),
                 )
                 .child(
                     div().h(px(32.)).child(
@@ -409,53 +508,132 @@ impl Desktop {
                     ),
                 )
         });
+        let pool_tags_el =
+            (leak.kind == LeakKind::NonpagedPool && !leak.pool_tags.is_empty()).then(|| {
+                let mut list = div()
+                    .mt(px(10.))
+                    .px(px(10.))
+                    .py(px(8.))
+                    .rounded(px(5.))
+                    .bg(p.layer.opacity(0.65))
+                    .border_1()
+                    .border_color(p.stroke)
+                    .flex()
+                    .flex_col()
+                    .gap(px(5.))
+                    .child(
+                        div()
+                            .text_size(theme::font(11.))
+                            .font_weight(theme::LABEL_WEIGHT)
+                            .text_color(p.muted)
+                            .child(label("processes.leak.poolTagsTitle")),
+                    );
+                for (idx, entry) in leak.pool_tags.iter().enumerate() {
+                    let tag_copy = entry.tag.clone();
+                    let tag_toast = entry.tag.clone();
+                    let size_str = theme::memory(entry.nonpaged_bytes as f64);
+                    let copy_btn = div()
+                        .id(ElementId::Name(format!("{card_id}-copy-tag-{idx}").into()))
+                        .px(px(4.))
+                        .py(px(2.))
+                        .rounded(px(4.))
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(p.hover))
+                        .child(icon("CopyIcon", p.muted).size(px(12.)))
+                        .tooltip(|window, cx| {
+                            widgets::tooltip(label("processes.leak.poolTagCopy"), window, cx)
+                        })
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(tag_copy.clone()));
+                            this.notify_toast(
+                                ToastKind::Success,
+                                tr!("processes.leak.poolTagCopied", tag = tag_toast.clone()),
+                            );
+                            cx.notify();
+                        }));
+                    list = list.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .text_size(theme::font(11.5))
+                            .child(
+                                div()
+                                    .px(px(5.))
+                                    .py(px(1.))
+                                    .rounded(px(3.))
+                                    .bg(p.io.opacity(0.14))
+                                    .text_color(p.ink)
+                                    .font_family(theme::mono_font())
+                                    .font_weight(theme::LABEL_WEIGHT)
+                                    .child(entry.tag.clone()),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_color(p.muted)
+                                    .child(entry.component.clone().unwrap_or_default()),
+                            )
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .text_color(p.ink)
+                                    .font_family(theme::mono_font())
+                                    .child(size_str),
+                            )
+                            .child(copy_btn),
+                    );
+                }
+                list
+            });
         let ignore = leak.clone();
         let button = self
             .btn_small(
-                "leak-ignore",
+                format!("{card_id}-ignore"),
                 label("processes.leak.ignore"),
                 None,
                 Tone::Ghost,
             )
             .on_click(cx.listener(move |this, _, _, cx| this.ignore_leak(&ignore, cx)));
-        Some(
-            div()
-                .id("leak-card")
-                .mt(px(14.))
-                .px(px(12.))
-                .py(px(10.))
-                .rounded(px(6.))
-                .border_1()
-                .border_color(p.io.opacity(0.35))
-                .bg(p.io.opacity(0.07))
-                .text_size(theme::font(12.))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.))
-                        .child(icon("WarningIcon", p.io).size(px(14.)).flex_shrink_0())
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .text_size(theme::font(13.))
-                                .font_weight(theme::LABEL_WEIGHT)
-                                .text_color(p.ink)
-                                .child(label(&format!("processes.leak.title.{kind}"))),
-                        )
-                        .child(button),
-                )
-                .child(div().mt(px(6.)).text_color(p.ink).child(describe(&leak)))
-                .children(chart)
-                .child(
-                    div()
-                        .mt(px(8.))
-                        .text_color(p.muted)
-                        .child(label(&format!("processes.leak.advice.{kind}"))),
-                )
-                .into_any_element(),
-        )
+        div()
+            .id(card_id)
+            .mt(px(14.))
+            .px(px(12.))
+            .py(px(10.))
+            .rounded(px(6.))
+            .border_1()
+            .border_color(p.io.opacity(0.35))
+            .bg(p.io.opacity(0.07))
+            .text_size(theme::font(12.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(icon("WarningIcon", p.io).size(px(14.)).flex_shrink_0())
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(theme::font(13.))
+                            .font_weight(theme::LABEL_WEIGHT)
+                            .text_color(p.ink)
+                            .child(label(&format!("processes.leak.title.{kind}"))),
+                    )
+                    .child(button),
+            )
+            .child(div().mt(px(6.)).text_color(p.ink).child(describe(leak)))
+            .children(chart)
+            .children(pool_tags_el)
+            .child(
+                div()
+                    .mt(px(8.))
+                    .text_color(p.muted)
+                    .child(label(&format!("processes.leak.advice.{kind}"))),
+            )
+            .into_any_element()
     }
 
     /// The setting: whether to point leaks out, and the programs set aside.

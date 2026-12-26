@@ -77,7 +77,20 @@
     "test": "Beta",
     "stable": "Stable"
   },
+  "sensorGap": {
+    "off": "Off",
+    "failing": "Unavailable",
+    "unsupported": "Unsupported",
+    "enable": "Enable",
+    "repair": "Repair",
+    "offReason": "Turn on in Settings → Permissions. Requires the privileged service.",
+    "offTitle": "Enable kernel sensors to read temperatures and power",
+    "failingTitle": "Kernel sensors unavailable",
+    "unsupportedTitle": "Kernel sensor reading not supported on this hardware"
+  },
   "pickProgram": "Browse…",
   "pickProgramTitle": "Select program executables",
-  "programFilter": "Programs (*.exe)"
+  "programFilter": "Programs (*.exe)",
+  "apply": "Apply",
+  "clear": "Clear"
 }

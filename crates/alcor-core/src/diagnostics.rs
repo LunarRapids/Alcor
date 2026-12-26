@@ -10,6 +10,11 @@ use std::time::{Duration, Instant};
 mod startup;
 pub use startup::{startup_native, startup_phase, startup_query};
 
+/// Raw DEFLATE compression helper (RFC 1951) reused by diagnostic ZIP packaging.
+pub fn deflate_raw(data: &[u8]) -> Vec<u8> {
+    miniz_oxide::deflate::compress_to_vec(data, 6)
+}
+
 /// Numeric failures must be recorded before they become localized UI text.
 pub fn code(value: u32) -> String {
     let name = match value {

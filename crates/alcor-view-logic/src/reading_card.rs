@@ -24,28 +24,27 @@ pub enum Device {
     Gpu,
     Disk,
     Network,
+    Battery,
 }
 
 impl Device {
-    /// The card a reading opens: its device's. A battery's charge and the
-    /// time since Windows started have none.
+    /// The card a reading opens: its device's. Uptime and frametime have none.
     pub fn of(metric: Metric) -> Option<Self> {
         Some(match metric {
             Metric::Cpu | Metric::CpuTemperature | Metric::CpuClock | Metric::CpuPower => Self::Cpu,
-            Metric::Memory | Metric::MemoryUsed => Self::Memory,
+            Metric::Memory | Metric::MemoryUsed | Metric::MemoryTemperature => Self::Memory,
             Metric::Gpu
             | Metric::GpuTemperature
+            | Metric::GpuHotspot
+            | Metric::GpuMemoryTemperature
             | Metric::GpuMemory
             | Metric::GpuClock
             | Metric::GpuPower
             | Metric::GpuFan => Self::Gpu,
             Metric::Disk | Metric::DiskActive | Metric::DiskTemperature => Self::Disk,
             Metric::Network => Self::Network,
-            Metric::Battery
-            | Metric::BatteryPower
-            | Metric::BatteryRemaining
-            | Metric::Uptime
-            | Metric::Frametime => return None,
+            Metric::Battery | Metric::BatteryPower | Metric::BatteryRemaining => Self::Battery,
+            Metric::BoardFan | Metric::Uptime | Metric::Frametime => return None,
         })
     }
 
@@ -57,6 +56,7 @@ impl Device {
             Self::Gpu => "gpu",
             Self::Disk => "disk",
             Self::Network => "network",
+            Self::Battery => "battery",
         }
     }
 
@@ -73,7 +73,7 @@ impl Device {
     }
 
     /// The reading it shows large: its load, a disk's active time, a
-    /// network's rates.
+    /// network's rates, or battery charge.
     pub fn main(self) -> Metric {
         match self {
             Self::Cpu => Metric::Cpu,
@@ -81,6 +81,7 @@ impl Device {
             Self::Gpu => Metric::Gpu,
             Self::Disk => Metric::DiskActive,
             Self::Network => Metric::Network,
+            Self::Battery => Metric::Battery,
         }
     }
 
@@ -97,13 +98,14 @@ impl Device {
                 (read, write) => Some([read.unwrap_or(0) as f64, write.unwrap_or(0) as f64]),
             },
             Self::Network => Some([p.net_received as f64, p.net_sent as f64]),
+            Self::Battery => Some([(f64::from(p.cpu) + f64::from(p.gpu)).min(100.), 0.]),
         }
     }
 
     /// The most its applications' figures may add up to: a whole
     /// processor; none for amounts and rates.
     fn most(self) -> Option<f64> {
-        (self == Self::Cpu).then_some(100.)
+        matches!(self, Self::Cpu | Self::Battery).then_some(100.)
     }
 }
 
@@ -469,6 +471,7 @@ pub fn summary(
             Device::Gpu => &[Metric::GpuTemperature, Metric::GpuPower],
             Device::Disk => &[Metric::Disk, Metric::DiskTemperature],
             Device::Network => &[],
+            Device::Battery => &[Metric::BatteryPower, Metric::BatteryRemaining],
         }
         .iter()
         .map(|metric| at(*metric)),
@@ -655,6 +658,30 @@ pub fn summary(
                 page(sample.map(|sample| format!("nic:{}", sample.info.id))),
             )
         }
+        Device::Battery => {
+            let bat = hardware.batteries.first();
+            let subtitle = bat
+                .filter(|b| !b.state.is_empty())
+                .map(|b| alcor_core::i18n::text(&format!("performance.battery.state.{}", b.state)))
+                .unwrap_or_default();
+            let health = bat
+                .and_then(|b| match (b.info.designed_capacity, b.info.full_capacity) {
+                    (Some(d), Some(f)) if d > 0 => {
+                        Some(format!("{:.0}%", (f64::from(f) / f64::from(d) * 100.0).clamp(0.0, 100.0)))
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(missing);
+            (
+                subtitle,
+                vec![
+                    stat("power", text(&gauges[1], 0)),
+                    stat("remaining", text(&gauges[2], 0)),
+                    stat("health", health),
+                ],
+                "battery".into(),
+            )
+        }
     };
     Summary {
         subtitle,
@@ -731,7 +758,9 @@ mod tests {
         assert_eq!(Device::of(Metric::GpuFan), Some(Device::Gpu));
         assert_eq!(Device::of(Metric::DiskTemperature), Some(Device::Disk));
         assert_eq!(Device::of(Metric::Network), Some(Device::Network));
-        assert_eq!(Device::of(Metric::Battery), None);
+        assert_eq!(Device::of(Metric::Battery), Some(Device::Battery));
+        assert_eq!(Device::of(Metric::BatteryPower), Some(Device::Battery));
+        assert_eq!(Device::of(Metric::BatteryRemaining), Some(Device::Battery));
         assert_eq!(Device::of(Metric::Uptime), None);
         assert_eq!(Device::of_reading("cpuTemperature"), Some(Device::Cpu));
         assert_eq!(Device::of_reading("diskActive@disk:a"), Some(Device::Disk));

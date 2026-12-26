@@ -1,6 +1,6 @@
-//! Non-system scheduled tasks with logon or boot triggers, enumerated through
-//! the Task Scheduler COM API (`ITaskService`) so the Startup page covers
-//! persistence entries like a streamlined Autoruns.
+//! Non-system scheduled tasks with logon, boot, or time triggers, enumerated
+//! through the Task Scheduler COM API (`ITaskService`) so the Startup page
+//! covers persistence entries like a streamlined Autoruns.
 
 use std::collections::HashSet;
 use std::path::Path;
@@ -8,16 +8,19 @@ use std::path::Path;
 use windows::Win32::Foundation::{CloseHandle, HANDLE, HLOCAL, LocalFree, VARIANT_BOOL};
 use windows::Win32::Security::Authorization::ConvertSidToStringSidW;
 use windows::Win32::Security::{
-    GetTokenInformation, LookupAccountNameW, PSID, SID_NAME_USE, TOKEN_QUERY, TOKEN_USER, TokenUser,
+    GetTokenInformation, LookupAccountNameW, PSID, SID_NAME_USE, SidTypeDomain, TOKEN_QUERY,
+    TOKEN_USER, TokenUser,
 };
+use windows::Win32::System::SystemInformation::{ComputerNameNetBIOS, GetComputerNameExW};
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
 };
 use windows::Win32::System::TaskScheduler::{
     IActionCollection, IExecAction, ILogonTrigger, IPrincipal, IRegisteredTask, ITaskDefinition,
     ITaskService, ITriggerCollection, TASK_ACTION_EXEC, TASK_ACTION_TYPE, TASK_ENUM_HIDDEN,
-    TASK_RUNLEVEL_HIGHEST, TASK_RUNLEVEL_TYPE, TASK_TRIGGER_BOOT, TASK_TRIGGER_LOGON,
-    TASK_TRIGGER_TYPE2, TaskScheduler,
+    TASK_RUNLEVEL_HIGHEST, TASK_RUNLEVEL_TYPE, TASK_TRIGGER_BOOT, TASK_TRIGGER_DAILY,
+    TASK_TRIGGER_LOGON, TASK_TRIGGER_MONTHLY, TASK_TRIGGER_MONTHLYDOW, TASK_TRIGGER_TIME,
+    TASK_TRIGGER_TYPE2, TASK_TRIGGER_WEEKLY, TaskScheduler,
 };
 use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 use windows::Win32::System::Variant::VARIANT;
@@ -44,10 +47,10 @@ const SCRIPT_HOSTS: &[&str] = &[
     "schtasks.exe",
 ];
 
-struct Apartment(bool);
+pub(super) struct Apartment(bool);
 
 impl Apartment {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
         Self(hr.is_ok())
     }
@@ -74,16 +77,42 @@ enum Subject {
 
 #[derive(Debug, Default, Clone, Copy)]
 struct TriggerSummary {
-    has_boot: bool,
-    has_logon: bool,
+    kinds: u8,
     any_user_logon: bool,
     current_user_logon: bool,
     other_user_logon: bool,
 }
 
 impl TriggerSummary {
+    const BOOT: u8 = 1;
+    const LOGON: u8 = 2;
+    const TIME: u8 = 4;
+    const DAILY: u8 = 8;
+    const WEEKLY: u8 = 16;
+    const MONTHLY: u8 = 32;
+
     fn matches_startup(self) -> bool {
-        self.has_boot || self.has_logon
+        self.kinds != 0
+    }
+
+    fn has_boot(self) -> bool {
+        self.kinds & Self::BOOT != 0
+    }
+
+    /// The kinds in display order.
+    fn kinds(self) -> Vec<&'static str> {
+        [
+            (Self::BOOT, "boot"),
+            (Self::LOGON, "logon"),
+            (Self::TIME, "time"),
+            (Self::DAILY, "daily"),
+            (Self::WEEKLY, "weekly"),
+            (Self::MONTHLY, "monthly"),
+        ]
+        .into_iter()
+        .filter(|&(bit, _)| self.kinds & bit != 0)
+        .map(|(_, name)| name)
+        .collect()
     }
 }
 
@@ -321,6 +350,7 @@ fn inspect_task(
         command,
         path,
         location,
+        triggers: triggers.kinds(),
         machine,
         enabled,
         blocked,
@@ -352,10 +382,23 @@ fn read_triggers(
         if unsafe { trigger.Type(&mut kind) }.is_err() {
             continue;
         }
-        if kind == TASK_TRIGGER_BOOT {
-            summary.has_boot = true;
+        let bit = if kind == TASK_TRIGGER_BOOT {
+            TriggerSummary::BOOT
         } else if kind == TASK_TRIGGER_LOGON {
-            summary.has_logon = true;
+            TriggerSummary::LOGON
+        } else if kind == TASK_TRIGGER_TIME {
+            TriggerSummary::TIME
+        } else if kind == TASK_TRIGGER_DAILY {
+            TriggerSummary::DAILY
+        } else if kind == TASK_TRIGGER_WEEKLY {
+            TriggerSummary::WEEKLY
+        } else if kind == TASK_TRIGGER_MONTHLY || kind == TASK_TRIGGER_MONTHLYDOW {
+            TriggerSummary::MONTHLY
+        } else {
+            0
+        };
+        summary.kinds |= bit;
+        if kind == TASK_TRIGGER_LOGON {
             let mut user_id = BSTR::new();
             if let Ok(logon) = trigger.cast::<ILogonTrigger>() {
                 let _ = unsafe { logon.UserId(&mut user_id) };
@@ -402,7 +445,7 @@ fn read_principal(definition: &ITaskDefinition, current_sid: Option<&str>) -> Pr
 fn classify_scope(triggers: TriggerSummary, principal: PrincipalSummary) -> (&'static str, bool) {
     if principal.subject == Some(Subject::SystemService) {
         ("systemTask", true)
-    } else if triggers.has_boot
+    } else if triggers.has_boot()
         || triggers.any_user_logon
         || principal.subject == Some(Subject::BroadGroup)
     {
@@ -433,13 +476,16 @@ fn read_first_exec_action(definition: &ITaskDefinition) -> Option<(String, Optio
         };
         let mut raw_path = BSTR::new();
         let mut raw_args = BSTR::new();
+        let mut raw_dir = BSTR::new();
         if unsafe { exec.Path(&mut raw_path) }.is_err() {
             continue;
         }
         let _ = unsafe { exec.Arguments(&mut raw_args) };
+        let _ = unsafe { exec.WorkingDirectory(&mut raw_dir) };
         if let Some(resolved) = resolve_exec_command(
             &raw_path.display().to_string(),
             &raw_args.display().to_string(),
+            &raw_dir.display().to_string(),
         ) {
             return Some(resolved);
         }
@@ -447,30 +493,26 @@ fn read_first_exec_action(definition: &ITaskDefinition) -> Option<(String, Optio
     None
 }
 
-fn resolve_exec_command(raw_path: &str, raw_args: &str) -> Option<(String, Option<String>)> {
+fn resolve_exec_command(
+    raw_path: &str,
+    raw_args: &str,
+    raw_dir: &str,
+) -> Option<(String, Option<String>)> {
     let expanded_path = super::expand(raw_path.trim());
-    if expanded_path.is_empty() {
+    // Task Scheduler accepts nested quotes around the entire program path.
+    let mut unquoted = expanded_path.trim();
+    for _ in 0..8 {
+        let Some(inner) = unquoted.strip_prefix('"').and_then(|s| s.strip_suffix('"')) else {
+            break;
+        };
+        unquoted = inner.trim();
+    }
+    if unquoted.chars().all(|c| c == '"' || c.is_whitespace()) {
         return None;
     }
     let expanded_args = super::expand(raw_args.trim());
-    let unquoted = expanded_path
-        .strip_prefix('"')
-        .and_then(|rest| rest.strip_suffix('"'))
-        .unwrap_or(&expanded_path)
-        .trim();
-    if unquoted.is_empty() {
-        return None;
-    }
 
-    // If the unquoted `<Command>` already names an existing file or contains no
-    // separators, treat the whole `<Command>` as the executable; otherwise split
-    // embedded arguments the way `CreateProcess` does.
-    if !unquoted.contains([' ', '\t']) || Path::new(unquoted).is_file() {
-        let resolved = if !unquoted.contains('\\') && !unquoted.contains('/') {
-            super::exe_from_command(unquoted).unwrap_or_else(|| unquoted.to_owned())
-        } else {
-            unquoted.to_owned()
-        };
+    if let Some(resolved) = task_program(unquoted, raw_dir) {
         let command = if expanded_args.is_empty() {
             format!("\"{resolved}\"")
         } else {
@@ -479,6 +521,7 @@ fn resolve_exec_command(raw_path: &str, raw_args: &str) -> Option<(String, Optio
         return Some((command, Some(resolved)));
     }
 
+    // Some tasks put arguments in <Command> instead of <Arguments>.
     let exe = super::exe_from_command(&expanded_path);
     let combined = if expanded_args.is_empty() {
         expanded_path
@@ -486,6 +529,40 @@ fn resolve_exec_command(raw_path: &str, raw_args: &str) -> Option<(String, Optio
         format!("{expanded_path} {expanded_args}")
     };
     Some((combined, exe))
+}
+
+/// The program an Exec action runs, as Task Scheduler finds it: a bare file
+/// name is looked for in the working directory first, then in System32 and on
+/// PATH, with `.exe` added when it has no extension. The working directory
+/// counts only as written: a quoted one, or one with environment variables,
+/// finds nothing there. A relative path with a folder is not looked up in the
+/// working directory.
+fn task_program(program: &str, raw_dir: &str) -> Option<String> {
+    let path = Path::new(program);
+    if !program.contains(['\\', '/', ':']) {
+        let directory = Some(Path::new(raw_dir.trim())).filter(|dir| dir.is_absolute());
+        if let Some(found) =
+            super::native::find_executable(program, directory, std::env::var_os("PATH").as_deref())
+        {
+            return Some(found);
+        }
+        // A blank may separate arguments put in the program instead: the
+        // caller splits them.
+        if program.contains([' ', '\t']) {
+            return None;
+        }
+        // Missing: name it where the task would have found it. The caller
+        // checks whether it exists.
+        let file = directory.map_or_else(|| path.to_path_buf(), |dir| dir.join(path));
+        return Some(file.to_string_lossy().into_owned());
+    }
+    if path.is_absolute() && path.extension().is_none() && !path.is_file() {
+        let exe = path.with_extension("exe");
+        if exe.is_file() {
+            return Some(exe.to_string_lossy().into_owned());
+        }
+    }
+    (!program.contains([' ', '\t']) || path.is_file()).then(|| program.to_owned())
 }
 
 fn task_display_name(task_name: &str, description: Option<&str>, exe_path: Option<&str>) -> String {
@@ -557,33 +634,21 @@ fn sid_to_string(sid: PSID) -> Option<String> {
     (!s.is_empty()).then(|| s.to_ascii_uppercase())
 }
 
-fn resolve_account_sid(account: &str) -> Option<String> {
-    let trimmed = account.trim();
-    if trimmed.is_empty() {
+fn local_computer_name() -> Option<String> {
+    let mut len = 0u32;
+    let _ = unsafe { GetComputerNameExW(ComputerNameNetBIOS, None, &mut len) };
+    if len == 0 || len > 256 {
         return None;
     }
-    if trimmed.len() > 4
-        && trimmed
-            .get(..4)
-            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("S-1-"))
-    {
-        return Some(trimmed.to_ascii_uppercase());
-    }
-    match trimmed.to_ascii_uppercase().as_str() {
-        "SYSTEM" | "LOCALSYSTEM" | "NT AUTHORITY\\SYSTEM" => return Some("S-1-5-18".into()),
-        "LOCAL SERVICE" | "NT AUTHORITY\\LOCAL SERVICE" => return Some("S-1-5-19".into()),
-        "NETWORK SERVICE" | "NT AUTHORITY\\NETWORK SERVICE" => return Some("S-1-5-20".into()),
-        "ADMINISTRATORS" | "BUILTIN\\ADMINISTRATORS" => return Some("S-1-5-32-544".into()),
-        "USERS" | "BUILTIN\\USERS" => return Some("S-1-5-32-545".into()),
-        "INTERACTIVE" | "NT AUTHORITY\\INTERACTIVE" => return Some("S-1-5-4".into()),
-        "AUTHENTICATED USERS" | "NT AUTHORITY\\AUTHENTICATED USERS" => {
-            return Some("S-1-5-11".into());
-        }
-        "EVERYONE" => return Some("S-1-1-0".into()),
-        _ => {}
-    }
+    let mut buf = vec![0u16; len as usize];
+    unsafe { GetComputerNameExW(ComputerNameNetBIOS, Some(PWSTR(buf.as_mut_ptr())), &mut len) }
+        .ok()?;
+    let name = String::from_utf16_lossy(&buf[..len as usize]);
+    (!name.is_empty()).then_some(name)
+}
 
-    let name_w = wide(trimmed);
+fn lookup_account_sid(name: &str) -> Option<(String, SID_NAME_USE)> {
+    let name_w = wide(name);
     let mut sid_len = 0u32;
     let mut domain_len = 0u32;
     let mut kind = SID_NAME_USE::default();
@@ -616,7 +681,51 @@ fn resolve_account_sid(account: &str) -> Option<String> {
     }
     .ok()?;
     let _ = &domain_buf;
-    sid_to_string(PSID(sid_buf.as_ptr() as *mut _))
+    sid_to_string(PSID(sid_buf.as_ptr() as *mut _)).map(|sid| (sid, kind))
+}
+
+fn resolve_account_sid(account: &str) -> Option<String> {
+    let trimmed = account.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.len() > 4
+        && trimmed
+            .get(..4)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("S-1-"))
+    {
+        return Some(trimmed.to_ascii_uppercase());
+    }
+    match trimmed.to_ascii_uppercase().as_str() {
+        "SYSTEM" | "LOCALSYSTEM" | "NT AUTHORITY\\SYSTEM" => return Some("S-1-5-18".into()),
+        "LOCAL SERVICE" | "NT AUTHORITY\\LOCAL SERVICE" => return Some("S-1-5-19".into()),
+        "NETWORK SERVICE" | "NT AUTHORITY\\NETWORK SERVICE" => return Some("S-1-5-20".into()),
+        "ADMINISTRATORS" | "BUILTIN\\ADMINISTRATORS" => return Some("S-1-5-32-544".into()),
+        "USERS" | "BUILTIN\\USERS" => return Some("S-1-5-32-545".into()),
+        "INTERACTIVE" | "NT AUTHORITY\\INTERACTIVE" => return Some("S-1-5-4".into()),
+        "AUTHENTICATED USERS" | "NT AUTHORITY\\AUTHENTICATED USERS" => {
+            return Some("S-1-5-11".into());
+        }
+        "EVERYONE" => return Some("S-1-1-0".into()),
+        _ => {}
+    }
+
+    // When a local user shares the machine's NetBIOS name, an unqualified
+    // lookup resolves to the machine domain (`SidTypeDomain`) or fails; retry
+    // with `<COMPUTERNAME>\<name>` so Task Scheduler's bare UserIds map cleanly.
+    let direct = lookup_account_sid(trimmed);
+    if let Some((sid, kind)) = &direct
+        && *kind != SidTypeDomain
+    {
+        return Some(sid.clone());
+    }
+    if !trimmed.contains(['\\', '@'])
+        && let Some(computer) = local_computer_name()
+        && let Some((sid, _)) = lookup_account_sid(&format!("{computer}\\{trimmed}"))
+    {
+        return Some(sid);
+    }
+    direct.map(|(sid, _)| sid)
 }
 
 fn classify_sid(sid: &str, current_sid: Option<&str>) -> Subject {
@@ -703,7 +812,7 @@ mod tests {
         assert_eq!(
             classify_scope(
                 TriggerSummary {
-                    has_logon: true,
+                    kinds: TriggerSummary::LOGON,
                     current_user_logon: true,
                     ..Default::default()
                 },
@@ -719,7 +828,7 @@ mod tests {
         assert_eq!(
             classify_scope(
                 TriggerSummary {
-                    has_logon: true,
+                    kinds: TriggerSummary::LOGON,
                     current_user_logon: true,
                     ..Default::default()
                 },
@@ -735,7 +844,7 @@ mod tests {
         assert_eq!(
             classify_scope(
                 TriggerSummary {
-                    has_boot: true,
+                    kinds: TriggerSummary::BOOT,
                     ..Default::default()
                 },
                 PrincipalSummary {
@@ -750,7 +859,7 @@ mod tests {
         assert_eq!(
             classify_scope(
                 TriggerSummary {
-                    has_logon: true,
+                    kinds: TriggerSummary::LOGON,
                     any_user_logon: true,
                     ..Default::default()
                 },
@@ -766,7 +875,7 @@ mod tests {
         assert_eq!(
             classify_scope(
                 TriggerSummary {
-                    has_logon: true,
+                    kinds: TriggerSummary::LOGON,
                     other_user_logon: true,
                     ..Default::default()
                 },
@@ -777,18 +886,150 @@ mod tests {
             ),
             ("otherTask", true)
         );
+
+        // A time-triggered current-user task -> userTask, standard rights suffice.
+        assert_eq!(
+            classify_scope(
+                TriggerSummary {
+                    kinds: TriggerSummary::TIME,
+                    ..Default::default()
+                },
+                PrincipalSummary {
+                    subject: Some(Subject::CurrentUser),
+                    highest_run_level: false,
+                },
+            ),
+            ("userTask", false)
+        );
+    }
+
+    #[test]
+    fn exec_action_strips_nested_quotes_from_the_program_only() {
+        let dir = std::env::temp_dir().join(format!("Alcor quoted task {}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let file = dir.join("Contoso Agent.exe");
+        std::fs::write(&file, []).unwrap();
+        let path = file.to_str().unwrap();
+        let args = r#"--name "Contoso Agent""#;
+        let results = [1, 2, 3].map(|count| {
+            let quotes = "\"".repeat(count);
+            resolve_exec_command(&format!(" {quotes}{path}{quotes} "), args, "")
+        });
+        std::fs::remove_file(&file).unwrap();
+        std::fs::remove_dir(&dir).unwrap();
+        for result in results {
+            let (command, exe) = result.unwrap();
+            assert_eq!(exe.as_deref(), Some(path));
+            assert_eq!(command, format!(r#""{path}" {args}"#));
+        }
+
+        let (_, exe) =
+            resolve_exec_command(r#"""%SystemRoot%\System32\cmd.exe"""#, "", "").unwrap();
+        assert!(Path::new(&exe.unwrap()).is_file());
+        let many_quotes = "\"".repeat(40);
+        for empty in ["", " \t", "\"", "\"\"", "\" \" \"", &many_quotes] {
+            assert!(resolve_exec_command(empty, args, "").is_none());
+        }
+    }
+
+    #[test]
+    fn exec_action_uses_its_working_directory_before_system32() {
+        // Read a real Exec action without registering or running a task.
+        let (_apartment, service) = connect().unwrap();
+        let definition = unsafe { service.NewTask(0) }.unwrap();
+        let actions = unsafe { definition.Actions() }.unwrap();
+        let action = unsafe { actions.Create(TASK_ACTION_EXEC) }.unwrap();
+        let exec = action.cast::<IExecAction>().unwrap();
+        let name = format!("Alcor task {}", std::process::id());
+        let dir = std::path::PathBuf::from(std::env::var_os("TEMP").unwrap()).join(&name);
+        let file = dir.join("cmd.exe");
+        unsafe {
+            exec.SetPath(&BSTR::from("cmd.exe")).unwrap();
+            exec.SetArguments(&BSTR::from("/c exit")).unwrap();
+            exec.SetWorkingDirectory(&BSTR::from(dir.to_str().unwrap()))
+                .unwrap();
+        }
+
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(&file, []).unwrap();
+        let task = read_first_exec_action(&definition);
+        let wd = dir.to_str().unwrap();
+        let without_extension = resolve_exec_command("cmd", "", wd);
+        let quoted_name = resolve_exec_command(r#"""cmd.exe"""#, "", wd);
+        let system_cmd = super::super::expand(r"%SystemRoot%\System32\cmd.exe");
+        let absolute = resolve_exec_command(&system_cmd, "", wd);
+        // Task Scheduler finds nothing in a quoted working directory, or in
+        // one written with environment variables.
+        let quoted_dir = resolve_exec_command("cmd.exe", "", &format!("\"{wd}\""));
+        let variable_dir = resolve_exec_command("cmd.exe", "", &format!(r"%TEMP%\{name}"));
+        let run = super::super::exe_from_command("cmd.exe /c exit");
+        std::fs::remove_file(&file).unwrap();
+        std::fs::remove_dir(&dir).unwrap();
+
+        let (command, exe) = task.unwrap();
+        assert_eq!(exe.as_deref(), file.to_str());
+        assert_eq!(command, format!(r#""{}" /c exit"#, file.display()));
+        for result in [without_extension, quoted_name] {
+            assert_eq!(result.unwrap().1.as_deref(), file.to_str());
+        }
+        let fallback = resolve_exec_command("cmd.exe", "", wd);
+        for result in [absolute, quoted_dir, variable_dir, fallback] {
+            assert_eq!(result.unwrap().1.as_deref(), Some(system_cmd.as_str()));
+        }
+        assert_eq!(run.as_deref(), Some(system_cmd.as_str()));
+    }
+
+    #[test]
+    fn missing_task_program_does_not_pick_up_a_file_in_alcor_current_directory() {
+        let cwd = std::env::current_dir().unwrap();
+        let dir = cwd.join("Contoso Missing");
+        let (_, exe) = resolve_exec_command("Cargo.toml", "", dir.to_str().unwrap()).unwrap();
+        assert_eq!(exe.as_deref(), dir.join("Cargo.toml").to_str());
+    }
+
+    #[test]
+    fn exec_action_adds_exe_but_does_not_look_for_subfolders_in_the_working_directory() {
+        let root = std::env::var("SystemRoot").unwrap();
+        let cmd = format!(r"{root}\System32\cmd.exe");
+        let (_, exe) = resolve_exec_command(&format!(r"{root}\System32\cmd"), "", "").unwrap();
+        assert_eq!(exe.as_deref(), Some(cmd.as_str()));
+        // Task Scheduler does not run `System32\cmd.exe` from the Windows
+        // folder: the path stays as written, relative and not found.
+        let (_, exe) = resolve_exec_command(r"System32\cmd.exe", "", &root).unwrap();
+        assert_eq!(exe.as_deref(), Some(r"System32\cmd.exe"));
+    }
+
+    #[test]
+    fn exec_action_with_arguments_in_a_bare_program_still_splits_them() {
+        let system_cmd = super::super::expand(r"%SystemRoot%\System32\cmd.exe");
+        let (command, exe) = resolve_exec_command("cmd.exe /c exit", "", "").unwrap();
+        assert_eq!(exe.as_deref(), Some(system_cmd.as_str()));
+        assert!(command.ends_with("/c exit"));
     }
 
     #[test]
     fn exec_action_with_tab_separates_the_program_from_arguments() {
-        let (_, exe) = resolve_exec_command("C:\\Contoso\\Missing.exe\t/arg", "").unwrap();
+        let (_, exe) = resolve_exec_command("C:\\Contoso\\Missing.exe\t/arg", "", "").unwrap();
         assert_eq!(exe.as_deref(), Some(r"C:\Contoso\Missing.exe"));
+    }
+
+    #[test]
+    fn exec_action_keeps_the_whole_path_of_a_missing_unquoted_program() {
+        for (path, args) in [
+            (r"C:\Contoso Missing\tool.exe", "--minimized"),
+            (r"C:\Contoso Missing\tool.exe --minimized", ""),
+        ] {
+            let (command, exe) = resolve_exec_command(path, args, "").unwrap();
+            assert_eq!(command, r"C:\Contoso Missing\tool.exe --minimized");
+            assert_eq!(exe.as_deref(), Some(r"C:\Contoso Missing\tool.exe"));
+        }
     }
 
     #[test]
     fn exec_actions_and_names_keep_script_task_titles_and_program_descriptions() {
         let (cmd, exe) =
-            resolve_exec_command(r#""C:\Program Files\Contoso\agent.exe""#, "--minimized").unwrap();
+            resolve_exec_command(r#""C:\Program Files\Contoso\agent.exe""#, "--minimized", "")
+                .unwrap();
         assert_eq!(cmd, r#""C:\Program Files\Contoso\agent.exe" --minimized"#);
         assert_eq!(exe.as_deref(), Some(r"C:\Program Files\Contoso\agent.exe"));
 
@@ -896,6 +1137,7 @@ mod tests {
             .find(|item| item.entry == full_path)
             .expect("temporary logon task listed in startup::list");
         assert_eq!(found.location, "userTask");
+        assert_eq!(found.triggers, ["logon"]);
         assert!(!found.machine);
         assert!(!found.enabled);
         assert_eq!(found.name, task_name);
@@ -917,5 +1159,91 @@ mod tests {
             super::super::delete(&found.id),
             Err(ActionError::NotFound)
         ));
+    }
+
+    #[test]
+    fn current_user_time_triggered_task_is_listed() {
+        use windows::Win32::System::TaskScheduler::{
+            ITaskFolder, TASK_CREATE_OR_UPDATE, TASK_LOGON_INTERACTIVE_TOKEN,
+        };
+
+        let sid = current_user_sid().expect("current user SID");
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let task_name = format!("AlcorStartupTimeTest-{}-{nanos}", std::process::id());
+        let full_path = format!("\\{task_name}");
+
+        let (_apartment, service) = connect().expect("connect TaskScheduler");
+        let root = unsafe { service.GetFolder(&BSTR::from("\\")) }.expect("root folder");
+
+        struct TaskCleanup {
+            folder: ITaskFolder,
+            name: String,
+        }
+        impl Drop for TaskCleanup {
+            fn drop(&mut self) {
+                unsafe {
+                    let _ = self.folder.DeleteTask(&BSTR::from(self.name.as_str()), 0);
+                }
+            }
+        }
+        let _cleanup = TaskCleanup {
+            folder: root.clone(),
+            name: task_name.clone(),
+        };
+
+        let xml = format!(
+            r#"<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <Triggers>
+    <TimeTrigger>
+      <StartBoundary>2025-01-01T00:00:00</StartBoundary>
+      <Enabled>true</Enabled>
+    </TimeTrigger>
+  </Triggers>
+  <Principals>
+    <Principal id="Author">
+      <UserId>{sid}</UserId>
+      <LogonType>InteractiveToken</LogonType>
+      <RunLevel>LeastPrivilege</RunLevel>
+    </Principal>
+  </Principals>
+  <Settings>
+    <Enabled>false</Enabled>
+    <Hidden>true</Hidden>
+  </Settings>
+  <Actions Context="Author">
+    <Exec>
+      <Command>C:\Windows\System32\cmd.exe</Command>
+      <Arguments>/c exit</Arguments>
+    </Exec>
+  </Actions>
+</Task>"#
+        );
+
+        unsafe {
+            root.RegisterTask(
+                &BSTR::from(task_name.as_str()),
+                &BSTR::from(xml.as_str()),
+                TASK_CREATE_OR_UPDATE.0,
+                &VARIANT::default(),
+                &VARIANT::default(),
+                TASK_LOGON_INTERACTIVE_TOKEN,
+                &VARIANT::default(),
+            )
+        }
+        .expect("register temporary time-triggered task");
+
+        let meta = MetaStore::new();
+        let items = super::super::list(&meta);
+        let found = items
+            .iter()
+            .find(|item| item.entry == full_path)
+            .expect("time-triggered task listed in startup::list");
+        assert_eq!(found.location, "userTask");
+        assert_eq!(found.triggers, ["time"]);
+        assert!(!found.machine);
+        assert!(!found.enabled);
     }
 }

@@ -1,5 +1,5 @@
 //! Memory performance view and physical/compressed composition breakdown.
-use super::super::super::units::{ByteUnit, ByteUnitExt, GIGA, MEGA};
+use super::super::super::units::{ByteUnit, ByteUnitExt, GIGA, MEGA, TERA};
 use super::super::super::*;
 use super::{MAIN_MIN, gb, gb_symbol, missing};
 use charts::{ChartHeight, Line, Look, MetricFormat, Scale};
@@ -23,6 +23,32 @@ fn memory_composition(
     )
 }
 
+/// What the memory is, as its page's header and the device list name it:
+/// the installed capacity (what Windows can use, when the firmware does not
+/// say) and its type, e.g. "96 GB DDR5". Empty before the first sample.
+pub(super) fn memory_model(snapshot: &alcor_core::Snapshot) -> String {
+    let memory = &snapshot.hardware.memory;
+    let installed = memory.installed as f64;
+    let display_bytes = if installed > 0. {
+        installed
+    } else {
+        snapshot.system.mem_total as f64
+    };
+    if display_bytes <= 0. {
+        return String::new();
+    }
+    let units = ByteUnit::current();
+    let capacity = if display_bytes >= units.multiple(TERA) {
+        units.figure(display_bytes, TERA, 1)
+    } else {
+        units.figure(display_bytes, GIGA, 0)
+    };
+    match memory.kind.as_deref() {
+        Some(kind) => format!("{capacity} {kind}"),
+        None => capacity,
+    }
+}
+
 impl Desktop {
     pub(super) fn memory_view(
         &self,
@@ -36,16 +62,22 @@ impl Desktop {
         let sys = &snapshot.system;
         let memory = &snapshot.hardware.memory;
         let total = sys.mem_total as f64;
-        let installed = memory.installed as f64;
-        let model = format!(
-            "{}{}",
-            ByteUnit::current().figure(if installed > 0. { installed } else { total }, GIGA, 0),
-            memory
-                .kind
-                .as_deref()
-                .map(|kind| format!(" {kind}"))
-                .unwrap_or_default()
+        let model = memory_model(snapshot);
+        let page = self.hardware_page("memoryPage");
+        let compact =
+            self.detail_width(window) < f32::from(theme::font_dimension("pageTitleSize")) * 10.;
+        let head = self.perf_head(
+            label(if compact {
+                "components.metric.memory.short"
+            } else {
+                "common.resource.memory"
+            }),
+            Some(model),
+            Some(self.hardware_tabs("memoryPage", page, cx)),
         );
+        if page == DevicePage::Details {
+            return vec![head, self.memory_details(memory, window, cx)];
+        }
         let (used, modified, standby, free) = memory_composition(sys);
         let compression = sys
             .memory_compression
@@ -213,18 +245,82 @@ impl Desktop {
         } else {
             gb_stat("performance.memory.inUse", used)
         };
+        let amount = |bytes: u64| theme::memory(bytes as f64).replace(' ', "\u{a0}");
+        let peak_of = |peak: u64, now: u64| {
+            if peak == 0 && now > 0 {
+                missing()
+            } else {
+                amount(peak)
+            }
+        };
+        let mut committed_hint = vec![
+            tr!(
+                "performance.memory.committedValue",
+                value = amount(sys.commit_used)
+            ),
+            label("performance.memory.committedDescription"),
+            String::new(),
+            tr!(
+                "performance.memory.commitLimitValue",
+                value = amount(sys.commit_limit)
+            ),
+        ];
+        if let Some(page_file) = sys.page_file {
+            let physical = if sys.mem_total > 0 {
+                amount(sys.mem_total)
+            } else {
+                missing()
+            };
+            committed_hint.push(tr!(
+                "performance.memory.commitLimitSplit",
+                memory = physical,
+                file = amount(page_file.size)
+            ));
+        }
+        committed_hint.push(tr!(
+            "performance.memory.commitLimitDescription",
+            left = amount(sys.commit_limit.saturating_sub(sys.commit_used)),
+            peak = peak_of(sys.commit_peak, sys.commit_used)
+        ));
+        if let Some(page_file) = sys.page_file {
+            committed_hint.extend([
+                String::new(),
+                tr!(
+                    "performance.memory.pageFileUsage",
+                    used = amount(page_file.in_use),
+                    size = amount(page_file.size),
+                    peak = peak_of(page_file.peak, page_file.in_use)
+                ),
+                label("performance.memory.pageFileDescription"),
+            ]);
+        }
         let stats = vec![
             in_use,
             gb_stat("performance.memory.available", sys.mem_available as f64),
-            self.stat(
-                label("performance.memory.committed"),
-                format!(
-                    "{} / {}",
-                    gb(sys.commit_used as f64),
-                    gb(sys.commit_limit as f64)
+            self.hinted(
+                "memory-stat-committed",
+                Some(committed_hint.join("\n")),
+                self.stat(
+                    label("performance.memory.committed"),
+                    format!(
+                        "{} / {}",
+                        gb(sys.commit_used as f64),
+                        gb(sys.commit_limit as f64)
+                    ),
+                    Some(gb_symbol()),
+                    Some(tr!(
+                        "performance.memory.committedPageFile",
+                        value = sys.page_file.map_or_else(missing, |page_file| {
+                            format!(
+                                "{} / {} {}",
+                                gb(page_file.in_use as f64),
+                                gb(page_file.size as f64),
+                                gb_symbol()
+                            )
+                            .replace(' ', "\u{a0}")
+                        })
+                    )),
                 ),
-                Some(gb_symbol()),
-                None,
             ),
             gb_stat("performance.memory.cached", sys.cached as f64),
             self.stat_parts(
@@ -237,19 +333,12 @@ impl Desktop {
             ),
         ];
         let plain = |value: String| div().child(value).into_any_element();
-        let reserved = (installed - total).max(0.);
+        let reserved = (memory.installed as f64 - total).max(0.);
         let form_factor = memory.form_factor.as_deref();
         let mut rows = vec![
             (
-                label("performance.memory.speed"),
-                plain(
-                    memory
-                        .speed
-                        .map(f64::from)
-                        .filter(|v| *v > 0.)
-                        .map(|v| format!("{v} MT/s"))
-                        .unwrap_or_else(missing),
-                ),
+                super::memory_details::speed_label(memory),
+                plain(super::memory_details::speed_summary(memory)),
             ),
             (
                 label("performance.memory.slotsUsed"),
@@ -278,8 +367,8 @@ impl Desktop {
                 plain(units.figure(reserved, MEGA, 0)),
             ));
         }
-        vec![
-            self.perf_head(label("common.resource.memory"), Some(model), None),
+        let mut items = vec![
+            head,
             self.chart_view(
                 "memory-usage",
                 &[Line::new("system.memUsed", p.memory)],
@@ -294,6 +383,10 @@ impl Desktop {
             bar.into_any_element(),
             legend.into_any_element(),
             self.perf_stats(stats, rows, false, window),
-        ]
+        ];
+        if let Some(card) = self.nonpaged_pool_leak_card(cx) {
+            items.push(card);
+        }
+        items
     }
 }

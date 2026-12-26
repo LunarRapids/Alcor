@@ -364,17 +364,18 @@ mod tests {
         ));
         std::fs::create_dir_all(&directory).unwrap();
         let file = directory.join("settings.json");
-        std::fs::write(&file, b"{}").unwrap();
+        std::fs::write(&file, br#"{"hotkeyEnabled":true}"#).unwrap();
         let held = std::fs::OpenOptions::new()
             .read(true)
             .share_mode(0)
             .open(&file)
             .unwrap();
         let unread = SettingsStore::load_waiting(file.clone(), std::time::Duration::ZERO);
-        assert!(unread.get().hotkey_enabled);
+        assert!(unread.unread());
         assert_eq!(saved_hotkey(&unread), None);
         drop(held);
         let read = SettingsStore::load(file);
+        assert!(read.get().hotkey_enabled);
         assert_eq!(saved_hotkey(&read), Some(read.get().hotkey));
         std::fs::remove_dir_all(directory).unwrap();
     }

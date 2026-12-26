@@ -1,5 +1,5 @@
 use std::cmp::Ordering;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use alcor_core::{ProcessRow, Snapshot};
@@ -8,11 +8,12 @@ use super::process_tree::tree_rows;
 use super::user_groups::{USER_SECTION, UserGroup, UserGroups};
 use super::{
     GroupKind, ProcessOptions, Row, RowKind, SectionKind, application_key, process_detail,
-    service_title, title, web_role,
+    service_title, subprocess_label, subprocess_role_text, subprocess_static_role, title, web_role,
 };
 use crate::collation::{self, SortKey};
 use crate::columns::{self, Format, ProcessColumn};
 use crate::gpu_usage::{self, GpuUsage};
+use crate::signatures;
 use crate::views::ProcessView;
 
 /// "DNS Client, DHCP Client and 3 more services": at most two names.
@@ -31,7 +32,23 @@ pub fn summarize_services(names: &[String]) -> String {
 
 /// The Name column prefers the application/file description in every view.
 /// Expanded app members retain their executable identities below the app row.
+///
+/// The treemap draws the rows of the apps view as blocks: the same groups,
+/// keys, names and search, but with nothing folded away, since a fold it does
+/// not show would take a program off the map.
 pub fn process_rows(snapshot: &Arc<Snapshot>, options: ProcessOptions<'_>) -> Vec<Row> {
+    let unfolded = HashSet::new();
+    let options = if options.mode == ProcessView::Treemap {
+        ProcessOptions {
+            expanded: &unfolded,
+            sections: &unfolded,
+            user_folds: &unfolded,
+            ..options
+        }
+    } else {
+        options
+    };
+    let by_app = matches!(options.mode, ProcessView::Apps | ProcessView::Treemap);
     let mut rows = match options.users {
         Some(users) => user_rows(snapshot, users, &options),
         None => {
@@ -54,7 +71,7 @@ pub fn process_rows(snapshot: &Arc<Snapshot>, options: ProcessOptions<'_>) -> Ve
             };
             if !names.is_empty() && p.name.eq_ignore_ascii_case("svchost.exe") {
                 row.detail = p.name.as_ref().to_owned();
-            } else if !(options.mode == ProcessView::Apps && row.depth == 0) {
+            } else if !(by_app && row.depth == 0) {
                 row.detail = summarize_services(names);
             }
         }
@@ -150,6 +167,9 @@ pub(super) fn compare_rows(a: &Row, b: &Row, sort: ProcessColumn, descending: bo
         col if col.format() == Format::Text => match (a.column_text(col), b.column_text(col)) {
             (Some(a), Some(b)) => direct(match (col.rank(a), col.rank(b)) {
                 (Some(a), Some(b)) => a.cmp(&b),
+                _ if col == ProcessColumn::Signature => signatures::column_place(a)
+                    .cmp(&signatures::column_place(b))
+                    .then_with(|| collation::compare(&col.shown(a), &col.shown(b))),
                 _ => collation::compare(&col.shown(a), &col.shown(b)),
             }),
             (None, None) => Ordering::Equal,
@@ -221,7 +241,7 @@ fn user_rows(
     for (idx, process) in snapshot.processes.iter().enumerate() {
         parts[users.group_of(process)].push(idx as u32);
     }
-    let searching = !options.query.trim().is_empty();
+    let searching = !crate::search_fold::Query::parse(options.query).is_empty();
     let mut out = Vec::with_capacity(snapshot.processes.len() + users.groups.len());
     for (group, part) in users.groups.iter().zip(parts) {
         if part.is_empty() {
@@ -301,21 +321,33 @@ pub(super) fn group_rows(
         Some(group) => scoped_key(&key, &group.id),
         None => key,
     };
-    let query = crate::search_fold::fold(options.query.trim());
-    let numeric = !query.is_empty() && query.bytes().all(|b| b.is_ascii_digit());
+    let query = crate::search_fold::Query::parse(options.query);
     let matches = |p: &ProcessRow| {
-        let contains = |value: &str| super::contains_folded(value, &query);
+        let contains = |value: &str| query.finds(value);
         query.is_empty()
-            || (numeric && super::pid_starts_with(p.pid, &query))
+            || query.finds_pid(p.pid)
             || contains(&p.name)
             || p.description.as_deref().is_some_and(contains)
             || p.company.as_deref().is_some_and(contains)
             || p.path.as_deref().is_some_and(contains)
+            // Digits alone ask for a process ID; command lines are full of
+            // numbers that would match unrelated processes.
+            || p.facts
+                .command_line
+                .as_deref()
+                .is_some_and(|line| query.finds_text(line))
             || p.web_view.as_deref().is_some_and(|w| {
                 w.host_name.as_deref().is_some_and(contains)
                     || w.host_description.as_deref().is_some_and(contains)
             })
             || web_role(p).is_some_and(|role| contains(&role))
+            || p.subprocess.as_deref().is_some_and(|sub| {
+                sub.work_units.iter().any(|u| contains(&u.title))
+                    || sub
+                        .role
+                        .and_then(subprocess_role_text)
+                        .is_some_and(|role| contains(&role))
+            })
             || options
                 .hosted
                 .get(&u64::from(p.pid))
@@ -325,9 +357,35 @@ pub(super) fn group_rows(
     let named_process = |idx: u32, depth: usize| {
         let p = &processes[idx as usize];
         let name = p.name.as_ref();
+        if !options.open
+            && p.web_view.is_none()
+            && let Some(sub) = p.subprocess.as_deref()
+            && let Some(label) = subprocess_label(p)
+        {
+            if (depth > 0 && !sub.is_browser_host())
+                || (!sub.work_units.is_empty() && !sub.is_browser_host())
+            {
+                return Row::labeled(Arc::clone(snapshot), idx, depth, label, name.to_owned());
+            }
+            let primary = service_title(p, options.hosted).unwrap_or_else(|| title(p));
+            return Row::labeled(
+                Arc::clone(snapshot),
+                idx,
+                depth,
+                primary,
+                format!("{name} {label}"),
+            );
+        }
         let primary = service_title(p, options.hosted).unwrap_or_else(|| title(p));
         let detail = if p.web_view.is_some() {
-            process_detail(p)
+            if options.open {
+                match web_role(p) {
+                    Some(role) => format!("{name} {role}"),
+                    None => name.to_owned(),
+                }
+            } else {
+                process_detail(p)
+            }
         } else if primary != name {
             name.to_owned()
         } else {
@@ -337,7 +395,7 @@ pub(super) fn group_rows(
     };
     let mut top = Vec::new();
     match options.mode {
-        ProcessView::Apps => {
+        ProcessView::Apps | ProcessView::Treemap => {
             let mut order = Vec::new();
             let mut groups: HashMap<String, Vec<u32>> = HashMap::new();
             for &idx in indices {
@@ -372,10 +430,7 @@ pub(super) fn group_rows(
                     String::new()
                 };
                 // A search that names the app shows all of it; otherwise only the matches.
-                let shown = if !query.is_empty()
-                    && !super::contains_folded(&label, &query)
-                    && !super::contains_folded(name, &query)
-                {
+                let shown = if !query.is_empty() && !query.finds(&label) && !query.finds(name) {
                     let shown: Vec<u32> = members
                         .iter()
                         .copied()
@@ -536,11 +591,11 @@ pub(super) fn group_rows(
             };
             out.push(heading);
             if expanded {
-                append_groups(snapshot, grouped, &compare, &mut out);
+                append_groups(snapshot, grouped, &compare, options.open, &mut out);
             }
         }
     } else {
-        append_groups(snapshot, top, &compare, &mut out);
+        append_groups(snapshot, top, &compare, options.open, &mut out);
     }
     Listed {
         rows: out,
@@ -553,6 +608,7 @@ fn append_groups(
     snapshot: &Arc<Snapshot>,
     rows: Vec<Row>,
     compare: &impl Fn(&Row, &Row) -> Ordering,
+    open_for_width: bool,
     out: &mut Vec<Row>,
 ) {
     for row in rows {
@@ -566,11 +622,26 @@ fn append_groups(
                     .iter()
                     .map(|&idx| {
                         let p = &snapshot.processes[idx as usize];
-                        let label = web_role(p).unwrap_or_else(|| p.name.as_ref().to_owned());
-                        let detail = if p.web_view.is_none() {
-                            String::new()
+                        let sub = if open_for_width {
+                            subprocess_static_role(p)
                         } else {
-                            title(p)
+                            subprocess_label(p)
+                        };
+                        let (label, detail) = if let Some(sub) = sub {
+                            let detail = if p.web_view.is_some() {
+                                title(p)
+                            } else {
+                                p.name.as_ref().to_owned()
+                            };
+                            (sub, detail)
+                        } else {
+                            let label = web_role(p).unwrap_or_else(|| p.name.as_ref().to_owned());
+                            let detail = if p.web_view.is_none() {
+                                String::new()
+                            } else {
+                                title(p)
+                            };
+                            (label, detail)
                         };
                         Row::labeled(Arc::clone(snapshot), idx, 1, label, detail)
                     })

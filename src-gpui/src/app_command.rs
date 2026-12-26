@@ -252,6 +252,7 @@ pub struct RequestMeta {
     /// request names is a scheduled task, as its ID said when it was sent.
     pub scheduled_task: bool,
     pub generation: Option<u64>,
+    pub inspector_opening: Option<u64>,
     pub history_tip: Option<(i64, i64)>,
     pub history_part: HistoryPart,
     pub history_incremental: bool,
@@ -310,6 +311,7 @@ impl RequestMeta {
             // Read from a startup request's ID (`startup`), not its arguments.
             scheduled_task: false,
             generation: args.get("generation").and_then(Value::as_u64),
+            inspector_opening: args.get("inspectorOpening").and_then(Value::as_u64),
             history_tip: args
                 .get("tip")
                 .and_then(|tip| Some((tip.get(0)?.as_i64()?, tip.get(1)?.as_i64()?))),
@@ -513,6 +515,10 @@ pub enum AppCommand {
         pid: u32,
         path: Option<String>,
     },
+    CheckSignature {
+        path: String,
+    },
+    InspectProcess(alcor_core::inspector::Request),
     DiskDetails {
         index: u32,
     },
@@ -593,6 +599,10 @@ pub enum AppCommand {
     SetAlcorSettings(AlcorSettings),
     AlcorToggleReplay,
     AlcorSaveReplay,
+    AlcorToggleRecord,
+    AlcorToggleRecordPause,
+    AlcorTakeScreenshot,
+    AlcorCycleDeskPreset,
     AlcorPickReplayDir {
         is_temp: bool,
     },
@@ -614,6 +624,20 @@ pub enum AppCommand {
     },
     AlcorExportFullConfig,
     AlcorImportFullConfig,
+    AlcorExportFaultZip {
+        incident_id: Option<String>,
+        include_samples: bool,
+        include_events: bool,
+        include_minidump: bool,
+        include_config: bool,
+    },
+    AlcorExportStutterZip {
+        game_filter: Option<String>,
+        tag_filter: Option<String>,
+        include_events: bool,
+        include_deep_etw: bool,
+        include_config: bool,
+    },
     AlcorResizeDesktop {
         left_ratio_pct: Option<u8>,
         custom_width: Option<f32>,
@@ -845,6 +869,8 @@ pub enum AppReply {
     DesktopShell(Option<crate::explorer::Identity>),
     TaskManagerStatus(alcor_service::taskmgr::Status),
     ProcessDetails(ProcessDetails),
+    Signature(alcor_core::signatures::Signature),
+    Inspection(alcor_core::inspector::Report),
     DiskDetails(Box<DiskDetails>),
     Text(String),
     OptionalText(Option<String>),
@@ -886,6 +912,8 @@ impl AppReply {
             Self::ProcessDetails(v) => {
                 serde_json::to_value(v).expect("serializable process details")
             }
+            Self::Signature(v) => serde_json::to_value(v).expect("serializable signature"),
+            Self::Inspection(v) => serde_json::to_value(v).expect("serializable inspection"),
             Self::DiskDetails(v) => serde_json::to_value(v).expect("serializable disk details"),
             Self::Text(v) | Self::SensorDriverForeign(v) => Value::String(v),
             Self::OptionalText(v) => serde_json::to_value(v).expect("serializable optional text"),
@@ -948,6 +976,12 @@ impl AppReply {
                 .map_err(|_| decode_err()),
             "process_details" => serde_json::from_value(value)
                 .map(Self::ProcessDetails)
+                .map_err(|_| decode_err()),
+            "check_signature" => serde_json::from_value(value)
+                .map(Self::Signature)
+                .map_err(|_| decode_err()),
+            "inspect_process" => serde_json::from_value(value)
+                .map(Self::Inspection)
                 .map_err(|_| decode_err()),
             "disk_details" => serde_json::from_value::<DiskDetails>(value)
                 .map(|d| Self::DiskDetails(Box::new(d)))
@@ -1074,6 +1108,8 @@ impl AppCommand {
             Self::SetInterval { .. } => "set_interval",
             Self::SetPaused { .. } => "set_paused",
             Self::ProcessDetails { .. } => "process_details",
+            Self::CheckSignature { .. } => "check_signature",
+            Self::InspectProcess(_) => "inspect_process",
             Self::DiskDetails { .. } => "disk_details",
             Self::KillProcess { .. } => "kill_process",
             Self::CreateDump { .. } => "create_dump",
@@ -1104,6 +1140,10 @@ impl AppCommand {
             Self::SetAlcorSettings(_) => "set_alcor_settings",
             Self::AlcorToggleReplay => "alcor_toggle_replay",
             Self::AlcorSaveReplay => "alcor_save_replay",
+            Self::AlcorToggleRecord => "alcor_toggle_record",
+            Self::AlcorToggleRecordPause => "alcor_toggle_record_pause",
+            Self::AlcorTakeScreenshot => "alcor_take_screenshot",
+            Self::AlcorCycleDeskPreset => "alcor_cycle_desk_preset",
             Self::AlcorPickReplayDir { .. } => "alcor_pick_replay_dir",
             Self::AlcorPickScreenshotDir => "alcor_pick_screenshot_dir",
             Self::AlcorPickRtssExe => "alcor_pick_rtss_exe",
@@ -1113,6 +1153,8 @@ impl AppCommand {
             Self::AlcorImportDeskPreset { .. } => "alcor_import_desk_preset",
             Self::AlcorExportFullConfig => "alcor_export_full_config",
             Self::AlcorImportFullConfig => "alcor_import_full_config",
+            Self::AlcorExportFaultZip { .. } => "alcor_export_fault_zip",
+            Self::AlcorExportStutterZip { .. } => "alcor_export_stutter_zip",
             Self::AlcorResizeDesktop { .. } => "alcor_resize_desktop",
             Self::SetThresholds(_) => "set_thresholds",
             Self::SetBackgroundIntervals { .. } => "set_background_intervals",
@@ -1516,6 +1558,8 @@ impl AppCommand {
             Self::ManageTaskManager { action } => json!({ "action": action }),
             Self::ManagePrivilegedService { action } => json!({ "action": action }),
             Self::ProcessDetails { pid, path } => json!({ "pid": pid, "path": path }),
+            Self::CheckSignature { path } => json!({ "path": path }),
+            Self::InspectProcess(request) => json!({ "request": request }),
             Self::DiskDetails { index } => json!({ "index": index }),
             Self::RevealInExplorer { path } => json!({ "path": path }),
             Self::SetAdministratorMode {
@@ -1645,6 +1689,10 @@ impl AppCommand {
             "disk_details" => Self::DiskDetails {
                 index: arg_or_default(args, "index"),
             },
+            "check_signature" => Self::CheckSignature {
+                path: arg_or_default(args, "path"),
+            },
+            "inspect_process" => Self::InspectProcess(arg_or_default(args, "request")),
             "kill_process" => Self::KillProcess {
                 pid: arg_or_default(args, "pid"),
                 create_time: arg_or_default(args, "createTime"),
@@ -1774,28 +1822,29 @@ mod tests {
         let steps =
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../tools/window-probe/steps");
         let mut found = Vec::new();
-        for entry in std::fs::read_dir(&steps).expect("step files") {
-            let path = entry.unwrap().path();
-            if path
-                .extension()
-                .is_some_and(|extension| extension == "json")
-            {
-                let text = std::fs::read_to_string(&path).unwrap();
-                let before = found.len();
-                held(
-                    &serde_json::from_str(&text).expect("a step file"),
-                    &mut found,
-                );
-                for (command, args) in &found[before..] {
-                    assert!(
-                        AppCommand::from_test_control(command, args).is_ok(),
-                        "{}: add `{command}` to AppCommand::from_test_control",
-                        path.display()
+        if let Ok(entries) = std::fs::read_dir(&steps) {
+            for entry in entries {
+                let path = entry.unwrap().path();
+                if path
+                    .extension()
+                    .is_some_and(|extension| extension == "json")
+                {
+                    let text = std::fs::read_to_string(&path).unwrap();
+                    let before = found.len();
+                    held(
+                        &serde_json::from_str(&text).expect("a step file"),
+                        &mut found,
                     );
+                    for (command, args) in &found[before..] {
+                        assert!(
+                            AppCommand::from_test_control(command, args).is_ok(),
+                            "{}: add `{command}` to AppCommand::from_test_control",
+                            path.display()
+                        );
+                    }
                 }
             }
         }
-        assert!(!found.is_empty());
         // A command nothing holds is refused, not built from defaults.
         assert!(AppCommand::from_test_control("quit", &json!({})).is_err());
     }

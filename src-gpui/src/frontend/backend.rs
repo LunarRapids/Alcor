@@ -1,4 +1,5 @@
 use super::command_backend::DispatchOutcome;
+use super::dialogs::ModalKind;
 use super::*;
 use crate::app_command::{
     AppCommand, AppReply, HostActionError, PendingCommand, RequestMeta, UiCommand,
@@ -255,6 +256,33 @@ impl Desktop {
         let Some(pending) = self.pending.remove(&id) else {
             return;
         };
+        if pending.cache == Some(Answer::Inspector) {
+            let Some(modal) = self
+                .overlay
+                .modal
+                .iter()
+                .chain(&self.overlay.below)
+                .find(|modal| modal.kind == ModalKind::Inspector)
+            else {
+                return;
+            };
+            let kind = serde_json::from_value(modal.args["tab"].clone()).unwrap_or_default();
+            if pending.meta.inspector_opening != Some(modal.id) {
+                self.read_inspector(kind, window, cx);
+                return;
+            }
+            if pending.meta.generation != Some(self.overlay.inspector_generation) {
+                return;
+            }
+            if let Ok(AppReply::Inspection(report)) = &result
+                && (report.request.kind != kind
+                    || modal.args["pid"].as_u64() != Some(report.request.pid as u64)
+                    || modal.args["createTime"].as_i64() != Some(report.request.create_time.0))
+            {
+                self.read_inspector(kind, window, cx);
+                return;
+            }
+        }
         if pending.cache == Some(Answer::Lockers)
             && !self.accept_locker_reply(pending.meta.generation, window, cx)
         {
@@ -390,6 +418,7 @@ impl Desktop {
                     self.refresh_tray(cx);
                 }
                 HostEvent::ThemeChanged { dark } => {
+                    changed = true;
                     self.set_theme(dark, window, cx);
                 }
                 HostEvent::LanguageChanged => {
@@ -444,6 +473,8 @@ impl Desktop {
                 // The card of the readings with no room and the monitor's
                 // panel list them anew.
                 HostEvent::TaskbarCut => self.refresh_tray(cx),
+                // The components page offers the taskbar offset anew.
+                HostEvent::TaskbarReach => changed = true,
                 HostEvent::TrayWarm { soon } => self.schedule_tray_warm(soon, window, cx),
                 HostEvent::FilesDropped(paths) => {
                     changed = true;
@@ -506,23 +537,29 @@ impl Desktop {
                     self.snapshot_pending = true;
                     let epoch = self.process.rows_epoch;
                     let locale = alcor_core::i18n::locale();
-                    let processes = self.nav.page == Page::Processes;
-                    // The list the column widths measure, now and then.
-                    let measure = self.width_source(Some(tables::WIDTH_ROWS_EVERY));
+                    let processes =
+                        self.nav.page == Page::Processes && !self.defer_process_rows(window);
+                    let measure = if processes {
+                        self.width_source(Some(tables::WIDTH_ROWS_EVERY))
+                    } else {
+                        None
+                    };
                     let (sort, descending) = self.process.sorts.processes;
-                    let options = (
-                        self.process.view,
-                        self.process.query.clone(),
-                        sort,
-                        descending,
-                        self.process.expanded.clone(),
-                        self.process.tree_expanded.clone(),
-                        self.process.sections.clone(),
-                        self.hosted_services(),
-                        self.visibility_rules(Page::Processes),
-                        self.user_grouping(),
-                        self.process.user_folds.clone(),
-                    );
+                    let options = processes.then(|| {
+                        (
+                            self.process.view,
+                            self.process.query.clone(),
+                            sort,
+                            descending,
+                            self.process.expanded.clone(),
+                            self.process.tree_expanded.clone(),
+                            self.process.sections.clone(),
+                            self.hosted_services(),
+                            self.visibility_rules(Page::Processes),
+                            self.user_grouping(),
+                            self.process.user_folds.clone(),
+                        )
+                    });
                     let leak_filter = self.leak_filter();
                     let task = cx.background_executor().spawn(async move {
                         let leak_annotations = if !snapshot.processes.is_empty() {
@@ -531,10 +568,8 @@ impl Desktop {
                             super::leaks::LeakAnnotations::default()
                         };
                         let start = Instant::now();
-                        let users = processes
-                            .then(|| model::UserGroups::grouping(&snapshot.sessions, options.9))
-                            .flatten();
-                        let rows = processes.then(|| {
+                        let rows = options.map(|options| {
+                            let users = model::UserGroups::grouping(&snapshot.sessions, options.9);
                             model::process_rows(
                                 &snapshot,
                                 model::ProcessOptions {
@@ -720,22 +755,24 @@ impl Desktop {
         } else {
             self.sequence + 1
         };
-        let icon_ids = snapshot
-            .processes
-            .iter()
-            .flat_map(|process| {
-                [
-                    process.icon,
-                    process.web_view.as_ref().and_then(|w| w.host_icon),
-                ]
-                .into_iter()
-                .flatten()
-            })
-            .collect();
-        self.process
-            .icons
-            .borrow_mut()
-            .synchronize(icon_ids, |id| self.icon_png(id), window, cx);
+        if !snapshot.processes.is_empty() {
+            let icon_ids = snapshot
+                .processes
+                .iter()
+                .flat_map(|process| {
+                    [
+                        process.icon,
+                        process.web_view.as_ref().and_then(|w| w.host_icon),
+                    ]
+                    .into_iter()
+                    .flatten()
+                })
+                .collect();
+            self.process
+                .icons
+                .borrow_mut()
+                .synchronize(icon_ids, |id| self.icon_png(id), window, cx);
+        }
         let start = Instant::now();
         self.charts.timeline.push(&snapshot, self.interval as f64);
         self.charts.sensor_layout.observe(&snapshot.hardware);
@@ -748,31 +785,32 @@ impl Desktop {
                 .as_deref()
                 .and_then(|s| s.hardware.cpu_sensors.as_ref().map(|c| c.state.as_str())),
         );
-        // New processes are tinted for a few samples.
-        let start_up = previous.is_none();
-        let seen = std::mem::take(&mut self.process.first_seen);
-        self.process.first_seen = self
+        // New processes are tinted for a few samples; lightweight snapshots emitted
+        // while minimized/hidden omit processes, so never wipe `first_seen` or
+        // `tree_expanded` during those ticks and quietly re-baseline on resume.
+        let prev_had_processes = previous
+            .as_deref()
+            .is_some_and(|s| !s.processes.is_empty());
+        let current_processes = self
             .snapshot
             .as_deref()
             .map(|s| s.processes.as_slice())
-            .unwrap_or_default()
-            .iter()
-            .map(|p| {
-                let id = model::identity(p);
-                let first = if start_up {
-                    0
-                } else {
-                    seen.get(&id).copied().unwrap_or(self.sequence)
-                };
-                (id, first)
-            })
-            .collect();
-        self.process
-            .tree_expanded
-            .retain(|key| self.process.first_seen.contains_key(key));
+            .unwrap_or_default();
+        let skipped_processes = self.options.fixture.is_none() && current_processes.is_empty();
+        update_process_first_seen(
+            &mut self.process.first_seen,
+            &mut self.process.tree_expanded,
+            current_processes,
+            prev_had_processes,
+            self.sequence,
+        );
         // A group gains and loses members, a selected process exits.
         self.sync_extra_counters(false);
         if self.nav.page == Page::Processes {
+            if skipped_processes || (rows.is_none() && self.defer_process_rows(window)) {
+                self.process.rows_deferred = true;
+                return;
+            }
             // The list the column widths measure: built with the rows off
             // the UI thread when it was due, else here with each sample that
             // brought no rows (test samples, or rows dropped as stale).
@@ -807,9 +845,17 @@ impl Desktop {
         row.section.is_none()
             && row.member_count() > 0
             && row.members().all(|member| {
+                let fallback;
+                let id = match member.instance_key.as_deref() {
+                    Some(id) => id,
+                    None => {
+                        fallback = model::identity(member);
+                        &fallback
+                    }
+                };
                 self.process
                     .first_seen
-                    .get(&model::identity(member))
+                    .get(id)
                     .is_some_and(|first| *first != 0 && self.sequence.saturating_sub(*first) < 3)
             })
     }
@@ -837,6 +883,8 @@ impl Desktop {
         }
         self.hidden_since = Some((since, true));
         charts::release_textures(window, cx);
+        // The text of pages left earlier, shaped again when they are shown.
+        window.text_system().release_parked_layouts();
         // The pointer reaching the tray icon makes it again before a click.
         self.release_tray(Some(window), cx);
         // The taskbar preview's DirectWrite state, cached on this thread.
@@ -1188,6 +1236,12 @@ impl Desktop {
                     self.nav.page_switched = Instant::now();
                     self.nav.page_enter_pending = true;
                     self.overlay.drop_select();
+                    // Keep the departing page's shaped lines parked so re-entering
+                    // Settings/Components avoids tens of milliseconds of re-shaping.
+                    window.text_system().park_dropped_layouts();
+                    if self.nav.page == Page::Processes {
+                        self.process.details_ephemeral = false;
+                    }
                 }
                 self.process
                     .queries
@@ -1229,9 +1283,20 @@ impl Desktop {
                 self.poll_page(window, cx);
             }
             FrontendAction::View(view) => {
+                self.process.treemap_hovered.take();
                 self.process.view = view;
+                if !view.picks_together() {
+                    let focus = self.process_focus().map(str::to_owned);
+                    self.end_picks(focus.as_deref());
+                }
                 self.prefs.set("view", view);
                 self.rebuild_rows(false, cx);
+            }
+            FrontendAction::TreemapMode(mode) => {
+                self.process.treemap_hovered.take();
+                self.process.treemap_mode = mode;
+                self.prefs.set("treemapMode", mode);
+                cx.notify();
             }
             FrontendAction::ConnectionView(view) => {
                 self.net_lists.connection_view = view;
@@ -1241,6 +1306,11 @@ impl Desktop {
                 }
             }
             FrontendAction::Select(key) => {
+                // Any normal selection change or deselect ends a one-shot ephemeral reveal
+                // so the user's saved `details_mode = Closed` setting is always respected.
+                if self.nav.page == Page::Processes {
+                    self.process.details_ephemeral = false;
+                }
                 // A plain click or move ends a multiple selection: the row
                 // is then selected alone, also when it was selected before.
                 let picking = self.nav.page == Page::Processes && self.picking();
@@ -1298,7 +1368,10 @@ impl Desktop {
                     }
                 }
             }
-            FrontendAction::Pick(pick) => self.pick(pick, window, cx),
+            FrontendAction::Pick(pick) => {
+                self.process.details_ephemeral = false;
+                self.pick(pick, window, cx);
+            }
             FrontendAction::Fold(key) => {
                 if self.nav.page == Page::Network {
                     // A program's connections; every match shows while searching.
@@ -1455,6 +1528,33 @@ impl Desktop {
                     self.request(cmd, None, meta, window, cx);
                 }
             },
+            FrontendAction::SetAlcorMediaPlace(place_val) => {
+                let same_disp = alcor_app::settings::same_taskbar_display(
+                    &self.held.settings.taskbar_monitor.display,
+                    &self.held.settings.alcor.media.display,
+                );
+                if same_disp {
+                    let opposite = alcor_app::settings::opposite_taskbar_place(place_val);
+                    self.change_monitor(
+                        crate::frontend::monitors::MonitorPatch::Taskbar(
+                            crate::settings::TaskbarMonitorPatch {
+                                place: Some(opposite),
+                                ..Default::default()
+                            },
+                        ),
+                        window,
+                        cx,
+                    );
+                } else {
+                    self.send_alcor_update(|a| a.media.place = place_val, window, cx);
+                }
+            }
+            FrontendAction::SetAlcorDesktopMinimalMode(minimal) => {
+                self.send_alcor_update(|a| a.desktop_minimal_mode = minimal, window, cx);
+            }
+            FrontendAction::SetAlcorDesktopMinimalForm(form) => {
+                self.send_alcor_update(|a| a.desktop_minimal_form = form, window, cx);
+            }
             FrontendAction::Dialog(kind, args) => self.open_dialog(&kind, args, window, cx),
             FrontendAction::Popup(items) => {
                 self.open_popup(items, window, cx);
@@ -1474,6 +1574,7 @@ impl Desktop {
             FrontendAction::RefreshDiskDetails(index) => {
                 self.read_disk_details(index, window, cx);
             }
+            FrontendAction::InspectTab(kind) => self.read_inspector(kind, window, cx),
             FrontendAction::WatchProcess(_) => {}
             FrontendAction::GoToService(name) => self.go_to_service(&name, window, cx),
             FrontendAction::ClearSearch => self.clear_search(window, cx),
@@ -1552,6 +1653,7 @@ impl Desktop {
             .focus_handle(cx)
             .is_focused(window);
         let section_searching = self.section_searching(window, cx);
+        let typing = searching || section_searching || self.other_input_focused(window, cx);
         if m.control && !m.alt && !m.shift && key.eq_ignore_ascii_case("z")
             && self.monitors.desk_designer.is_some()
         {
@@ -1621,14 +1723,12 @@ impl Desktop {
                 return;
             }
             if key == "f" {
-                if !self.focus_section_search(window, cx) {
-                    self.focus_process_search(window, cx);
-                }
+                self.focus_page_search(window, cx);
                 cx.stop_propagation();
                 return;
             }
             // "Run new task" from the page bar's "More", but not while typing.
-            if key == "n" && !searching && !section_searching {
+            if key == "n" && !typing {
                 self.act(FrontendAction::Dialog("task".into(), json!({})), window, cx);
                 cx.stop_propagation();
                 return;
@@ -1652,6 +1752,9 @@ impl Desktop {
                 self.nav.focus.focus(window, cx);
                 cx.stop_propagation();
             }
+            return;
+        }
+        if typing {
             return;
         }
         let list_page = self.nav.page.is_list();
@@ -1681,20 +1784,25 @@ impl Desktop {
                     .unwrap_or(10)
                     .max(1)
             };
+            let glide = matches!(key, "home" | "end" | "pageup" | "pagedown");
             if let Some(row) = navigation_row(&self.process.rows, key, selected, page) {
                 let key = row.key.clone();
                 // Keyboard moves select; they never toggle the selection off.
                 // With Shift they take the rows from the anchor on the process
                 // list, with Ctrl too besides those picked.
                 self.process.last_select = None;
-                let action = if m.shift && self.nav.page == Page::Processes {
+                let action = if m.shift
+                    && self.nav.page == Page::Processes
+                    && self.process.view.picks_together()
+                {
                     FrontendAction::Pick(picks::Pick::Range(key.clone(), m.control))
                 } else {
                     FrontendAction::Select(key.clone())
                 };
                 self.act(action, window, cx);
-                // As little as shows the row, as the table's own keys scroll.
-                self.bring_into_view(key, ScrollStrategy::Nearest, cx);
+                // As little as shows the row, as the table's own keys scroll;
+                // a page or an end away it glides there.
+                self.bring_into_view(key, ScrollStrategy::Nearest, glide, cx);
             }
             cx.stop_propagation();
             return;
@@ -1753,6 +1861,7 @@ impl Desktop {
         // Ctrl+A picks every row the process list shows, unless text is
         // selected, as Ctrl+C below leaves that to the window.
         if self.nav.page == Page::Processes
+            && self.process.view.picks_together()
             && key == "a"
             && m.control
             && !m.shift
@@ -1809,8 +1918,46 @@ impl Desktop {
             }
             return;
         }
-        if key == "/" && !m.control && !m.alt {
-            self.focus_process_search(window, cx);
+        if key == "/" && !m.control && !m.alt && !m.platform {
+            self.focus_page_search(window, cx);
+            cx.stop_propagation();
+            return;
+        }
+        // A letter or digit on the services list selects the next service
+        // whose name begins with it, a Chinese name by its pinyin, as the
+        // Services console does.
+        if self.nav.page == Page::Services
+            && !m.control
+            && !m.alt
+            && !m.platform
+            && let Some(typed) = event.keystroke.key_char.as_deref()
+            && let [typed] = typed.chars().collect::<Vec<_>>()[..]
+            && typed.is_ascii_alphanumeric()
+        {
+            let initials = self
+                .process
+                .rows
+                .iter()
+                .map(|row| {
+                    row.section
+                        .is_none()
+                        .then(|| alcor_view_logic::type_ahead::initial(&row.title))
+                        .flatten()
+                })
+                .collect::<Vec<_>>();
+            let selected = self
+                .process
+                .selected
+                .get(&self.nav.page)
+                .and_then(|key| self.process.rows.iter().position(|r| &r.key == key));
+            if let Some(index) =
+                alcor_view_logic::type_ahead::next_match(&initials, selected, typed)
+            {
+                let key = self.process.rows[index].key.clone();
+                self.process.last_select = None;
+                self.act(FrontendAction::Select(key.clone()), window, cx);
+                self.bring_into_view(key, ScrollStrategy::Nearest, false, cx);
+            }
             cx.stop_propagation();
             return;
         }
@@ -1855,17 +2002,48 @@ impl Desktop {
             1800,
         );
     }
-    /// Ctrl+F and "/": the process search, with its text selected.
-    fn focus_process_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.nav.page != Page::Processes {
-            self.act(FrontendAction::Page(Page::Processes), window, cx);
-        }
-        self.process
-            .search
-            .update(cx, |state, cx| state.focus(window, cx));
+    /// Focuses `input` and selects its existing text.
+    pub(in crate::frontend) fn focus_search_input(
+        input: &Entity<InputState>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        input.update(cx, |state, cx| state.focus(window, cx));
         window.defer(cx, |window, cx| {
             window.dispatch_action(Box::new(gpui_kit::component::input::SelectAll), cx);
         });
+    }
+
+    /// Whether any page, inline slider, or form text input holds keyboard focus.
+    fn other_input_focused(&self, window: &Window, cx: &App) -> bool {
+        self.overlay
+            .inputs
+            .values()
+            .chain(self.overlay.forms.values())
+            .chain(self.overlay.slider_edit.iter().map(|edit| &edit.input))
+            .any(|input| input.read(cx).focus_handle(cx).is_focused(window))
+    }
+
+    /// Ctrl+F and `/`: focuses the active page's search box (switching to the
+    /// process page when the active page does not draw one) and selects its text.
+    fn focus_page_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use alcor_view_logic::page::SearchTarget;
+        match self.nav.page.search_target() {
+            SearchTarget::TitleBar => {
+                Self::focus_search_input(&self.process.search.clone(), window, cx);
+                cx.notify();
+            }
+            SearchTarget::SectionRail => {
+                self.focus_section_search(window, cx);
+            }
+            SearchTarget::Processes => {
+                if self.nav.page != Page::Processes {
+                    self.act(FrontendAction::Page(Page::Processes), window, cx);
+                }
+                Self::focus_search_input(&self.process.search.clone(), window, cx);
+                cx.notify();
+            }
+        }
     }
     /// Enter or a double click: what the row's page does with it.
     pub(in crate::frontend) fn activate_row(
@@ -1991,7 +2169,11 @@ impl Desktop {
     ) {
         self.process.picking_window = false;
         match outcome {
-            WindowPickOutcome::Picked { pid, create_time } => {
+            WindowPickOutcome::Picked {
+                pid,
+                create_time,
+                hwnd,
+            } => {
                 let notice = label("shell.pickWindow.dragNotice");
                 self.overlay.toasts.retain(|toast| toast.text != notice);
                 if *pid == 0 {
@@ -2000,6 +2182,7 @@ impl Desktop {
                 }
                 let pid = *pid;
                 let create_time = *create_time;
+                self.process.picked_window_hwnd = hwnd.map(|h| (pid, h));
                 self.act(FrontendAction::CloseOverlay, window, cx);
                 if let Some(process) = self.find_picked_process(pid, create_time) {
                     self.process.pending_window_pick = None;
@@ -2042,6 +2225,94 @@ fn startup_failure_kind(scheduled_task: bool, elevated: bool, kind: &'static str
         "accessDenied" if scheduled_task && elevated => "taskAccessDeniedElevated",
         "accessDenied" if scheduled_task => "taskAccessDenied",
         _ => kind,
+    }
+}
+
+fn update_process_first_seen(
+    first_seen: &mut HashMap<Arc<str>, u64>,
+    tree_expanded: &mut HashSet<String>,
+    processes: &[alcor_core::ProcessRow],
+    prev_had_processes: bool,
+    sequence: u64,
+) {
+    if processes.is_empty() {
+        return;
+    }
+    let baseline = !prev_had_processes || first_seen.is_empty();
+    let seen = std::mem::take(first_seen);
+    *first_seen = processes
+        .iter()
+        .map(|p| {
+            let id = p
+                .instance_key
+                .clone()
+                .unwrap_or_else(|| Arc::from(model::identity(p)));
+            let first = if baseline {
+                0
+            } else {
+                seen.get(&id).copied().unwrap_or(sequence)
+            };
+            (id, first)
+        })
+        .collect();
+    tree_expanded.retain(|key| first_seen.contains_key(key.as_str()));
+}
+
+#[cfg(test)]
+mod first_seen_tests {
+    use super::update_process_first_seen;
+    use alcor_core::ProcessRow;
+    use std::collections::{HashMap, HashSet};
+    use std::sync::Arc;
+
+    fn proc_row(pid: u32, key: &str) -> ProcessRow {
+        let mut row = ProcessRow::default();
+        row.pid = pid;
+        row.name = format!("app-{pid}.exe").into();
+        row.instance_key = Some(Arc::from(key));
+        row
+    }
+
+    #[test]
+    fn minimized_empty_snapshot_preserves_state_and_restores_without_green_flash() {
+        let mut first_seen: HashMap<Arc<str>, u64> = HashMap::new();
+        let mut expanded: HashSet<String> = HashSet::from(["100:1".to_string()]);
+        let initial = vec![proc_row(100, "100:1"), proc_row(200, "200:2")];
+
+        // 1. Initial startup snapshot seeds baseline as 0 (not fresh).
+        update_process_first_seen(&mut first_seen, &mut expanded, &initial, false, 1);
+        assert_eq!(first_seen.get("100:1"), Some(&0));
+        assert_eq!(first_seen.get("200:2"), Some(&0));
+        assert!(expanded.contains("100:1"));
+
+        // 2. Minimized lightweight snapshots omit processes: state stays intact.
+        update_process_first_seen(&mut first_seen, &mut expanded, &[], true, 2);
+        update_process_first_seen(&mut first_seen, &mut expanded, &[], false, 3);
+        assert_eq!(first_seen.len(), 2);
+        assert!(expanded.contains("100:1"));
+
+        // 3. Restored snapshot re-baselines quietly (0 -> no mass green flash).
+        let restored = vec![
+            proc_row(100, "100:1"),
+            proc_row(200, "200:2"),
+            proc_row(300, "300:3"),
+        ];
+        update_process_first_seen(&mut first_seen, &mut expanded, &restored, false, 4);
+        assert_eq!(first_seen.get("100:1"), Some(&0));
+        assert_eq!(first_seen.get("200:2"), Some(&0));
+        assert_eq!(first_seen.get("300:3"), Some(&0));
+        assert!(expanded.contains("100:1"));
+
+        // 4. Genuine new process while visible still gets highlighted at current seq.
+        let with_new = vec![
+            proc_row(100, "100:1"),
+            proc_row(200, "200:2"),
+            proc_row(300, "300:3"),
+            proc_row(400, "400:4"),
+        ];
+        update_process_first_seen(&mut first_seen, &mut expanded, &with_new, true, 5);
+        assert_eq!(first_seen.get("100:1"), Some(&0));
+        assert_eq!(first_seen.get("400:4"), Some(&5));
     }
 }
 

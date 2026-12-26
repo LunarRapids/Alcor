@@ -706,6 +706,21 @@ impl Desktop {
             }
             (slide.to, slide.live.clone())
         };
+        let track_bg = if p.dark {
+            theme::mix(p.background, p.layer, 0.35)
+        } else {
+            theme::mix(p.layer, p.ink, 0.055)
+        };
+        let pill_bg = if p.dark {
+            theme::mix(p.layer_strong, p.ink, 0.09)
+        } else {
+            hsla(0., 0., 1., 1.)
+        };
+        let pill_border = if p.dark {
+            p.stroke_strong
+        } else {
+            theme::mix(p.stroke_strong, p.ink, 0.08)
+        };
         let mut track = div()
             .id(ElementId::Name(id.clone()))
             .relative()
@@ -717,7 +732,7 @@ impl Desktop {
             .border_1()
             .border_color(p.stroke)
             .rounded(px(6.))
-            .bg(p.layer)
+            .bg(track_bg)
             .when(disabled, |d| d.opacity(0.5))
             // The track's padding box, the frame the sliding selection is placed
             // in: `on_prepaint` would measure from where its probe happens to sit.
@@ -731,10 +746,7 @@ impl Desktop {
                 .inset_0()
             });
         if let Some((x, width)) = to {
-            // The option's box plus the interface's 1 px `--stroke` ring around
-            // it. The ring is a border of its own, with the face inside it: GPUI
-            // paints a shadow, and a background, under the whole box, where they
-            // would show through the translucent dark-theme face and ring.
+            // The option's box plus the interface's 1 px ring around it.
             // Positions are inside the track's stroke, as the track is measured.
             let x = x - 1.;
             let pill = div()
@@ -745,17 +757,15 @@ impl Desktop {
                 .w(px(width + 2.))
                 .rounded(px(5.))
                 .border_1()
-                .border_color(p.stroke)
-                .child(div().size_full().rounded(px(4.)).bg(p.control_checked))
-                .when(p.control_checked.a >= 1., |pill| {
-                    pill.shadow(vec![BoxShadow {
-                        color: hsla(0., 0., 0., 0.08),
-                        offset: point(px(0.), px(1.)),
-                        blur_radius: px(2.),
-                        spread_radius: px(0.),
-                        inset: false,
-                    }])
-                });
+                .border_color(pill_border)
+                .child(div().size_full().rounded(px(4.)).bg(pill_bg))
+                .shadow(vec![BoxShadow {
+                    color: hsla(0., 0., 0., if p.dark { 0.24 } else { 0.12 }),
+                    offset: point(px(0.), px(1.)),
+                    blur_radius: px(3.),
+                    spread_radius: px(0.),
+                    inset: false,
+                }]);
             track = track.child(match live {
                 Some(live) => super::shift::live(
                     pill,
@@ -800,13 +810,16 @@ impl Desktop {
                 .gap(px(6.))
                 .rounded(px(4.))
                 .text_size(theme::font(13.))
+                .when(chosen, |b| b.font_weight(FontWeight::MEDIUM))
                 .whitespace_nowrap()
                 .text_color(color)
                 .when_some(tip, |b, tip| {
                     b.tooltip(move |window, cx| tooltip(tip.clone(), window, cx))
                 })
                 // Before the first layout there is no pill yet: paint the choice itself.
-                .when(chosen && to.is_none(), |b| b.bg(p.control_checked))
+                .when(chosen && to.is_none(), |b| {
+                    b.bg(pill_bg).border_1().border_color(pill_border)
+                })
                 .when(!chosen && !disabled, |b| {
                     b.hover(move |s| s.bg(hover).text_color(ink))
                 })
@@ -1201,6 +1214,7 @@ impl Desktop {
         let color = match tone {
             "ok" => p.network,
             "warn" => p.io,
+            "bad" | "error" => p.danger,
             "busy" => p.accent,
             _ => p.faint,
         };
@@ -1871,6 +1885,544 @@ pub(in crate::frontend) const PAGE_ENTER: Duration = Duration::from_millis(250);
 /// the address of their state, which is never 1.
 const PAGE_MOTION: usize = 1;
 
+/// Parsing mode for click-to-edit inline numeric input on continuous Fluent sliders.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::frontend) enum SliderInputMode {
+    /// Plain numeric value (strips optional `%`, `px`, `ms`, `Mbps`, `MB`, `s`, `秒`, `分钟`).
+    Standard,
+    /// Memory budget stored in MB (`512..=8192`): values `<= 32` or suffixed with `gb`/`g`
+    /// are interpreted as GB (`* 1024.0`), larger values as MB.
+    MemoryMb,
+    /// Deep driver trace minutes (`10..=180`), where `0`, `"不限时"`, or `"unlimited"` map
+    /// to `max` (sentinel for unlimited).
+    DeepTraceMinutes,
+}
+
+/// Active inline numeric input on a continuous slider (allocated lazily on click,
+/// dropped immediately when committed or cancelled).
+pub(in crate::frontend) struct ActiveSliderEdit {
+    pub id: SharedString,
+    pub min: f32,
+    pub max: f32,
+    pub step: f32,
+    pub mode: SliderInputMode,
+    pub input: Entity<InputState>,
+    pub _subscription: Subscription,
+    pub on_commit: Rc<dyn Fn(&mut Desktop, f32, &mut Window, &mut Context<Desktop>)>,
+}
+
+/// Live continuous Fluent slider drag session (in-memory preview while dragging, commit once on mouse-up).
+#[derive(Clone)]
+pub(in crate::frontend) struct ActiveSliderDrag {
+    pub id: SharedString,
+    pub min: f32,
+    pub max: f32,
+    pub step: f32,
+    pub bounds: Bounds<Pixels>,
+    pub value: f32,
+    pub on_preview: Rc<dyn Fn(&mut Desktop, f32, &mut Window, &mut Context<Desktop>)>,
+    pub on_commit: Rc<dyn Fn(&mut Desktop, f32, &mut Window, &mut Context<Desktop>)>,
+}
+
+fn snap_numeric_value(raw: f32, min: f32, max: f32, step: f32) -> f32 {
+    let snapped = if step > 0.0 {
+        min + ((raw - min) / step).round() * step
+    } else {
+        raw
+    };
+    snapped.clamp(min, max)
+}
+
+fn snap_slider_value(raw_x: Pixels, bounds: Bounds<Pixels>, min: f32, max: f32, step: f32) -> f32 {
+    let w = f32::from(bounds.size.width).max(1.0);
+    let frac = ((f32::from(raw_x) - f32::from(bounds.origin.x)) / w).clamp(0.0, 1.0);
+    let raw = min + frac * (max - min);
+    snap_numeric_value(raw, min, max, step)
+}
+
+fn format_slider_edit_initial(value: f32, step: f32, mode: SliderInputMode) -> String {
+    match mode {
+        SliderInputMode::MemoryMb => {
+            format!("{:.2}", value / 1024.0)
+        }
+        SliderInputMode::DeepTraceMinutes => {
+            if value >= 182.5 {
+                "0".to_string()
+            } else {
+                format!("{}", value.round() as i32)
+            }
+        }
+        SliderInputMode::Standard => {
+            if step < 1.0 {
+                format!("{value:.1}")
+            } else {
+                format!("{}", value.round() as i32)
+            }
+        }
+    }
+}
+
+pub(in crate::frontend) fn parse_slider_input(
+    raw: &str,
+    min: f32,
+    max: f32,
+    step: f32,
+    mode: SliderInputMode,
+) -> Option<f32> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let lower = trimmed.to_lowercase();
+    if mode == SliderInputMode::DeepTraceMinutes {
+        let unlimited_lbl = label("system.stutter.deepUnlimited").to_lowercase();
+        if lower == "0"
+            || lower.contains("unlimited")
+            || (!unlimited_lbl.is_empty() && lower.contains(&unlimited_lbl))
+            || lower == "∞"
+        {
+            return Some(max);
+        }
+    }
+
+    let explicit_gb = lower.contains("gb") || lower.ends_with('g');
+    let explicit_mb = lower.contains("mb") || lower.ends_with('m');
+    let numeric_str: String = lower
+        .chars()
+        .skip_while(|c| !c.is_ascii_digit() && *c != '.' && *c != '-')
+        .take_while(|c| c.is_ascii_digit() || *c == '.' || *c == '-')
+        .collect();
+    let parsed = numeric_str.parse::<f32>().ok()?;
+    if !parsed.is_finite() {
+        return None;
+    }
+
+    match mode {
+        SliderInputMode::MemoryMb => {
+            let mb = if explicit_gb || (!explicit_mb && parsed <= 32.0) {
+                parsed * 1024.0
+            } else {
+                parsed
+            };
+            Some(snap_numeric_value(mb, min, max, step))
+        }
+        SliderInputMode::DeepTraceMinutes => {
+            if parsed <= 0.0 {
+                Some(max)
+            } else {
+                Some(snap_numeric_value(parsed, min, 180.0_f32.min(max), step))
+            }
+        }
+        SliderInputMode::Standard => Some(snap_numeric_value(parsed, min, max, step)),
+    }
+}
+
+impl Desktop {
+    /// Reusable native Fluent continuous slider with solid opaque thumb, anti-jitter fixed
+    /// readout width, UI sans font, and lazy click-to-edit inline numeric input.
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::frontend) fn slider(
+        &self,
+        id: impl Into<SharedString>,
+        value: f32,
+        min: f32,
+        max: f32,
+        step: f32,
+        width_px: f32,
+        readout: String,
+        disabled: bool,
+        on_preview: impl Fn(&mut Desktop, f32, &mut Window, &mut Context<Desktop>) + 'static,
+        on_commit: impl Fn(&mut Desktop, f32, &mut Window, &mut Context<Desktop>) + 'static,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        self.slider_ex(
+            id,
+            value,
+            min,
+            max,
+            step,
+            width_px,
+            52.0,
+            SliderInputMode::Standard,
+            readout,
+            disabled,
+            on_preview,
+            on_commit,
+            cx,
+        )
+    }
+
+    /// Extended continuous Fluent slider with explicit fixed readout width (`readout_w_px`)
+    /// and numeric parsing mode (`SliderInputMode`) for click-to-edit inline input.
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::frontend) fn slider_ex(
+        &self,
+        id: impl Into<SharedString>,
+        value: f32,
+        min: f32,
+        max: f32,
+        step: f32,
+        width_px: f32,
+        readout_w_px: f32,
+        input_mode: SliderInputMode,
+        readout: String,
+        disabled: bool,
+        on_preview: impl Fn(&mut Desktop, f32, &mut Window, &mut Context<Desktop>) + 'static,
+        on_commit: impl Fn(&mut Desktop, f32, &mut Window, &mut Context<Desktop>) + 'static,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let id = id.into();
+        let p = self.nav.palette;
+        let dragging = self
+            .overlay
+            .slider_drag
+            .as_ref()
+            .filter(|d| d.id == id);
+        let editing_input = (!disabled)
+            .then(|| {
+                self.overlay
+                    .slider_edit
+                    .as_ref()
+                    .filter(|e| e.id == id)
+                    .map(|e| e.input.clone())
+            })
+            .flatten();
+        let display_val = dragging.map(|d| d.value).unwrap_or(value).clamp(min, max);
+        let frac = if (max - min).abs() > f32::EPSILON {
+            ((display_val - min) / (max - min)).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let track_w = width_px.max(96.0);
+        let fill_w = (track_w * frac).clamp(0.0, track_w);
+        let is_drag = dragging.is_some();
+        let thumb_outer = 18.0;
+        let thumb_inner = if is_drag { 11.0 } else { 9.0 };
+        let thumb_left = (fill_w - thumb_outer * 0.5).clamp(0.0, (track_w - thumb_outer).max(0.0));
+
+        let bounds_map = self.overlay.slider_bounds.clone();
+        let probe_id = id.clone();
+        let down_id = id.clone();
+        let edit_id = id.clone();
+        let down_bounds_map = self.overlay.slider_bounds.clone();
+        let preview_rc: Rc<dyn Fn(&mut Desktop, f32, &mut Window, &mut Context<Desktop>)> =
+            Rc::new(on_preview);
+        let commit_rc: Rc<dyn Fn(&mut Desktop, f32, &mut Window, &mut Context<Desktop>)> =
+            Rc::new(on_commit);
+        let edit_commit_rc = commit_rc.clone();
+
+        let rail_bg = if disabled {
+            p.stroke.opacity(0.60)
+        } else {
+            p.stroke_strong.opacity(0.65)
+        };
+        let fill_bg = if disabled {
+            p.muted.opacity(0.40)
+        } else {
+            p.accent
+        };
+        let thumb_dot_bg = if disabled {
+            p.muted.opacity(0.45)
+        } else {
+            p.accent
+        };
+        // 100% opaque solid thumb outer ring so the active accent track underneath never bleeds through.
+        let thumb_bg: Hsla = if p.dark {
+            rgb(0x3a3c45).into()
+        } else {
+            rgb(0xffffff).into()
+        };
+        let thumb_border: Hsla = if disabled {
+            p.stroke
+        } else if is_drag {
+            p.accent
+        } else if p.dark {
+            rgb(0x525560).into()
+        } else {
+            rgb(0xc8cbd2).into()
+        };
+
+        let track = div()
+            .id(SharedString::from(format!("slider-track-{id}")))
+            .relative()
+            .w(px(track_w))
+            .h(px(26.))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .when(!disabled, |d| d.cursor_pointer())
+            .when(disabled, |d| d.opacity(0.55).cursor_default())
+            // Bounds capture for exact click/drag math
+            .child(
+                canvas(
+                    move |bounds, _, _| {
+                        bounds_map.borrow_mut().insert(probe_id, bounds);
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .inset_0(),
+            )
+            // Background rail (Fluent 4.5px pill)
+            .child(div().w_full().h(px(4.5)).rounded_full().bg(rail_bg))
+            // Active filled rail
+            .child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .w(px(fill_w))
+                    .h(px(4.5))
+                    .rounded_full()
+                    .bg(fill_bg),
+            )
+            // Win11 Fluent circular thumb (100% opaque outer ring + centered accent core dot)
+            .child(
+                div()
+                    .absolute()
+                    .left(px(thumb_left))
+                    .size(px(thumb_outer))
+                    .rounded_full()
+                    .bg(thumb_bg)
+                    .border_1()
+                    .border_color(thumb_border)
+                    .shadow_xs()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        div()
+                            .size(px(thumb_inner))
+                            .rounded_full()
+                            .bg(thumb_dot_bg),
+                    ),
+            );
+        let track_down = (!disabled).then(|| {
+            let down_id = down_id.clone();
+            let down_bounds_map = down_bounds_map.clone();
+            let preview_rc = preview_rc.clone();
+            let commit_rc = commit_rc.clone();
+            cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                cx.stop_propagation();
+                // Cancel any active inline numeric edit when grabbing the slider track.
+                this.overlay.slider_edit = None;
+                let bounds = down_bounds_map
+                    .borrow()
+                    .get(&down_id)
+                    .copied()
+                    .unwrap_or_default();
+                let next = snap_slider_value(ev.position.x, bounds, min, max, step);
+                (preview_rc)(this, next, window, cx);
+                this.overlay.slider_drag = Some(ActiveSliderDrag {
+                    id: down_id.clone(),
+                    min,
+                    max,
+                    step,
+                    bounds,
+                    value: next,
+                    on_preview: preview_rc.clone(),
+                    on_commit: commit_rc.clone(),
+                });
+                cx.notify();
+            })
+        });
+        let track = track.when_some(track_down, |d, handler| {
+            d.on_mouse_down(MouseButton::Left, handler)
+        });
+
+        // Scale fixed readout width proportionally with user font size so text never clips or jumps.
+        let font_scale = (f32::from(theme::font(13.)) / 13.0).max(1.0);
+        let fixed_w = (readout_w_px.max(46.0) * font_scale).ceil();
+
+        let readout_slot: AnyElement = if let Some(input_entity) = editing_input {
+            div()
+                .id(SharedString::from(format!("slider-edit-{id}")))
+                .relative()
+                .w(px(fixed_w))
+                .h(px(24.))
+                .flex_shrink_0()
+                .px(px(6.))
+                .flex()
+                .items_center()
+                .rounded(px(4.))
+                .border_1()
+                .border_color(p.stroke)
+                .bg(p.control_face)
+                .child(accent_edge(p.accent, px(2.)))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|_, _, _, cx| {
+                        cx.stop_propagation();
+                    }),
+                )
+                .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                    if ev.keystroke.key == "escape" {
+                        cx.stop_propagation();
+                        this.finish_slider_edit(false, window, cx);
+                    }
+                }))
+                .child(
+                    input(&input_entity)
+                        .appearance(false)
+                        .px_0()
+                        .py_0()
+                        .text_size(theme::font(12.5)),
+                )
+                .into_any_element()
+        } else {
+            let hover_bg = p.hover;
+            let hover_stroke = p.stroke;
+            let val_down = (!disabled).then(|| {
+                cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.begin_slider_edit(
+                        edit_id.clone(),
+                        display_val,
+                        min,
+                        max,
+                        step,
+                        input_mode,
+                        edit_commit_rc.clone(),
+                        window,
+                        cx,
+                    );
+                })
+            });
+            div()
+                .id(SharedString::from(format!("slider-val-{id}")))
+                .w(px(fixed_w))
+                .h(px(24.))
+                .flex_shrink_0()
+                .px(px(5.))
+                .flex()
+                .items_center()
+                .justify_end()
+                .rounded(px(4.))
+                .border_1()
+                .border_color(gpui_kit::gpui::transparent_black())
+                .whitespace_nowrap()
+                .text_right()
+                .text_size(theme::font(12.5))
+                .text_color(if disabled { p.faint } else { p.ink })
+                .when_some(val_down, move |d, handler| {
+                    d.cursor_text()
+                        .hover(move |s| s.bg(hover_bg).border_color(hover_stroke))
+                        .on_mouse_down(MouseButton::Left, handler)
+                })
+                .child(readout)
+                .into_any_element()
+        };
+
+        div()
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .child(track)
+            .child(readout_slot)
+            .into_any_element()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::frontend) fn begin_slider_edit(
+        &mut self,
+        id: SharedString,
+        value: f32,
+        min: f32,
+        max: f32,
+        step: f32,
+        mode: SliderInputMode,
+        on_commit: Rc<dyn Fn(&mut Desktop, f32, &mut Window, &mut Context<Desktop>)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.overlay.slider_drag = None;
+        let initial = format_slider_edit_initial(value, step, mode);
+        let input_entity = cx.new(|cx| {
+            let mut state = InputState::new(window, cx);
+            state.set_value(initial, window, cx);
+            state
+        });
+        let subscription =
+            cx.subscribe_in(&input_entity, window, |this, _, event, window, cx| match event {
+                InputEvent::PressEnter { .. } | InputEvent::Blur => {
+                    this.finish_slider_edit(true, window, cx);
+                }
+                _ => {}
+            });
+        input_entity.update(cx, |state, cx| {
+            state.focus(window, cx);
+        });
+        cx.on_next_frame(window, |_, window, cx| {
+            window.dispatch_action(Box::new(gpui_kit::component::input::SelectAll), cx);
+        });
+        self.overlay.slider_edit = Some(ActiveSliderEdit {
+            id,
+            min,
+            max,
+            step,
+            mode,
+            input: input_entity,
+            _subscription: subscription,
+            on_commit,
+        });
+        cx.notify();
+    }
+
+    pub(in crate::frontend) fn finish_slider_edit(
+        &mut self,
+        commit: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(edit) = self.overlay.slider_edit.take() else {
+            return;
+        };
+        if commit {
+            let raw = edit.input.read(cx).value().to_string();
+            if let Some(val) = parse_slider_input(&raw, edit.min, edit.max, edit.step, edit.mode) {
+                (edit.on_commit)(self, val, window, cx);
+            }
+        }
+        if !commit {
+            window.focus(&self.nav.focus, cx);
+        }
+        cx.notify();
+    }
+
+    pub(in crate::frontend) fn handle_slider_mouse_move(
+        &mut self,
+        x: Pixels,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(mut drag) = self.overlay.slider_drag.take() else {
+            return;
+        };
+        let next = snap_slider_value(x, drag.bounds, drag.min, drag.max, drag.step);
+        let changed = (next - drag.value).abs() > f32::EPSILON;
+        drag.value = next;
+        let cb = drag.on_preview.clone();
+        self.overlay.slider_drag = Some(drag);
+        if changed {
+            cb(self, next, window, cx);
+            cx.notify();
+        }
+    }
+
+    pub(in crate::frontend) fn handle_slider_mouse_up(
+        &mut self,
+        x: Pixels,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(drag) = self.overlay.slider_drag.take() else {
+            return;
+        };
+        let final_val = snap_slider_value(x, drag.bounds, drag.min, drag.max, drag.step);
+        (drag.on_commit)(self, final_val, window, cx);
+        cx.notify();
+    }
+}
+
 /// The shadow of dialogs (`--shadow-flyout`); the interface's menus, lists and
 /// toasts have none.
 pub(in crate::frontend) fn flyout_shadow(dark: bool) -> Vec<BoxShadow> {
@@ -1952,5 +2504,64 @@ mod select_tests {
             open.activate(i);
             check(&open);
         }
+    }
+
+    #[test]
+    fn slider_inline_numeric_parser_clamps_and_converts_units() {
+        use super::{SliderInputMode, parse_slider_input};
+
+        // Standard integers, decimals, unit suffixes, and bounds clamping
+        assert_eq!(
+            parse_slider_input("75", 5.0, 100.0, 1.0, SliderInputMode::Standard),
+            Some(75.0)
+        );
+        assert_eq!(
+            parse_slider_input("120%", 5.0, 100.0, 1.0, SliderInputMode::Standard),
+            Some(100.0)
+        );
+        assert_eq!(
+            parse_slider_input("2.4s", 0.5, 5.0, 0.1, SliderInputMode::Standard),
+            Some(2.4)
+        );
+        assert_eq!(
+            parse_slider_input("49 Mbps", 6.0, 120.0, 2.0, SliderInputMode::Standard),
+            Some(50.0)
+        );
+        assert_eq!(
+            parse_slider_input("", 5.0, 100.0, 1.0, SliderInputMode::Standard),
+            None
+        );
+
+        // Memory budget MB/GB smart conversion (512..=8192 MB, step 256)
+        assert_eq!(
+            parse_slider_input("2.5", 512.0, 8192.0, 256.0, SliderInputMode::MemoryMb),
+            Some(2560.0)
+        );
+        assert_eq!(
+            parse_slider_input("4 GB", 512.0, 8192.0, 256.0, SliderInputMode::MemoryMb),
+            Some(4096.0)
+        );
+        assert_eq!(
+            parse_slider_input("1024 MB", 512.0, 8192.0, 256.0, SliderInputMode::MemoryMb),
+            Some(1024.0)
+        );
+        assert_eq!(
+            parse_slider_input("16", 512.0, 8192.0, 256.0, SliderInputMode::MemoryMb),
+            Some(8192.0)
+        );
+
+        // Deep driver trace minutes (10..=180, 0 / unlimited -> 185 sentinel)
+        assert_eq!(
+            parse_slider_input("0", 10.0, 185.0, 5.0, SliderInputMode::DeepTraceMinutes),
+            Some(185.0)
+        );
+        assert_eq!(
+            parse_slider_input("unlimited", 10.0, 185.0, 5.0, SliderInputMode::DeepTraceMinutes),
+            Some(185.0)
+        );
+        assert_eq!(
+            parse_slider_input("43", 10.0, 185.0, 5.0, SliderInputMode::DeepTraceMinutes),
+            Some(45.0)
+        );
     }
 }

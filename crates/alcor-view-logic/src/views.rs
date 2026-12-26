@@ -58,12 +58,39 @@ macro_rules! named_choice {
 
 named_choice! {
     /// How the process list shows: programs with their processes under them,
-    /// processes under the ones that started them, or every process on its own.
+    /// processes under the ones that started them, every process on its own,
+    /// or the machine's load as area.
     pub enum ProcessView {
         #[default]
         Apps = "apps",
         Tree = "tree",
         List = "list",
+        /// The machine's load as area, one block per program.
+        Treemap = "treemap",
+    }
+}
+
+impl ProcessView {
+    /// Whether rows can be picked together (`selection::Picks`). The
+    /// distribution view picks one block at a time: it draws no block for a
+    /// program that uses nothing, gathers the lightest in "Other", and its
+    /// rows hold the processes a search unfolds, so a pick along its rows
+    /// would take processes the map does not show.
+    pub const fn picks_together(self) -> bool {
+        !matches!(self, ProcessView::Treemap)
+    }
+}
+
+named_choice! {
+    /// What a distribution view measures, and whether it shows both.
+    pub enum TreemapMode {
+        #[default]
+        Cpu = "cpu",
+        Memory = "memory",
+        /// Both measures, one beside the other.
+        SideBySide = "sideBySide",
+        /// Both measures, one above the other.
+        Stacked = "stacked",
     }
 }
 

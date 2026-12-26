@@ -115,7 +115,7 @@ impl Desktop {
 
     pub(super) fn config_backup_card(&mut self, cx: &mut Context<Self>) -> SectionCard {
         let export_btn = self
-            .btn_small(
+            .btn(
                 "settings-backup-export",
                 label("settings.data.backup.export"),
                 Some("DumpIcon"),
@@ -132,7 +132,7 @@ impl Desktop {
             }))
             .into_any_element();
         let import_btn = self
-            .btn_small(
+            .btn(
                 "settings-backup-import",
                 label("settings.data.backup.import"),
                 Some("FolderIcon"),
@@ -164,6 +164,502 @@ impl Desktop {
             "settings.data.backup.title",
             "settings.data.backup.desc",
             vec![export_btn, import_btn],
+        )
+    }
+
+    pub(super) fn trigger_data_storage_scan(&mut self, cx: &mut Context<Self>) {
+        if self.overlay.data_storage_scanning {
+            return;
+        }
+        self.overlay.data_storage_scanning = true;
+        let temp_dir = self.held.settings.alcor.replay.temp_dir.clone();
+        let log_dir = self.host.path().app_log_dir().ok();
+        cx.spawn(async move |this, cx| {
+            let report = cx
+                .background_executor()
+                .spawn(async move {
+                    alcor_app::data_storage::scan_local_data(&temp_dir, log_dir.as_deref())
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.overlay.data_storage_scanning = false;
+                this.overlay.data_storage_report = Some(report);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn data_storage_card(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> SectionCard {
+        use super::super::section_rail::folding;
+
+        let p = self.nav.palette;
+        let expanded = self.overlay.data_storage_expanded;
+        let scanning = self.overlay.data_storage_scanning;
+        let toggle_id = SharedString::from("settings-data-storage-toggle");
+        let expand_btn = self
+            .btn_small(
+                toggle_id.clone(),
+                label(if expanded {
+                    "settings.data.storage.collapse"
+                } else {
+                    "settings.data.storage.expand"
+                }),
+                None,
+                crate::frontend::widgets::Tone::Ghost,
+            )
+            .aria_expanded(expanded)
+            .child(self.moving_icon(
+                &toggle_id,
+                if expanded { "ChevronUp" } else { "ChevronDown" },
+                Some(p.ink),
+                Some(px(12.)),
+            ))
+            .child(self.icon_probe(&toggle_id))
+            .on_click(cx.listener(|this, _, _, cx| {
+                let next = !this.overlay.data_storage_expanded;
+                this.overlay.data_storage_expanded = next;
+                if next {
+                    this.trigger_data_storage_scan(cx);
+                }
+                cx.notify();
+            }))
+            .into_any_element();
+
+        let mut header_controls: Vec<AnyElement> = Vec::new();
+        if let Some(ref report) = self.overlay.data_storage_report {
+            let total_str = theme::bytes(report.total_bytes as f64, false);
+            header_controls.push(
+                div()
+                    .text_size(theme::font(12.))
+                    .font_features(theme::tabular())
+                    .text_color(p.muted)
+                    .child(tr!("settings.data.storage.total", size = total_str))
+                    .into_any_element(),
+            );
+        }
+        header_controls.push(expand_btn);
+
+        let busy_capture = crate::shell::alcor_runtime::is_replay_active()
+            || crate::shell::alcor_runtime::is_recording()
+            || crate::shell::alcor_runtime::is_saving_replay()
+            || crate::shell::alcor_runtime::is_saving_record();
+
+        let inner_body: AnyElement = {
+            let mut col = div()
+                .pt(px(10.))
+                .pl(px(cards::BODY_INDENT))
+                .flex()
+                .flex_col()
+                .gap(px(10.));
+
+            if scanning && self.overlay.data_storage_report.is_none() {
+                col = col.child(
+                    div()
+                        .py(px(8.))
+                        .text_size(theme::font(12.5))
+                        .text_color(p.muted)
+                        .child(label("settings.data.storage.scanning")),
+                );
+            } else if let Some(report) = self.overlay.data_storage_report.clone() {
+                let total_str = theme::bytes(report.total_bytes as f64, false);
+                let root_str = report.root_dir.to_string_lossy().to_string();
+                let cleanable_bytes: u64 = report
+                    .items
+                    .iter()
+                    .filter(|it| it.cleanable && !(it.key == "replayCache" && busy_capture))
+                    .map(|it| it.bytes)
+                    .sum();
+
+                let bucket_meta = |key: &str| -> (&'static str, Hsla) {
+                    match key {
+                        "replayCache" => ("PlayIcon", p.gpu),
+                        "faultTrace" => ("ShieldAlertIcon", p.io),
+                        "stutterTrace" => ("PulseIcon", p.cpu),
+                        "signatures" => ("ShieldCheckIcon", p.memory),
+                        "logs" => ("DocumentIcon", p.network),
+                        _ => ("SettingsIcon", p.muted),
+                    }
+                };
+
+                // Visual proportional stacked bar
+                let mut bar = div()
+                    .w_full()
+                    .h(px(8.))
+                    .rounded(px(999.))
+                    .overflow_hidden()
+                    .bg(if p.dark {
+                        p.hover
+                    } else {
+                        theme::mix(p.layer, p.ink, 0.06)
+                    })
+                    .flex()
+                    .items_stretch();
+                if report.total_bytes > 0 {
+                    for it in &report.items {
+                        if it.bytes == 0 {
+                            continue;
+                        }
+                        let (_, color) = bucket_meta(it.key);
+                        let frac = (it.bytes as f64 / report.total_bytes as f64).clamp(0.015, 1.0)
+                            as f32;
+                        bar = bar.child(
+                            div()
+                                .h_full()
+                                .w(relative(frac))
+                                .min_w(px(3.))
+                                .bg(color),
+                        );
+                    }
+                }
+
+                let open_btn = self
+                    .btn_small(
+                        "settings-data-storage-open",
+                        label("settings.data.storage.openDir"),
+                        Some("FolderIcon"),
+                        crate::frontend::widgets::Tone::Plain,
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.request(
+                            crate::app_command::AppCommand::AlcorOpenDir {
+                                path: root_str.clone(),
+                            },
+                            None,
+                            crate::app_command::RequestMeta::default(),
+                            window,
+                            cx,
+                        );
+                    }));
+                let rescan_btn = self
+                    .btn_small(
+                        "settings-data-storage-rescan",
+                        label("settings.data.storage.rescan"),
+                        Some("RefreshIcon"),
+                        crate::frontend::widgets::Tone::Plain,
+                    )
+                    .disabled(scanning)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.trigger_data_storage_scan(cx);
+                    }));
+                let clean_all_btn = self
+                    .btn_small(
+                        "settings-data-storage-clean-all",
+                        label("settings.data.storage.cleanAll"),
+                        Some("TrashIcon"),
+                        crate::frontend::widgets::Tone::Plain,
+                    )
+                    .disabled(cleanable_bytes == 0 || scanning)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        let temp_dir = this.held.settings.alcor.replay.temp_dir.clone();
+                        let log_dir = this.host.path().app_log_dir().ok();
+                        let busy = crate::shell::alcor_runtime::is_replay_active()
+                            || crate::shell::alcor_runtime::is_recording()
+                            || crate::shell::alcor_runtime::is_saving_replay()
+                            || crate::shell::alcor_runtime::is_saving_record();
+                        this.overlay.data_storage_scanning = true;
+                        cx.notify();
+                        cx.spawn(async move |this, cx| {
+                            let ((_, skipped_busy), report) = cx
+                                .background_executor()
+                                .spawn(async move {
+                                    let r = alcor_app::data_storage::clean_all_cleanable(
+                                        &temp_dir,
+                                        log_dir.as_deref(),
+                                        busy,
+                                    );
+                                    let rep = alcor_app::data_storage::scan_local_data(
+                                        &temp_dir,
+                                        log_dir.as_deref(),
+                                    );
+                                    (r, rep)
+                                })
+                                .await;
+                            let _ = this.update(cx, |this, cx| {
+                                this.overlay.data_storage_scanning = false;
+                                this.overlay.data_storage_report = Some(report);
+                                this.notify_toast(
+                                    if skipped_busy {
+                                        widgets::ToastKind::Info
+                                    } else {
+                                        widgets::ToastKind::Success
+                                    },
+                                    label(if skipped_busy {
+                                        "settings.data.storage.cleanedSkipBusy"
+                                    } else {
+                                        "settings.data.storage.cleaned"
+                                    }),
+                                );
+                                cx.notify();
+                            });
+                        })
+                        .detach();
+                    }));
+
+                col = col
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(8.))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_baseline()
+                                    .gap(px(8.))
+                                    .child(
+                                        div()
+                                            .text_size(theme::font(13.))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(p.ink)
+                                            .font_features(theme::tabular())
+                                            .child(tr!(
+                                                "settings.data.storage.total",
+                                                size = total_str
+                                            )),
+                                    )
+                                    .when(cleanable_bytes > 0, |d| {
+                                        d.child(
+                                            div()
+                                                .text_size(theme::font(11.5))
+                                                .text_color(p.muted)
+                                                .font_features(theme::tabular())
+                                                .child(tr!(
+                                                    "settings.data.storage.cleanableHint",
+                                                    size = theme::bytes(
+                                                        cleanable_bytes as f64,
+                                                        false
+                                                    )
+                                                )),
+                                        )
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .gap(px(6.))
+                                    .child(clean_all_btn)
+                                    .child(open_btn)
+                                    .child(rescan_btn),
+                            ),
+                    )
+                    .child(bar);
+
+                let mut rows = div()
+                    .flex()
+                    .flex_col()
+                    .rounded(px(7.))
+                    .border_1()
+                    .border_color(p.stroke.opacity(0.8))
+                    .bg(p.background.opacity(if p.dark { 0.45 } else { 0.65 }))
+                    .overflow_hidden();
+
+                for (idx, item) in report.items.into_iter().enumerate() {
+                    let key = item.key;
+                    let (glyph, dot_col) = bucket_meta(key);
+                    let size_str = if item.bytes == 0 {
+                        "0 B".to_string()
+                    } else {
+                        theme::bytes(item.bytes as f64, false)
+                    };
+                    let is_replay_busy = key == "replayCache" && busy_capture;
+                    let is_empty = item.bytes == 0;
+
+                    let right_el: AnyElement = if !item.cleanable {
+                        div()
+                            .px(px(8.))
+                            .py(px(3.))
+                            .rounded(px(999.))
+                            .bg(p.muted.opacity(0.12))
+                            .text_size(theme::font(11.5))
+                            .text_color(p.muted)
+                            .child(label("settings.data.storage.protected"))
+                            .into_any_element()
+                    } else if is_replay_busy {
+                        div()
+                            .px(px(8.))
+                            .py(px(3.))
+                            .rounded(px(999.))
+                            .bg(p.io.opacity(0.14))
+                            .text_size(theme::font(11.5))
+                            .text_color(p.io)
+                            .child(label("settings.data.storage.busyCapture"))
+                            .into_any_element()
+                    } else {
+                        self.btn_small(
+                            format!("settings-data-clean-{key}"),
+                            label("settings.data.storage.clean"),
+                            None,
+                            crate::frontend::widgets::Tone::Plain,
+                        )
+                        .disabled(is_empty || scanning)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let temp_dir = this.held.settings.alcor.replay.temp_dir.clone();
+                            let log_dir = this.host.path().app_log_dir().ok();
+                            let busy = crate::shell::alcor_runtime::is_replay_active()
+                                || crate::shell::alcor_runtime::is_recording()
+                                || crate::shell::alcor_runtime::is_saving_replay()
+                                || crate::shell::alcor_runtime::is_saving_record();
+                            this.overlay.data_storage_scanning = true;
+                            cx.notify();
+                            cx.spawn(async move |this, cx| {
+                                let (res, report) = cx
+                                    .background_executor()
+                                    .spawn(async move {
+                                        let r = alcor_app::data_storage::clean_category(
+                                            key,
+                                            &temp_dir,
+                                            log_dir.as_deref(),
+                                            busy,
+                                        );
+                                        let rep = alcor_app::data_storage::scan_local_data(
+                                            &temp_dir,
+                                            log_dir.as_deref(),
+                                        );
+                                        (r, rep)
+                                    })
+                                    .await;
+                                let _ = this.update(cx, |this, cx| {
+                                    this.overlay.data_storage_scanning = false;
+                                    this.overlay.data_storage_report = Some(report);
+                                    match res {
+                                        Ok(()) => this.notify_toast(
+                                            widgets::ToastKind::Success,
+                                            label("settings.data.storage.cleaned"),
+                                        ),
+                                        Err("replay_busy") => this.notify_toast(
+                                            widgets::ToastKind::Info,
+                                            label("settings.data.storage.busyCapture"),
+                                        ),
+                                        Err(_) => {}
+                                    }
+                                    cx.notify();
+                                });
+                            })
+                            .detach();
+                        }))
+                        .into_any_element()
+                    };
+
+                    rows = rows.child(
+                        div()
+                            .min_h(px(46.))
+                            .px(px(12.))
+                            .py(px(8.))
+                            .when(idx > 0, |d| {
+                                d.border_t_1().border_color(p.stroke.opacity(0.6))
+                            })
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(12.))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(10.))
+                                    .child(
+                                        div()
+                                            .size(px(26.))
+                                            .rounded(px(6.))
+                                            .flex_shrink_0()
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .bg(dot_col.opacity(if p.dark { 0.18 } else { 0.12 }))
+                                            .child(icon(glyph, dot_col).size(px(13.))),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .flex()
+                                            .flex_col()
+                                            .gap(px(1.))
+                                            .child(
+                                                div()
+                                                    .text_size(theme::font(12.5))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(if is_empty { p.muted } else { p.ink })
+                                                    .child(label(&format!(
+                                                        "settings.data.storage.item.{key}"
+                                                    ))),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(theme::font(11.5))
+                                                    .text_color(p.muted)
+                                                    .child(label(&format!(
+                                                        "settings.data.storage.itemDesc.{key}"
+                                                    ))),
+                                            ),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(12.))
+                                    .child(
+                                        div()
+                                            .min_w(px(66.))
+                                            .flex()
+                                            .justify_end()
+                                            .text_size(theme::font(12.5))
+                                            .font_weight(if is_empty {
+                                                FontWeight::NORMAL
+                                            } else {
+                                                FontWeight::MEDIUM
+                                            })
+                                            .text_color(if is_empty { p.faint } else { p.ink })
+                                            .font_features(theme::tabular())
+                                            .child(size_str),
+                                    )
+                                    .child(right_el),
+                            ),
+                    );
+                }
+
+                col = col.child(rows);
+            }
+
+            col.into_any_element()
+        };
+
+        let folded = folding(
+            "dataStorage-fold".into(),
+            expanded,
+            0,
+            0.,
+            inner_body,
+            window,
+            cx,
+        );
+
+        let title = label("settings.data.storage.title");
+        let desc = label("settings.data.storage.desc");
+        SectionCard::new(
+            self.setting_frame(
+                "dataStorage",
+                self.glyph("DiskIcon"),
+                title.clone(),
+                Some(desc.clone().into_any_element()),
+                None,
+                header_controls,
+                folded,
+            ),
+            [title, desc],
         )
     }
 

@@ -165,6 +165,15 @@ impl Desktop {
             self.notice_unread_settings();
             return;
         }
+        // Wait until the main window is actually visible (never pop while autostarted
+        // silently hidden in the tray).
+        let visible = self
+            .host
+            .get_window("main")
+            .is_some_and(|w| w.is_visible().unwrap_or(false) && !w.is_minimized().unwrap_or(false));
+        if !visible {
+            return;
+        }
         let target = configuration()["onboardingVersion"]
             .as_u64()
             .unwrap_or(1) as u32;
@@ -189,6 +198,51 @@ impl Desktop {
                 );
             }
             self.open_dialog("onboarding", json!({ "step": 0, "dir": 0 }), window, cx);
+            return;
+        }
+
+        // Returning users who upgraded from an older version see the concise
+        // current-version What's New dialog once (or a subtle toast when disabled).
+        let current = env!("CARGO_PKG_VERSION");
+        let seen = self.held.settings.seen_version.trim();
+        let upgraded = if seen.is_empty() {
+            true
+        } else {
+            match (version(seen), version(current)) {
+                (Some(prev), Some(now)) => prev < now,
+                _ => seen != current,
+            }
+        };
+        if !upgraded {
+            return;
+        }
+        self.request(
+            crate::app_command::AppCommand::NoteVersionSeen,
+            Some(Answer::Settings),
+            crate::app_command::RequestMeta::default(),
+            window,
+            cx,
+        );
+        if self.held.settings.whats_new {
+            if !self.held.privilege.came() {
+                self.request(
+                    crate::app_command::AppCommand::PrivilegedServiceStatus,
+                    Some(Answer::Privilege),
+                    crate::app_command::RequestMeta::default(),
+                    window,
+                    cx,
+                );
+            }
+            self.open_dialog("whatsnew", json!({}), window, cx);
+        } else {
+            let open: Handler =
+                Rc::new(|this, window, cx| this.open_dialog("whatsnew", json!({}), window, cx));
+            self.toast_with(
+                ToastKind::Info,
+                tr!("updates.updated", version = current),
+                6000,
+                vec![(label("updates.whatsNew"), open)],
+            );
         }
     }
 

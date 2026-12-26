@@ -14,7 +14,7 @@ const CHIP_GAP: f32 = 6.;
 #[derive(Clone, Debug)]
 pub(in crate::frontend) enum MediaChoice {
     Toggle(&'static str),
-    Opacity(u8),
+    Place(crate::settings::TaskbarPlace),
     Settings,
     Hide,
 }
@@ -38,12 +38,17 @@ impl Flyout {
                 .child(text)
         };
 
-        let opacity_opts: Vec<(u8, String)> = vec![
-            (110, label("components.alcor.media.densityLight")),
-            (175, label("components.alcor.media.densityBalanced")),
-            (225, label("components.alcor.media.densityDeep")),
+        let place_opts = [
+            (
+                crate::settings::TaskbarPlace::Start,
+                label("components.taskbar.place.start"),
+            ),
+            (
+                crate::settings::TaskbarPlace::Tray,
+                label("components.taskbar.place.tray"),
+            ),
         ];
-        let opacity_seg = div()
+        let place_seg = div()
             .flex()
             .items_center()
             .p(px(2.))
@@ -51,13 +56,13 @@ impl Flyout {
             .border_1()
             .border_color(p.stroke)
             .bg(p.control_face)
-            .children(opacity_opts.into_iter().map(|(val, name)| {
-                let on = m.acrylic_blur_opacity == val;
+            .children(place_opts.into_iter().map(|(val, name)| {
+                let on = m.place == val;
                 let mut item = self
                     .pressable(
-                        SharedString::from(format!("media-op-{val}")),
+                        SharedString::from(format!("media-place-{val:?}")),
                         name.clone(),
-                        Ask::Media(MediaChoice::Opacity(val)),
+                        Ask::Media(MediaChoice::Place(val)),
                         if on { p.raised } else { p.hover },
                         cx,
                     )
@@ -96,7 +101,6 @@ impl Flyout {
             ("repeat_enabled", label("components.alcor.media.repeat"), m.repeat_enabled),
             ("shuffle_enabled", label("components.alcor.media.shuffle"), m.shuffle_enabled),
             ("player_info_enabled", label("components.alcor.media.sourceTag"), m.player_info_enabled),
-            ("acrylic_enabled", label("components.alcor.media.blurBg"), m.acrylic_enabled),
         ];
 
         let group_row = |dot_color: Hsla,
@@ -176,8 +180,8 @@ impl Flyout {
                     .px(px(14.))
                     .pt(px(12.))
                     .pb(px(12.))
-                    .child(caption(label("components.alcor.media.panelDensity")).mb(px(8.)))
-                    .child(div().flex().child(opacity_seg))
+                    .child(caption(label("components.alcor.media.panelPlace")).mb(px(8.)))
+                    .child(div().flex().child(place_seg))
                     .child(
                         caption(label("components.alcor.media.panelDisplay"))
                             .mt(px(14.))
@@ -297,17 +301,21 @@ impl Desktop {
                 cx.notify();
                 return;
             }
-            MediaChoice::Opacity(val) => {
+            MediaChoice::Place(place) => {
                 let mut next = self.held.settings.alcor.clone();
-                next.media.acrylic_blur_opacity = val;
+                next.media.place = place;
                 self.held.settings.settings.alcor = next.clone();
+                self.held.settings.settings.taskbar_monitor.place =
+                    alcor_app::settings::opposite_taskbar_place(place);
                 self.request(
                     AppCommand::SetAlcorSettings(next),
-                    None,
+                    Some(Answer::Settings),
                     RequestMeta::default(),
                     window,
                     cx,
                 );
+                cx.notify();
+                return;
             }
             MediaChoice::Toggle(key) => {
                 let mut next = self.held.settings.alcor.clone();
@@ -327,7 +335,6 @@ impl Desktop {
                     "player_info_enabled" => {
                         next.media.player_info_enabled = !next.media.player_info_enabled
                     }
-                    "acrylic_enabled" => next.media.acrylic_enabled = !next.media.acrylic_enabled,
                     _ => {}
                 }
                 self.held.settings.settings.alcor = next.clone();

@@ -76,7 +76,7 @@ impl Desktop {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.overlay.welcome_checked = false;
+        self.overlay.welcome_checked = true;
         if !self.overlay.busy.remove("onboarding") {
             return;
         }
@@ -88,6 +88,15 @@ impl Desktop {
         {
             self.act(FrontendAction::CloseOverlay, window, cx);
         }
+        // Mark the current version as seen so first-time users do not get a
+        // redundant What's New popup right after completing onboarding.
+        self.request(
+            crate::app_command::AppCommand::NoteVersionSeen,
+            Some(Answer::Settings),
+            crate::app_command::RequestMeta::default(),
+            window,
+            cx,
+        );
         self.request(
             crate::app_command::AppCommand::ApplyAdministratorMode,
             None,
@@ -726,13 +735,22 @@ impl Desktop {
                     .child(self.onboarding_row(
                         label("onboarding.features.replayTitle"),
                         Some(rep_desc),
-                        self.state_pill(
-                            label(if rep_ok {
-                                "onboarding.features.replayReady"
-                            } else {
-                                "components.alcor.replay.unsupported"
-                            }),
-                            if rep_ok { "ok" } else { "off" },
+                        self.toggle(
+                            "onboarding-feat-replay",
+                            label("onboarding.features.replayTitle"),
+                            rep_ok && crate::shell::alcor_runtime::is_replay_active(),
+                            !rep_ok,
+                            |this, _on, window, cx| {
+                                this.request(
+                                    crate::app_command::AppCommand::AlcorToggleReplay,
+                                    None,
+                                    crate::app_command::RequestMeta::default(),
+                                    window,
+                                    cx,
+                                );
+                            },
+                            window,
+                            cx,
                         ),
                     ))
                     .child(self.onboarding_row(

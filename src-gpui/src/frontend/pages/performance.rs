@@ -6,8 +6,10 @@ mod cpu_motion;
 mod disk;
 mod disk_details;
 mod engines;
+mod gpu_details;
 mod kernel_fade;
 mod memory;
+mod memory_details;
 mod network;
 pub(in crate::frontend) mod rail;
 mod rail_view;
@@ -131,9 +133,15 @@ fn split(value: String) -> (String, Option<String>) {
     }
 }
 fn duration(seconds: f64) -> String {
-    let hours = (seconds / 3600.).floor();
-    let minutes = ((seconds % 3600.) / 60.).round();
-    if hours > 0. {
+    let seconds = if seconds.is_finite() {
+        seconds.max(0.)
+    } else {
+        0.
+    };
+    let total_minutes = (seconds / 60.).round() as u64;
+    let hours = total_minutes / 60;
+    let minutes = total_minutes % 60;
+    if hours > 0 {
         tr!(
             "performance.battery.hoursMinutes",
             hours = hours,
@@ -637,6 +645,28 @@ impl Desktop {
 
     // ---- Detail views ------------------------------------------------------------
 
+    fn hardware_page(&self, key: &str) -> DevicePage {
+        DevicePage::saved(&self.prefs.get::<String>(key, String::new()))
+    }
+
+    fn hardware_tabs(&self, key: &'static str, page: DevicePage, cx: &Context<Self>) -> AnyElement {
+        self.segments(
+            key,
+            DevicePage::ALL
+                .iter()
+                .map(|&choice| {
+                    (
+                        label(&format!("performance.cpu.page.{choice}")),
+                        None,
+                        FrontendAction::Preference(key.into(), json!(choice)),
+                        page == choice,
+                    )
+                })
+                .collect(),
+            cx,
+        )
+    }
+
     fn device_view(
         &self,
         device: &Device,
@@ -646,6 +676,8 @@ impl Desktop {
         let details = match device.kind {
             "cpu" => self.perf.cpu_page == DevicePage::Details,
             "disk" => self.perf.disk_page == DevicePage::Details,
+            "memory" => self.hardware_page("memoryPage") == DevicePage::Details,
+            "gpu" => self.hardware_page("gpuPage") == DevicePage::Details,
             _ => false,
         };
         let body = div()

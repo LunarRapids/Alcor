@@ -25,10 +25,10 @@ pub enum BufferMode {
     DiskSegments,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReplayMonitorTarget {
-    ForegroundWindow,
     Primary,
+    Device(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -56,6 +56,8 @@ impl ReplayResolution {
 pub struct ReplayConfig {
     pub hotkey_toggle: String,
     pub hotkey_save: String,
+    pub record_hotkey_toggle: String,
+    pub record_hotkey_pause: String,
     pub export_dir: String,
     pub temp_dir: String,
     pub duration_secs: u32,
@@ -63,7 +65,10 @@ pub struct ReplayConfig {
     pub fps: u32,
     pub bitrate_mbps: u32,
     pub hdr_mode: HdrMode,
+    pub capture_system_audio: bool,
     pub capture_mic: bool,
+    pub capture_cursor: bool,
+    pub record_indicator: bool,
     pub buffer_mode: BufferMode,
     pub memory_budget_mb: u32,
     pub disk_segment_secs: u8,
@@ -83,9 +88,9 @@ impl From<&AlcorReplaySettings> for ReplayConfig {
             "diskSegments" => BufferMode::DiskSegments,
             _ => BufferMode::Auto,
         };
-        let target_monitor = match s.target_monitor.as_str() {
-            "primary" => ReplayMonitorTarget::Primary,
-            _ => ReplayMonitorTarget::ForegroundWindow,
+        let target_monitor = match s.target_monitor.trim().strip_prefix("device:") {
+            Some(dev) if !dev.trim().is_empty() => ReplayMonitorTarget::Device(dev.trim().into()),
+            _ => ReplayMonitorTarget::Primary,
         };
         let resolution = match s.resolution.as_str() {
             "2160p" => ReplayResolution::Uhd2160,
@@ -97,6 +102,8 @@ impl From<&AlcorReplaySettings> for ReplayConfig {
         Self {
             hotkey_toggle: s.hotkey_toggle.clone(),
             hotkey_save: s.hotkey_save.clone(),
+            record_hotkey_toggle: s.record_hotkey_toggle.clone(),
+            record_hotkey_pause: s.record_hotkey_pause.clone(),
             export_dir: s.export_dir.clone(),
             temp_dir: s.temp_dir.clone(),
             duration_secs: s.duration_secs.clamp(10, 1800),
@@ -109,7 +116,10 @@ impl From<&AlcorReplaySettings> for ReplayConfig {
                 s.bitrate_mbps.clamp(4, 200)
             },
             hdr_mode,
+            capture_system_audio: s.capture_system_audio,
             capture_mic: s.capture_mic,
+            capture_cursor: s.capture_cursor,
+            record_indicator: s.record_indicator,
             buffer_mode,
             memory_budget_mb: s.memory_budget_mb.clamp(256, 8192),
             disk_segment_secs: s.disk_segment_secs.clamp(2, 10),

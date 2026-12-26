@@ -140,6 +140,12 @@ pub fn execute(host: &Host, command: AppCommand) -> Result<AppReply, HostActionE
         AppCommand::ProcessDetails { pid, path } => Ok(AppReply::ProcessDetails(
             commands::process_details(pid, path),
         )),
+        AppCommand::CheckSignature { path } => {
+            Ok(AppReply::Signature(commands::check_signature(app, &path)))
+        }
+        AppCommand::InspectProcess(request) => Ok(AppReply::Inspection(
+            alcor_service::inspector::query(request),
+        )),
         AppCommand::DiskDetails { index } => Ok(AppReply::DiskDetails(Box::new(
             commands::disk_details(index),
         ))),
@@ -239,6 +245,19 @@ pub fn execute(host: &Host, command: AppCommand) -> Result<AppReply, HostActionE
             commands::alcor_save_replay(host);
             Ok(AppReply::Unit)
         }
+        AppCommand::AlcorToggleRecord => Ok(AppReply::Settings(commands::alcor_toggle_record(host))),
+        AppCommand::AlcorToggleRecordPause => {
+            commands::alcor_toggle_record_pause(host);
+            Ok(AppReply::Unit)
+        }
+        AppCommand::AlcorTakeScreenshot => {
+            commands::alcor_take_screenshot(host);
+            Ok(AppReply::Unit)
+        }
+        AppCommand::AlcorCycleDeskPreset => {
+            commands::alcor_cycle_desk_preset(host);
+            Ok(AppReply::Unit)
+        }
         AppCommand::AlcorPickReplayDir { is_temp } => Ok(AppReply::Settings(
             commands::alcor_pick_replay_dir(host, is_temp)?,
         )),
@@ -274,6 +293,40 @@ pub fn execute(host: &Host, command: AppCommand) -> Result<AppReply, HostActionE
         AppCommand::AlcorImportFullConfig => Ok(AppReply::Settings(
             commands::alcor_import_full_config(host, app)?,
         )),
+        AppCommand::AlcorExportFaultZip {
+            incident_id,
+            include_samples,
+            include_events,
+            include_minidump,
+            include_config,
+        } => {
+            commands::alcor_export_fault_zip(
+                host,
+                incident_id.as_deref(),
+                include_samples,
+                include_events,
+                include_minidump,
+                include_config,
+            )?;
+            Ok(AppReply::Unit)
+        }
+        AppCommand::AlcorExportStutterZip {
+            game_filter,
+            tag_filter,
+            include_events,
+            include_deep_etw,
+            include_config,
+        } => {
+            commands::alcor_export_stutter_zip(
+                host,
+                game_filter.as_deref(),
+                tag_filter.as_deref(),
+                include_events,
+                include_deep_etw,
+                include_config,
+            )?;
+            Ok(AppReply::Unit)
+        }
         AppCommand::AlcorResizeDesktop {
             left_ratio_pct,
             custom_width,

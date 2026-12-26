@@ -41,9 +41,13 @@ use crate::package::{AppMeta, Identity};
 #[cfg(windows)]
 use crate::paths::PathResolver;
 #[cfg(windows)]
+use crate::signatures::{Signature, SignatureStore};
+#[cfg(windows)]
 use crate::util::{OwnedHandle, filetime_ticks};
 #[cfg(windows)]
 use crate::webview::{self, Instance};
+#[cfg(windows)]
+use crate::work_units::{self, SubprocessInfo, SubprocessRole, WorkUnitTracker};
 
 /// A process instance's cumulative counters, whose differences between two
 /// samples give its rates. Kept for every process, so the optional columns
@@ -172,11 +176,15 @@ pub(super) struct Tracked {
     sequence_number: Option<u64>,
     instance_key: Option<Arc<str>>,
     seen: bool,
+    first_seen: Instant,
     parent: u32,
     session: u32,
     name: Arc<str>,
     path: Option<Arc<str>>,
     meta: Option<Arc<FileMeta>>,
+    /// Its file's signature, once checked, and whether that was asked for.
+    signature: Option<Arc<Signature>>,
+    signature_asked: bool,
     pub(super) totals: Totals,
     /// Query handle, opened once per running instance and released when its
     /// snapshot has no threads. Access denial is final for that instance.
@@ -191,6 +199,10 @@ pub(super) struct Tracked {
     io_priority: Option<super::priority::IoPriority>,
     memory_priority: Option<super::priority::MemoryPriority>,
     web_view: Option<Box<webview::State>>,
+    /// Parsed once from `facts.command_line` (`None` until a command line arrives).
+    cmd_role: Option<Option<SubprocessRole>>,
+    /// Cached subprocess info shared across unchanged snapshots.
+    subprocess: Option<Arc<SubprocessInfo>>,
     package: Option<Box<Package>>,
 }
 
@@ -234,7 +246,11 @@ pub struct ProcessTracker {
     /// snapshot no longer lists it.
     pub(super) path_candidates: HashMap<(u32, NtBirthTicks), (Arc<str>, Instant)>,
     meta: Arc<MetaStore>,
+    signatures: Option<Arc<SignatureStore>>,
+    /// `SignatureStore::told` as of the last sample.
+    signatures_told: u64,
     facts: Option<facts::Reader>,
+    work_units: WorkUnitTracker,
     last_instant: Option<Instant>,
     last_aligned: bool,
     last_systime: i64,
@@ -266,7 +282,10 @@ impl ProcessTracker {
             paths: PathResolver::new(),
             path_candidates: HashMap::new(),
             meta,
+            signatures: None,
+            signatures_told: 0,
             facts: facts::Reader::new(),
+            work_units: WorkUnitTracker::new(),
             last_instant: None,
             last_aligned: false,
             last_systime: 0,
@@ -289,6 +308,12 @@ impl ProcessTracker {
     /// pane show (`ProcessRow::extra`), from the next sample on.
     pub fn set_extra_counters(&mut self, rows: ExtraCounters) {
         self.extra = rows;
+    }
+
+    /// Where the signatures of the files processes run come from; without a
+    /// store the rows have none.
+    pub fn set_signatures(&mut self, store: Arc<SignatureStore>) {
+        self.signatures = Some(store);
     }
 
     /// While hidden or minimized, reuses each running instance's cached
@@ -341,6 +366,7 @@ impl ProcessTracker {
             let now = ticks_to_unix_ms(filetime_ticks(unsafe { GetSystemTimePreciseAsFileTime() }));
             count_lineage(&mut rows, now, unsafe { GetTickCount64() });
         }
+        self.attach_subprocesses(&mut rows);
         rows
     }
 
@@ -403,6 +429,9 @@ impl ProcessTracker {
             .zip(self.previous_cycles.as_ref())
             .and_then(|(n, p)| n.idle_deltas(p));
         let mut budget = CycleBudget::new(system_delta.map(|d| d.total()));
+        // Files still being checked are asked for again once some were told.
+        let told = self.signatures.as_ref().map_or(0, |store| store.told());
+        let signatures_told = std::mem::replace(&mut self.signatures_told, told) != told;
         self.previous_cycles = cycles;
         let elapsed = self
             .last_instant
@@ -494,11 +523,14 @@ impl ProcessTracker {
                             sequence_number,
                             instance_key,
                             seen: self.generation,
+                            first_seen: now,
                             parent: p.inherited_from_unique_process_id.0 as usize as u32,
                             session: p.session_id,
                             name,
                             path,
                             meta: None,
+                            signature: None,
+                            signature_asked: false,
                             totals,
                             handle,
                             facts: Facts::default(),
@@ -509,6 +541,8 @@ impl ProcessTracker {
                             io_priority: None,
                             memory_priority: None,
                             web_view: runtime,
+                            cmd_role: None,
+                            subprocess: None,
                             package,
                         }),
                         prev,
@@ -564,6 +598,13 @@ impl ProcessTracker {
                 && let Some(path) = &entry.path
             {
                 entry.meta = self.meta.get_or_request(path);
+            }
+            if entry.signature.is_none()
+                && (signatures_told || !entry.signature_asked)
+                && let Some((store, path)) = self.signatures.as_ref().zip(entry.path.as_ref())
+            {
+                entry.signature = store.get_or_request(path, entry.first_seen);
+                entry.signature_asked = true;
             }
             if let Some(package) = entry.package.as_mut()
                 && package.app.is_none()
@@ -621,9 +662,11 @@ impl ProcessTracker {
                 },
                 company: meta.and_then(|m| m.company.clone()),
                 version: meta.and_then(|m| m.version.clone()),
+                signature: entry.signature.clone(),
                 facts: entry.facts.clone(),
                 icon: meta.and_then(|m| m.icon),
                 web_view: None,
+                subprocess: None,
                 cpu,
                 cpu_time: (totals.cpu_ticks.max(0) / 10_000) as u64,
                 counters: ProcessCounters::from_snapshot(p),
@@ -772,6 +815,101 @@ impl ProcessTracker {
             self.last_rows.shrink_to(reserve);
         }
         rows
+    }
+
+    fn attach_subprocesses(&mut self, rows: &mut [ProcessRow]) {
+        let Some((snapshot, _)) = self.counted else {
+            return;
+        };
+        // Request the next read only after observing process instances.
+        let reading = self.work_units.sample(self.background);
+        let instance = |row: &ProcessRow| {
+            let &created = self.by_pid.get(&row.pid)?;
+            (!row.counters_pending && row.threads > 0 && created.to_birth_ms() == row.create_time)
+                .then_some((row.pid, created))
+        };
+        let mut browser_parents = std::collections::HashSet::new();
+        for row in rows.iter() {
+            let Some(key) = instance(row) else {
+                continue;
+            };
+            let Some(entry) = self.tracked.get_mut(&key) else {
+                continue;
+            };
+            if entry.cmd_role.is_none()
+                && let Some(line) = entry.facts.command_line.as_deref()
+            {
+                entry.cmd_role = Some(work_units::parse_image_role(Some(&entry.name), line));
+            }
+            if entry.cmd_role.flatten().is_some()
+                && row.ppid != 0
+                && row.ppid != row.pid
+                && let Some(&parent_created) = self.by_pid.get(&row.ppid)
+                && parent_created <= key.1
+                && let Some(parent) = self.tracked.get(&(row.ppid, parent_created))
+                && parent.session == row.session_id
+                && parent.name.eq_ignore_ascii_case(&row.name)
+            {
+                browser_parents.insert((row.ppid, parent_created));
+            }
+        }
+        for row in rows.iter_mut() {
+            let Some(key) = instance(row) else {
+                continue;
+            };
+            let units: &[crate::work_units::WorkUnit] = match reading {
+                Some(reading) => self
+                    .tracked
+                    .get(&key)
+                    .and_then(|entry| {
+                        let held = entry.handle.is_some();
+                        if (!held && row.sample_reused)
+                            || !reading.covers(entry.first_seen, held, snapshot)
+                            || entry
+                                .sequence_number
+                                .zip(row.sequence_number)
+                                .is_some_and(|(a, b)| a != b)
+                        {
+                            return None;
+                        }
+                        let host = reading.by_host.get(&row.pid)?;
+                        if host.owner_pid != 0
+                            && host.owner_pid != row.pid
+                            && let Some(&owner_created) = self.by_pid.get(&host.owner_pid)
+                            && let Some(owner) = self.tracked.get(&(host.owner_pid, owner_created))
+                            && owner.session != entry.session
+                        {
+                            return Some(&[][..]);
+                        }
+                        Some(host.units.as_slice())
+                    })
+                    .unwrap_or(&[]),
+                None => &[],
+            };
+            let Some(entry) = self.tracked.get_mut(&key) else {
+                continue;
+            };
+            let role = entry.cmd_role.flatten().or_else(|| {
+                browser_parents
+                    .contains(&key)
+                    .then_some(SubprocessRole::Browser)
+            });
+            if units.is_empty() && role.is_none() {
+                entry.subprocess = None;
+                continue;
+            }
+            let unchanged = entry
+                .subprocess
+                .as_deref()
+                .is_some_and(|prev| prev.role == role && prev.work_units.as_slice() == units);
+            if !unchanged {
+                entry.subprocess = Some(Arc::new(SubprocessInfo {
+                    work_units: units.to_vec(),
+                    role,
+                }));
+            }
+            row.subprocess = entry.subprocess.clone();
+        }
     }
 }
 

@@ -174,7 +174,7 @@ fn cell(core: &alcor_core::hardware::CpuCoreSensors, column: &Column) -> String 
     )
 }
 fn join(parts: Vec<Option<String>>) -> String {
-    parts.into_iter().flatten().collect::<Vec<_>>().join(" · ")
+    parts.into_iter().flatten().collect::<Vec<_>>().join(" / ")
 }
 /// "54 – 61 °C": two readings with a spaced dash between them, so that the
 /// figures of each end stay apart; one value when they agree.

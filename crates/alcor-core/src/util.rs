@@ -62,6 +62,18 @@ impl AlignedBuf {
         }
     }
 
+    pub fn try_with_capacity(bytes: usize) -> Option<Self> {
+        let words = bytes.div_ceil(8);
+        let mut data = Vec::new();
+        data.try_reserve_exact(words).ok()?;
+        data.resize(words, 0);
+        Some(Self {
+            data,
+            window_peak: 0,
+            window_reads: 0,
+        })
+    }
+
     pub fn len(&self) -> usize {
         self.data.len() * 8
     }
@@ -72,6 +84,19 @@ impl AlignedBuf {
         }
     }
 
+    pub fn try_grow_to(&mut self, bytes: usize) -> bool {
+        if bytes <= self.len() {
+            return true;
+        }
+        let words = bytes.div_ceil(8);
+        let extra = words.saturating_sub(self.data.len());
+        if self.data.try_reserve(extra).is_err() && self.data.try_reserve_exact(extra).is_err() {
+            return false;
+        }
+        self.data.resize(words, 0);
+        true
+    }
+
     pub fn reset_to(&mut self, bytes: usize) {
         let words = bytes.div_ceil(8);
         self.data.clear();
@@ -79,6 +104,35 @@ impl AlignedBuf {
         self.data.resize(words, 0);
         self.window_peak = 0;
         self.window_reads = 0;
+    }
+
+    /// Fallible variant of `fit_windowed`: returns `None` if growing fails
+    /// under memory pressure instead of aborting.
+    pub fn try_fit_windowed(&mut self, needed: usize, floor: usize, window: u8) -> Option<bool> {
+        if self.len() < needed {
+            if !self.try_grow_to(needed) {
+                return None;
+            }
+            self.window_peak = needed;
+            self.window_reads = 0;
+            return Some(true);
+        }
+        self.window_peak = self.window_peak.max(needed);
+        self.window_reads = self.window_reads.saturating_add(1);
+        if self.window_reads < window.max(1) {
+            return Some(false);
+        }
+        let peak = self.window_peak;
+        self.window_peak = 0;
+        self.window_reads = 0;
+        if self.len() > peak.saturating_mul(4).max(floor) {
+            let target = peak.saturating_mul(2).max(floor);
+            if let Some(shrunk) = Self::try_with_capacity(target) {
+                self.data = shrunk.data;
+                return Some(true);
+            }
+        }
+        Some(false)
     }
 
     /// Ensures at least `needed` bytes, shrinking only after `window` consecutive

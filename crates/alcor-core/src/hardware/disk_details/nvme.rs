@@ -147,6 +147,40 @@ pub(super) fn health(data: &[u8], version: Option<NvmeVersion>) -> Option<NvmeHe
     })
 }
 
+/// The composite temperature (Kelvin) of a SMART / Health log, with the
+/// checks `health` makes on the page.
+#[cfg(any(windows, test))]
+pub(super) fn composite_kelvin(data: &[u8]) -> Option<u16> {
+    let data = data.get(..512)?;
+    if data.iter().all(|b| *b == 0) || data.iter().all(|b| *b == 255) {
+        return None;
+    }
+    reported(u16_at(data, 1))
+}
+
+/// The warning composite temperature threshold (WCTEMP, Kelvin) of an
+/// Identify Controller page, with the checks `identify` makes on the page.
+#[cfg(any(windows, test))]
+pub(super) fn warning_kelvin(data: &[u8]) -> Option<u16> {
+    let data = data.get(..4096)?;
+    if data.iter().all(|b| *b == 0) || data.iter().all(|b| *b == 255) {
+        return None;
+    }
+    reported(u16_at(data, 266))
+}
+
+/// Whole degrees Celsius, as Windows reports an NVMe drive's Kelvin through
+/// `StorageDeviceTemperatureProperty`.
+#[cfg(any(windows, test))]
+pub(super) fn whole_celsius(kelvin: u16) -> i32 {
+    i32::from(kelvin) - 273
+}
+
+#[cfg(any(windows, test))]
+fn reported(kelvin: u16) -> Option<u16> {
+    (kelvin != 0 && kelvin != u16::MAX).then_some(kelvin)
+}
+
 #[cfg(any(windows, test))]
 fn temperature(kelvin: u16) -> NvmeTemperature {
     NvmeTemperature {

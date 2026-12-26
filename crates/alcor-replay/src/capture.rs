@@ -557,6 +557,7 @@ pub struct DxgiDuplicator {
     pub target_fps: u32,
     pub is_hdr_display: bool,
     pub native_10bit_pq: bool,
+    pub capture_cursor: bool,
     nv12_pool: Vec<ID3D11Texture2D>,
     nv12_out_views: Vec<ID3D11VideoProcessorOutputView>,
     nv12_cursor: usize,
@@ -618,6 +619,7 @@ impl DxgiDuplicator {
         native_10bit_pq: bool,
         max_height: Option<u32>,
         target_fps: u32,
+        capture_cursor: bool,
     ) -> anyhow::Result<Self> {
         let adapter = get_adapter_by_index(target.adapter_index)?;
         unsafe {
@@ -658,6 +660,7 @@ impl DxgiDuplicator {
                 target_fps: target_fps.clamp(15, 120),
                 is_hdr_display: false,
                 native_10bit_pq,
+                capture_cursor,
                 nv12_pool: Vec::new(),
                 nv12_out_views: Vec::new(),
                 nv12_cursor: 0,
@@ -1214,7 +1217,7 @@ impl DxgiDuplicator {
                 (c.3.clone(), c.4.clone())
             };
 
-            let draw_cursor = self.pointer.visible && self.pointer.has_shape;
+            let draw_cursor = self.capture_cursor && self.pointer.visible && self.pointer.has_shape;
             if let Some(src) = fresh_src {
                 self.prev_cursor_rect = None;
                 if rot_now != 0
@@ -1331,7 +1334,7 @@ impl DxgiDuplicator {
         };
 
         unsafe {
-            let draw_cursor = self.pointer.visible && self.pointer.has_shape;
+            let draw_cursor = self.capture_cursor && self.pointer.visible && self.pointer.has_shape;
             if draw_cursor {
                 if let Some(ref gpu) = self.cursor_gpu {
                     let is_hdr10 = frame_fmt == DXGI_FORMAT_R10G10B10A2_UNORM;

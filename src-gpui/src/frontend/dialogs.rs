@@ -1,6 +1,7 @@
 use super::*;
 mod file_lock;
 mod frame;
+pub(in crate::frontend) mod inspector;
 mod outcomes;
 mod presence;
 mod process_actions;
@@ -114,7 +115,7 @@ impl Desktop {
         self.close_menu(window, cx);
         self.close_select();
         #[cfg(feature = "offline")]
-        if matches!(kind, "update" | "whatsnew") {
+        if kind == "update" {
             return;
         }
         if self.held.settings.unread && matches!(kind, "onboarding" | "whatsnew") {
@@ -149,6 +150,59 @@ impl Desktop {
             }
             "ruleScope" => {
                 self.add_rule_for(&name, window, cx);
+                return;
+            }
+            "winTopmost" => {
+                let hwnd = args["hwnd"].as_i64().unwrap_or(0) as isize;
+                let topmost = args["topmost"].as_bool().unwrap_or(true);
+                if hwnd != 0 {
+                    if let Err(code) =
+                        crate::shell::alcor_window_ctrl::set_window_topmost(hwnd, topmost)
+                    {
+                        let key = if code == "protected" {
+                            "processes.window.protected"
+                        } else {
+                            "processes.window.accessDenied"
+                        };
+                        self.notify_toast(widgets::ToastKind::Error, label(key));
+                    } else if topmost {
+                        // Layer-1 immediate anti-deadlock if user just pinned a large window over Alcor
+                        if let Some(main_hwnd) = self.host.hwnd() {
+                            use windows::Win32::UI::WindowsAndMessaging::{
+                                HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos,
+                            };
+                            let _ = unsafe {
+                                SetWindowPos(
+                                    main_hwnd,
+                                    Some(HWND_TOPMOST),
+                                    0,
+                                    0,
+                                    0,
+                                    0,
+                                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                                )
+                            };
+                        }
+                    }
+                    cx.notify();
+                }
+                return;
+            }
+            "winOpacity" => {
+                let hwnd = args["hwnd"].as_i64().unwrap_or(0) as isize;
+                let pct = args["pct"].as_u64().unwrap_or(100) as u8;
+                if hwnd != 0 {
+                    if let Err(code) = crate::shell::alcor_window_ctrl::set_window_opacity(hwnd, pct)
+                    {
+                        let key = if code == "protected" {
+                            "processes.window.protected"
+                        } else {
+                            "processes.window.accessDenied"
+                        };
+                        self.notify_toast(widgets::ToastKind::Error, label(key));
+                    }
+                    cx.notify();
+                }
                 return;
             }
             "gameRuleToggle" => {
@@ -385,6 +439,7 @@ impl Desktop {
             "task" => (label("tasks.title"), label("tasks.description"), None),
             "taskDanger" => (label("tasks.danger.title"), String::new(), None),
             "filelock" => (label("fileLock.title"), label("fileLock.intro"), None),
+            "inspector" => (label("details.inspector.title"), String::new(), None),
             "columns" => (label("processes.columns.choose"), String::new(), None),
             "visibility" => (label("processes.visibility.edit"), String::new(), None),
             "gameRules" => (label("settings.gameRules.dialogTitle"), String::new(), None),
@@ -547,10 +602,22 @@ impl Desktop {
                 cx,
             );
         }
+        if kind == "whatsnew" && !self.held.privilege.came() {
+            self.request(
+                crate::app_command::AppCommand::PrivilegedServiceStatus,
+                Some(Answer::Privilege),
+                crate::app_command::RequestMeta::default(),
+                window,
+                cx,
+            );
+        }
         if kind == "filelock" && !paths.is_empty() {
             self.search_lockers(paths, window, cx);
         }
         let _ = id;
+        if kind == "inspector" {
+            self.read_inspector(alcor_core::inspector::Kind::Handles, window, cx);
+        }
         if let Some(input) = self.overlay.forms.get("value").filter(|_| !stacking) {
             input.update(cx, |state, cx| state.focus(window, cx));
         }
@@ -695,7 +762,7 @@ impl Desktop {
             | ModalKind::Shortcuts
             | ModalKind::WhatsNew => self.close_overlay(window, cx),
             ModalKind::Fonts => self.apply_font_pick(window, cx),
-            ModalKind::FileLock | ModalKind::Update => {}
+            ModalKind::FileLock | ModalKind::Update | ModalKind::Inspector => {}
             _ => self.act(FrontendAction::Confirm, window, cx),
         }
     }
@@ -1038,6 +1105,9 @@ impl Desktop {
         let mut elements = vec![];
         if let Some(designer) = self.desk_designer_overlay(window, cx) {
             elements.push(designer);
+        }
+        if let Some(export_modal) = self.diag_export_modal_overlay(window, cx) {
+            elements.push(export_modal);
         }
         elements.extend(self.menu_overlay(window, cx));
         elements.extend(self.select_overlay(window, cx));

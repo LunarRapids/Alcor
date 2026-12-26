@@ -315,7 +315,7 @@ impl FpsMonitorInner {
         stop_existing_session();
         let session_wide: Vec<u16> = SESSION_NAME.encode_utf16().chain(Some(0)).collect();
         let prop_sz = size_of::<EVENT_TRACE_PROPERTIES>() + session_wide.len() * 2 + 64;
-        let mut buf = vec![0u8; prop_sz];
+        let mut buf = vec![0u64; prop_sz.div_ceil(8)];
 
         unsafe {
             let props = &mut *(buf.as_mut_ptr().cast::<EVENT_TRACE_PROPERTIES>());
@@ -396,7 +396,7 @@ impl FpsMonitorInner {
 fn stop_existing_session() {
     let session_wide: Vec<u16> = SESSION_NAME.encode_utf16().chain(Some(0)).collect();
     let prop_sz = size_of::<EVENT_TRACE_PROPERTIES>() + session_wide.len() * 2 + 64;
-    let mut buf = vec![0u8; prop_sz];
+    let mut buf = vec![0u64; prop_sz.div_ceil(8)];
     unsafe {
         let props = &mut *(buf.as_mut_ptr().cast::<EVENT_TRACE_PROPERTIES>());
         props.Wnode.BufferSize = prop_sz as u32;
@@ -567,34 +567,18 @@ pub fn resolve_foreground_game_pid() -> u32 {
     alcor_core::game_detect::resolve_fps_target_pid()
 }
 
-/// Client helper used by Alcor Desktop Monitor to toggle and poll ETW FPS.
-/// Runs directly in-process when elevated (zero IPC, always active), and routes
-/// through `AlcorPrivileged` service when running as standard user.
-pub fn request_fps_control(enabled: bool, target_pid: Option<u32>) -> bool {
-    if alcor_core::privilege::is_elevated() {
-        return LOCAL_FPS
-            .get_or_init(FpsMonitor::new)
-            .set_enabled(enabled, target_pid);
-    }
-    matches!(
-        crate::request(crate::protocol::Operation::FpsControl {
-            enabled,
-            target_pid,
-        }),
-        Ok(Some(crate::protocol::Reply::Done))
-    )
+/// Local in-process ETW FPS control (used when running elevated).
+pub(crate) fn local_set_enabled(enabled: bool, target_pid: Option<u32>) -> bool {
+    LOCAL_FPS
+        .get_or_init(FpsMonitor::new)
+        .set_enabled(enabled, target_pid)
 }
 
-pub fn poll_fps_snapshot(target_pid: Option<u32>) -> FpsSnapshot {
-    if alcor_core::privilege::is_elevated() {
-        return LOCAL_FPS
-            .get_or_init(FpsMonitor::new)
-            .snapshot(target_pid);
-    }
-    match crate::request(crate::protocol::Operation::FpsSnapshot { target_pid }) {
-        Ok(Some(crate::protocol::Reply::Fps(snap))) => snap,
-        _ => FpsSnapshot::default(),
-    }
+/// Local in-process ETW FPS snapshot (used when running elevated).
+pub(crate) fn local_snapshot(target_pid: Option<u32>) -> FpsSnapshot {
+    LOCAL_FPS
+        .get_or_init(FpsMonitor::new)
+        .snapshot(target_pid)
 }
 
 #[cfg(test)]

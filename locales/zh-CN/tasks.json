@@ -73,7 +73,7 @@
     "rule1": "尊重他人隐私。",
     "rule2": "执行前审慎核对命令与参数。",
     "rule3": "权力越大，责任越大。",
-    "identityWithPrivileges": "{identity} · 启用全部特权",
+    "identityWithPrivileges": "{identity}（启用全部特权）",
     "confirm": "知晓风险，继续运行"
   }
 }

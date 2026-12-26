@@ -1,4 +1,16 @@
 {
+  "treemap": {
+    "unattributed": "未归属",
+    "idle": "空闲",
+    "mode": {
+      "cpu": "CPU",
+      "memory": "内存",
+      "sideBySide": "左右",
+      "stacked": "上下"
+    },
+    "other": "其他",
+    "filtered": "未匹配"
+  },
   "visibility": {
     "toggle": "隐藏系统进程",
     "show": "显示系统进程",
@@ -46,7 +58,7 @@
   "totalHidden": "{total} ({count} 个隐藏)",
   "filtered": "列表已按搜索内容筛选",
   "orderHeld": "排序已暂停，读数照常刷新。移开指针或关闭菜单、对话框后恢复排序。",
-  "groupIn": "{user} · {group}",
+  "groupIn": "{user} / {group}",
   "groupPlace": "{index} / {total}",
   "column": {
     "name": {
@@ -348,6 +360,10 @@
     "ioOtherOpsTotal": {
       "label": "累计其他 I/O 次数",
       "title": "进程生存期内累计的其他 I/O 操作数。"
+    },
+    "signature": {
+      "label": "数字签名",
+      "title": "程序文件的签名者；未签名或签名未通过验证时标明。"
     }
   },
   "noMatch": "没有与“{query}”匹配的进程",
@@ -418,6 +434,8 @@
     "addRule": "添加规则",
     "gameRules": "游戏识别规则",
     "gameWhitelist": "加入游戏白名单",
+    "checkFileLock": "检查文件占用",
+    "goToService": "转到关联服务",
     "gameBlacklist": "加入忽略名单",
     "gameWhitelistAdded": "已将 {name} 加入游戏白名单",
     "gameBlacklistAdded": "已将 {name} 加入游戏忽略名单",
@@ -489,6 +507,9 @@
   "leak": {
     "kind": {
       "handles": "句柄泄漏",
+      "memory": "内存泄漏",
+      "nonpagedPool": "内核池泄漏",
+      "gpuMemory": "显存泄漏",
       "children": "子进程累积",
       "orphans": "残留进程"
     },
@@ -496,27 +517,48 @@
     "handlesExtreme": "持有 {handles} 个句柄，远超一般进程",
     "handlesExtremeGrowing": "持有 {handles} 个句柄，远超一般进程；{span}内仍增加了 {growth} 个",
     "handlesGrowing": "{span}内句柄数持续上升，增加了 {growth} 个，当前 {handles} 个",
+    "memoryExtreme": "专用已提交内存已达 {amount}（超过物理内存一半），且{span}内仍增加 {growth}",
+    "memoryGrowing": "{span}内专用已提交内存持续上升，增加了 {growth}，当前 {amount}",
+    "gpuMemoryGrowing": "{span}内专用显存持续上升，增加了 {growth}，当前 {amount}",
+    "nonpagedPoolExtreme": "内核非分页缓冲池已达 {amount}，远超正常水平",
+    "nonpagedPoolExtremeGrowing": "内核非分页缓冲池已达 {amount}，远超正常水平；{span}内仍增加 {growth}",
+    "nonpagedPoolGrowing": "{span}内内核非分页缓冲池持续上升，增加了 {growth}，当前 {amount}",
     "childrenGrowing": "{span}内新增 {growth} 个子进程且均未退出，当前共有 {children} 个子进程",
     "orphansIdle": "{instances} 个 {name} 进程的父进程已退出，且至少 {span}未使用处理器",
     "brief": {
       "handles": "{handles} 个句柄",
+      "memory": "内存 {amount}",
+      "nonpagedPool": "非分页池 {amount}",
+      "gpuMemory": "显存 {amount}",
       "children": "{children} 个子进程",
       "orphans": "{instances} 个残留实例"
     },
     "title": {
       "handles": "可能存在句柄泄漏",
+      "memory": "可能存在内存泄漏",
+      "nonpagedPool": "内核非分页池异常偏高",
+      "gpuMemory": "可能存在显存泄漏",
       "children": "子进程不断累积",
       "orphans": "残留进程"
     },
     "advice": {
       "handles": "结束或重新启动该进程即可释放这些句柄；若反复出现，可更新或卸载其所属软件。",
+      "memory": "保存工作后重启该进程可释放被占用的内存；若反复出现，可更新其所属软件或排查扩展插件。",
+      "nonpagedPool": "通常由网卡、显卡、安全软件或存储类内核驱动引发；可根据下方靠前的池标签排查对应驱动，重启系统可临时释放。",
+      "gpuMemory": "重启该应用或游戏可释放残留显存；若反复出现，可更新显卡驱动或调整图形设置。",
       "children": "可展开该进程查看其子进程，确认不再需要后结束它们；若反复出现，可更新或卸载其所属软件。",
       "orphans": "通常是已关闭的终端或工具遗留的进程，确认不再需要后可结束它们。"
     },
     "trend": {
-      "handles": "句柄数 · 近 {span}",
-      "children": "子进程数 · 近 {span}"
+      "handles": "句柄数（近 {span}）",
+      "memory": "专用已提交内存（近 {span}）",
+      "nonpagedPool": "内核非分页缓冲池（近 {span}）",
+      "gpuMemory": "专用显存（近 {span}）",
+      "children": "子进程数（近 {span}）"
     },
+    "poolTagsTitle": "占用最高的内核驱动标签（Top 5）",
+    "poolTagCopy": "复制标签",
+    "poolTagCopied": "已复制内核池标签 {tag}",
     "ignore": "忽略此程序",
     "ignored": "不再提示 {name} 的资源泄漏，可在设置中恢复",
     "undo": "撤销",
@@ -534,6 +576,39 @@
     "bringToFront": "置于前台",
     "restore": "还原",
     "minimize": "最小化",
-    "maximize": "最大化"
+    "maximize": "最大化",
+    "topmost": "置顶窗口",
+    "opacity": "不透明度",
+    "opacityPreset": "{pct}% 不透明",
+    "restoreDefaults": "还原",
+    "hung": "无响应",
+    "protected": "系统关键或受保护窗口不支持置顶与不透明度调整。",
+    "accessDenied": "目标窗口权限更高，无法调整其置顶或不透明度。"
+  },
+  "subprocess": {
+    "more": "{title}（+{count}）",
+    "role": {
+      "extension": "扩展进程",
+      "media": "媒体服务",
+      "plugin": "插件进程"
+    }
+  },
+  "marks": {
+    "hung": "未响应",
+    "hungFor": "窗口未响应，已持续约 {span}",
+    "hungMember": "{name} 的窗口未响应，已持续约 {span}",
+    "hungCount": "{count} 个进程的窗口未响应，最长已持续约 {span}",
+    "x86": "32 位",
+    "x86Hint": "32 位程序",
+    "x86Count": "{count} 个进程为 32 位程序",
+    "elevated": "以管理员身份运行",
+    "elevatedCount": "{count} 个进程以管理员身份运行",
+    "invalid": "签名无效",
+    "invalidHint": "数字签名未通过验证",
+    "invalidReason": "数字签名未通过验证：{reason}",
+    "invalidCount": "{count} 个进程的数字签名未通过验证",
+    "unsigned": "未签名",
+    "unsignedHint": "程序文件没有数字签名，无法确认发布者",
+    "unsignedCount": "{count} 个进程的程序文件没有数字签名"
   }
 }

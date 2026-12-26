@@ -1,4 +1,6 @@
-//! Handle counts, surviving children and idle orphan groups from live process rows.
+//! Resource leak detection from live process rows and system memory stats:
+//! handles, private committed memory, dedicated GPU memory, kernel nonpaged pool,
+//! surviving children, and idle orphan groups.
 
 use std::cmp::Reverse;
 use std::collections::HashMap;
@@ -10,24 +12,52 @@ use crate::ProcessRow;
 use crate::identity::ProcessBirthMs;
 use series::Series;
 
+mod pool_tags;
 mod series;
+
+pub use pool_tags::{PoolTagUsage, top_nonpaged_pool_tags};
 
 const RECORD_INTERVAL_MS: i64 = 30_000;
 const RETAIN_MS: i64 = 60 * 60_000;
 const MIN_SPAN_MS: i64 = 10 * 60_000;
+const GPU_MIN_SPAN_MS: i64 = 15 * 60_000;
 const MAX_MEMBERS: usize = 64;
 /// Live children a parent needs for a children finding.
 const MIN_CHILDREN: usize = 15;
 /// Leftover instances of one program for an orphans finding.
 const MIN_ORPHANS: usize = 5;
+const MIB: u64 = 1024 * 1024;
+/// Minimum private commit (MiB) before flagging a growing process memory leak.
+const MIN_MEMORY_MIB: u32 = 512;
+const MIN_MEMORY_RISE_MIB: u32 = 256;
+const EXTREME_MEMORY_RISE_MIB: u32 = 64;
+/// Minimum dedicated VRAM (MiB) before flagging a growing GPU memory leak.
+const MIN_VRAM_MIB: u32 = 1024;
+const MIN_VRAM_RISE_MIB: u32 = 512;
+/// Minimum kernel nonpaged pool (MiB) before flagging a growing kernel leak.
+const MIN_NONPAGED_MIB: u32 = 1024;
+const MIN_NONPAGED_RISE_MIB: u32 = 256;
+/// Lower floor for an immediate extreme nonpaged pool finding (2 GiB or 15% RAM).
+const EXTREME_NONPAGED_FLOOR_BYTES: u64 = 2048 * MIB;
+const TOP_POOL_TAGS: usize = 5;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum LeakKind {
     #[default]
     Handles,
+    Memory,
+    NonpagedPool,
+    GpuMemory,
     Children,
     Orphans,
+}
+
+impl LeakKind {
+    /// Whether `count`, `growth`, and `trend` are measured in bytes rather than item counts.
+    pub const fn is_bytes(self) -> bool {
+        matches!(self, Self::Memory | Self::GpuMemory | Self::NonpagedPool)
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -72,6 +102,9 @@ pub struct Leak {
     pub trend: Vec<u64>,
     /// Up to 64 surviving children created during the observation or idle leftovers, oldest first.
     pub members: Vec<LeakMember>,
+    /// Top kernel nonpaged pool tags when `kind == LeakKind::NonpagedPool`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pool_tags: Vec<PoolTagUsage>,
 }
 
 impl Leak {
@@ -89,6 +122,7 @@ impl Leak {
             since: now,
             trend: Vec::new(),
             members: Vec::new(),
+            pool_tags: Vec::new(),
         }
     }
 
@@ -96,6 +130,13 @@ impl Leak {
         self.growth = u64::from(rise);
         self.span_ms = series.span();
         self.trend = series.trend();
+        self
+    }
+
+    fn with_series_bytes(mut self, series: &Series, rise_mb: u32) -> Self {
+        self.growth = u64::from(rise_mb) * MIB;
+        self.span_ms = series.span();
+        self.trend = series.trend().into_iter().map(|mb| mb * MIB).collect();
         self
     }
 
@@ -118,6 +159,8 @@ struct Instance {
     created: ProcessBirthMs,
     first_cpu: Option<(i64, u64)>,
     handles: Series,
+    memory: Series,
+    gpu_memory: Series,
     children: Series,
 }
 
@@ -139,6 +182,7 @@ impl Instance {
 pub struct LeakTracker {
     last_recorded: Option<i64>,
     instances: HashMap<u32, Instance>,
+    nonpaged_pool: Series,
     findings: Vec<Leak>,
 }
 
@@ -149,12 +193,25 @@ impl LeakTracker {
 
     /// Records at most once per 30 seconds of snapshot time. A clock rollback starts a new observation.
     pub fn observe(&mut self, now_ms: i64, processes: &[ProcessRow]) {
+        self.observe_with_system(now_ms, processes, 0, 0);
+    }
+
+    /// Same as [`Self::observe`], also supplying total physical RAM and kernel nonpaged pool bytes
+    /// so memory, VRAM, and nonpaged pool leaks can be tracked on the same 30-second window.
+    pub fn observe_with_system(
+        &mut self,
+        now_ms: i64,
+        processes: &[ProcessRow],
+        mem_total_bytes: u64,
+        kernel_nonpaged_bytes: u64,
+    ) {
         if let Some(last) = self.last_recorded {
             if now_ms < last {
                 self.instances.clear();
+                self.nonpaged_pool = Series::default();
                 self.findings.clear();
             } else if now_ms.abs_diff(last) < RECORD_INTERVAL_MS as u64 {
-                self.follow(processes);
+                self.follow(processes, kernel_nonpaged_bytes);
                 return;
             }
         }
@@ -204,6 +261,12 @@ impl LeakTracker {
             if let Some(finding) = observe_handles(&mut state.handles, now_ms, row) {
                 self.findings.push(finding);
             }
+            if let Some(finding) = observe_memory(&mut state.memory, now_ms, row, mem_total_bytes) {
+                self.findings.push(finding);
+            }
+            if let Some(finding) = observe_gpu_memory(&mut state.gpu_memory, now_ms, row) {
+                self.findings.push(finding);
+            }
             if let Some(span) = state.idle_span(now_ms, row.cpu_time)
                 && !parent_alive
                 && !row.app_window
@@ -215,6 +278,15 @@ impl LeakTracker {
                     .or_default()
                     .push((row, span));
             }
+        }
+        if let Some(finding) = observe_nonpaged_pool(
+            &mut self.nonpaged_pool,
+            now_ms,
+            live.get(&4).copied(),
+            mem_total_bytes,
+            kernel_nonpaged_bytes,
+        ) {
+            self.findings.push(finding);
         }
         // Continue established child series even when the last child has exited.
         for (pid, state) in &mut self.instances {
@@ -253,7 +325,7 @@ impl LeakTracker {
     /// process that ended (by hand, say) takes its finding with it at the
     /// next sample, not at the next record, and the counts follow the list.
     /// Rules are applied again only when the next record is due.
-    fn follow(&mut self, processes: &[ProcessRow]) {
+    fn follow(&mut self, processes: &[ProcessRow], kernel_nonpaged_bytes: u64) {
         if self.findings.is_empty() {
             return;
         }
@@ -272,6 +344,33 @@ impl LeakTracker {
                 }
                 None => false,
             },
+            LeakKind::Memory => match live.get(&(f.pid, f.create_time)) {
+                Some(row) => {
+                    if !row.stale && !row.counters_pending {
+                        f.count = row.commit;
+                    }
+                    true
+                }
+                None => false,
+            },
+            LeakKind::GpuMemory => match live.get(&(f.pid, f.create_time)) {
+                Some(row) => {
+                    if !row.stale
+                        && !row.counters_pending
+                        && let Some(vram) = row.gpu_dedicated
+                    {
+                        f.count = vram;
+                    }
+                    true
+                }
+                None => false,
+            },
+            LeakKind::NonpagedPool => {
+                if kernel_nonpaged_bytes > 0 {
+                    f.count = kernel_nonpaged_bytes;
+                }
+                true
+            }
             LeakKind::Children => {
                 if !alive(f.pid, f.create_time) {
                     return false;
@@ -299,6 +398,114 @@ impl LeakTracker {
         });
         sort_findings(&mut self.findings);
     }
+}
+
+fn is_memory_leak_excluded(row: &ProcessRow) -> bool {
+    row.pid == 0
+        || row.pid == 4
+        || row.name.eq_ignore_ascii_case("memory compression")
+        || row.name.eq_ignore_ascii_case("registry")
+}
+
+fn observe_memory(
+    series: &mut Series,
+    now: i64,
+    row: &ProcessRow,
+    mem_total_bytes: u64,
+) -> Option<Leak> {
+    if is_memory_leak_excluded(row) {
+        return None;
+    }
+    let commit_mb = (row.commit / MIB).min(u64::from(u32::MAX)) as u32;
+    series.record(now, commit_mb);
+    if commit_mb < MIN_MEMORY_MIB {
+        return None;
+    }
+    let (evidence, growth_mb) = if mem_total_bytes > 0 && row.commit >= mem_total_bytes / 2 {
+        (
+            LeakEvidence::Extreme,
+            series.growing(|_| EXTREME_MEMORY_RISE_MIB)?,
+        )
+    } else {
+        (
+            LeakEvidence::Growing,
+            series.growing(|floor| MIN_MEMORY_RISE_MIB.max(floor / 2))?,
+        )
+    };
+    Some(
+        Leak::new(row, LeakKind::Memory, evidence, row.commit, now)
+            .with_series_bytes(series, growth_mb),
+    )
+}
+
+fn observe_gpu_memory(series: &mut Series, now: i64, row: &ProcessRow) -> Option<Leak> {
+    if row.pid == 0 || row.pid == 4 {
+        return None;
+    }
+    let vram = row.gpu_dedicated?;
+    let vram_mb = (vram / MIB).min(u64::from(u32::MAX)) as u32;
+    if vram_mb == 0 && series.is_empty() {
+        return None;
+    }
+    series.record(now, vram_mb);
+    if vram_mb < MIN_VRAM_MIB {
+        return None;
+    }
+    let growth_mb = series.growing_with_min_span(GPU_MIN_SPAN_MS, |floor| {
+        MIN_VRAM_RISE_MIB.max(floor / 2)
+    })?;
+    Some(
+        Leak::new(row, LeakKind::GpuMemory, LeakEvidence::Growing, vram, now)
+            .with_series_bytes(series, growth_mb),
+    )
+}
+
+fn observe_nonpaged_pool(
+    series: &mut Series,
+    now: i64,
+    system_row: Option<&ProcessRow>,
+    mem_total_bytes: u64,
+    kernel_nonpaged_bytes: u64,
+) -> Option<Leak> {
+    if kernel_nonpaged_bytes == 0 {
+        return None;
+    }
+    let np_mb = (kernel_nonpaged_bytes / MIB).min(u64::from(u32::MAX)) as u32;
+    series.record(now, np_mb);
+    let extreme_threshold = EXTREME_NONPAGED_FLOOR_BYTES.max(mem_total_bytes * 15 / 100);
+    let (evidence, growth_mb) = if kernel_nonpaged_bytes >= extreme_threshold {
+        (LeakEvidence::Extreme, series.growing(|_| 0).unwrap_or(0))
+    } else if np_mb >= MIN_NONPAGED_MIB {
+        (
+            LeakEvidence::Growing,
+            series.growing(|floor| MIN_NONPAGED_RISE_MIB.max(floor * 2 / 5))?,
+        )
+    } else {
+        return None;
+    };
+    let mut finding = if let Some(row) = system_row {
+        Leak::new(row, LeakKind::NonpagedPool, evidence, kernel_nonpaged_bytes, now)
+    } else {
+        Leak {
+            kind: LeakKind::NonpagedPool,
+            evidence,
+            pid: 4,
+            create_time: ProcessBirthMs(0),
+            name: Arc::from("System"),
+            path: None,
+            count: kernel_nonpaged_bytes,
+            growth: 0,
+            span_ms: 0,
+            since: now,
+            trend: Vec::new(),
+            members: Vec::new(),
+            pool_tags: Vec::new(),
+        }
+    }
+    .with_series_bytes(series, growth_mb);
+    // Lazily query Windows kernel pool tags only while a nonpaged pool leak is active.
+    finding.pool_tags = top_nonpaged_pool_tags(TOP_POOL_TAGS);
+    Some(finding)
 }
 
 fn observe_handles(series: &mut Series, now: i64, row: &ProcessRow) -> Option<Leak> {
@@ -822,6 +1029,7 @@ mod tests {
             hardware: Default::default(),
             processes: Vec::new(),
             leaks: Vec::new(),
+            windows: Vec::new(),
             sessions: Vec::new(),
             process_network: false,
         };
@@ -973,5 +1181,135 @@ mod tests {
         }
         assert_eq!(tracker.instances.len(), 48);
         assert!(tracker.instances.capacity() <= 256);
+    }
+
+    #[test]
+    fn growing_process_memory_triggers_and_ignores_flat_or_system_processes() {
+        let mut tracker = LeakTracker::new();
+        let mut app = row(42, START - 1);
+        let mut compressed = row(90, START - 1);
+        compressed.name = "Memory Compression".into();
+        let mut flat = row(43, START - 1);
+        flat.commit = 8 * 1024 * MIB;
+        for i in 0..=20 {
+            // Grows linearly from 400 MiB to 1000 MiB over 10 minutes.
+            app.commit = u64::from(400 + i * 30) * MIB;
+            compressed.commit = u64::from(400 + i * 30) * MIB;
+            tracker.observe_with_system(
+                time(i),
+                &[app.clone(), compressed.clone(), flat.clone()],
+                32 * 1024 * MIB,
+                256 * MIB,
+            );
+        }
+        let [f] = tracker.findings() else {
+            panic!("expected single memory leak finding, got {:?}", tracker.findings());
+        };
+        assert_eq!((f.kind, f.evidence, f.pid), (LeakKind::Memory, LeakEvidence::Growing, 42));
+        assert_eq!(f.count, 1000 * MIB);
+        assert!(f.growth >= 256 * MIB);
+        assert_eq!(f.span_ms, MIN_SPAN_MS);
+
+        // Between records, live commit updates and exiting drops the alert.
+        app.commit = 1100 * MIB;
+        tracker.observe_with_system(
+            time(20) + 1_000,
+            &[app.clone(), flat.clone()],
+            32 * 1024 * MIB,
+            256 * MIB,
+        );
+        assert_eq!(tracker.findings()[0].count, 1100 * MIB);
+        tracker.observe_with_system(time(20) + 2_000, &[flat], 32 * 1024 * MIB, 256 * MIB);
+        assert!(tracker.findings().is_empty());
+    }
+
+    #[test]
+    fn extreme_memory_requires_ongoing_growth_to_avoid_static_heavy_apps() {
+        let mut tracker = LeakTracker::new();
+        let mut static_vm = row(50, START - 1);
+        let mut leaking_vm = row(51, START - 1);
+        let mem_total = 16 * 1024 * MIB;
+        for i in 0..=20 {
+            // Static 10 GiB (> 50% of 16 GiB): should NOT trigger.
+            static_vm.commit = 10 * 1024 * MIB;
+            // Already > 50% RAM and growing steadily by +100 MiB over 10 min: triggers Extreme.
+            leaking_vm.commit = (9 * 1024 + u64::from(i) * 5) * MIB;
+            tracker.observe_with_system(
+                time(i),
+                &[static_vm.clone(), leaking_vm.clone()],
+                mem_total,
+                200 * MIB,
+            );
+        }
+        let [f] = tracker.findings() else {
+            panic!("expected single extreme memory finding, got {:?}", tracker.findings());
+        };
+        assert_eq!(
+            (f.kind, f.evidence, f.pid),
+            (LeakKind::Memory, LeakEvidence::Extreme, 51)
+        );
+    }
+
+    #[test]
+    fn gpu_memory_requires_fifteen_minutes_of_monotonic_growth() {
+        let mut tracker = LeakTracker::new();
+        let mut game = row(60, START - 1);
+        for i in 0..=29 {
+            game.gpu_dedicated = Some((600 + u64::from(i) * 30) * MIB);
+            tracker.observe_with_system(time(i), std::slice::from_ref(&game), 32 * 1024 * MIB, 0);
+        }
+        // 14.5 min is still under the 15-minute VRAM window.
+        assert!(tracker.findings().is_empty());
+
+        game.gpu_dedicated = Some((600 + 30 * 30) * MIB);
+        tracker.observe_with_system(time(30), std::slice::from_ref(&game), 32 * 1024 * MIB, 0);
+        let [f] = tracker.findings() else {
+            panic!("expected VRAM leak finding at 15 min, got {:?}", tracker.findings());
+        };
+        assert_eq!(
+            (f.kind, f.evidence, f.pid, f.span_ms),
+            (LeakKind::GpuMemory, LeakEvidence::Growing, 60, GPU_MIN_SPAN_MS)
+        );
+        assert_eq!(f.count, 1500 * MIB);
+    }
+
+    #[test]
+    fn nonpaged_pool_triggers_for_growing_and_extreme_kernel_usage() {
+        let mut tracker = LeakTracker::new();
+        let mut sys = row(4, 1);
+        sys.name = "System".into();
+        for i in 0..=20 {
+            let np = (700 + u64::from(i) * 25) * MIB; // 700 MiB -> 1200 MiB over 10 min
+            tracker.observe_with_system(
+                time(i),
+                std::slice::from_ref(&sys),
+                32 * 1024 * MIB,
+                np,
+            );
+        }
+        let [f] = tracker.findings() else {
+            panic!("expected nonpaged pool growing finding, got {:?}", tracker.findings());
+        };
+        assert_eq!(
+            (f.kind, f.evidence, f.pid),
+            (LeakKind::NonpagedPool, LeakEvidence::Growing, 4)
+        );
+        assert_eq!(f.count, 1200 * MIB);
+
+        // Extreme triggers immediately once >= max(2 GiB, 15% RAM).
+        let mut extreme_tracker = LeakTracker::new();
+        extreme_tracker.observe_with_system(
+            START,
+            std::slice::from_ref(&sys),
+            16 * 1024 * MIB,
+            3 * 1024 * MIB,
+        );
+        let [ef] = extreme_tracker.findings() else {
+            panic!("expected extreme nonpaged pool finding");
+        };
+        assert_eq!(
+            (ef.kind, ef.evidence, ef.pid),
+            (LeakKind::NonpagedPool, LeakEvidence::Extreme, 4)
+        );
     }
 }

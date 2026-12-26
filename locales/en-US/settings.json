@@ -55,7 +55,7 @@
   },
   "navigation": {
     "title": "Navigation position",
-    "desc": "The side pane shows only icons by default; the ☰ button in its top-left corner expands it.",
+    "desc": "The side pane shows only icons when collapsed; the ☰ button in its top-left corner expands it.",
     "side": "Side",
     "top": "Top"
   },
@@ -92,8 +92,8 @@
     "navigation": "Switch pages",
     "cyclePages": "Next / previous page",
     "pauseTitle": "Pause while held",
-    "searchTitle": "Search processes",
-    "search": "Go to process search. The / key also works when not typing, and on the Processes page typing a letter or digit starts a search.",
+    "searchTitle": "Search",
+    "search": "Search the current page, or go to process search when the page has no search box. The / key also works when not typing, and on the Processes page typing a letter or digit starts a search.",
     "runTask": "Start a program or open a file or folder from any page. Not while typing.",
     "pause": "Hold to pause updates on Processes or Performance; release to return to the previous state.",
     "end": "End the selected process or app group, with confirmation.",
@@ -206,7 +206,7 @@
       "checking": "Checking service status…",
       "unknown": "Can't read the status right now",
       "notInstalled": "Not installed",
-      "connected": "Connected · {version}",
+      "connected": "Connected ({version})",
       "incompatible": "Running, incompatible version",
       "unreachable": "Running, but can't connect right now",
       "stopped": "Stopped",
@@ -287,11 +287,11 @@
     },
     "window": {
       "title": "Window transitions",
-      "desc": "Fade the window when showing, hiding, minimizing or restoring it. Follows the Windows Animation effects setting by default."
+      "desc": "Fade the window when showing, hiding, minimizing or restoring it; can follow Windows Animation effects."
     },
     "ui": {
       "title": "Interface animations",
-      "desc": "Page and dialog transitions, the sliding selection marker, and icon motion. Follows the Windows Animation effects setting by default."
+      "desc": "Page and dialog transitions, the sliding selection marker, and icon motion; can follow Windows Animation effects."
     },
     "chart": {
       "title": "Chart animations",
@@ -309,7 +309,7 @@
     },
     "gpu": {
       "title": "Rendering GPU",
-      "desc": "Choose which GPU draws the interface when hardware acceleration is on. Follows the system choice by default, and falls back to another available GPU if the selected GPU is unavailable.",
+      "desc": "Choose which GPU draws the interface when hardware acceleration is on; Automatic follows the system choice and falls back if unavailable.",
       "auto": "Automatic",
       "numbered": "{name} #{index}",
       "unavailable": "{name} (unavailable)",
@@ -354,6 +354,39 @@
       "importedFallback": "Applied; {count} missing path(s) fell back to defaults.",
       "errInvalid": "The chosen file is not a valid Alcor configuration backup.",
       "errVersion": "This backup was created by a newer version of Alcor."
+    },
+    "storage": {
+      "title": "Local data & cache cleanup",
+      "desc": "Inspect storage usage inside the portable data folder on demand and clear individual caches.",
+      "expand": "Expand",
+      "collapse": "Collapse",
+      "scanning": "Scanning local data usage…",
+      "total": "Total {size}",
+      "openDir": "Open folder",
+      "rescan": "Rescan",
+      "clean": "Clean",
+      "cleanAll": "Clean all caches",
+      "cleanableHint": "{size} cleanable",
+      "cleaned": "Cache cleared.",
+      "cleanedSkipBusy": "Cleared other caches; skipped capture cache while active.",
+      "protected": "Protected",
+      "busyCapture": "Capture active",
+      "item": {
+        "replayCache": "Capture & replay cache",
+        "faultTrace": "Fault trace logs",
+        "stutterTrace": "Game stutter logs",
+        "signatures": "Offline signature cache",
+        "logs": "Diagnostic logs",
+        "config": "Settings & rules"
+      },
+      "itemDesc": {
+        "replayCache": "Instant replay ring segments and temporary capture files",
+        "faultTrace": "Rolling hardware telemetry and pre-crash incident locks",
+        "stutterTrace": "In-game frame-time stutter and driver latency captures",
+        "signatures": "Cached digital signature verification results",
+        "logs": "Diagnostic runtime logs for troubleshooting",
+        "config": "Settings, monitor presets, process rules, and game lists"
+      }
     },
     "byteUnit": {
       "title": "Byte units",
@@ -413,7 +446,7 @@
         "processGpuDesc": "Dedicated GPU memory, threads, handles",
         "processes": "Processes per frame",
         "processesDesc": "More processes make range rankings more complete and records larger",
-        "processes20": "About 20 (default)",
+        "processes20": "About 20",
         "processes40": "About 40",
         "processes0": "All active processes",
         "estimate": "With this selection, a full day of recording takes about {size}."
@@ -455,7 +488,7 @@
       },
       "place": {
         "title": "Location",
-        "default": "(default)",
+        "default": "Standard location",
         "open": "Open",
         "change": "Change…",
         "reset": "Restore default",
@@ -480,7 +513,7 @@
     }
   },
   "rules": {
-    "title": "Set priority or efficiency mode when a program starts",
+    "title": "Automatically set priority, efficiency mode, and core affinity on launch",
     "desc": "Saved rules apply to running processes right away. Rules can also be added by right-clicking a process in the list and selecting Add rule.",
     "placeholder": "Program name, e.g. chrome.exe",
     "add": "Add",
@@ -544,7 +577,7 @@
       "upToDate": "Alcor is up to date",
       "available": "New version available: {version}",
       "downloading": "Downloading {version}",
-      "downloadingPercent": "Downloading {version} · {percent}%",
+      "downloadingPercent": "Downloading {version} ({percent}%)",
       "ready": "Alcor {version} is ready",
       "installing": "Starting the installer for {version}…",
       "error": "Update failed"
@@ -606,7 +639,12 @@
     }
   },
   "about": {
-    "tagline": "A fast, modern, information-rich Windows task manager.",
+    "tagline": "An all-in-one Windows toolbox for live monitoring, hardware capture, and system diagnostics.",
+    "hero": {
+      "renderer": "Renderer",
+      "rendererWarp": "WARP (Software)",
+      "os": "OS version"
+    },
     "admin": "Running as administrator.",
     "service": "Running as a standard user. The privileged service is connected and carries out actions that need administrator rights.",
     "standard": "Running as a standard user. Information and actions for some system processes are limited.",
@@ -735,20 +773,20 @@
   },
   "leaks": {
     "title": "Resource leak alerts",
-    "desc": "Marks programs on the Processes page that appear to leak handles or processes.",
+    "desc": "Marks programs on Processes and Performance Memory that appear to leak handles, memory, VRAM, kernel nonpaged pool, or processes.",
     "restore": {
       "one": "Restore {count} ignored program",
       "other": "Restore {count} ignored programs"
     }
   },
   "ai": {
-    "title": "Allow AI clients",
-    "desc": "AI clients on this computer can read processes, performance, history, services and startup items through MCP. They cannot end processes or change settings.",
-    "scope": "Command lines, window titles, account names, network connections and addresses are left out; user folders in paths appear as environment variables.",
+    "title": "AI Assistant Access (MCP)",
+    "desc": "Connect local AI assistants to read live hardware and diagnostic data, or assist with configuration based on the options below.",
+    "scope": "Command lines, window titles, account names, network connections and addresses are omitted; user folders appear as environment variables.",
     "guide": "Guide",
     "error": "Couldn't save the setting: {error}",
     "state": {
-      "on": "On",
+      "on": "Active",
       "off": "Off",
       "failed": "Failed",
       "checking": "Checking"
@@ -756,7 +794,7 @@
     "status": {
       "title": "Access status",
       "off": "Off; AI clients cannot connect.",
-      "waiting": "Waiting for an AI client to connect.",
+      "waiting": "Waiting for AI client",
       "last": "Last access: {client}, {time}",
       "unknownClient": "AI client",
       "failed": "Couldn't create the local pipe (error {code}). Turn the setting off and on again to retry."
@@ -775,6 +813,16 @@
       "copy": "Copy instruction",
       "what": "instruction",
       "text": "Add Alcor as a local MCP server (name alcor, transport stdio, command `{program}`, arguments `{args}`) to this AI client's MCP configuration, and explain how to reload it so the change takes effect."
+    },
+    "tier": {
+      "components": {
+        "title": "Allow component layout & media control",
+        "desc": "Configure Desktop and Taskbar widgets, start or stop recording and replay, capture screenshots, or control media playback."
+      },
+      "processes": {
+        "title": "Allow process rules & game lists",
+        "desc": "Adjust non-critical process priority, core affinity, efficiency mode, and game recognition lists."
+      }
     }
   },
   "fonts": {
@@ -800,22 +848,22 @@
     "noMatch": "No matching settings"
   },
   "power": {
-    "statusNoBattery": "No battery (AC)",
-    "statusAc": "AC power (plugged in)",
+    "statusNoBattery": "External power",
+    "statusAc": "AC power",
     "statusDc": "On battery",
     "modeTitle": "Power policy mode",
-    "modeAuto": "Automatic (recommended)",
+    "modeAuto": "Automatic",
     "modeAlwaysAc": "Always use AC policy",
     "modeAlwaysDc": "Always use battery policy",
     "modeAutoDescAc": "Active: full AC mode. Switches to battery-saving mode automatically when unplugged.",
     "modeAutoDescDc": "Active: battery-saving mode. Restores full AC mode automatically when plugged in.",
-    "modeAutoDescDesktop": "No battery detected; running in AC mode by default. Switch to “Always use battery policy” for lower power draw.",
+    "modeAutoDescDesktop": "No battery detected; running in AC mode. Switch to “Always use battery policy” for lower power draw.",
     "modeAlwaysAcDesc": "Locked to AC mode regardless of power state; battery-saving options below are disabled.",
     "modeAlwaysDcDesc": "Locked to battery-saving mode even while plugged in to minimize power consumption.",
     "replayTitle": "Instant Replay on battery",
     "replayDesc": "Choose how Instant Replay behaves on battery power. Auto-pause also suppresses game-triggered auto-start while on battery.",
-    "replayKeepRemind": "Keep running and remind (default)",
-    "replayPauseRelease": "Auto-pause to save power (resume on AC)",
+    "replayKeepRemind": "Keep running and remind",
+    "replayPauseRelease": "Auto-pause, resume on AC",
     "replayKeepSilent": "Keep running silently",
     "hwSaveTitle": "Battery background & hardware power save",
     "hwSaveDesc": "Slows background and fullscreen data updates and reduces unnecessary hardware wakeups on battery.",
@@ -854,13 +902,25 @@
     "dialogTitle": "Edit game recognition rules",
     "dialogDesc": "Shared by FPS monitoring, automatic desktop monitor preset switching, and game-triggered Instant Replay.",
     "fpsModeTitle": "FPS monitoring scope",
-    "fpsModeDesc": "Defaults to recognized games only to prevent false spikes from live wallpapers or regular apps.",
+    "fpsModeDesc": "Tracks recognized games only to prevent false spikes from live wallpapers or regular apps.",
     "modeGamesOnly": "Games only",
     "modeAll3d": "All 3D apps",
-    "whitelistTitle": "Game whitelist (always treated as game)",
+    "whitelistTitle": "Game whitelist",
     "whitelistHint": "Takes precedence over auto-detection and blacklist, useful for windowed or indie games.",
-    "blacklistTitle": "Ignore list (always ignored)",
+    "blacklistTitle": "Ignore list",
     "blacklistHint": "Programs listed here never trigger FPS telemetry, preset switching, or auto-recording.",
     "placeholder": "Executable name, e.g. game.exe"
+  },
+  "nameMarks": {
+    "title": "Marks beside names",
+    "desc": "Marks the state of a program and what it is after its name on the Processes page.",
+    "hung": "Programs not responding",
+    "hungDesc": "When a window of the process stops responding. Suspended processes are left out.",
+    "x86": "32-bit programs",
+    "elevated": "Running as administrator",
+    "elevatedDesc": "Only processes in a user's session that are not system processes.",
+    "signature": "Digital signature",
+    "signatureDesc": "Marks programs that are unsigned or whose signature is invalid. When this is off, signatures are checked only while the Digital signature column is shown or details are open.",
+    "summary": "{on} of {total} on"
   }
 }

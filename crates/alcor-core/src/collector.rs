@@ -6,6 +6,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
+use crate::app_windows::{HungWindows, TaskbarWindow};
 #[cfg(windows)]
 use crate::app_windows;
 use crate::diagnostics::sample_phase;
@@ -49,7 +50,7 @@ pub trait ProcessSource {
     fn prefetch(&mut self, _logical_cpus: u32) {}
     fn sample(&mut self, logical_cpus: u32, precise_idle_fraction: Option<f64>) -> Vec<ProcessRow>;
     fn cycle_usage(&self) -> Option<&CycleUsage>;
-    fn app_window_owners(&self) -> HashSet<u32>;
+    fn taskbar_windows(&self) -> Vec<TaskbarWindow>;
 }
 
 /// Source of per-process GPU engine activity and memory residency.
@@ -69,6 +70,9 @@ pub trait HardwareSource {
     fn gpu_node_engine(&self, luid: u64, node: u32) -> Option<usize>;
     fn refresh_gpus(&mut self, unknown: &HashSet<u64>);
     fn gpu_adapters(&self) -> GpuAdapters;
+    fn gpu_needs_refresh(&self) -> bool {
+        false
+    }
 }
 
 #[cfg(windows)]
@@ -143,8 +147,8 @@ impl ProcessSource for ProcessTracker {
         ProcessTracker::cycle_usage(self)
     }
 
-    fn app_window_owners(&self) -> HashSet<u32> {
-        sample_phase("app-windows", app_windows::owners)
+    fn taskbar_windows(&self) -> Vec<TaskbarWindow> {
+        sample_phase("app-windows", app_windows::windows)
     }
 }
 
@@ -188,6 +192,10 @@ impl HardwareSource for HardwareTracker {
     fn gpu_adapters(&self) -> GpuAdapters {
         HardwareTracker::gpu_adapters(self)
     }
+
+    fn gpu_needs_refresh(&self) -> bool {
+        HardwareTracker::gpu_needs_refresh(self)
+    }
 }
 
 #[cfg(windows)]
@@ -208,6 +216,10 @@ pub struct Snapshot {
     /// Processes that appear to leak handles or processes (`leaks.rs`).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub leaks: Vec<Leak>,
+    /// Windows shown on the taskbar in Z-order (front to back), with their
+    /// captions and unresponsive state (`app_windows`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub windows: Vec<TaskbarWindow>,
     /// The sessions a user is signed in to: a process belongs to the user of
     /// its session, and to the system where its session is not listed.
     pub sessions: Vec<LogonSession>,
@@ -234,6 +246,8 @@ pub struct CollectorWith<S, P, G, H> {
     system: S,
     processes: P,
     leaks: LeakTracker,
+    /// When each taskbar window that has not responded since stopped.
+    hung_windows: HungWindows,
     hardware: H,
     /// Per-process GPU usage, absent without an adapter the performance page lists.
     gpu_processes: Option<G>,
@@ -269,6 +283,11 @@ impl Collector {
         Self::with_sources(system, processes, hardware, gpu_processes)
     }
 
+    /// Has the rows tell their files' signatures, as `store` checks them.
+    pub fn set_signatures(&mut self, store: Arc<crate::signatures::SignatureStore>) {
+        self.processes.set_signatures(store);
+    }
+
     /// Starts measuring per-process network traffic under the given ETW
     /// session name; false without the rights to start a trace session.
     pub fn enable_process_network(&mut self, session_name: &str) -> bool {
@@ -291,6 +310,7 @@ where
             system,
             processes,
             leaks: LeakTracker::new(),
+            hung_windows: HungWindows::default(),
             hardware,
             gpu_processes,
             gpus_enumerated: None,
@@ -401,8 +421,10 @@ where
             self.system.sessions()
         };
 
-        if !self.skip_processes {
-            let apps = self.processes.app_window_owners();
+        let windows = if !self.skip_processes {
+            let mut windows = self.processes.taskbar_windows();
+            self.hung_windows.carry(&mut windows);
+            let apps: HashSet<u32> = windows.iter().map(|w| w.pid).collect();
             for p in &mut processes {
                 p.app_window = apps.contains(&p.pid);
             }
@@ -415,7 +437,10 @@ where
                 self.system.compression_store(),
                 &processes,
             );
-        }
+            windows
+        } else {
+            Vec::new()
+        };
 
         self.seq += 1;
         let timestamp = SystemTime::now()
@@ -423,7 +448,12 @@ where
             .map(|d| d.as_millis() as i64)
             .unwrap_or_default();
         if !self.skip_processes {
-            self.leaks.observe(timestamp, &processes);
+            self.leaks.observe_with_system(
+                timestamp,
+                &processes,
+                system.mem_total,
+                system.kernel_nonpaged,
+            );
         }
         SnapshotBuilder(Snapshot {
             seq: self.seq,
@@ -432,6 +462,7 @@ where
             hardware,
             processes,
             leaks: self.leaks.findings().to_vec(),
+            windows,
             sessions,
             process_network,
         })
@@ -442,16 +473,21 @@ where
     /// attached later. Enumerating again lets the performance page and the
     /// processes follow from the next sample on; at most every 10 seconds.
     fn follow_gpu_changes(&mut self) {
+        #[cfg(windows)]
+        if crate::standby::active().is_none() {
+            return;
+        }
         const INTERVAL: Duration = Duration::from_secs(10);
-        let Some(unknown) = self
+        let unknown = self
             .gpu_processes
             .as_ref()
             .map(G::unknown_adapters)
             .filter(|unknown| !unknown.is_empty())
             .cloned()
-        else {
+            .unwrap_or_default();
+        if unknown.is_empty() && !self.hardware.gpu_needs_refresh() {
             return;
-        };
+        }
         if self
             .gpus_enumerated
             .is_some_and(|at| at.elapsed() < INTERVAL)
@@ -757,8 +793,16 @@ mod tests {
         fn cycle_usage(&self) -> Option<&CycleUsage> {
             None
         }
-        fn app_window_owners(&self) -> HashSet<u32> {
-            self.owners.clone()
+        fn taskbar_windows(&self) -> Vec<TaskbarWindow> {
+            self.owners
+                .iter()
+                .map(|&pid| TaskbarWindow {
+                    pid,
+                    handle: pid as isize,
+                    title: "".into(),
+                    hung_since: None,
+                })
+                .collect()
         }
     }
 

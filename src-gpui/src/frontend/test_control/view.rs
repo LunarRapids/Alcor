@@ -70,6 +70,9 @@ impl Desktop {
         if let Some(view) = control["view"].as_str().and_then(ProcessView::named) {
             self.act(FrontendAction::View(view), window, cx);
         }
+        if let Some(mode) = control["treemapMode"].as_str().and_then(TreemapMode::named) {
+            self.act(FrontendAction::TreemapMode(mode), window, cx);
+        }
         if let Some(view) = control["connectionView"]
             .as_str()
             .and_then(ConnectionView::named)
@@ -145,6 +148,7 @@ impl Desktop {
                     &crate::native_runtime::WindowPickOutcome::Picked {
                         pid: pick["pid"].as_u64().unwrap_or(0),
                         create_time: pick["createTime"].as_i64(),
+                        hwnd: pick["hwnd"].as_i64().map(|v| v as isize),
                     },
                     window,
                     cx,

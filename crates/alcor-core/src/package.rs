@@ -3,7 +3,7 @@
 //! executable's file description "Windows Terminal Host". The name comes from
 //! the shell in the Windows display language, like Task Manager's.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use windows::Data::Xml::Dom::{IXmlNode, XmlDocument, XmlLoadSettings};
@@ -50,6 +50,40 @@ pub(crate) fn identity(process: HANDLE) -> Option<Identity> {
         aumid: from_wide(&aumid).into(),
         full_name: from_wide(&full_name).into(),
     })
+}
+
+/// The full name of the package an executable is installed in, from its path
+/// (`…\WindowsApps\<full name>\…`).
+pub(crate) fn installed_in(path: &str) -> Option<&str> {
+    let mut parts = path.split(['\\', '/']);
+    while let Some(part) = parts.next() {
+        if part.eq_ignore_ascii_case("WindowsApps") {
+            let name = parts.next()?;
+            // The executable is inside the package folder, not the folder itself.
+            parts.next()?;
+            return full_name_like(name).then_some(name);
+        }
+    }
+    None
+}
+
+/// `Name_Version_Architecture_ResourceId_PublisherId`: the parts hold no `_`.
+fn full_name_like(name: &str) -> bool {
+    let fields: Vec<&str> = name.split('_').collect();
+    let [package, version, arch, _resource, publisher] = fields[..] else {
+        return false;
+    };
+    let numbers: Vec<&str> = version.split('.').collect();
+    !package.is_empty()
+        && numbers.len() == 4
+        && numbers
+            .iter()
+            .all(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        && ["x86", "x64", "arm", "arm64", "neutral"]
+            .iter()
+            .any(|a| arch.eq_ignore_ascii_case(a))
+        && publisher.len() == 13
+        && publisher.bytes().all(|b| b.is_ascii_alphanumeric())
 }
 
 /// What the shell calls a packaged app, and which of its processes go by it.
@@ -110,8 +144,8 @@ fn attribute(node: &IXmlNode, name: &str) -> String {
         .unwrap_or_default()
 }
 
-/// `Executable` of the app `app` in the package's manifest.
-fn executable(full_name: &str, app: &str) -> Option<Box<str>> {
+/// The folder a package is installed in, as Windows has it.
+fn folder(full_name: &str) -> Option<PathBuf> {
     let name = wide(full_name);
     let mut path = vec![0u16; 512];
     let mut length = path.len() as u32;
@@ -128,8 +162,61 @@ fn executable(full_name: &str, app: &str) -> Option<Box<str>> {
     if status != 0 {
         return None;
     }
-    let xml =
-        std::fs::read_to_string(Path::new(&from_wide(&path)).join("AppxManifest.xml")).ok()?;
+    Some(from_wide(&path).into())
+}
+
+/// A package that was signed when Windows installed it.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Signed {
+    /// The publisher's name for display, when the manifest gives it as text.
+    pub publisher: Option<Arc<str>>,
+}
+
+/// The signed package the file at `path` belongs to. Windows keeps the
+/// signature it verified in the package's folder; a package registered from
+/// a developer's folder has none.
+pub(crate) fn signed(path: &str) -> Option<Signed> {
+    let folder = folder(installed_in(path)?)?;
+    // A folder that only looks like a package's holds none of its files.
+    // Packages on other drives are reached through links.
+    let within = within(Path::new(path), &folder)
+        || std::fs::canonicalize(path)
+            .ok()
+            .zip(std::fs::canonicalize(&folder).ok())
+            .is_some_and(|(path, folder)| within(&path, &folder));
+    if !within || !folder.join("AppxSignature.p7x").is_file() {
+        return None;
+    }
+    let publisher = std::fs::read_to_string(folder.join("AppxManifest.xml"))
+        .ok()
+        .and_then(|xml| publisher(&xml));
+    Some(Signed { publisher })
+}
+
+fn within(path: &Path, folder: &Path) -> bool {
+    let lower = |path: &Path| PathBuf::from(path.to_string_lossy().to_lowercase());
+    lower(path).starts_with(lower(folder))
+}
+
+/// The `PublisherDisplayName` of the manifest `xml`, unless it names a
+/// resource. Read as text: the parser `executable` uses needs an apartment,
+/// and files are looked at on any thread.
+fn publisher(xml: &str) -> Option<Arc<str>> {
+    let (_, rest) = xml.split_once("<PublisherDisplayName>")?;
+    let (name, _) = rest.split_once("</PublisherDisplayName>")?;
+    let name = name
+        .trim()
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .replace("&amp;", "&");
+    (!name.is_empty() && !name.starts_with("ms-resource:")).then(|| name.into())
+}
+
+/// `Executable` of the app `app` in the package's manifest.
+fn executable(full_name: &str, app: &str) -> Option<Box<str>> {
+    let xml = std::fs::read_to_string(folder(full_name)?.join("AppxManifest.xml")).ok()?;
     // Not `XmlDocument::new()`: its process-wide factory cache outlives the
     // apartment of a metadata store that has been dropped (`util::activate`).
     let document = activate::<XmlDocument>().ok()?;

@@ -3,9 +3,61 @@
 //! and actions offered on a foreground process's context menu, and Z-order
 //! window hit-testing for the crosshair window picker.
 
+use std::sync::Arc;
+
 use serde::{Deserialize, Serialize};
 
 use crate::identity::ProcessBirthMs;
+
+/// A window the taskbar shows a button for, as an app row lists it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskbarWindow {
+    /// The process the window belongs to; a packaged app's frame counts as
+    /// the app's (`app_window_owner`).
+    pub pid: u32,
+    /// The window handle (`HWND`) as an integer: what a window action names.
+    pub handle: isize,
+    /// The window's caption, empty when it has none.
+    pub title: Arc<str>,
+    /// When the window stopped responding (ms since the Unix epoch), as far
+    /// as the samples tell: Windows calls a window hung once its thread has
+    /// not taken messages for 5 s (`IsHungAppWindow`), so the first sample
+    /// that finds it hung puts the start 5 s before, and later ones keep that
+    /// (`HungWindows`). None while it responds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hung_since: Option<i64>,
+}
+
+/// How long Windows waits for a window's thread before it calls the window
+/// hung (`IsHungAppWindow`).
+pub const HUNG_AFTER_MS: i64 = 5_000;
+
+/// Keeps the start of each window's hang from sample to sample, so a window
+/// that stays unresponsive reports when it first stopped. Holds only the
+/// windows hung in the last sample.
+#[derive(Debug, Default)]
+pub struct HungWindows {
+    since: std::collections::HashMap<(u32, isize), i64>,
+}
+
+impl HungWindows {
+    /// Gives each hung window in `windows` the earliest start seen while it
+    /// has stayed hung, and forgets the windows that respond again or closed.
+    pub fn carry(&mut self, windows: &mut [TaskbarWindow]) {
+        let mut next = std::collections::HashMap::new();
+        for window in windows.iter_mut() {
+            let Some(seen) = window.hung_since else {
+                continue;
+            };
+            let key = (window.pid, window.handle);
+            let since = self.since.get(&key).map_or(seen, |&kept| kept.min(seen));
+            window.hung_since = Some(since);
+            next.insert(key, since);
+        }
+        self.since = next;
+    }
+}
 
 /// Current placement state of a process's main window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -46,12 +98,21 @@ pub struct PickedWindow {
     pub pid: u32,
     pub create_time: Option<ProcessBirthMs>,
     pub bounds: [i32; 4],
+    #[serde(default)]
+    pub hwnd: isize,
+}
+
+#[cfg(any(windows, test))]
+fn decode_title(wide: &[u16]) -> Arc<str> {
+    let decoded = String::from_utf16_lossy(wide);
+    Arc::from(decoded.trim())
 }
 
 #[cfg(windows)]
 mod native {
     use std::collections::HashSet;
-    use std::sync::OnceLock;
+    use std::sync::{Arc, OnceLock};
+    use std::time::{SystemTime, UNIX_EPOCH};
 
     use windows::Win32::Foundation::{
         ERROR_ACCESS_DENIED, ERROR_INVALID_WINDOW_HANDLE, FILETIME, GetLastError, HWND, LPARAM,
@@ -70,14 +131,17 @@ mod native {
     use windows::Win32::UI::WindowsAndMessaging::{
         EnumWindows, FindWindowExW, GA_ROOT, GW_OWNER, GWL_EXSTYLE, GetAncestor, GetClassNameW,
         GetWindow, GetWindowLongPtrW, GetWindowPlacement, GetWindowRect, GetWindowThreadProcessId,
-        IsIconic, IsWindow, IsWindowVisible, PostMessageW, SHOW_WINDOW_CMD, SW_MAXIMIZE,
-        SW_MINIMIZE, SW_RESTORE, SW_SHOWMAXIMIZED, SW_SHOWMINIMIZED, SW_SHOWMINNOACTIVE,
-        SetForegroundWindow, ShowWindowAsync, WINDOWPLACEMENT, WM_CLOSE, WS_EX_APPWINDOW,
-        WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
+        InternalGetWindowText, IsHungAppWindow, IsIconic, IsWindow, IsWindowVisible, PostMessageW,
+        SHOW_WINDOW_CMD, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOWMAXIMIZED, SW_SHOWMINIMIZED,
+        SW_SHOWMINNOACTIVE, SetForegroundWindow, ShowWindowAsync, WINDOWPLACEMENT, WM_CLOSE,
+        WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
     };
     use windows::core::{BOOL, s, w};
 
-    use super::{PickedWindow, ProcessWindow, WindowAction, WindowState};
+    use super::{
+        HUNG_AFTER_MS, PickedWindow, ProcessWindow, TaskbarWindow, WindowAction, WindowState,
+        decode_title,
+    };
     use crate::actions::{self, ActionError};
     use crate::identity::{BirthTime, NtBirthTicks, ProcessBirthMs};
     use crate::util::{OwnedHandle, filetime_ticks};
@@ -102,13 +166,43 @@ mod native {
         eq_ascii(class, b"Windows.UI.Core.CoreWindow")
     }
 
+    /// Windows shown on the taskbar in Z-order (front to back), each paired
+    /// with the process it belongs to (`app_window_owner`), its caption, and
+    /// whether it has stopped responding (`IsHungAppWindow`).
+    pub fn windows() -> Vec<TaskbarWindow> {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as i64);
+        let mut listing = Listing {
+            hung_since: now - HUNG_AFTER_MS,
+            found: Vec::new(),
+        };
+        unsafe {
+            let _ = EnumWindows(Some(visit), LPARAM(&raw mut listing as isize));
+        }
+        let mut listed = HashSet::new();
+        listing.found.retain(|window| listed.insert(window.handle));
+        listing.found
+    }
+
+    struct Listing {
+        hung_since: i64,
+        found: Vec<TaskbarWindow>,
+    }
+
     /// IDs of the processes that own at least one window shown on the taskbar.
     pub fn owners() -> HashSet<u32> {
-        let mut pids = HashSet::new();
-        unsafe {
-            let _ = EnumWindows(Some(visit), LPARAM(&raw mut pids as isize));
+        windows().into_iter().map(|w| w.pid).collect()
+    }
+
+    /// Placement state of the window `handle` (`TaskbarWindow::handle`),
+    /// or `None` once it has closed.
+    pub fn window_state(handle: isize) -> Option<WindowState> {
+        let hwnd = HWND(handle as _);
+        if !unsafe { IsWindow(Some(hwnd)) }.as_bool() {
+            return None;
         }
-        pids
+        placement_state(hwnd)
     }
 
     /// `pid`'s front-most taskbar window and its placement, or `None` when the
@@ -264,12 +358,55 @@ mod native {
     }
 
     unsafe extern "system" fn visit(hwnd: HWND, lparam: LPARAM) -> BOOL {
-        // SAFETY: `owners` passes its set and outlives the enumeration.
-        let pids = unsafe { &mut *(lparam.0 as *mut HashSet<u32>) };
-        if let Some(pid) = app_window_owner(hwnd) {
-            pids.insert(pid);
+        // SAFETY: `windows` passes its listing and outlives the enumeration.
+        let listing = unsafe { &mut *(lparam.0 as *mut Listing) };
+        if !unsafe { IsWindowVisible(hwnd) }.as_bool() {
+            return true.into();
+        }
+        let mut class_buf = [0u16; 64];
+        let class = class_name_wide(hwnd, &mut class_buf);
+        let listed = if is_ghost(class) {
+            hung_window_from_ghost(hwnd)
+                .and_then(|hung| ghosted_owner(hung).map(|pid| (pid, hung, true)))
+        } else {
+            visible_app_window(hwnd, class).map(|(pid, answering)| {
+                (pid, hwnd, unsafe { IsHungAppWindow(answering) }.as_bool())
+            })
+        };
+        if let Some((pid, window, hung)) = listed {
+            listing.found.push(TaskbarWindow {
+                pid,
+                handle: window.0 as isize,
+                title: window_title(window),
+                hung_since: hung.then_some(listing.hung_since),
+            });
         }
         true.into()
+    }
+
+    fn is_ghost(class: &[u16]) -> bool {
+        eq_ascii(class, b"Ghost")
+    }
+
+    fn ghosted_owner(hung: HWND) -> Option<u32> {
+        if !taskbar_styled(hung) {
+            return None;
+        }
+        let mut class_buf = [0u16; 64];
+        if is_shell_class(class_name_wide(hung, &mut class_buf)) {
+            return None;
+        }
+        let pid = process_id(hung);
+        (pid != 0).then_some(pid)
+    }
+
+    fn window_title(hwnd: HWND) -> Arc<str> {
+        let mut buf = [0u16; 512];
+        let len = unsafe { InternalGetWindowText(hwnd, &mut buf) };
+        if len <= 0 {
+            return Arc::from("");
+        }
+        decode_title(&buf[..(len as usize).min(buf.len())])
     }
 
     unsafe extern "system" fn visit_first(hwnd: HWND, lparam: LPARAM) -> BOOL {
@@ -360,35 +497,37 @@ mod native {
 
     /// The process a taskbar window belongs to; None for every other window.
     fn app_window_owner(hwnd: HWND) -> Option<u32> {
+        app_window(hwnd).map(|(pid, _)| pid)
+    }
+
+    fn taskbar_styled(hwnd: HWND) -> bool {
         unsafe {
-            if !IsWindowVisible(hwnd).as_bool() {
-                return None;
-            }
-            // Same rule as the taskbar: unowned and not a tool window, unless the
-            // window asks for a taskbar button.
             let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
             let owned = GetWindow(hwnd, GW_OWNER).is_ok_and(|owner| !owner.is_invalid());
             if ex & WS_EX_APPWINDOW.0 == 0 && (ex & WS_EX_TOOLWINDOW.0 != 0 || owned) {
-                return None;
+                return false;
             }
             let mut rect = RECT::default();
-            if GetWindowRect(hwnd, &mut rect).is_err()
-                || rect.right <= rect.left
-                || rect.bottom <= rect.top
-            {
-                return None;
-            }
+            GetWindowRect(hwnd, &mut rect).is_ok()
+                && rect.right > rect.left
+                && rect.bottom > rect.top
+        }
+    }
+
+    fn app_window(hwnd: HWND) -> Option<(u32, HWND)> {
+        if !unsafe { IsWindowVisible(hwnd) }.as_bool() {
+            return None;
         }
         let mut class_buf = [0u16; 64];
-        let class = class_name_wide(hwnd, &mut class_buf);
-        if is_shell_class(class) {
+        visible_app_window(hwnd, class_name_wide(hwnd, &mut class_buf))
+    }
+
+    fn visible_app_window(hwnd: HWND, class: &[u16]) -> Option<(u32, HWND)> {
+        if !taskbar_styled(hwnd) || is_shell_class(class) {
             return None;
         }
         let cloak = cloaked(hwnd);
         if is_application_frame(class) {
-            // A packaged app's frame belongs to ApplicationFrameHost; the app is
-            // the process behind the core window inside it. A cloaked frame is a
-            // suspended app that is no longer on screen.
             if cloak != 0 {
                 return None;
             }
@@ -396,18 +535,13 @@ mod native {
                 unsafe { FindWindowExW(Some(hwnd), None, w!("Windows.UI.Core.CoreWindow"), None) }
                     .ok()?;
             let pid = process_id(core);
-            return (pid != 0 && pid != process_id(hwnd)).then_some(pid);
+            return (pid != 0 && pid != process_id(hwnd)).then_some((pid, core));
         }
-        // DWM hides shell surfaces and background windows by cloaking them; the
-        // shell also cloaks windows on other virtual desktops, which still count.
-        // A packaged app's core window shows inside a frame, so one at the top
-        // level that the shell cloaks is not on screen (a suspended Settings, the
-        // input experience host).
         if cloak != 0 && (cloak != DWM_CLOAKED_SHELL || is_core_window(class)) {
             return None;
         }
         let pid = process_id(hwnd);
-        (pid != 0).then_some(pid)
+        (pid != 0).then_some((pid, hwnd))
     }
 
     struct PointSearch {
@@ -474,6 +608,7 @@ mod native {
                 pid,
                 create_time: process_create_time(pid),
                 bounds: [rect.left, rect.top, rect.right, rect.bottom],
+                hwnd: hwnd.0 as isize,
             });
         }
         false.into()
@@ -1177,6 +1312,7 @@ mod tests {
                     pid: me,
                     create_time: Some(created),
                     bounds: [150, 150, 350, 300],
+                    hwnd: front_raw,
                 })
             );
             assert_eq!(
@@ -1185,6 +1321,7 @@ mod tests {
                     pid: me,
                     create_time: Some(created),
                     bounds: [100, 100, 500, 400],
+                    hwnd: back_raw,
                 })
             );
             assert_eq!(pick_at(50, 50, None), None);

@@ -13,7 +13,7 @@ pub(crate) use windows::*;
 pub(crate) fn register_view_providers() {
     #[cfg(target_os = "windows")]
     {
-        alcor_view_logic::collation::set_provider(collation::Win32CollationProvider::default());
+        alcor_view_logic::collation::set_provider(collation::Win32CollationProvider);
         alcor_view_logic::regional::set_provider(regional::Win32RegionalProvider);
     }
 }

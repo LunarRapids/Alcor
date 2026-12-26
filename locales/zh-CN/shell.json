@@ -34,11 +34,11 @@
     "confirm": {
       "minimized": {
         "title": "缩短最小化时的刷新间隔？",
-        "body": "窗口最小化后，Alcor 将每 {seconds} 秒采样一次全部进程与硬件数据。短于 5 秒的间隔会明显增加 CPU 占用与耗电，使用电池时更为明显。历史记录与规则在默认的 5 秒下即可正常运行。"
+        "body": "窗口最小化后，Alcor 将每 {seconds} 秒采样一次全部进程与硬件数据。短于 5 秒的间隔会明显增加 CPU 占用与耗电，使用电池时更为明显。历史记录与规则在 5 秒间隔下即可正常运行。"
       },
       "tray": {
         "title": "缩短后台常驻时的刷新间隔？",
-        "body": "隐藏到托盘后，Alcor 将每 {seconds} 秒采样一次全部进程与硬件数据。短于 5 秒的间隔会明显增加 CPU 占用与耗电，使用电池时更为明显。历史记录与规则在默认的 5 秒下即可正常运行。"
+        "body": "隐藏到托盘后，Alcor 将每 {seconds} 秒采样一次全部进程与硬件数据。短于 5 秒的间隔会明显增加 CPU 占用与耗电，使用电池时更为明显。历史记录与规则在 5 秒间隔下即可正常运行。"
       },
       "accept": "仍然改为 {seconds} 秒"
     },
@@ -66,6 +66,11 @@
     "csvFailed": "无法保存 CSV 文件。请检查目标文件夹的写入权限及文件是否被占用。",
     "csvRows": "{count}行"
   },
+  "vitals": {
+    "label": "性能读数概览",
+    "showTip": "显示顶部性能读数概览",
+    "hideTip": "隐藏顶部性能读数概览"
+  },
   "details": {
     "label": "详细信息面板",
     "mode": {
@@ -89,6 +94,9 @@
     },
     "list": {
       "label": "列表"
+    },
+    "treemap": {
+      "label": "分布"
     }
   },
   "status": {
@@ -103,7 +111,7 @@
     "holdHint": "在进程页和性能页按住 Ctrl 可临时暂停",
     "interval": "每 {seconds} 秒刷新",
     "version": "v{version}",
-    "versionHint": "Alcor {version} · {build}\n单击查看本版本的更新内容，右键复制版本号"
+    "versionHint": "Alcor {version} ({build})\n单击查看本版本的更新内容，右键复制版本号"
   },
   "star": {
     "title": "为 Alcor 点亮 Star",

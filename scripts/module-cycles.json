@@ -3,6 +3,8 @@
   "crates/alcor-service/src": [],
   "crates/alcor-app/src": [],
   "crates/alcor-view-logic/src": [],
+  "crates/alcor-media/src": [],
+  "crates/alcor-replay/src": [],
   "src-gpui/src": [],
   "crates/alcor-update-signature/src": []
 }

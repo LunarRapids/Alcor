@@ -58,92 +58,155 @@ impl Desktop {
 
         let elevated = self.held.info.elevated;
         let service_ready = self.held.privilege.get().is_some_and(service_connected);
-        let (perm_label, perm_desc, perm_tone) = if elevated {
-            (
-                label("shell.elevation.admin"),
-                label("settings.about.admin"),
-                "ok",
-            )
+        let (perm_label, perm_tone) = if elevated {
+            (label("shell.elevation.admin"), "ok")
         } else if service_ready {
-            (
-                label("shell.elevation.service"),
-                label("settings.about.service"),
-                "ok",
-            )
+            (label("shell.elevation.service"), "ok")
         } else {
-            (
-                label("shell.elevation.standard"),
-                label("settings.about.standard"),
-                "off",
-            )
+            (label("shell.elevation.standard"), "off")
         };
 
-        // 1. Hero banner: Fused Alcor icon + Identity & privilege badge + Alcor 100-dot matrix.
+        let renderer_label = match window.gpu_specs() {
+            Some(specs) if specs.is_software_emulated => {
+                label("settings.about.hero.rendererWarp")
+            }
+            Some(specs) if !specs.device_name.trim().is_empty() => {
+                format!("Direct3D 11 ({})", specs.device_name.trim())
+            }
+            _ => "Direct3D 11".to_string(),
+        };
+        let version_pill = div()
+            .px(px(8.))
+            .py(px(2.))
+            .rounded(px(999.))
+            .bg(p.accent.opacity(if p.dark { 0.20 } else { 0.12 }))
+            .text_size(theme::font(11.5))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(p.accent)
+            .child(format!("v{}", env!("CARGO_PKG_VERSION")));
+
+        // 1. Compact elevated Hero banner: Alcor + version/privilege pills, inline graphics renderer
+        //    on the subtitle line, and live 100-dot CPU pulse matrix.
         let hero = div()
-            .px(px(20.))
-            .py(px(18.))
             .border_1()
-            .border_color(p.stroke)
-            .rounded(px(8.))
+            .border_color(p.accent.opacity(if p.dark { 0.24 } else { 0.20 }))
+            .rounded(px(10.))
             .bg(p.layer)
-            .flex()
-            .when(narrow, |d| d.flex_col().items_start())
-            .when(!narrow, |d| d.items_center().justify_between())
-            .gap(px(16.))
+            .overflow_hidden()
             .child(
                 div()
-                    .flex_1()
-                    .min_w_0()
+                    .px(px(20.))
+                    .py(px(18.))
+                    .bg(p.accent.opacity(if p.dark { 0.06 } else { 0.035 }))
                     .flex()
-                    .items_center()
+                    .when(narrow, |d| d.flex_col().items_start())
+                    .when(!narrow, |d| d.items_center().justify_between())
                     .gap(px(16.))
-                    .child(widgets::logo(54.))
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
                             .flex()
-                            .flex_col()
-                            .gap(px(4.))
+                            .items_center()
+                            .gap(px(16.))
+                            .child(widgets::logo(56.))
                             .child(
                                 div()
+                                    .flex_1()
+                                    .min_w_0()
                                     .flex()
-                                    .flex_wrap()
-                                    .items_center()
-                                    .gap(px(8.))
+                                    .flex_col()
+                                    .gap(px(7.))
                                     .child(
                                         div()
-                                            .text_size(theme::font(20.))
-                                            .font_weight(theme::LABEL_WEIGHT)
-                                            .text_color(p.ink)
-                                            .child("Alcor"),
+                                            .flex()
+                                            .flex_wrap()
+                                            .items_center()
+                                            .gap(px(8.))
+                                            .child(
+                                                div()
+                                                    .text_size(theme::font(22.))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(p.ink)
+                                                    .child("Alcor"),
+                                            )
+                                            .child(version_pill)
+                                            .child(self.state_pill(perm_label, perm_tone)),
                                     )
-                                    .child(self.state_pill(perm_label, perm_tone)),
-                            )
-                            .child(
-                                div()
-                                    .text_size(theme::font(13.))
-                                    .text_color(p.muted)
-                                    .child(label("settings.about.tagline")),
-                            )
-                            .child(
-                                div()
-                                    .text_size(theme::font(12.))
-                                    .text_color(p.faint)
-                                    .child(perm_desc),
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(6.))
+                                            .min_w_0()
+                                            .child(
+                                                icon("GpuIcon", p.muted)
+                                                    .size(px(13.))
+                                                    .flex_shrink_0(),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(theme::font(12.5))
+                                                    .text_color(p.muted)
+                                                    .flex_shrink_0()
+                                                    .child(label("settings.about.hero.renderer")),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(theme::font(12.5))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(p.ink)
+                                                    .min_w_0()
+                                                    .truncate()
+                                                    .child(renderer_label),
+                                            ),
+                                    ),
                             ),
-                    ),
-            )
-            .when(!narrow, |d| {
-                d.child(
-                    div()
-                        .flex_shrink_0()
-                        .child(hundred::hundred("about-hundred", 64., self, window, cx)),
-                )
-            });
+                    )
+                    .when(!narrow, |d| {
+                        d.child(
+                            div()
+                                .flex_shrink_0()
+                                .child(hundred::hundred("about-hundred", 64., self, window, cx)),
+                        )
+                    }),
+            );
 
         // 2. Updates card (sniffs GitHub Releases at https://github.com/LunarRapids/Alcor).
         let update_card = self.update_status_card(window, cx).element;
+
+        // 2b. What's New entry + post-update popup preference.
+        let whats_new_card = self.setting(
+            "about-whats-new",
+            self.glyph("NotesIcon"),
+            label("settings.update.whatsNew.title"),
+            Some(
+                div()
+                    .child(label("settings.update.whatsNew.desc"))
+                    .into_any_element(),
+            ),
+            None,
+            vec![
+                self.btn(
+                    "about-open-whats-new",
+                    label("settings.update.whatsNew.view"),
+                    None,
+                    Tone::Plain,
+                )
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.open_dialog("whatsnew", json!({}), window, cx)
+                }))
+                .into_any_element(),
+                self.setting_toggle(
+                    "aboutWhatsNewToggle",
+                    "settings.update.whatsNew.title",
+                    self.held.settings.whats_new,
+                    |enabled| AppCommand::SetWhatsNew { enabled },
+                    window,
+                    cx,
+                ),
+            ],
+        );
 
         // 3. First-run onboarding guide re-entry + App Log directory.
         let onboarding_card = self.setting(
@@ -330,33 +393,38 @@ impl Desktop {
             .gap(px(12.))
             .child(hero)
             .child(update_card)
+            .child(whats_new_card)
             .child(onboarding_card)
             .child(repo_card)
             .child(log_card)
             .child(credits_card)
             .child(quit_row);
 
+        let stretch = bounce::Stretch::inside();
+        let scroll = self.nav.about_scroll.clone();
         div()
             .size_full()
             .min_h_0()
             .px(px(12.))
-            .child(
+            .child(bounce::bouncing(
+                "about-bounce",
+                &scroll,
                 div()
                     .id("about-content")
                     .size_full()
                     .overflow_y_scroll()
-                    .track_scroll(&self.nav.about_scroll)
+                    .track_scroll(&scroll)
                     .flex()
                     .items_start()
                     .justify_center()
                     .pr(px(scrollbar::SIZE))
                     .child(body)
-                    .child(scrollbar::scrollbar(
-                        "about-scrollbar",
-                        &self.nav.about_scroll,
-                        p.dark,
-                    )),
-            )
+                    .child(
+                        scrollbar::scrollbar("about-scrollbar", &scroll, p.dark)
+                            .stretch(stretch.clone()),
+                    ),
+                &stretch,
+            ))
             .into_any_element()
     }
 }

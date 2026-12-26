@@ -254,7 +254,7 @@ pub fn apply(mode: ThemeMode, window: &mut Window, cx: &mut App) {
     tokens.colors.destructive_foreground = color("on-danger");
     tokens.colors.border = color("stroke");
     tokens.colors.input = color("control");
-    tokens.colors.ring = color("accent");
+    tokens.colors.ring = tokens.colors.primary;
     tokens.typography.md.size = font(base_font_size());
     tokens.typography.sans = sans;
     theme.apply_semantic_tokens(&tokens);

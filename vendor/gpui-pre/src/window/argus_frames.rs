@@ -66,6 +66,26 @@ impl WindowInvalidator {
     }
 }
 
+/// Argus patch: keeps `Window::in_frame_callbacks` raised while `request_frame`
+/// is servicing the current frame (from reading power state through callbacks,
+/// draw and present), preventing intermediate `App::flush_effects` passes from
+/// eagerly scheduling an immediate next vblank for demand that this same
+/// `request_frame` turn is about to consume.
+pub(crate) struct FrameCallbackScope<'a>(&'a Cell<bool>);
+
+impl<'a> FrameCallbackScope<'a> {
+    pub(crate) fn enter(flag: &'a Cell<bool>) -> Self {
+        flag.set(true);
+        Self(flag)
+    }
+}
+
+impl Drop for FrameCallbackScope<'_> {
+    fn drop(&mut self) {
+        self.0.set(false);
+    }
+}
+
 impl Window {
     /// Argus patch: whether the window still has something to draw or
     /// present: a dirty view, a next-frame callback (an animation's next
@@ -77,6 +97,25 @@ impl Window {
             || self.needs_present.get()
     }
 
+    /// Argus patch: ask the platform for the next frame matching this window's
+    /// pending demand, preserving multi-vblank schedules when only deferred
+    /// next-frame callbacks remain.
+    pub(crate) fn schedule_pending_frame(&self) {
+        if self.in_frame_callbacks.get() {
+            return;
+        }
+        if self.invalidator.is_dirty() || self.needs_present.get() {
+            self.platform_window.schedule_frame();
+        } else if !self.next_frame_callbacks.borrow().is_empty() {
+            let vblanks = self.next_frame_vblanks.get().max(1);
+            if vblanks > 1 {
+                self.platform_window.schedule_frame_after_vblanks(vblanks);
+            } else {
+                self.platform_window.schedule_frame();
+            }
+        }
+    }
+
     /// Argus patch: schedule `callback` after `vblanks` compositor vblanks when
     /// no earlier frame demand is pending, avoiding intermediate UI-thread
     /// `WM_PAINT` wakeups on high-refresh displays in sub-native modes.
@@ -86,7 +125,7 @@ impl Window {
         callback: impl FnOnce(&mut Window, &mut App) + 'static,
     ) {
         let target = vblanks.max(1);
-        if target <= 1 || self.invalidator.is_dirty() {
+        if target <= 1 || (!self.in_frame_callbacks.get() && self.invalidator.is_dirty()) {
             self.on_next_frame(callback);
             return;
         }
