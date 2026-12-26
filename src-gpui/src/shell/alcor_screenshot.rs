@@ -10,9 +10,35 @@ use alcor_app::settings::{
     resolve_app_archive_dir,
 };
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 static CAPTURING: AtomicBool = AtomicBool::new(false);
+static DISPLAYS_CACHE: Mutex<Option<(Instant, Vec<ConnectedDisplay>)>> = Mutex::new(None);
+
+/// Invalidates the UI display-list cache immediately on `WM_DISPLAYCHANGE`.
+pub fn invalidate_display_cache() {
+    if let Ok(mut g) = DISPLAYS_CACHE.lock() {
+        *g = None;
+    }
+}
+
+/// Cached connected display list (3-second TTL, invalidated on `WM_DISPLAYCHANGE`)
+/// so high-FPS Components UI rendering never calls `EnumDisplayMonitors` twice per frame.
+pub fn list_connected_displays_cached() -> Vec<ConnectedDisplay> {
+    if let Ok(g) = DISPLAYS_CACHE.lock()
+        && let Some((at, ref list)) = *g
+        && at.elapsed() < Duration::from_secs(3)
+    {
+        return list.clone();
+    }
+    let fresh = list_connected_displays();
+    if let Ok(mut g) = DISPLAYS_CACHE.lock() {
+        *g = Some((Instant::now(), fresh.clone()));
+    }
+    fresh
+}
 
 /// One connected physical display for target selection in the UI and capture resolution.
 #[derive(Debug, Clone, PartialEq, Eq)]

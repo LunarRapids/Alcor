@@ -778,7 +778,7 @@ impl Desktop {
                         ),
                     ))
                     .child({
-                        let rtss_installed = crate::shell::alcor_rtss::detect_rtss_exe(
+                        let rtss_installed = crate::shell::alcor_rtss::detect_rtss_exe_cached(
                             &settings.alcor.rtss.exe_path,
                         )
                         .is_some()

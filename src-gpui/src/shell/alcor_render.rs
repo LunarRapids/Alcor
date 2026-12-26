@@ -247,15 +247,44 @@ impl Canvas {
         let y0 = (t.floor() as i32).max(0);
         let x1 = (r.ceil() as i32).min(self.width);
         let y1 = (b.ceil() as i32).min(self.height);
+        // Interior strictly inside the inner rounded rect has outer == 1 && inside == 1 (ring == 0).
+        // Skipping it avoids ~95% of redundant per-pixel sqrt() calls on cards and borders.
+        let pad = thickness + inner_r + 1.5;
+        let in_x0 = ((l + pad).ceil() as i32).clamp(x0, x1);
+        let in_x1 = ((r - pad).floor() as i32).clamp(in_x0, x1);
+        let in_y0 = ((t + pad).ceil() as i32).clamp(y0, y1);
+        let in_y1 = ((b - pad).floor() as i32).clamp(in_y0, y1);
+
         for y in y0..y1 {
-            for x in x0..x1 {
-                let px = x as f32 + 0.5;
-                let py = y as f32 + 0.5;
-                let outer = rounded_cov(px, py, rect, radius);
-                let inside = rounded_cov(px, py, inner, inner_r);
-                let ring = (outer - inside).clamp(0.0, 1.0);
-                if ring > 0.0 {
-                    self.blend_at(x, y, color, alpha * ring);
+            let py = y as f32 + 0.5;
+            if y >= in_y0 && y < in_y1 && in_x1 > in_x0 {
+                for x in x0..in_x0 {
+                    let px = x as f32 + 0.5;
+                    let outer = rounded_cov(px, py, rect, radius);
+                    let inside = rounded_cov(px, py, inner, inner_r);
+                    let ring = (outer - inside).clamp(0.0, 1.0);
+                    if ring > 0.0 {
+                        self.blend_at(x, y, color, alpha * ring);
+                    }
+                }
+                for x in in_x1..x1 {
+                    let px = x as f32 + 0.5;
+                    let outer = rounded_cov(px, py, rect, radius);
+                    let inside = rounded_cov(px, py, inner, inner_r);
+                    let ring = (outer - inside).clamp(0.0, 1.0);
+                    if ring > 0.0 {
+                        self.blend_at(x, y, color, alpha * ring);
+                    }
+                }
+            } else {
+                for x in x0..x1 {
+                    let px = x as f32 + 0.5;
+                    let outer = rounded_cov(px, py, rect, radius);
+                    let inside = rounded_cov(px, py, inner, inner_r);
+                    let ring = (outer - inside).clamp(0.0, 1.0);
+                    if ring > 0.0 {
+                        self.blend_at(x, y, color, alpha * ring);
+                    }
                 }
             }
         }
@@ -358,50 +387,107 @@ impl Canvas {
         let y0 = (t.floor() as i32).max(0);
         let x1 = (r.ceil() as i32).min(self.width);
         let y1 = (b.ceil() as i32).min(self.height);
+        let r_pad = radius.max(0.0) + 1.0;
+        let in_x0 = ((l + r_pad).ceil() as i32).clamp(x0, x1);
+        let in_x1 = ((r - r_pad).floor() as i32).clamp(in_x0, x1);
+        let in_y0 = ((t + r_pad).ceil() as i32).clamp(y0, y1);
+        let in_y1 = ((b - r_pad).floor() as i32).clamp(in_y0, y1);
+        let inv_rw = 1.0 / rw;
+        let inv_rh = 1.0 / rh;
+        let max_sx = (bmp.width - 1) as f32;
+        let max_sy = (bmp.height - 1) as f32;
+        let w = self.width as usize;
+
         for y in y0..y1 {
+            let py = y as f32 + 0.5;
+            let v = ((py - t) * inv_rh).clamp(0.0, 1.0);
+            let sy = (crop_y + v * crop_h - 0.5).clamp(0.0, max_sy);
+            let y_inner = y >= in_y0 && y < in_y1;
+            let row = y as usize * w;
             for x in x0..x1 {
-                let cov = rounded_cov(x as f32 + 0.5, y as f32 + 0.5, rect, radius);
+                let cov = if y_inner && x >= in_x0 && x < in_x1 {
+                    1.0
+                } else {
+                    rounded_cov(x as f32 + 0.5, py, rect, radius)
+                };
                 if cov <= 0.0 {
                     continue;
                 }
-                let u = ((x as f32 + 0.5 - l) / rw).clamp(0.0, 1.0);
-                let v = ((y as f32 + 0.5 - t) / rh).clamp(0.0, 1.0);
-                let sx = (crop_x + u * crop_w - 0.5).clamp(0.0, (bmp.width - 1) as f32);
-                let sy = (crop_y + v * crop_h - 0.5).clamp(0.0, (bmp.height - 1) as f32);
+                let u = ((x as f32 + 0.5 - l) * inv_rw).clamp(0.0, 1.0);
+                let sx = (crop_x + u * crop_w - 0.5).clamp(0.0, max_sx);
                 let [sr, sg, sb, sa] = sample_pbgra_bilinear(bmp, sx, sy);
                 let mask = cov * alpha;
                 let a = sa * mask;
-                let dst = &mut self.pixels[(y * self.width + x) as usize];
-                dst[0] = sr * mask + dst[0] * (1.0 - a);
-                dst[1] = sg * mask + dst[1] * (1.0 - a);
-                dst[2] = sb * mask + dst[2] * (1.0 - a);
-                dst[3] = a + dst[3] * (1.0 - a);
+                let inv_a = 1.0 - a;
+                let dst = &mut self.pixels[row + x as usize];
+                dst[0] = sr * mask + dst[0] * inv_a;
+                dst[1] = sg * mask + dst[1] * inv_a;
+                dst[2] = sb * mask + dst[2] * inv_a;
+                dst[3] = a + dst[3] * inv_a;
             }
         }
     }
 
     /// Subtle ambient radial glow extracted from album art's average color (FluentFlyout MainWindow).
     pub fn fill_ambient_glow(&mut self, rect: [f32; 4], radius: f32, glow_rgb: Rgb, strength: f32) {
+        if strength <= 0.0001 {
+            return;
+        }
         let [l, t, r, b] = rect;
         let cx = l + (r - l) * 0.25;
         let cy = t + (b - t) * 0.45;
         let rad = (r - l).max(b - t) * 0.75;
+        if rad <= 0.001 {
+            return;
+        }
+        let rad2 = rad * rad;
+        let inv_rad = 1.0 / rad;
         let x0 = (l.floor() as i32).max(0);
         let y0 = (t.floor() as i32).max(0);
         let x1 = (r.ceil() as i32).min(self.width);
         let y1 = (b.ceil() as i32).min(self.height);
+        let r_pad = radius.max(0.0) + 1.0;
+        let in_x0 = ((l + r_pad).ceil() as i32).clamp(x0, x1);
+        let in_x1 = ((r - r_pad).floor() as i32).clamp(in_x0, x1);
+        let in_y0 = ((t + r_pad).ceil() as i32).clamp(y0, y1);
+        let in_y1 = ((b - r_pad).floor() as i32).clamp(in_y0, y1);
+        let no_radius = radius <= 0.0;
+        let w = self.width as usize;
+
         for y in y0..y1 {
+            let py = y as f32 + 0.5;
+            let dy = py - cy;
+            let dy2 = dy * dy;
+            if dy2 >= rad2 {
+                continue;
+            }
+            let y_inner = no_radius || (y >= in_y0 && y < in_y1);
+            let row = y as usize * w;
             for x in x0..x1 {
-                let cov = rounded_cov(x as f32 + 0.5, y as f32 + 0.5, rect, radius);
+                let px = x as f32 + 0.5;
+                let dx = px - cx;
+                let d2 = dx * dx + dy2;
+                if d2 >= rad2 {
+                    continue;
+                }
+                let cov = if no_radius || (y_inner && x >= in_x0 && x < in_x1) {
+                    1.0
+                } else {
+                    rounded_cov(px, py, rect, radius)
+                };
                 if cov <= 0.0 {
                     continue;
                 }
-                let dx = x as f32 + 0.5 - cx;
-                let dy = y as f32 + 0.5 - cy;
-                let d = (dx * dx + dy * dy).sqrt() / rad;
-                let falloff = (1.0 - d).clamp(0.0, 1.0).powi(2);
+                let t_fall = 1.0 - d2.sqrt() * inv_rad;
+                let falloff = t_fall * t_fall;
                 if falloff > 0.001 {
-                    self.blend_at(x, y, glow_rgb, cov * strength * falloff);
+                    let a = (cov * strength * falloff).min(1.0);
+                    let inv_a = 1.0 - a;
+                    let p = &mut self.pixels[row + x as usize];
+                    p[0] = glow_rgb[0] * a + p[0] * inv_a;
+                    p[1] = glow_rgb[1] * a + p[1] * inv_a;
+                    p[2] = glow_rgb[2] * a + p[2] * inv_a;
+                    p[3] = a + p[3] * inv_a;
                 }
             }
         }
@@ -628,14 +714,21 @@ impl Canvas {
     }
 
     pub fn write_bgra_into_slice(&self, dst: &mut [u8], hit_testable: bool, alpha_scale: f32) {
-        let min_a = if hit_testable { 1u8 } else { 0u8 };
-        let s = alpha_scale.clamp(0.0, 1.0);
-        for (&[r, g, b, a], chunk) in self.pixels.iter().zip(dst.chunks_exact_mut(4)) {
-            let to_u8 = |v: f32| ((v * s).clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
-            chunk[0] = to_u8(b);
-            chunk[1] = to_u8(g);
-            chunk[2] = to_u8(r);
-            chunk[3] = to_u8(a).max(min_a);
+        let scale = alpha_scale.clamp(0.0, 1.0) * 255.0;
+        if hit_testable {
+            for (&[r, g, b, a], chunk) in self.pixels.iter().zip(dst.chunks_exact_mut(4)) {
+                chunk[0] = (b * scale + 0.5).clamp(0.0, 255.0) as u8;
+                chunk[1] = (g * scale + 0.5).clamp(0.0, 255.0) as u8;
+                chunk[2] = (r * scale + 0.5).clamp(0.0, 255.0) as u8;
+                chunk[3] = ((a * scale + 0.5).clamp(0.0, 255.0) as u8).max(1);
+            }
+        } else {
+            for (&[r, g, b, a], chunk) in self.pixels.iter().zip(dst.chunks_exact_mut(4)) {
+                chunk[0] = (b * scale + 0.5).clamp(0.0, 255.0) as u8;
+                chunk[1] = (g * scale + 0.5).clamp(0.0, 255.0) as u8;
+                chunk[2] = (r * scale + 0.5).clamp(0.0, 255.0) as u8;
+                chunk[3] = (a * scale + 0.5).clamp(0.0, 255.0) as u8;
+            }
         }
     }
 

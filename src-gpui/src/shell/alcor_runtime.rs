@@ -1291,6 +1291,7 @@ pub fn on_taskbar_created(app: &Host) {
 ///   recording from scratch on the new primary display without showing a prompt popup.
 /// - Same-display resolution/refresh/HDR changes leave Desktop Monitor untouched.
 pub fn on_display_change(app: &Host) {
+    alcor_screenshot::invalidate_display_cache();
     if let Some(st) = STATE.get() {
         if let Ok(mut cached) = st.cached_admission.lock() {
             *cached = None;

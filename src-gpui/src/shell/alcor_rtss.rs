@@ -419,6 +419,33 @@ static CONNECTED_LIVE: AtomicBool = AtomicBool::new(false);
 /// Short 500 ms cache for header-only liveness probes used by UI repaints so
 /// rendering Settings/Components never maps shared memory repeatedly per frame.
 static LAST_ALIVE_PROBE: Mutex<Option<(Instant, bool)>> = Mutex::new(None);
+/// 5-second cache for `detect_rtss_exe` keyed by `custom_path` so 60–120 FPS UI
+/// repaints never hammer Windows Registry and filesystem `stat()` on every frame.
+static DETECT_EXE_CACHE: Mutex<Option<(Instant, String, Option<PathBuf>)>> = Mutex::new(None);
+
+/// Invalidates the cached RTSS executable detection (called on Pick/Reset/Re-detect).
+pub fn invalidate_rtss_exe_cache() {
+    if let Ok(mut g) = DETECT_EXE_CACHE.lock() {
+        *g = None;
+    }
+}
+
+/// Cached version of [`detect_rtss_exe`] (5-second TTL) for high-frequency UI rendering.
+pub fn detect_rtss_exe_cached(custom_path: &str) -> Option<PathBuf> {
+    let key = custom_path.trim();
+    if let Ok(g) = DETECT_EXE_CACHE.lock()
+        && let Some((at, ref cached_key, ref cached_val)) = *g
+        && at.elapsed() < Duration::from_secs(5)
+        && cached_key == key
+    {
+        return cached_val.clone();
+    }
+    let found = detect_rtss_exe(key);
+    if let Ok(mut g) = DETECT_EXE_CACHE.lock() {
+        *g = Some((Instant::now(), key.to_string(), found.clone()));
+    }
+    found
+}
 
 fn record_alive_probe(alive: bool) {
     if let Ok(mut g) = LAST_ALIVE_PROBE.lock() {
@@ -755,7 +782,7 @@ pub fn status(settings: &AlcorRtssSettings) -> RtssStatus {
         };
     }
     CONNECTED_LIVE.store(false, Ordering::Release);
-    if detect_rtss_exe(&settings.exe_path).is_some() {
+    if detect_rtss_exe_cached(&settings.exe_path).is_some() {
         RtssStatus::NotRunning { exe_found: true }
     } else {
         RtssStatus::NotInstalled

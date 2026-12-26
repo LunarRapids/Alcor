@@ -267,6 +267,7 @@ pub struct CollectorWith<S, P, G, H> {
     engine_ids: HashMap<(u64, u32, u32), Arc<str>>,
     gpu_index: Vec<(u64, usize)>,
     gpu_totals: HashMap<(u64, u32, u32), f32>,
+    app_pids: HashSet<u32>,
     skip_processes: bool,
     hardware_mask: u8,
     seq: u64,
@@ -327,6 +328,7 @@ where
             engine_ids: HashMap::new(),
             gpu_index: Vec::new(),
             gpu_totals: HashMap::new(),
+            app_pids: HashSet::new(),
             skip_processes: false,
             hardware_mask: crate::qos::HW_ALL,
             seq: 0,
@@ -431,9 +433,10 @@ where
         let windows = if !self.skip_processes {
             let mut windows = self.processes.taskbar_windows();
             self.hung_windows.carry(&mut windows);
-            let apps: HashSet<u32> = windows.iter().map(|w| w.pid).collect();
+            self.app_pids.clear();
+            self.app_pids.extend(windows.iter().map(|w| w.pid));
             for p in &mut processes {
-                p.app_window = apps.contains(&p.pid);
+                p.app_window = self.app_pids.contains(&p.pid);
             }
 
             // Where the processor clock checks out, total and per-processor usage

@@ -585,6 +585,7 @@ struct FlyoutCtx {
     flyout_h: i32,
     flyout_dcomp: Option<DCompSurface>,
     flyout_canvas: Option<Canvas>,
+    flyout_glow_cache: Option<(u64, Rgb)>,
     flyout_scratch: Vec<u8>,
     flyout_anim_phase: u8, // 0=hidden, 1=entering, 2=visible, 3=exiting
     flyout_anim_start: Instant,
@@ -707,6 +708,7 @@ fn run_media_flyout_thread(smtc: Arc<SmtcController>, bridge: Arc<FlyoutBridge>)
         flyout_h: 156,
         flyout_dcomp: None,
         flyout_canvas: None,
+        flyout_glow_cache: None,
         flyout_scratch: Vec::new(),
         flyout_anim_phase: 0,
         flyout_anim_start: Instant::now(),
@@ -2284,7 +2286,8 @@ impl FlyoutCtx {
         let s = self.dpi_scale;
         let light = self.light_taskbar;
         let active = self.media.is_active_unblocked();
-        let mut canvas = Canvas::new(w, h);
+        let mut canvas = self.flyout_canvas.take().unwrap_or_else(Canvas::empty);
+        canvas.reset(w, h);
 
         let rect = [0.0, 0.0, w as f32, h as f32];
         // Solid surface matching Taskbar Monitor's hover card (#FAFAFC light / #282930 dark).
@@ -2295,10 +2298,19 @@ impl FlyoutCtx {
         };
         canvas.fill_rounded_rect(rect, 0.0, base_rgb, 1.0);
 
-        // Subtle album-art ambient glow (kept light so surface tone matches left monitor card)
+        // Subtle album-art ambient glow (cached per track revision so hover/seek/volume
+        // repaints never re-scan artwork pixels).
         if active {
             if let Some(ref bmp) = self.media.artwork {
-                let glow = average_artwork_rgb(bmp);
+                let rev = self.media.track_revision;
+                let glow = match self.flyout_glow_cache {
+                    Some((cached_rev, rgb)) if cached_rev == rev => rgb,
+                    _ => {
+                        let rgb = average_artwork_rgb(bmp);
+                        self.flyout_glow_cache = Some((rev, rgb));
+                        rgb
+                    }
+                };
                 canvas.fill_ambient_glow(rect, 0.0, glow, if light { 0.05 } else { 0.10 });
             }
         }

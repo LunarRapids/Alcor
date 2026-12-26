@@ -296,15 +296,19 @@ pub fn is_builtin_non_game(exe_name: &str, full_path: &str) -> bool {
         return true;
     }
 
-    let path = full_path.to_ascii_lowercase();
-    if path.contains("\\windows\\system32\\")
-        || path.contains("\\windows\\syswow64\\")
-        || path.contains("\\windows\\systemapps\\")
-        || path.contains("\\windows\\immersivecontrolpanel\\")
-    {
-        return true;
+    #[inline]
+    fn contains_ascii_icase(haystack: &str, needle_lower: &[u8]) -> bool {
+        let h = haystack.as_bytes();
+        let n = needle_lower.len();
+        h.len() >= n
+            && h.windows(n)
+                .any(|w| w.iter().zip(needle_lower).all(|(&a, &b)| a.to_ascii_lowercase() == b))
     }
-    false
+
+    contains_ascii_icase(full_path, b"\\windows\\system32\\")
+        || contains_ascii_icase(full_path, b"\\windows\\syswow64\\")
+        || contains_ascii_icase(full_path, b"\\windows\\systemapps\\")
+        || contains_ascii_icase(full_path, b"\\windows\\immersivecontrolpanel\\")
 }
 
 /// Core Windows shell processes and Alcor itself (never measured even in `All3d` mode).

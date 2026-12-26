@@ -675,6 +675,7 @@ struct PopupsCtx {
     slots: [StatusSlot; STATUS_SLOT_COUNT],
     rec_hwnd: HWND,
     rec_dcomp: Option<DCompSurface>,
+    rec_canvas: Option<Canvas>,
     rec_scratch: Vec<u8>,
     rec_state: RecIndicatorState,
     rec_w: i32,
@@ -801,6 +802,7 @@ fn run_popups_thread(shared: Arc<SharedPopups>, hwnd_out: Arc<AtomicIsize>) {
         slots: [StatusSlot::new(s0), StatusSlot::new(s1), StatusSlot::new(s2)],
         rec_hwnd,
         rec_dcomp: None,
+        rec_canvas: None,
         rec_scratch: Vec::new(),
         rec_state: RecIndicatorState::default(),
         rec_w: 92,
@@ -1177,6 +1179,7 @@ impl PopupsCtx {
                 unsafe {
                     let _ = ShowWindow(self.rec_hwnd, SW_HIDE);
                 }
+                self.rec_canvas = None;
                 self.rec_scratch.clear();
                 self.rec_scratch.shrink_to_fit();
                 if let Some(ref dcomp) = self.rec_dcomp {
@@ -1217,7 +1220,8 @@ impl PopupsCtx {
             );
         }
 
-        let mut canvas = Canvas::new(w, h);
+        let mut canvas = self.rec_canvas.take().unwrap_or_else(Canvas::empty);
+        canvas.reset(w, h);
         let bg = if dark {
             rgb_hex(0x1C1D22)
         } else {
@@ -1267,6 +1271,7 @@ impl PopupsCtx {
             canvas.to_bgra_bytes_alpha_into(&mut self.rec_scratch, false, 1.0);
             dcomp.present(w, h, &self.rec_scratch);
         }
+        self.rec_canvas = Some(canvas);
 
         let (x, y, _) = compute_popup_origin(wa, w, h, s, state.position, 24.0, 44.0, true);
         unsafe {
@@ -1332,7 +1337,8 @@ impl PopupsCtx {
         // Pure transparent floating HUD: no background card, no acrylic sheet, no 1px border.
         strip_transparent_hud_frame(self.countdown_hwnd);
 
-        let mut canvas = Canvas::new(w, h);
+        let mut canvas = self.countdown_canvas.take().unwrap_or_else(Canvas::empty);
+        canvas.reset(w, h);
         let ink = if sys_dark {
             rgb_hex(0xFFFFFF)
         } else {
@@ -1491,7 +1497,8 @@ impl PopupsCtx {
         self.lock_h = h;
         apply_win11_acrylic_popup(self.lock_hwnd, dark, acrylic);
 
-        let mut canvas = Canvas::new(w, h);
+        let mut canvas = self.lock_canvas.take().unwrap_or_else(Canvas::empty);
+        canvas.reset(w, h);
         let bg = if dark {
             rgb_hex(0x282930)
         } else {
@@ -1771,7 +1778,8 @@ impl PopupsCtx {
         self.slots[idx].h = h;
         apply_win11_acrylic_popup(self.slots[idx].hwnd, dark, !fs_quiet);
 
-        let mut canvas = Canvas::new(w, h);
+        let mut canvas = self.slots[idx].canvas.take().unwrap_or_else(Canvas::empty);
+        canvas.reset(w, h);
         let bg = if dark {
             rgb_hex(0x282930)
         } else {

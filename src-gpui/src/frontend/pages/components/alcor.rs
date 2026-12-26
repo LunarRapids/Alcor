@@ -2814,7 +2814,7 @@ impl Desktop {
         let quality_ctrls = vec![res_ctrl, fps_ctrl];
 
         // Target display (Primary default + connected physical monitors; NO foregroundWindow).
-        let rep_displays = alcor_screenshot::list_connected_displays();
+        let rep_displays = alcor_screenshot::list_connected_displays_cached();
         let mut rep_mon_keys: Vec<String> = vec!["primary".into()];
         let mut rep_mon_labels: Vec<String> = vec![label("components.alcor.record.monPrimary")];
         for (idx, disp) in rep_displays.iter().enumerate() {
@@ -3478,7 +3478,7 @@ impl Desktop {
         .disabled(shot_off);
 
         // 3. Target monitor + cursor visibility
-        let displays = alcor_screenshot::list_connected_displays();
+        let displays = alcor_screenshot::list_connected_displays_cached();
         let mut mon_keys: Vec<String> = vec!["cursor".into(), "primary".into()];
         let mut mon_labels: Vec<String> = vec![
             label("components.alcor.screenshot.monCursor"),

@@ -560,7 +560,7 @@ impl Desktop {
 
         let p = self.nav.palette;
         let rtss = self.held.settings.alcor.rtss.clone();
-        let detected = alcor_rtss::detect_rtss_exe(&rtss.exe_path);
+        let detected = alcor_rtss::detect_rtss_exe_cached(&rtss.exe_path);
         let installed = detected.is_some() || alcor_rtss::is_rtss_running();
         let status = alcor_rtss::status(&rtss);
 
@@ -665,6 +665,7 @@ impl Desktop {
                     Tone::Plain,
                 )
                 .on_click(cx.listener(|this, _, window, cx| {
+                    alcor_rtss::invalidate_rtss_exe_cache();
                     alcor_rtss::reset_uac_cancelled();
                     this.send_alcor_update(|a| a.rtss.exe_path.clear(), window, cx);
                 }))
@@ -712,6 +713,7 @@ impl Desktop {
                 Tone::Plain,
             )
             .on_click(cx.listener(|_, _, _, cx| {
+                alcor_rtss::invalidate_rtss_exe_cache();
                 cx.notify();
             }))
             .into_any_element()
