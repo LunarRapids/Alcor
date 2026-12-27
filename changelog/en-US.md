@@ -6,11 +6,15 @@ User-visible changes in each Alcor release. Versions follow [Semantic Versioning
 
 ## [1.1.1](https://github.com/LunarRapids/Alcor/compare/v1.1.0...v1.1.1) - 2026-12-27
 
+### Features
+
+- **Startup Default Page: Last Opened Location & Full Page List**: Added "Last opened location" under Settings → General & appearance → Default startup page to restore the last visited page and sub-section (Settings, Components, and System) on launch or tray reopen, and completed the list with Settings and About in navigation order.
+
 ### Fixes
 
 - **Eliminated Intermittent Mouse Cursor Flicker**: Unified the Desktop Monitor frosted acrylic rendering pipeline to prevent double-acrylic hardware cursor flicker, and tightened cursor hit-testing across click-through overlays, status popups, and the main window so non-interactive overlays never hijack the system cursor.
 - **Stable Always-on-Top Desktop Monitor Without Flicker**: Added topmost conflict detection with automatic backoff and event-driven reassertion on foreground changes, fullscreen exits, and external window pinning; automatically yields to higher-band OS overlays to prevent rapid Z-order fighting and flicker.
-- **Taskbar Overlays, Recording Badge & Stability Fixes**: Narrowed taskbar monitor and media player Z-order checks to overlapping siblings only; scoped recording timer and countdown capture-exclusion strictly to visible windows with cached styling to eliminate 1 Hz DWM redraw spam; fixed a potential unwrap in Game Stutter Trace completion and updated the release channel link.
+- **Window Restore, Dropdown Clamping & Overlay Fixes**: Stopped taskbar unminimize, first show, and tray flyout deep links (device/process jumps) from redirecting back to the default page; clamped right-aligned select dropdowns against measured option widths so longer labels never clip at the window edge; narrowed taskbar overlay Z-order checks to overlapping siblings, scoped recording badge/countdown capture-exclusion strictly to visible windows with cached styling, fixed a potential unwrap in Game Stutter Trace completion, and updated the release channel link.
 
 ### Performance
 
