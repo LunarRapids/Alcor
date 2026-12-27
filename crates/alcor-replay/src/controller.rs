@@ -1204,8 +1204,22 @@ impl ReplayController {
                                 }
                             }
                             Err(e) => {
-                                log::warn!("Capture error: {e}");
-                                std::thread::sleep(std::time::Duration::from_millis(100));
+                                consecutive_capture_errors =
+                                    consecutive_capture_errors.saturating_add(1);
+                                if consecutive_capture_errors == 1
+                                    || consecutive_capture_errors % 20 == 0
+                                {
+                                    log::warn!(
+                                        "Idle capture error (#{consecutive_capture_errors}): {e}"
+                                    );
+                                }
+                                let backoff_ms = match consecutive_capture_errors {
+                                    1..=2 => 100,
+                                    3..=5 => 250,
+                                    6..=10 => 500,
+                                    _ => 1000,
+                                };
+                                std::thread::sleep(std::time::Duration::from_millis(backoff_ms));
                             }
                         }
                         continue;

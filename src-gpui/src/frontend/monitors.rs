@@ -2301,7 +2301,15 @@ impl Desktop {
             }
             let power = &self.held.settings.alcor.power;
             if power.drain_alert_enabled {
-                let game_pid = alcor_core::game_detect::active_foreground_game().map(|(pid, _)| pid);
+                let on_dc_active = !alcor_core::qos::is_on_ac_power()
+                    && alcor_core::qos::is_display_on()
+                    && !alcor_core::qos::is_session_locked()
+                    && !alcor_core::qos::is_fullscreen_active();
+                let game_pid = if on_dc_active {
+                    alcor_core::game_detect::active_foreground_game().map(|(pid, _)| pid)
+                } else {
+                    None
+                };
                 if let Some(ev) = crate::shell::alcor_drain_alert::evaluate_live(
                     snap,
                     true,
@@ -2317,8 +2325,8 @@ impl Desktop {
                 crate::shell::alcor_runtime::ingest_trace_sample(&self.host, snap);
             }
         }
-        // Display powered off: skip all monitor GPU/GDI redraws (zero display power waste).
-        if !alcor_core::qos::is_display_on() {
+        // Display powered off or session locked: skip all monitor GPU/GDI redraws (zero display power waste).
+        if !alcor_core::qos::is_display_on() || alcor_core::qos::is_session_locked() {
             return;
         }
         if let Some(Open { view, .. }) = self.monitors.desk.clone() {

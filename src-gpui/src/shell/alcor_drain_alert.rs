@@ -40,18 +40,16 @@ fn is_excluded_system_process(pid: u32, name: &str) -> bool {
     if pid == 0 || pid == 4 || pid == std::process::id() {
         return true;
     }
-    let lower = name.trim().to_ascii_lowercase();
-    matches!(
-        lower.as_str(),
-        "" | "system"
-            | "system idle process"
-            | "idle"
-            | "memory compression"
-            | "registry"
-            | "secure system"
-            | "alcor.exe"
-            | "alcor-service.exe"
-    )
+    let trimmed = name.trim();
+    trimmed.is_empty()
+        || trimmed.eq_ignore_ascii_case("system")
+        || trimmed.eq_ignore_ascii_case("system idle process")
+        || trimmed.eq_ignore_ascii_case("idle")
+        || trimmed.eq_ignore_ascii_case("memory compression")
+        || trimmed.eq_ignore_ascii_case("registry")
+        || trimmed.eq_ignore_ascii_case("secure system")
+        || trimmed.eq_ignore_ascii_case("alcor.exe")
+        || trimmed.eq_ignore_ascii_case("alcor-service.exe")
 }
 
 impl DrainTracker {
@@ -91,22 +89,26 @@ impl DrainTracker {
 
         let (cpu_min, min_secs) = sensitivity.thresholds();
         let required_dur = Duration::from_secs(u64::from(min_secs));
-        let mut live_keys = HashSet::with_capacity(snapshot.processes.len());
         let mut winner: Option<DrainAlertEvent> = None;
 
         for p in &snapshot.processes {
-            let key = (p.pid, p.create_time.raw());
-            live_keys.insert(key);
-            if is_excluded_system_process(p.pid, &p.name)
-                || active_game_pid == Some(p.pid)
-                || alcor_core::game_detect::is_whitelisted_game(&p.name)
-                || self.ignored.contains(&key)
-            {
-                self.streaks.remove(&key);
+            // Fast-path: >99% of processes sit below cpu_min; reject with a single float compare
+            // before touching HashMap/Mutex/game-whitelist lookups.
+            if f64::from(p.cpu) < cpu_min {
+                if !self.streaks.is_empty() {
+                    self.streaks.remove(&(p.pid, p.create_time.raw()));
+                }
                 continue;
             }
-            if f64::from(p.cpu) < cpu_min {
-                self.streaks.remove(&key);
+            let key = (p.pid, p.create_time.raw());
+            if is_excluded_system_process(p.pid, &p.name)
+                || active_game_pid == Some(p.pid)
+                || self.ignored.contains(&key)
+                || alcor_core::game_detect::is_whitelisted_game(&p.name)
+            {
+                if !self.streaks.is_empty() {
+                    self.streaks.remove(&key);
+                }
                 continue;
             }
             let entry = self.streaks.entry(key).or_insert((now, now));
@@ -137,11 +139,19 @@ impl DrainTracker {
             }
         }
 
-        // Prune exited processes from streaks, cooldowns, and manual ignore set.
-        self.streaks.retain(|k, _| live_keys.contains(k));
-        self.cooldowns
-            .retain(|k, last| live_keys.contains(k) && now.saturating_duration_since(*last) < COOLDOWN);
-        self.ignored.retain(|k| live_keys.contains(k));
+        // Prune exited processes only when at least one tracking set is non-empty (0 allocs when idle).
+        if !self.streaks.is_empty() || !self.cooldowns.is_empty() || !self.ignored.is_empty() {
+            let live_keys: HashSet<(u32, i64)> = snapshot
+                .processes
+                .iter()
+                .map(|p| (p.pid, p.create_time.raw()))
+                .collect();
+            self.streaks.retain(|k, _| live_keys.contains(k));
+            self.cooldowns.retain(|k, last| {
+                live_keys.contains(k) && now.saturating_duration_since(*last) < COOLDOWN
+            });
+            self.ignored.retain(|k| live_keys.contains(k));
+        }
 
         if let Some(ref ev) = winner {
             let key = (ev.pid, ev.create_time);
@@ -177,7 +187,7 @@ pub fn evaluate_live(
     }
     let on_ac = alcor_core::qos::is_on_ac_power();
     let fullscreen = alcor_core::qos::is_fullscreen_active();
-    let display_on = alcor_core::qos::is_display_on();
+    let display_on = alcor_core::qos::is_display_on() && !alcor_core::qos::is_session_locked();
     TRACKER.lock().ok().and_then(|mut g| {
         g.get_or_insert_with(DrainTracker::default).evaluate(
             snapshot,

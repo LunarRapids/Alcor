@@ -713,23 +713,44 @@ impl Canvas {
         );
     }
 
-    pub fn write_bgra_into_slice(&self, dst: &mut [u8], hit_testable: bool, alpha_scale: f32) {
+    pub fn write_bgra_into_slice(
+        &self,
+        dst: &mut [u8],
+        hit_testable: bool,
+        alpha_scale: f32,
+    ) -> bool {
         let scale = alpha_scale.clamp(0.0, 1.0) * 255.0;
+        let mut changed = false;
         if hit_testable {
             for (&[r, g, b, a], chunk) in self.pixels.iter().zip(dst.chunks_exact_mut(4)) {
-                chunk[0] = (b * scale + 0.5).clamp(0.0, 255.0) as u8;
-                chunk[1] = (g * scale + 0.5).clamp(0.0, 255.0) as u8;
-                chunk[2] = (r * scale + 0.5).clamp(0.0, 255.0) as u8;
-                chunk[3] = ((a * scale + 0.5).clamp(0.0, 255.0) as u8).max(1);
+                let nb = (b * scale + 0.5).clamp(0.0, 255.0) as u8;
+                let ng = (g * scale + 0.5).clamp(0.0, 255.0) as u8;
+                let nr = (r * scale + 0.5).clamp(0.0, 255.0) as u8;
+                let na = ((a * scale + 0.5).clamp(0.0, 255.0) as u8).max(1);
+                if chunk[0] != nb || chunk[1] != ng || chunk[2] != nr || chunk[3] != na {
+                    chunk[0] = nb;
+                    chunk[1] = ng;
+                    chunk[2] = nr;
+                    chunk[3] = na;
+                    changed = true;
+                }
             }
         } else {
             for (&[r, g, b, a], chunk) in self.pixels.iter().zip(dst.chunks_exact_mut(4)) {
-                chunk[0] = (b * scale + 0.5).clamp(0.0, 255.0) as u8;
-                chunk[1] = (g * scale + 0.5).clamp(0.0, 255.0) as u8;
-                chunk[2] = (r * scale + 0.5).clamp(0.0, 255.0) as u8;
-                chunk[3] = (a * scale + 0.5).clamp(0.0, 255.0) as u8;
+                let nb = (b * scale + 0.5).clamp(0.0, 255.0) as u8;
+                let ng = (g * scale + 0.5).clamp(0.0, 255.0) as u8;
+                let nr = (r * scale + 0.5).clamp(0.0, 255.0) as u8;
+                let na = (a * scale + 0.5).clamp(0.0, 255.0) as u8;
+                if chunk[0] != nb || chunk[1] != ng || chunk[2] != nr || chunk[3] != na {
+                    chunk[0] = nb;
+                    chunk[1] = ng;
+                    chunk[2] = nr;
+                    chunk[3] = na;
+                    changed = true;
+                }
             }
         }
+        changed
     }
 
     pub fn to_bgra_bytes_alpha_into(
@@ -1182,6 +1203,7 @@ pub struct LayeredSurface {
     bits: *mut u8,
     width: i32,
     height: i32,
+    presented_hwnd: isize,
 }
 
 impl Default for LayeredSurface {
@@ -1193,6 +1215,7 @@ impl Default for LayeredSurface {
             bits: std::ptr::null_mut(),
             width: 0,
             height: 0,
+            presented_hwnd: 0,
         }
     }
 }
@@ -1219,6 +1242,7 @@ impl LayeredSurface {
         self.bits = std::ptr::null_mut();
         self.width = 0;
         self.height = 0;
+        self.presented_hwnd = 0;
     }
 
     fn ensure_size(&mut self, screen_dc: HDC, width: i32, height: i32) -> bool {
@@ -1281,11 +1305,19 @@ impl LayeredSurface {
             return;
         }
         unsafe {
-            let screen_dc = GetDC(None);
-            if self.ensure_size(screen_dc, width, height) {
+            let same_surface = !self.bits.is_null()
+                && self.width == width
+                && self.height == height
+                && self.presented_hwnd == hwnd.0 as isize;
+            if same_surface {
                 let byte_len = (width * height * 4) as usize;
                 let dst_slice = std::slice::from_raw_parts_mut(self.bits, byte_len);
-                canvas.write_bgra_into_slice(dst_slice, hit_testable, 1.0);
+                let changed = canvas.write_bgra_into_slice(dst_slice, hit_testable, 1.0);
+                // Skip GDI GetDC + UpdateLayeredWindow completely when pixels & origin are identical.
+                if !changed && dst.is_none() {
+                    return;
+                }
+                let screen_dc = GetDC(None);
                 let size = SIZE {
                     cx: width,
                     cy: height,
@@ -1309,6 +1341,41 @@ impl LayeredSurface {
                     Some(&blend),
                     ULW_ALPHA,
                 );
+                ReleaseDC(None, screen_dc);
+                return;
+            }
+            let screen_dc = GetDC(None);
+            if self.ensure_size(screen_dc, width, height) {
+                let byte_len = (width * height * 4) as usize;
+                let dst_slice = std::slice::from_raw_parts_mut(self.bits, byte_len);
+                let _ = canvas.write_bgra_into_slice(dst_slice, hit_testable, 1.0);
+                let size = SIZE {
+                    cx: width,
+                    cy: height,
+                };
+                let src = POINT { x: 0, y: 0 };
+                let blend = BLENDFUNCTION {
+                    BlendOp: AC_SRC_OVER as u8,
+                    BlendFlags: 0,
+                    SourceConstantAlpha: 255,
+                    AlphaFormat: AC_SRC_ALPHA as u8,
+                };
+                let dst_ptr = dst.as_ref().map(|p| p as *const POINT);
+                if UpdateLayeredWindow(
+                    hwnd,
+                    Some(screen_dc),
+                    dst_ptr,
+                    Some(&size),
+                    Some(self.mem_dc),
+                    Some(&src),
+                    windows::Win32::Foundation::COLORREF(0),
+                    Some(&blend),
+                    ULW_ALPHA,
+                )
+                .is_ok()
+                {
+                    self.presented_hwnd = hwnd.0 as isize;
+                }
             }
             ReleaseDC(None, screen_dc);
         }

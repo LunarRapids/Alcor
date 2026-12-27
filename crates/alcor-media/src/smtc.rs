@@ -335,7 +335,11 @@ fn run_smtc_loop(
                 let tx3 = ev_tx.clone();
                 session_tokens.2 = session
                     .TimelinePropertiesChanged(&TypedEventHandler::new(move |_, _| {
-                        let _ = tx3.send(InternalEvent::RefreshTimeline);
+                        // Drop timeline ticks inside the WinRT callback while the taskbar media
+                        // flyout is closed so `alcor-smtc` stays completely asleep during playback.
+                        if TIMELINE_NOTIFY.load(Ordering::Relaxed) {
+                            let _ = tx3.send(InternalEvent::RefreshTimeline);
+                        }
                         Ok(())
                     }))
                     .ok();

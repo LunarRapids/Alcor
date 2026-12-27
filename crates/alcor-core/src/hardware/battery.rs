@@ -44,9 +44,12 @@ const INFO_EVERY: Duration = Duration::from_secs(60);
 /// Batteries come and go only on docks and some tablets.
 #[cfg(windows)]
 const RESCAN_EVERY: Duration = Duration::from_secs(30);
-/// Cache ACPI Embedded Controller battery status IOCTLs for 4s (bypassed instantly on AC/DC change).
+/// Cache ACPI Embedded Controller battery status IOCTLs (bypassed instantly on AC/DC change).
+/// Under DC hardware power save in background tray mode, extend to 8s to halve EC/SMBus wakeups.
 #[cfg(windows)]
 const STATUS_CACHE_EVERY: Duration = Duration::from_secs(4);
+#[cfg(windows)]
+const STATUS_CACHE_DC_BG: Duration = Duration::from_secs(8);
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -170,10 +173,16 @@ impl BatteryTracker {
         let mut power = SYSTEM_POWER_STATUS::default();
         let system = unsafe { GetSystemPowerStatus(&mut power) }.is_ok();
         let ac_line = system.then_some(power.ACLineStatus);
+        let cache_ttl = if crate::qos::dc_hardware_power_save_active()
+            && !crate::qos::is_main_window_visible()
+            && !crate::qos::is_flyout_open()
+        {
+            STATUS_CACHE_DC_BG
+        } else {
+            STATUS_CACHE_EVERY
+        };
         if self.cached_ac_line == ac_line
-            && self
-                .cached_at
-                .is_some_and(|at| at.elapsed() < STATUS_CACHE_EVERY)
+            && self.cached_at.is_some_and(|at| at.elapsed() < cache_ttl)
         {
             return self.cached_stats.clone();
         }

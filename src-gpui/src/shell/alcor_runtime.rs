@@ -2524,11 +2524,8 @@ fn spawn_record_indicator_worker(app: &Host) {
                     rep_cfg.record_indicator_position,
                 );
                 badge_shown = visible;
-                // Refresh UI elapsed timer when main window is open.
-                if app_c
-                    .get_window("main")
-                    .is_some_and(|w| w.is_visible().unwrap_or(false))
-                {
+                // Refresh UI elapsed timer only when main window is actively shown (not hidden/minimized).
+                if alcor_core::qos::is_main_window_visible() {
                     app_c.emit(crate::native_runtime::HostEvent::AlcorSettingsChanged);
                 }
                 let (lock, cvar) = record_tick_signal();

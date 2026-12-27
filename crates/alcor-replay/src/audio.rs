@@ -450,15 +450,16 @@ fn run_wasapi_session(
 
         while !stop.load(Ordering::Acquire) {
             // Adaptive poll against 200ms loopback ring buffer:
-            // - Lock screen: sleep 200ms and discard raw packets (zero PCM extraction/CPU churn).
+            // - Lock screen or display off: sleep 200ms and discard raw packets (zero PCM CPU churn).
             // - Active audio: 30ms AC / 40ms DC (5x-6.6x buffer headroom, zero drops).
-            // - Silent desktop (>= 0.5s quiet): 50ms AC / 65ms DC (3x-4x headroom, cuts wakeups >2x).
-            let locked = alcor_core::qos::is_session_locked();
+            // - Silent desktop (>= 0.5s quiet): 70ms AC / 90ms DC (>2.2x headroom, cuts idle wakeups).
+            let dormant =
+                alcor_core::qos::is_session_locked() || !alcor_core::qos::is_display_on();
             let on_ac = alcor_core::qos::is_on_ac_power();
-            let poll_ms: u32 = if locked {
+            let poll_ms: u32 = if dormant {
                 200
             } else if quiet_polls >= 15 {
-                if on_ac { 50 } else { 65 }
+                if on_ac { 70 } else { 90 }
             } else if on_ac {
                 30
             } else {
@@ -475,7 +476,7 @@ fn run_wasapi_session(
             if stop.load(Ordering::Acquire) {
                 break;
             }
-            if alcor_core::qos::is_session_locked() {
+            if alcor_core::qos::is_session_locked() || !alcor_core::qos::is_display_on() {
                 // Drain queued packets cheaply without copying/resampling PCM so buffer never stalls.
                 while matches!(cap_client.GetNextPacketSize(), Ok(n) if n > 0) {
                     let mut p = std::ptr::null_mut();

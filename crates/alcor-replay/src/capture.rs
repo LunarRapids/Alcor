@@ -957,9 +957,11 @@ impl DxgiDuplicator {
                         return Ok(CaptureStep::StaticIdle);
                     };
 
-                    // Always update hardware cursor state (position, visibility, shape).
+                    // Only query/upload hardware cursor shape and wake the encoder on mouse moves
+                    // when `capture_cursor` is enabled — avoids unnecessary GPU wakeups on a
+                    // static desktop when cursor capture is disabled.
                     let mut cursor_changed = false;
-                    if info.LastMouseUpdateTime != 0 {
+                    if self.capture_cursor && info.LastMouseUpdateTime != 0 {
                         let new_vis = info.PointerPosition.Visible.as_bool();
                         let new_x = info.PointerPosition.Position.x;
                         let new_y = info.PointerPosition.Position.y;
@@ -1003,12 +1005,16 @@ impl DxgiDuplicator {
                         }
                     }
 
-                    if cursor_changed {
+                    if self.capture_cursor && cursor_changed {
                         self.pointer.cursor_dirty = true;
                     }
 
                     let desktop_changed = info.LastPresentTime != 0 || info.AccumulatedFrames > 0;
-                    if !desktop_changed && (!self.pointer.cursor_dirty || !self.has_desktop_frame) {
+                    if !desktop_changed
+                        && (!self.capture_cursor
+                            || !self.pointer.cursor_dirty
+                            || !self.has_desktop_frame)
+                    {
                         let _ = dupl.ReleaseFrame();
                         return Ok(CaptureStep::StaticIdle);
                     }
@@ -1034,7 +1040,7 @@ impl DxgiDuplicator {
                     })
                 }
                 Err(e) if e.code() == DXGI_ERROR_WAIT_TIMEOUT => {
-                    if self.pointer.cursor_dirty && self.has_desktop_frame {
+                    if self.capture_cursor && self.pointer.cursor_dirty && self.has_desktop_frame {
                         let (frame_w, frame_h) = self.stage_desktop_copy(None)?;
                         let out_tex = self.finish_convert_to_encoder_surface(frame_w, frame_h)?;
                         self.pointer.cursor_dirty = false;
