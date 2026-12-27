@@ -5,7 +5,7 @@ pub(in crate::frontend) mod components;
 mod details;
 pub(in crate::frontend) mod performance;
 pub(in crate::frontend) mod section_rail;
-mod settings;
+pub(in crate::frontend) mod settings;
 mod system;
 mod vitals;
 use super::*;
@@ -445,6 +445,9 @@ impl Desktop {
         };
         if let Some(index) = settings::SECTIONS.iter().position(|s| *s == mapped) {
             self.nav.settings_rail.open_at(index);
+            if self.prefs.get::<String>("settingsSection", String::new()) != mapped {
+                self.prefs.set("settingsSection", mapped);
+            }
         }
         if self.nav.page != Page::Settings {
             self.act(FrontendAction::Page(Page::Settings), window, cx);

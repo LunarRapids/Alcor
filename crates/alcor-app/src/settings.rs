@@ -1777,7 +1777,9 @@ pub struct AlcorSettings {
     pub desktop_fps_idle_mode: FpsIdleMode,
     /// Optional read-only local shared memory telemetry API (`Local\AlcorTelemetryV1`, default OFF).
     pub telemetry_shm_enabled: bool,
-    /// Page displayed when launching Alcor or reopening the main window from the tray (`"processes"`, `"performance"`, etc.).
+    /// Page displayed when launching Alcor or reopening the main window from the tray
+    /// (`"last"`, `"processes"`, `"performance"`, `"services"`, `"startup"`, `"network"`,
+    /// `"components"`, `"settings"`, `"system"`, or `"about"`).
     pub default_page: String,
     /// Modular Bento grid modules rendered by the Desktop Monitor window.
     pub desktop_modules: Vec<DeskModule>,

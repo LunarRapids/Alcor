@@ -20,20 +20,24 @@ pub(in crate::frontend) fn mark_opening_components_settings() {
 }
 
 impl Desktop {
-    /// Whenever the closed/hidden window is reopened from tray, always land on the
-    /// user-configured default page — UNLESS the user explicitly clicked "打开组件设置"
-    /// in a bottom floating panel.
+    /// Whenever the hidden window is reopened from the tray (after its first show),
+    /// land on the user-configured default page — unless set to `"last"` (preserve
+    /// last opened location), a modal is open, or the user explicitly triggered a
+    /// panel action (such as opening Components settings, a device, or a process).
     pub(in crate::frontend) fn restored(
         &mut self,
-        _info: &crate::native_runtime::RestoredInfo,
+        info: &crate::native_runtime::RestoredInfo,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         // A restore and hide between two visibility polls starts a new hidden period.
         self.hidden_since = None;
         let opening_components = now_unix_ms() < SUPPRESS_PERF_UNTIL_MS.load(Ordering::Acquire);
-        let target = configured_default_page(&self.held.settings.alcor.default_page);
-        if self.overlay.modal.is_none() && !opening_components && self.nav.page != target {
+        if self.overlay.modal.is_none()
+            && !opening_components
+            && let Some(target) = tray_restore_page(&self.held.settings.alcor.default_page, info)
+            && self.nav.page != target
+        {
             self.act(FrontendAction::Page(target), window, cx);
         }
         self.resume_process_rows(cx);

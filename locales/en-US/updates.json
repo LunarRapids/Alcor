@@ -76,8 +76,8 @@
         "summary": "Desktop Monitor stays on top instantaneously on foreground switches while preventing Z-order ping-pong and keeping single-pipeline frosted acrylic intact."
       },
       "h3": {
-        "title": "Taskbar & Recording Badge Polish",
-        "summary": "Eliminated periodic Explorer Z-order tug-of-war on taskbar widgets and redundant per-second DWM/WDA refreshes on the recording badge."
+        "title": "Startup Page & Overlay Polish",
+        "summary": "Added Last opened location and About/Settings to Default startup page, and fixed tray restore routing, taskbar Z-order tug-of-war, and recording badge DWM spam."
       },
       "h4": {
         "title": "Lower Idle Power & Better Endurance",

@@ -29,7 +29,8 @@ mod update;
 pub(in crate::frontend) use animation::AdapterListing;
 pub(in crate::frontend) use cards::BODY_INDENT;
 
-pub(super) const SECTIONS: [&str; 5] = ["general", "privilege", "data", "power", "rules"];
+pub(in crate::frontend) const SECTIONS: [&str; 5] =
+    ["general", "privilege", "data", "power", "rules"];
 fn section_icon(section: &str) -> &'static str {
     match section {
         "general" => "ThemeIcon",
@@ -245,29 +246,38 @@ impl Desktop {
                     ),
                     theme_terms,
                 ));
-                let default_page_keys = [
+                let default_page_keys: &[&str] = &[
+                    DEFAULT_PAGE_LAST,
                     "processes",
                     "performance",
                     "services",
                     "startup",
                     "network",
                     "components",
+                    "settings",
                     "system",
+                    #[cfg(not(feature = "offline"))]
+                    "about",
                 ];
+                let dp_last_label = label("settings.defaultPage.last");
                 let default_page_labels = vec![
+                    dp_last_label.clone(),
                     label("shell.page.processes"),
                     label("shell.page.performance"),
                     label("shell.page.services"),
                     label("shell.page.startup"),
                     label("shell.page.network"),
                     label("shell.page.components"),
+                    label("shell.page.settings"),
                     label("shell.page.system"),
+                    #[cfg(not(feature = "offline"))]
+                    label("shell.page.about"),
                 ];
-                let cur_dp = self.held.settings.alcor.default_page.as_str();
+                let cur_dp = self.held.settings.alcor.default_page.trim();
                 let dp_sel = default_page_keys
                     .iter()
                     .position(|k| *k == cur_dp)
-                    .or(Some(0));
+                    .or_else(|| default_page_keys.iter().position(|k| *k == "processes"));
                 let dp_title = label("settings.defaultPage.title");
                 let dp_desc = label("settings.defaultPage.desc");
                 let dp_select = self.select(
@@ -278,6 +288,18 @@ impl Desktop {
                     false,
                     move |this, idx, window, cx| {
                         let key = default_page_keys[idx].to_string();
+                        if key == DEFAULT_PAGE_LAST {
+                            if this.prefs.get::<String>("page", String::new())
+                                != this.nav.page.as_str()
+                            {
+                                this.prefs.set("page", this.nav.page);
+                            }
+                            if let Some(sec) = this.nav.settings_rail.current_section()
+                                && this.prefs.get::<String>("settingsSection", String::new()) != sec
+                            {
+                                this.prefs.set("settingsSection", sec);
+                            }
+                        }
                         this.send_alcor_update(|a| a.default_page = key, window, cx);
                     },
                     cx,
@@ -291,7 +313,7 @@ impl Desktop {
                         None,
                         vec![dp_select],
                     ),
-                    [dp_title, dp_desc],
+                    [dp_title, dp_desc, dp_last_label],
                 ));
                 let positions = [("side", "NavSideIcon"), ("top", "NavTopIcon")];
                 cards.push(self.setting_text(

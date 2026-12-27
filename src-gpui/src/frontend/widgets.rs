@@ -1690,9 +1690,19 @@ impl Desktop {
         } else {
             anchor.bottom() + px(GAP)
         };
+        let font = theme::font(13.);
+        let content_width = open.options.iter().fold(0f32, |w, opt| {
+            w.max(f32::from(theme::text_width(opt, font, window, cx).ceil()))
+        }) + 24.
+            + 10.
+            + if scrolls { scrollbar::SIZE } else { 0. };
+        let max_viewport_w = (f32::from(viewport.width) - 2. * MARGIN).max(0.);
+        let list_width = px(content_width)
+            .max(anchor.size.width)
+            .min(px(max_viewport_w));
         let left = anchor
             .left()
-            .min(viewport.width - px(MARGIN) - anchor.size.width)
+            .min(viewport.width - px(MARGIN) - list_width)
             .max(px(MARGIN));
         if shown < 1. {
             window.request_animation_frame();
@@ -1702,6 +1712,7 @@ impl Desktop {
             .track_scroll(&open.scroll)
             .when(interactive, |d| d.occlude())
             .min_w(anchor.size.width)
+            .max_w(px(max_viewport_w))
             .max_h(px(max_height))
             .overflow_y_scroll()
             .p(px(4.))

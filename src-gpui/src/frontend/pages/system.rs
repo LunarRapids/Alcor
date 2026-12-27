@@ -487,7 +487,10 @@ impl Desktop {
                         )
                     })
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.overlay.system_section = key.to_owned();
+                        if this.overlay.system_section != key {
+                            this.overlay.system_section = key.to_owned();
+                            this.prefs.set("systemSection", key);
+                        }
                         if key == "fault" {
                             fault_trace::mark_all_incidents_read();
                         }

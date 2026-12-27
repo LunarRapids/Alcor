@@ -1258,6 +1258,16 @@ impl Desktop {
                     .get(&self.nav.page)
                     .map(|table| table.1.clone());
                 self.prefs.set("page", self.nav.page);
+                if self.nav.page == Page::System {
+                    let sec = match self.overlay.system_section.as_str() {
+                        "fault" => "fault",
+                        "stutter" => "stutter",
+                        _ => "hardware",
+                    };
+                    if self.prefs.get::<String>("systemSection", String::new()) != sec {
+                        self.prefs.set("systemSection", sec);
+                    }
+                }
                 self.process.query = self
                     .process
                     .queries

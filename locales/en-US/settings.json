@@ -897,7 +897,8 @@
   },
   "defaultPage": {
     "title": "Default startup page",
-    "desc": "Page shown whenever the app starts or reopens from the system tray."
+    "desc": "Page shown when launching or reopening from the system tray, or restore the last opened location.",
+    "last": "Last opened location"
   },
   "gameRules": {
     "title": "Game recognition rules",

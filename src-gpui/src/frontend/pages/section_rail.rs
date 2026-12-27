@@ -198,6 +198,11 @@ pub(super) struct RailSection {
 }
 
 impl SectionRail {
+    /// Key of the section currently marked in the rail, if rendered.
+    pub(in crate::frontend) fn current_section(&self) -> Option<&'static str> {
+        self.current_key
+    }
+
     /// Shows `index` when the page is next laid out, marking it.
     pub(in crate::frontend) fn open_at(&mut self, index: usize) {
         self.current = index;
@@ -606,12 +611,13 @@ impl Desktop {
         let count = visible.len();
         let visible_sections: Vec<&'static str> = visible.iter().map(|s| s.entry.key).collect();
         let visible_cards: usize = visible.iter().map(|s| s.cards.len()).sum();
-        {
+        let changed_section = {
             let state = rail(self);
             if state.last_query != query {
                 state.last_query = query;
                 state.reset_scroll();
             }
+            let prev_key = state.current_key;
             state.filtering = filtering;
             state.visible_sections = visible_sections;
             state.visible_cards = visible_cards;
@@ -619,7 +625,25 @@ impl Desktop {
                 state.current = 0;
             }
             state.follow(count, window, cx);
-            state.current_key = visible.get(state.current).map(|s| s.entry.key);
+            let next_key = visible.get(state.current).map(|s| s.entry.key);
+            state.current_key = next_key;
+            if !filtering && state.target.is_none() && next_key != prev_key {
+                next_key
+            } else {
+                None
+            }
+        };
+        if let Some(key) = changed_section {
+            let pref_key = match page {
+                "settings" => Some("settingsSection"),
+                "components" => Some("componentsSection"),
+                _ => None,
+            };
+            if let Some(pref_key) = pref_key
+                && self.prefs.get::<String>(pref_key, String::new()) != key
+            {
+                self.prefs.set(pref_key, key);
+            }
         }
         let p = self.nav.palette;
         let state = rail(self);
@@ -866,7 +890,8 @@ impl Desktop {
                 .children(rail_entries.into_iter().enumerate().map(
                     |(index, (entry, match_count))| {
                         let current = index == selected;
-                        let control = SharedString::from(format!("{page}-nav-{}", entry.key));
+                        let entry_key = entry.key;
+                        let control = SharedString::from(format!("{page}-nav-{entry_key}"));
                         gpui_kit::base::Button::new(control.clone())
                             .relative()
                             .h(px(36.))
@@ -921,6 +946,19 @@ impl Desktop {
                             })
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 rail(this).jump(index, cx);
+                                if !filtering {
+                                    let pref_key = match page {
+                                        "settings" => Some("settingsSection"),
+                                        "components" => Some("componentsSection"),
+                                        _ => None,
+                                    };
+                                    if let Some(pref_key) = pref_key
+                                        && this.prefs.get::<String>(pref_key, String::new())
+                                            != entry_key
+                                    {
+                                        this.prefs.set(pref_key, entry_key);
+                                    }
+                                }
                                 cx.notify();
                             }))
                             // The list lies over the cards: a press here is not one in

@@ -823,7 +823,7 @@ impl Flyout {
                 | Ask::RestoreWindows
         );
         let closes = !matches!(ask, Ask::Pause | Ask::Quit);
-        if matches!(ask, Ask::Settings) {
+        if matches!(ask, Ask::Settings | Ask::Device(_) | Ask::Reveal(_, _)) {
             super::dialogs::toasts::mark_opening_components_settings();
         }
         if shows {

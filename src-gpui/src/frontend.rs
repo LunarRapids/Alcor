@@ -112,17 +112,57 @@ const PAGES: [(Page, &str); 8] = [
 fn start_pages() -> impl Iterator<Item = &'static (Page, &'static str)> {
     PAGES.iter().filter(|(page, _)| page.opens_at_start())
 }
-/// Resolves the user-configured default startup/tray-restore page (`alcor.default_page`),
-/// defaulting to `Page::Processes`.
-pub(in crate::frontend) fn configured_default_page(key: &str) -> Page {
+/// Key for preserving and restoring whichever page (and sub-section) was opened last.
+pub(in crate::frontend) const DEFAULT_PAGE_LAST: &str = "last";
+
+/// Resolves the user-configured fixed default startup/tray-restore page (`alcor.default_page`).
+/// Returns `None` when set to `"last"` (restore/keep the last opened location).
+pub(in crate::frontend) fn configured_default_page(key: &str) -> Option<Page> {
     match key.trim() {
-        "performance" => Page::Performance,
-        "services" => Page::Services,
-        "startup" => Page::Startup,
-        "network" => Page::Network,
-        "components" => Page::Components,
-        "system" => Page::System,
-        _ => Page::Processes,
+        DEFAULT_PAGE_LAST => None,
+        "performance" => Some(Page::Performance),
+        "services" => Some(Page::Services),
+        "startup" => Some(Page::Startup),
+        "network" => Some(Page::Network),
+        "components" => Some(Page::Components),
+        "settings" => Some(Page::Settings),
+        "system" => Some(Page::System),
+        #[cfg(not(feature = "offline"))]
+        "about" => Some(Page::About),
+        _ => Some(Page::Processes),
+    }
+}
+
+/// Resolves the initial page on application startup:
+/// CLI `--page` > post-update restore > `"last"` (`prefs["page"]`) > fixed `default_page`.
+pub(in crate::frontend) fn startup_initial_page(
+    cli_page: &str,
+    updated: bool,
+    default_page_key: &str,
+    saved_page: &str,
+) -> Page {
+    if !cli_page.is_empty() {
+        Page::named(cli_page).unwrap_or_default()
+    } else if updated {
+        Page::named(saved_page).unwrap_or_default()
+    } else {
+        match configured_default_page(default_page_key) {
+            Some(page) => page,
+            None => Page::named(saved_page).unwrap_or_default(),
+        }
+    }
+}
+
+/// Resolves the page to switch to when restoring the window from the tray.
+/// Keeps the current page on initial show, taskbar unminimize, or `"last"`.
+pub(in crate::frontend) fn tray_restore_page(
+    default_page_key: &str,
+    restored: &crate::native_runtime::RestoredInfo,
+) -> Option<Page> {
+    if restored.from == "tray" && restored.first_show == Some(false) {
+        configured_default_page(default_page_key)
+    } else {
+        None
     }
 }
 
@@ -457,13 +497,50 @@ impl Desktop {
         let tip_layer = cx.new(|cx| tips::TipLayer::new(tips.clone(), cx));
         // A name that is no page's, on the command line or saved by another
         // version, opens the process page.
-        let page = if !options.page.is_empty() {
-            Page::named(&options.page).unwrap_or_default()
-        } else if held.info.updated {
-            Page::named(&prefs.get::<String>("page", String::new())).unwrap_or_default()
-        } else {
-            configured_default_page(&held.settings.alcor.default_page)
-        };
+        let saved_page = prefs.get::<String>("page", String::new());
+        let restore_last_location = options.page.is_empty()
+            && (held.info.updated
+                || held.settings.alcor.default_page.trim() == DEFAULT_PAGE_LAST);
+        let page = startup_initial_page(
+            &options.page,
+            held.info.updated,
+            &held.settings.alcor.default_page,
+            &saved_page,
+        );
+        let mut settings_rail = pages::section_rail::SectionRail::default();
+        let mut components_rail = pages::section_rail::SectionRail::default();
+        let mut overlay = state::OverlayModalState::default();
+        if restore_last_location {
+            match page {
+                Page::Settings => {
+                    let sec = prefs.get::<String>("settingsSection", String::new());
+                    if let Some(index) = pages::settings::SECTIONS
+                        .iter()
+                        .position(|key| *key == sec.as_str())
+                        && index > 0
+                    {
+                        settings_rail.open_at(index);
+                    }
+                }
+                Page::Components => {
+                    let sec = prefs.get::<String>("componentsSection", String::new());
+                    if let Some(index) = pages::components::SECTIONS
+                        .iter()
+                        .position(|key| *key == sec.as_str())
+                        && index > 0
+                    {
+                        components_rail.open_at(index);
+                    }
+                }
+                Page::System => {
+                    let sec = prefs.get::<String>("systemSection", String::new());
+                    if matches!(sec.as_str(), "fault" | "stutter") {
+                        overlay.system_section = sec;
+                    }
+                }
+                _ => {}
+            }
+        }
         let ui_scale = appearance::SCALE.load(&prefs);
         let font_size = appearance::FONT_SIZE.load(&prefs);
         let filters = tables::saved_filters(&prefs);
@@ -659,8 +736,8 @@ impl Desktop {
                 bar_settling: Rc::new(Cell::new(true)),
                 toolbar_fit: Default::default(),
                 search_fit: Default::default(),
-                settings_rail: Default::default(),
-                components_rail: Default::default(),
+                settings_rail,
+                components_rail,
                 system_scroll: ScrollHandle::new(),
                 about_scroll: ScrollHandle::new(),
                 focus: cx.focus_handle(),
@@ -680,7 +757,7 @@ impl Desktop {
                 about_epoch: None,
                 settings_epoch: None,
             },
-            overlay: state::OverlayModalState::default(),
+            overlay,
         };
         this.subscriptions.push(
             cx.subscribe_in(&search, window, |this, _, event, window, cx| match event {
@@ -1161,6 +1238,95 @@ mod tests {
             },
         ] {
             assert_eq!(tray_page("default", &json!("processes"), &restored), None);
+        }
+    }
+
+    #[test]
+    fn configured_and_startup_default_page_cover_all_pages_and_last_location() {
+        use super::{
+            DEFAULT_PAGE_LAST, configured_default_page, startup_initial_page, tray_restore_page,
+        };
+
+        assert_eq!(configured_default_page(DEFAULT_PAGE_LAST), None);
+        assert_eq!(configured_default_page(" last "), None);
+        assert_eq!(configured_default_page("processes"), Some(Page::Processes));
+        assert_eq!(configured_default_page("performance"), Some(Page::Performance));
+        assert_eq!(configured_default_page("services"), Some(Page::Services));
+        assert_eq!(configured_default_page("startup"), Some(Page::Startup));
+        assert_eq!(configured_default_page("network"), Some(Page::Network));
+        assert_eq!(configured_default_page("components"), Some(Page::Components));
+        assert_eq!(configured_default_page("settings"), Some(Page::Settings));
+        assert_eq!(configured_default_page("system"), Some(Page::System));
+        #[cfg(not(feature = "offline"))]
+        assert_eq!(configured_default_page("about"), Some(Page::About));
+        assert_eq!(configured_default_page("unknown"), Some(Page::Processes));
+
+        // Startup page resolution: CLI > post-update > "last" > fixed default.
+        assert_eq!(
+            startup_initial_page("system", false, "performance", "network"),
+            Page::System
+        );
+        assert_eq!(
+            startup_initial_page("", true, "performance", "components"),
+            Page::Components
+        );
+        assert_eq!(
+            startup_initial_page("", false, "last", "settings"),
+            Page::Settings
+        );
+        #[cfg(not(feature = "offline"))]
+        assert_eq!(
+            startup_initial_page("", false, "last", "about"),
+            Page::About
+        );
+        assert_eq!(
+            startup_initial_page("", false, "last", ""),
+            Page::Processes
+        );
+        assert_eq!(
+            startup_initial_page("", false, "last", "invalid-page"),
+            Page::Processes
+        );
+        assert_eq!(
+            startup_initial_page("", false, "network", "settings"),
+            Page::Network
+        );
+
+        // Tray restore: only subsequent tray restores redirect, and "last" never redirects.
+        let tray_subsequent = crate::native_runtime::RestoredInfo {
+            from: "tray".into(),
+            away_ms: 500,
+            first_show: Some(false),
+        };
+        assert_eq!(tray_restore_page("last", &tray_subsequent), None);
+        assert_eq!(
+            tray_restore_page("performance", &tray_subsequent),
+            Some(Page::Performance)
+        );
+        #[cfg(not(feature = "offline"))]
+        assert_eq!(
+            tray_restore_page("about", &tray_subsequent),
+            Some(Page::About)
+        );
+
+        for keep_current in [
+            crate::native_runtime::RestoredInfo {
+                from: "tray".into(),
+                away_ms: 0,
+                first_show: Some(true),
+            },
+            crate::native_runtime::RestoredInfo {
+                from: "minimized".into(),
+                away_ms: 0,
+                first_show: Some(false),
+            },
+            crate::native_runtime::RestoredInfo {
+                from: "tray".into(),
+                away_ms: 0,
+                first_show: None,
+            },
+        ] {
+            assert_eq!(tray_restore_page("performance", &keep_current), None);
         }
     }
 }

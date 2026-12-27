@@ -241,6 +241,9 @@ impl Desktop {
         self.clear_section_search("components", window, cx);
         if let Some(index) = SECTIONS.iter().position(|key| *key == section) {
             self.nav.components_rail.open_at(index);
+            if self.prefs.get::<String>("componentsSection", String::new()) != section {
+                self.prefs.set("componentsSection", section);
+            }
         }
         if self.nav.page != Page::Components {
             self.act(FrontendAction::Page(Page::Components), window, cx);
