@@ -279,6 +279,10 @@ pub(crate) fn set_window_topmost(hwnd_raw: isize, topmost: bool) -> Result<(), &
             prune_dead_locked(map);
         }
     }
+    if topmost {
+        // Keep Desktop Monitor strictly above even user-pinned external topmost windows.
+        super::desk::reassert_topmost_current();
+    }
     Ok(())
 }
 
@@ -423,6 +427,7 @@ fn worker() -> &'static AsyncWorker {
         let _ = std::thread::Builder::new()
             .name("alcor-winctrl".into())
             .spawn(|| {
+                alcor_core::qos::apply_background_eco_qos();
                 let w = worker();
                 loop {
                     let (top_ops, op_ops) = {

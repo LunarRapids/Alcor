@@ -68,28 +68,20 @@
     "serviceOutdated": "The installed privileged service is an older version. Update it to keep all elevated features working.",
     "highlights": {
       "h1": {
-        "title": "Desktop Monitor Minimal Mode",
-        "summary": "Adds Minimal Grid and Single-Row Strip modes with only icons and key figures, separate saved positions, and canvas zoom."
+        "title": "Cursor Flicker Fixes",
+        "summary": "Fixed Windows cursor message handling and cross-process click-through on non-interactive popups, countdowns, and recording badges."
       },
       "h2": {
-        "title": "Taskbar Widgets & Media Flyout",
-        "summary": "Supports docking both widgets on secondary taskbars, plus per-app media volume control and temporary output device switching."
+        "title": "Reliable Always-on-Top Overlay",
+        "summary": "Desktop Monitor stays on top instantaneously on foreground switches while preventing Z-order ping-pong and keeping single-pipeline frosted acrylic intact."
       },
       "h3": {
-        "title": "Window Control & Resource Leak Alerts",
-        "summary": "Pin windows and adjust opacity directly from Processes; leak alerts now also track private memory, VRAM, and kernel nonpaged pool with top driver tags."
+        "title": "Taskbar & Recording Badge Polish",
+        "summary": "Eliminated periodic Explorer Z-order tug-of-war on taskbar widgets and redundant per-second DWM/WDA refreshes on the recording badge."
       },
       "h4": {
-        "title": "Fault & Game Stutter Tracing",
-        "summary": "Automatically locks pre-crash telemetry, captures in-game stutters and kernel driver latency spikes, and exports sanitized ZIP diagnostic packs."
-      },
-      "h5": {
-        "title": "Local Storage Cleaner & Refined Controls",
-        "summary": "Adds an on-demand data folder storage cleaner in Settings, plus unified smooth sliders, click-to-type values, and collapsible cards across the UI."
-      },
-      "h6": {
-        "title": "High-Refresh Efficiency & Stability",
-        "summary": "Significantly lowers high-refresh display wakeups and laptop background power draw, and fixes manual recording audio, multi-monitor detection, and UI polish."
+        "title": "Lower Idle Power & Better Endurance",
+        "summary": "Paused invisible redraws and audio polling while locked or display-off, and cut background battery IOCTL, SMTC, and cursor-off capture wakeups."
       }
     }
   }

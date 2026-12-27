@@ -176,12 +176,14 @@ fn is_taskbar(window: HWND) -> bool {
     let root = if root.is_invalid() { window } else { root };
     let mut class = [0u16; 64];
     let length = unsafe { GetClassNameW(root, &mut class) } as usize;
-    matches!(
-        String::from_utf16_lossy(&class[..length]).as_str(),
-        "Shell_TrayWnd"
-            | "Shell_SecondaryTrayWnd"
-            | "TopLevelWindowForOverflowXamlIsland"
-            | "NotifyIconOverflowWindow"
+    super::desk::utf16_matches_any(
+        &class[..length],
+        &[
+            b"Shell_TrayWnd",
+            b"Shell_SecondaryTrayWnd",
+            b"TopLevelWindowForOverflowXamlIsland",
+            b"NotifyIconOverflowWindow",
+        ],
     )
 }
 
@@ -253,6 +255,7 @@ unsafe extern "system" fn active_app_changed(
         let root = if root.is_invalid() { window } else { root };
         RUNTIME.active_app.store(root.0 as isize, Ordering::Relaxed);
     }
+    super::desk::reassert_topmost_current();
 }
 
 pub fn window_state(hwnd: HWND) -> WindowState {

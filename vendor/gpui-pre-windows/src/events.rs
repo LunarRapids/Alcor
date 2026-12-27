@@ -1278,7 +1278,7 @@ impl WindowsWindowInner {
         None
     }
 
-    fn handle_cursor_changed(&self, lparam: LPARAM) -> Option<isize> {
+    fn handle_cursor_changed(&self, handle: HWND, lparam: LPARAM) -> Option<isize> {
         let had_cursor = self.state.current_cursor.get().is_some();
 
         self.state.current_cursor.set(if lparam.0 == 0 {
@@ -1287,27 +1287,28 @@ impl WindowsWindowInner {
             Some(HCURSOR(lparam.0 as _))
         });
 
-        if had_cursor != self.state.current_cursor.get().is_some() {
-            unsafe { SetCursor(self.state.current_cursor.get()) };
+        // Only apply SetCursor if the pointer is genuinely over this window right now;
+        // an async cursor-change message arriving after pointer leave must not clobber
+        // another application's cursor.
+        if had_cursor != self.state.current_cursor.get().is_some() && self.state.hovered.get() {
+            let mut pt = POINT::default();
+            if unsafe { GetCursorPos(&mut pt) }.is_ok() {
+                let under = unsafe { WindowFromPoint(pt) };
+                let under_root = unsafe { GetAncestor(under, GA_ROOT) };
+                if under == handle || under_root == handle {
+                    unsafe { SetCursor(self.state.current_cursor.get()) };
+                }
+            }
         }
 
         Some(0)
     }
 
     fn handle_set_cursor(&self, handle: HWND, lparam: LPARAM) -> Option<isize> {
-        if unsafe { !IsWindowEnabled(handle).as_bool() }
-            || matches!(
-                lparam.loword() as u32,
-                HTLEFT
-                    | HTRIGHT
-                    | HTTOP
-                    | HTTOPLEFT
-                    | HTTOPRIGHT
-                    | HTBOTTOM
-                    | HTBOTTOMLEFT
-                    | HTBOTTOMRIGHT
-            )
-        {
+        // Per Win32 WM_SETCURSOR contract, only override the cursor inside HTCLIENT;
+        // let DefWindowProc handle resize edges, title bar, and non-client areas, and
+        // return TRUE (1) when handled to stop further propagation and cursor flicker.
+        if unsafe { !IsWindowEnabled(handle).as_bool() } || lparam.loword() as u32 != HTCLIENT {
             return None;
         }
         let cursor = if self.state.cursor_visible.load(Ordering::Relaxed) {
@@ -1318,7 +1319,7 @@ impl WindowsWindowInner {
         unsafe {
             SetCursor(cursor);
         };
-        Some(0)
+        Some(1)
     }
 
     fn handle_system_settings_changed(
@@ -1473,7 +1474,7 @@ impl WindowsWindowInner {
             return None;
         }
         match message {
-            WM_GPUI_CURSOR_STYLE_CHANGED => self.handle_cursor_changed(lparam),
+            WM_GPUI_CURSOR_STYLE_CHANGED => self.handle_cursor_changed(handle, lparam),
             WM_GPUI_FORCE_UPDATE_WINDOW => self.draw_window(handle, true),
             WM_GPUI_GPU_DEVICE_LOST => self.handle_device_lost(lparam),
             _ => unreachable!(),
@@ -1601,9 +1602,9 @@ impl WindowsWindowInner {
         }
     }
 
-    /// Clear the hidden flag and restore the cursor immediately
+    /// Clear the hidden flag and restore the cursor immediately if hovered.
     fn restore_cursor_after_hide(&self) {
-        if !self.state.cursor_visible.swap(true, Ordering::Relaxed) {
+        if !self.state.cursor_visible.swap(true, Ordering::Relaxed) && self.state.hovered.get() {
             unsafe {
                 SetCursor(self.state.current_cursor.get());
             }

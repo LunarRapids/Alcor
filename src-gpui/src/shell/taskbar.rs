@@ -498,6 +498,7 @@ struct Worker {
     /// once Explorer finishes relocating `Start` and `TrayNotifyWnd` on the new display.
     settle_until: Option<Instant>,
     sought: Sought,
+    z_guard: super::desk::TopmostGuard,
     failed: bool,
 }
 
@@ -967,14 +968,19 @@ fn alive(window: HWND) -> bool {
     unsafe { IsWindow(Some(window)) }.as_bool()
 }
 
-/// Returns `true` when `window` is already above all visible non-Alcor siblings inside
-/// `host` (`Shell_TrayWnd`), preventing Z-order ping-pong with `AlcorMediaTaskbarWidget`.
-unsafe fn is_above_shell_siblings(host: HWND, window: HWND) -> bool {
+/// Returns the first visible, overlapping non-Alcor sibling sitting in front of `window`
+/// inside `host` (`Shell_TrayWnd`), or `None` if `window` is unobstructed. Ignoring
+/// non-overlapping taskbar children prevents unnecessary `SetWindowPos(HWND_TOP)` churn.
+unsafe fn overlapping_shell_sibling_above(host: HWND, window: HWND) -> Option<HWND> {
+    let mut my_rect = RECT::default();
+    let has_rect = unsafe { GetWindowRect(window, &mut my_rect) }.is_ok()
+        && my_rect.right > my_rect.left
+        && my_rect.bottom > my_rect.top;
     let mut cur = unsafe { GetWindow(host, GW_CHILD) }.ok();
     let mut steps = 0usize;
     while let Some(child) = cur {
         if child == window {
-            return true;
+            return None;
         }
         if child.0.is_null() || steps >= 32 {
             break;
@@ -983,17 +989,27 @@ unsafe fn is_above_shell_siblings(host: HWND, window: HWND) -> bool {
         if unsafe { IsWindowVisible(child).as_bool() } {
             let mut cls = [0u16; 64];
             let n = unsafe { GetClassNameW(child, &mut cls) } as usize;
-            let name = String::from_utf16_lossy(&cls[..n]);
-            if !matches!(
-                name.as_str(),
-                "AlcorTaskbarMonitor" | "AlcorMediaTaskbarWidget"
+            if !super::desk::utf16_matches_any(
+                &cls[..n],
+                &[b"AlcorTaskbarMonitor", b"AlcorMediaTaskbarWidget"],
             ) {
-                return false;
+                let mut cr = RECT::default();
+                let overlaps = !has_rect
+                    || (unsafe { GetWindowRect(child, &mut cr) }.is_ok()
+                        && cr.right > cr.left
+                        && cr.bottom > cr.top
+                        && cr.left < my_rect.right
+                        && cr.right > my_rect.left
+                        && cr.top < my_rect.bottom
+                        && cr.bottom > my_rect.top);
+                if overlaps {
+                    return Some(child);
+                }
             }
         }
         cur = unsafe { GetWindow(child, GW_HWNDNEXT) }.ok();
     }
-    false
+    None
 }
 
 impl Worker {
@@ -1031,6 +1047,7 @@ impl Worker {
             last_shown: None,
             settle_until: None,
             sought: Sought::default(),
+            z_guard: super::desk::TopmostGuard::new(),
             failed: false,
         }
     }
@@ -1542,18 +1559,41 @@ impl Worker {
                         .is_some_and(|painter| painter.locale_tag == locale_tag)
                     && !self.image.is_empty()
                 {
-                    let on_top = unsafe { is_above_shell_siblings(host_hwnd, window) };
-                    if !on_top && let Some((x, y, width, height)) = self.placed {
-                        unsafe {
-                            let _ = SetWindowPos(
-                                window,
-                                Some(HWND_TOP),
-                                x,
-                                y,
-                                width,
-                                height,
-                                SWP_NOACTIVATE | SWP_SHOWWINDOW,
-                            );
+                    self.z_guard.prune_unbeatable(|raw| {
+                        let h = HWND(raw as *mut _);
+                        unsafe { IsWindow(Some(h)).as_bool() && IsWindowVisible(h).as_bool() }
+                    });
+                    if let Some(blocker) =
+                        unsafe { overlapping_shell_sibling_above(host_hwnd, window) }
+                        && let Some((x, y, width, height)) = self.placed
+                    {
+                        let b_raw = blocker.0 as isize;
+                        if !self.z_guard.is_unbeatable(b_raw)
+                            && !self.z_guard.in_ping_pong_cooldown(b_raw, now)
+                        {
+                            unsafe {
+                                let already_vis = IsWindowVisible(window).as_bool();
+                                let mut flags = SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE;
+                                if !already_vis {
+                                    flags = SWP_NOACTIVATE | SWP_SHOWWINDOW;
+                                }
+                                let _ = SetWindowPos(
+                                    window,
+                                    Some(HWND_TOP),
+                                    x,
+                                    y,
+                                    width,
+                                    height,
+                                    flags,
+                                );
+                            }
+                            if unsafe { overlapping_shell_sibling_above(host_hwnd, window) }
+                                == Some(blocker)
+                            {
+                                self.z_guard.mark_unbeatable(b_raw);
+                            } else {
+                                self.z_guard.record_success(b_raw, now);
+                            }
                         }
                     }
                     self.shown(rect_of(window));
@@ -1730,9 +1770,25 @@ impl Worker {
         self.last_geometry = Some(geometry);
         let (x, y) = if vertical { (0, at) } else { (at, 0) };
         let placed = (x, y, layout.width, layout.height);
-        let on_top = unsafe { is_above_shell_siblings(host, window) };
-        if self.placed != Some(placed) || !on_top {
+        let geom_changed = self.placed != Some(placed);
+        if geom_changed {
+            self.z_guard.reset();
+        }
+        let blocker = unsafe { overlapping_shell_sibling_above(host, window) };
+        let need_raise = blocker.is_some_and(|b| {
+            let b_raw = b.0 as isize;
+            !self.z_guard.is_unbeatable(b_raw) && !self.z_guard.in_ping_pong_cooldown(b_raw, now)
+        });
+        if geom_changed || need_raise {
             unsafe {
+                let already_vis = IsWindowVisible(window).as_bool();
+                let mut flags = SWP_NOACTIVATE;
+                if !already_vis {
+                    flags |= SWP_SHOWWINDOW;
+                }
+                if !geom_changed {
+                    flags |= SWP_NOMOVE | SWP_NOSIZE;
+                }
                 let _ = SetWindowPos(
                     window,
                     Some(HWND_TOP),
@@ -1740,10 +1796,18 @@ impl Worker {
                     y,
                     layout.width,
                     layout.height,
-                    SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                    flags,
                 );
             }
             self.placed = Some(placed);
+            if let Some(b) = blocker {
+                let b_raw = b.0 as isize;
+                if unsafe { overlapping_shell_sibling_above(host, window) } == Some(b) {
+                    self.z_guard.mark_unbeatable(b_raw);
+                } else {
+                    self.z_guard.record_success(b_raw, now);
+                }
+            }
         }
         if layout != self.layout || self.image.is_empty() {
             self.layout = layout;

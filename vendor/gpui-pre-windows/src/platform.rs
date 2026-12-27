@@ -1132,11 +1132,23 @@ impl Platform for WindowsPlatform {
             return;
         }
 
+        let mut pt = POINT::default();
+        let cursor_under = if unsafe { GetCursorPos(&mut pt) }.is_ok() {
+            let under = unsafe { WindowFromPoint(pt) };
+            let root = unsafe { GetAncestor(under, GA_ROOT) };
+            Some((under, root))
+        } else {
+            None
+        };
+
         for handle in self.raw_window_handles.read().iter() {
-            let Some(window) = window_from_hwnd(handle.as_raw()) else {
+            let hwnd = handle.as_raw();
+            let Some(window) = window_from_hwnd(hwnd) else {
                 continue;
             };
-            if window.state.hovered.get() {
+            if window.state.hovered.get()
+                && cursor_under.is_some_and(|(u, r)| u == hwnd || r == hwnd)
+            {
                 unsafe { SetCursor(None) };
                 break;
             }

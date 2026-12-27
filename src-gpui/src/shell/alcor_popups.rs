@@ -20,7 +20,7 @@ use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU8, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 use windows::Win32::Foundation::{
-    CloseHandle, HANDLE, HWND, LPARAM, LRESULT, POINT, RECT, TRUE, WAIT_OBJECT_0, WPARAM,
+    COLORREF, CloseHandle, HANDLE, HWND, LPARAM, LRESULT, POINT, RECT, TRUE, WAIT_OBJECT_0, WPARAM,
 };
 use windows::Win32::Graphics::Gdi::{
     EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITOR_DEFAULTTOPRIMARY, MONITORINFO,
@@ -34,16 +34,17 @@ use windows::Win32::System::Threading::{
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::WindowsAndMessaging::{
     CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
-    GW_HWNDPREV, GWL_EXSTYLE, GetClassNameW, GetWindow, GetWindowLongPtrW, HTCLIENT, HTTRANSPARENT,
-    HWND_TOPMOST, IDC_ARROW, IsWindowVisible, KillTimer, LoadCursorW, MA_NOACTIVATE,
-    MA_NOACTIVATEANDEAT, MSG, MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx, PM_REMOVE,
-    PeekMessageW, PostMessageW, PostQuitMessage, QS_ALLINPUT, RegisterClassW, SPI_GETWORKAREA,
-    SW_HIDE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE,
-    SWP_NOZORDER, SWP_SHOWWINDOW, SetTimer, SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos,
-    ShowWindow, SystemParametersInfoW, TranslateMessage, WINDOW_DISPLAY_AFFINITY, WM_APP,
-    WM_ERASEBKGND, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_NCHITTEST, WM_PAINT, WM_QUIT,
-    WM_TIMER, WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    GW_HWNDPREV, GWL_EXSTYLE, GetClassNameW, GetWindow, GetWindowLongPtrW,
+    GetWindowThreadProcessId, HTCLIENT, HTTRANSPARENT, HWND_TOPMOST, IDC_ARROW, IsWindow,
+    IsWindowVisible, KillTimer, LWA_ALPHA, LoadCursorW, MA_NOACTIVATE, MA_NOACTIVATEANDEAT, MSG,
+    MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx, PM_REMOVE, PeekMessageW, PostMessageW,
+    PostQuitMessage, QS_ALLINPUT, RegisterClassW, SPI_GETWORKAREA, SW_HIDE, SWP_FRAMECHANGED,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
+    SetLayeredWindowAttributes, SetTimer, SetWindowDisplayAffinity, SetWindowLongPtrW,
+    SetWindowPos, ShowWindow, SystemParametersInfoW, TranslateMessage, WINDOW_DISPLAY_AFFINITY,
+    WM_APP, WM_ERASEBKGND, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_NCHITTEST, WM_PAINT,
+    WM_QUIT, WM_SETCURSOR, WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 use windows::core::{BOOL, PCWSTR, w};
 
@@ -62,6 +63,11 @@ const STATUS_SLOT_COUNT: usize = 3;
 const STACK_GAP_DIP: f32 = 8.0;
 /// `WDA_EXCLUDEFROMCAPTURE` (Windows 10 2004+): visible to human eyes, invisible to DXGI/GDI capture.
 const WDA_EXCLUDEFROMCAPTURE_FLAG: u32 = 0x0000_0011;
+/// `WDA_NONE`: clears capture exclusion when overlays are hidden so DWM holds zero idle affinity state.
+const WDA_NONE_FLAG: u32 = 0x0000_0000;
+
+static POPUP_TOPMOST_GUARD: Mutex<super::desk::TopmostGuard> =
+    Mutex::new(super::desk::TopmostGuard::new());
 
 unsafe fn reassert_topmost_if_obscured(hwnd: HWND) {
     if hwnd.0.is_null() || !unsafe { IsWindowVisible(hwnd).as_bool() } {
@@ -75,9 +81,17 @@ unsafe fn reassert_topmost_if_obscured(hwnd: HWND) {
     {
         return;
     }
+    let self_pid = std::process::id();
+    let now = Instant::now();
+    if let Ok(mut g) = POPUP_TOPMOST_GUARD.lock() {
+        g.prune_unbeatable(|raw| {
+            let h = HWND(raw as *mut _);
+            unsafe { IsWindow(Some(h)).as_bool() && IsWindowVisible(h).as_bool() }
+        });
+    }
     let mut cur = unsafe { GetWindow(hwnd, GW_HWNDPREV) }.ok();
     let mut steps = 0usize;
-    let mut obscured = false;
+    let mut blocker: Option<HWND> = None;
     while let Some(prev) = cur {
         if prev.0.is_null() || steps >= 48 {
             break;
@@ -106,35 +120,50 @@ unsafe fn reassert_topmost_if_obscured(hwnd: HWND) {
                     && prev_rect.top < my_rect.bottom
                     && prev_rect.bottom > my_rect.top;
                 if overlaps {
-                    let mut cls = [0u16; 64];
-                    let n = unsafe { GetClassNameW(prev, &mut cls) } as usize;
-                    let name = String::from_utf16_lossy(&cls[..n]);
-                    if !matches!(
-                        name.as_str(),
-                        "AlcorDCompPopupClass"
-                            | "AlcorMediaFlyoutPopup"
-                            | "XamlExplorerHostIslandWindow"
-                            | "NativeHWNDHost"
-                            | "Windows.UI.Core.CoreWindow"
-                            | "ControlCenterWindow"
-                            | "Shell_InputSwitchTopLevelWindow"
-                            | "TopLevelWindowForOverflowXamlIsland"
-                            | "NotifyIconOverflowWindow"
-                            | "TaskListThumbnailWnd"
-                            | "EdgeUiInputTopWndClass"
-                            | "ForegroundStaging"
-                            | "IME"
-                            | "MSCTFIME UI"
-                    ) {
-                        obscured = true;
-                        break;
+                    // Never fight Alcor's own windows (e.g. Desktop Monitor or main window).
+                    let mut prev_pid = 0u32;
+                    unsafe { GetWindowThreadProcessId(prev, Some(&mut prev_pid)) };
+                    if prev_pid != self_pid {
+                        let mut cls = [0u16; 64];
+                        let n = unsafe { GetClassNameW(prev, &mut cls) } as usize;
+                        if !super::desk::utf16_matches_any(
+                            &cls[..n],
+                            &[
+                                b"AlcorDCompPopupClass",
+                                b"AlcorMediaFlyoutPopup",
+                                b"AlcorWindowPickerOverlay",
+                                b"#32768",
+                                b"tooltips_class32",
+                                b"XamlExplorerHostIslandWindow",
+                                b"NativeHWNDHost",
+                                b"Windows.UI.Core.CoreWindow",
+                                b"ControlCenterWindow",
+                                b"Shell_InputSwitchTopLevelWindow",
+                                b"TopLevelWindowForOverflowXamlIsland",
+                                b"NotifyIconOverflowWindow",
+                                b"TaskListThumbnailWnd",
+                                b"EdgeUiInputTopWndClass",
+                                b"ForegroundStaging",
+                                b"IME",
+                                b"MSCTFIME UI",
+                            ],
+                        ) {
+                            let raw = prev.0 as isize;
+                            let skip = POPUP_TOPMOST_GUARD.lock().is_ok_and(|g| {
+                                g.is_unbeatable(raw) || g.in_ping_pong_cooldown(raw, now)
+                            });
+                            if !skip {
+                                blocker = Some(prev);
+                                break;
+                            }
+                        }
                     }
                 }
             }
         }
         cur = unsafe { GetWindow(prev, GW_HWNDPREV) }.ok();
     }
-    if obscured {
+    if let Some(blocker_hwnd) = blocker {
         let _ = unsafe {
             SetWindowPos(
                 hwnd,
@@ -143,9 +172,17 @@ unsafe fn reassert_topmost_if_obscured(hwnd: HWND) {
                 0,
                 0,
                 0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
             )
         };
+        let still_above = unsafe { super::desk::is_window_above(hwnd, blocker_hwnd) };
+        if let Ok(mut g) = POPUP_TOPMOST_GUARD.lock() {
+            if still_above {
+                g.mark_unbeatable(blocker_hwnd.0 as isize);
+            } else {
+                g.record_success(blocker_hwnd.0 as isize, now);
+            }
+        }
     }
 }
 
@@ -680,6 +717,9 @@ struct PopupsCtx {
     rec_state: RecIndicatorState,
     rec_w: i32,
     rec_h: i32,
+    rec_styled_dark: Option<bool>,
+    rec_wda_active: bool,
+    rec_last_rect: Option<(i32, i32, i32, i32)>,
     countdown_hwnd: HWND,
     countdown_dcomp: Option<DCompSurface>,
     countdown_canvas: Option<Canvas>,
@@ -689,6 +729,7 @@ struct PopupsCtx {
     countdown_w: i32,
     countdown_h: i32,
     countdown_fs_quiet: bool,
+    countdown_wda_active: bool,
 }
 
 thread_local! {
@@ -724,14 +765,18 @@ fn run_popups_thread(shared: Arc<SharedPopups>, hwnd_out: Arc<AtomicIsize>) {
         let _ = RegisterClassW(&wc);
     }
 
+    // WS_EX_LAYERED | WS_EX_TRANSPARENT is required by Win32 for genuine cross-process
+    // mouse click-through (preventing non-interactive popups, countdowns, and recording
+    // badges from intercepting WM_SETCURSOR / flickering the cursor during slide animations).
     let ex_pass = WS_EX_NOREDIRECTIONBITMAP
         | WS_EX_TOPMOST
         | WS_EX_TOOLWINDOW
         | WS_EX_NOACTIVATE
+        | WS_EX_LAYERED
         | WS_EX_TRANSPARENT;
 
     let make_win = |title: PCWSTR, w: i32, h: i32| unsafe {
-        CreateWindowExW(
+        let h = CreateWindowExW(
             ex_pass,
             cls,
             title,
@@ -745,7 +790,11 @@ fn run_popups_thread(shared: Arc<SharedPopups>, hwnd_out: Arc<AtomicIsize>) {
             Some(hinst.into()),
             None,
         )
-        .unwrap_or_default()
+        .unwrap_or_default();
+        if !h.0.is_null() {
+            let _ = SetLayeredWindowAttributes(h, COLORREF(0), 255, LWA_ALPHA);
+        }
+        h
     };
 
     let lock_hwnd = make_win(w!("AlcorLockFlyout"), 160, 50);
@@ -756,22 +805,10 @@ fn run_popups_thread(shared: Arc<SharedPopups>, hwnd_out: Arc<AtomicIsize>) {
     let s1 = make_win(w!("AlcorStatusFlyout1"), 300, 44);
     let s2 = make_win(w!("AlcorStatusFlyout2"), 300, 44);
     let rec_hwnd = make_win(w!("AlcorRecordBadge"), 92, 28);
-    if !rec_hwnd.0.is_null() {
-        unsafe {
-            let _ = SetWindowDisplayAffinity(
-                rec_hwnd,
-                WINDOW_DISPLAY_AFFINITY(WDA_EXCLUDEFROMCAPTURE_FLAG),
-            );
-        }
-    }
+    // Keep WDA_NONE while hidden so idle Alcor registers zero capture-exclusion HWNDs with DWM;
+    // WDA_EXCLUDEFROMCAPTURE is applied strictly while the badge or countdown is visible.
     let countdown_hwnd = make_win(w!("AlcorRecordCountdown"), 196, 196);
     if !countdown_hwnd.0.is_null() {
-        unsafe {
-            let _ = SetWindowDisplayAffinity(
-                countdown_hwnd,
-                WINDOW_DISPLAY_AFFINITY(WDA_EXCLUDEFROMCAPTURE_FLAG),
-            );
-        }
         strip_transparent_hud_frame(countdown_hwnd);
     }
 
@@ -807,6 +844,9 @@ fn run_popups_thread(shared: Arc<SharedPopups>, hwnd_out: Arc<AtomicIsize>) {
         rec_state: RecIndicatorState::default(),
         rec_w: 92,
         rec_h: 28,
+        rec_styled_dark: None,
+        rec_wda_active: false,
+        rec_last_rect: None,
         countdown_hwnd,
         countdown_dcomp: None,
         countdown_canvas: None,
@@ -816,6 +856,7 @@ fn run_popups_thread(shared: Arc<SharedPopups>, hwnd_out: Arc<AtomicIsize>) {
         countdown_w: 196,
         countdown_h: 196,
         countdown_fs_quiet: false,
+        countdown_wda_active: false,
     });
     let raw = &mut *ctx as *mut PopupsCtx;
     POPUPS_PTR.with(|c| *c.borrow_mut() = raw);
@@ -1178,7 +1219,15 @@ impl PopupsCtx {
             if prev_vis {
                 unsafe {
                     let _ = ShowWindow(self.rec_hwnd, SW_HIDE);
+                    if self.rec_wda_active {
+                        let _ = SetWindowDisplayAffinity(
+                            self.rec_hwnd,
+                            WINDOW_DISPLAY_AFFINITY(WDA_NONE_FLAG),
+                        );
+                        self.rec_wda_active = false;
+                    }
                 }
+                self.rec_last_rect = None;
                 self.rec_canvas = None;
                 self.rec_scratch.clear();
                 self.rec_scratch.shrink_to_fit();
@@ -1207,17 +1256,19 @@ impl PopupsCtx {
         self.rec_w = w;
         self.rec_h = h;
 
-        // Compact high-contrast pill (no acrylic readback so zero DWM game-flip interference,
-        // and explicitly suppress Win11's automatic 1px light border stroke).
-        apply_win11_acrylic_popup(self.rec_hwnd, dark, false);
-        unsafe {
-            let no_border: u32 = windows::Win32::Graphics::Dwm::DWMWA_COLOR_NONE;
-            let _ = windows::Win32::Graphics::Dwm::DwmSetWindowAttribute(
-                self.rec_hwnd,
-                windows::Win32::Graphics::Dwm::DWMWA_BORDER_COLOR,
-                (&no_border as *const u32).cast(),
-                std::mem::size_of_val(&no_border) as u32,
-            );
+        // Apply DWM frame attributes ONLY on first show or theme change (not every 1s tick!).
+        if !prev_vis || self.rec_styled_dark != Some(dark) {
+            self.rec_styled_dark = Some(dark);
+            apply_win11_acrylic_popup(self.rec_hwnd, dark, false);
+            unsafe {
+                let no_border: u32 = windows::Win32::Graphics::Dwm::DWMWA_COLOR_NONE;
+                let _ = windows::Win32::Graphics::Dwm::DwmSetWindowAttribute(
+                    self.rec_hwnd,
+                    windows::Win32::Graphics::Dwm::DWMWA_BORDER_COLOR,
+                    (&no_border as *const u32).cast(),
+                    std::mem::size_of_val(&no_border) as u32,
+                );
+            }
         }
 
         let mut canvas = self.rec_canvas.take().unwrap_or_else(Canvas::empty);
@@ -1274,20 +1325,31 @@ impl PopupsCtx {
         self.rec_canvas = Some(canvas);
 
         let (x, y, _) = compute_popup_origin(wa, w, h, s, state.position, 24.0, 44.0, true);
+        let new_rect = (x, y, w, h);
         unsafe {
-            let _ = SetWindowDisplayAffinity(
-                self.rec_hwnd,
-                WINDOW_DISPLAY_AFFINITY(WDA_EXCLUDEFROMCAPTURE_FLAG),
-            );
-            let _ = SetWindowPos(
-                self.rec_hwnd,
-                Some(HWND_TOPMOST),
-                x,
-                y,
-                w,
-                h,
-                SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOOWNERZORDER,
-            );
+            if !self.rec_wda_active {
+                let _ = SetWindowDisplayAffinity(
+                    self.rec_hwnd,
+                    WINDOW_DISPLAY_AFFINITY(WDA_EXCLUDEFROMCAPTURE_FLAG),
+                );
+                self.rec_wda_active = true;
+            }
+            if !prev_vis || self.rec_last_rect != Some(new_rect) {
+                let mut flags = SWP_NOACTIVATE | SWP_NOOWNERZORDER;
+                if !prev_vis {
+                    flags |= SWP_SHOWWINDOW;
+                }
+                let _ = SetWindowPos(
+                    self.rec_hwnd,
+                    Some(HWND_TOPMOST),
+                    x,
+                    y,
+                    w,
+                    h,
+                    flags,
+                );
+                self.rec_last_rect = Some(new_rect);
+            }
         }
         if !prev_vis || prev_pos != state.position {
             if prev_vis && prev_pos != state.position {
@@ -1316,6 +1378,13 @@ impl PopupsCtx {
             self.countdown_scratch.shrink_to_fit();
             unsafe {
                 let _ = ShowWindow(self.countdown_hwnd, SW_HIDE);
+                if self.countdown_wda_active {
+                    let _ = SetWindowDisplayAffinity(
+                        self.countdown_hwnd,
+                        WINDOW_DISPLAY_AFFINITY(WDA_NONE_FLAG),
+                    );
+                    self.countdown_wda_active = false;
+                }
             }
             if let Some(ref dcomp) = self.countdown_dcomp {
                 dcomp.trim();
@@ -1448,10 +1517,18 @@ impl PopupsCtx {
         }
 
         unsafe {
-            let _ = SetWindowDisplayAffinity(
-                self.countdown_hwnd,
-                WINDOW_DISPLAY_AFFINITY(WDA_EXCLUDEFROMCAPTURE_FLAG),
-            );
+            if !self.countdown_wda_active {
+                let _ = SetWindowDisplayAffinity(
+                    self.countdown_hwnd,
+                    WINDOW_DISPLAY_AFFINITY(WDA_EXCLUDEFROMCAPTURE_FLAG),
+                );
+                self.countdown_wda_active = true;
+            }
+            let already_vis = IsWindowVisible(self.countdown_hwnd).as_bool();
+            let mut flags = SWP_NOACTIVATE | SWP_NOOWNERZORDER;
+            if !already_vis {
+                flags |= SWP_SHOWWINDOW | SWP_FRAMECHANGED;
+            }
             let _ = SetWindowPos(
                 self.countdown_hwnd,
                 Some(HWND_TOPMOST),
@@ -1459,7 +1536,7 @@ impl PopupsCtx {
                 y + slide,
                 w,
                 h,
-                SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOOWNERZORDER | SWP_FRAMECHANGED,
+                flags,
             );
             if !fs_quiet {
                 let keep_ms = if alcor_core::qos::is_on_ac_power() {
@@ -1700,14 +1777,31 @@ impl PopupsCtx {
 
         unsafe {
             let ex = GetWindowLongPtrW(self.slots[idx].hwnd, GWL_EXSTYLE);
-            let through = WS_EX_TRANSPARENT.0 as isize;
+            let pass_bits = (WS_EX_TRANSPARENT.0 | WS_EX_LAYERED.0) as isize;
             let wanted = if interactive {
-                ex & !through
+                ex & !pass_bits
             } else {
-                ex | through
+                ex | pass_bits
             };
             if wanted != ex {
                 SetWindowLongPtrW(self.slots[idx].hwnd, GWL_EXSTYLE, wanted);
+                if !interactive {
+                    let _ = SetLayeredWindowAttributes(
+                        self.slots[idx].hwnd,
+                        COLORREF(0),
+                        255,
+                        LWA_ALPHA,
+                    );
+                }
+                let _ = SetWindowPos(
+                    self.slots[idx].hwnd,
+                    None,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+                );
             }
         }
 
@@ -2239,6 +2333,20 @@ unsafe extern "system" fn popups_wndproc(
                 } else {
                     HTTRANSPARENT as isize
                 }))
+            }
+            WM_SETCURSOR => {
+                let fullscreen = alcor_core::qos::is_fullscreen_active();
+                let interactive = ctx.slot_index_for_hwnd(hwnd).is_some_and(|i| {
+                    ctx.slots[i]
+                        .active
+                        .as_ref()
+                        .is_some_and(|p| p.is_interactive(fullscreen))
+                });
+                if !interactive {
+                    Some(LRESULT(0))
+                } else {
+                    None
+                }
             }
             WM_PAINT => {
                 unsafe {

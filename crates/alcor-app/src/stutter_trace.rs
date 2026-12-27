@@ -416,8 +416,9 @@ pub fn ingest_tick(
                 pending.event.driver_spikes.push(d.clone());
             }
         }
-        if now >= pending.finish_at_ms {
-            let done = rt.pending.take().unwrap();
+        if now >= pending.finish_at_ms
+            && let Some(done) = rt.pending.take()
+        {
             finalize_pending_locked(rt, done);
         }
         return;

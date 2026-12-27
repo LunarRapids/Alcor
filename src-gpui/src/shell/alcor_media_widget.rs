@@ -283,15 +283,18 @@ fn query_notify_left_edge(tray_hwnd: HWND, tray_rect: RECT, s: f32) -> Option<i3
     Some(left)
 }
 
-/// Returns `true` when `widget` is already in front of every visible non-Alcor sibling
-/// inside `tray` (e.g. Explorer's `DesktopWindowContentBridge`), so Alcor's Media Widget
-/// and Taskbar Monitor never ping-pong `SetWindowPos(HWND_TOP)` against each other.
-unsafe fn is_above_shell_siblings(tray: HWND, widget: HWND) -> bool {
+/// Returns the first visible, overlapping non-Alcor sibling sitting in front of `widget`
+/// inside `tray` (e.g. Explorer's `DesktopWindowContentBridge`), or `None` if unobstructed.
+unsafe fn overlapping_shell_sibling_above(tray: HWND, widget: HWND) -> Option<HWND> {
+    let mut my_rect = RECT::default();
+    let has_rect = unsafe { GetWindowRect(widget, &mut my_rect) }.is_ok()
+        && my_rect.right > my_rect.left
+        && my_rect.bottom > my_rect.top;
     let mut cur = unsafe { GetWindow(tray, GW_CHILD) }.ok();
     let mut steps = 0usize;
     while let Some(child) = cur {
         if child == widget {
-            return true;
+            return None;
         }
         if child.0.is_null() || steps >= 32 {
             break;
@@ -302,18 +305,28 @@ unsafe fn is_above_shell_siblings(tray: HWND, widget: HWND) -> bool {
             let n =
                 unsafe { windows::Win32::UI::WindowsAndMessaging::GetClassNameW(child, &mut cls) }
                     as usize;
-            let name = String::from_utf16_lossy(&cls[..n]);
-            if !matches!(
-                name.as_str(),
-                "AlcorTaskbarMonitor" | "AlcorMediaTaskbarWidget"
+            if !super::desk::utf16_matches_any(
+                &cls[..n],
+                &[b"AlcorTaskbarMonitor", b"AlcorMediaTaskbarWidget"],
             ) {
-                return false;
+                let mut cr = RECT::default();
+                let overlaps = !has_rect
+                    || (unsafe { GetWindowRect(child, &mut cr) }.is_ok()
+                        && cr.right > cr.left
+                        && cr.bottom > cr.top
+                        && cr.left < my_rect.right
+                        && cr.right > my_rect.left
+                        && cr.top < my_rect.bottom
+                        && cr.bottom > my_rect.top);
+                if overlaps {
+                    return Some(child);
+                }
             }
         }
         cur =
             unsafe { GetWindow(child, windows::Win32::UI::WindowsAndMessaging::GW_HWNDNEXT) }.ok();
     }
-    false
+    None
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -558,6 +571,7 @@ struct MediaUiCtx {
     marquee_offset: f32,
     marquee_overflow: f32,
     deferred_paint: bool,
+    z_guard: super::desk::TopmostGuard,
     media: MediaState,
     cfg: AlcorMediaSettings,
 }
@@ -904,6 +918,7 @@ fn run_media_ui_thread(
         marquee_offset: 0.0,
         marquee_overflow: 0.0,
         deferred_paint: false,
+        z_guard: super::desk::TopmostGuard::new(),
         media: initial_media,
         cfg: initial_cfg,
     });
@@ -980,7 +995,7 @@ unsafe extern "system" fn explorer_win_event_proc(
             let n =
                 unsafe { windows::Win32::UI::WindowsAndMessaging::GetClassNameW(hwnd, &mut cls) }
                     as usize;
-            if String::from_utf16_lossy(&cls[..n]) == "AlcorTaskbarMonitor" {
+            if super::desk::utf16_eq_ascii(&cls[..n], b"AlcorTaskbarMonitor") {
                 return;
             }
         }
@@ -1520,11 +1535,31 @@ impl MediaUiCtx {
             || self.widget_screen_rect.right != new_rect.right
             || self.widget_screen_rect.bottom != new_rect.bottom;
 
-        let on_top = unsafe { is_above_shell_siblings(self.tray_hwnd, self.widget_hwnd) };
-        if !geom_changed && !force_paint && on_top {
+        if geom_changed {
+            self.z_guard.reset();
+        }
+        let now = Instant::now();
+        self.z_guard.prune_unbeatable(|raw| {
+            let h = HWND(raw as *mut _);
+            unsafe {
+                IsWindow(Some(h)).as_bool()
+                    && windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(h).as_bool()
+            }
+        });
+        let blocker = unsafe { overlapping_shell_sibling_above(self.tray_hwnd, self.widget_hwnd) };
+        let need_raise = blocker.is_some_and(|b| {
+            let b_raw = b.0 as isize;
+            !self.z_guard.is_unbeatable(b_raw) && !self.z_guard.in_ping_pong_cooldown(b_raw, now)
+        });
+        if !geom_changed && !force_paint && !need_raise {
             return;
         }
 
+        let was_visible = self.widget_visible
+            && unsafe {
+                windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(self.widget_hwnd)
+                    .as_bool()
+            };
         self.shrink_level = chosen_level;
         self.widget_w = widget_w;
         self.widget_h = widget_h;
@@ -1539,6 +1574,10 @@ impl MediaUiCtx {
             };
             unsafe {
                 let _ = ScreenToClient(self.tray_hwnd, &mut pt);
+                let mut flags = SWP_NOACTIVATE;
+                if !was_visible {
+                    flags |= SWP_SHOWWINDOW;
+                }
                 let _ = SetWindowPos(
                     self.widget_hwnd,
                     Some(HWND_TOP),
@@ -1546,11 +1585,15 @@ impl MediaUiCtx {
                     pt.y,
                     widget_w,
                     widget_h,
-                    SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                    flags,
                 );
             }
-        } else if !on_top {
+        } else if need_raise {
             unsafe {
+                let mut flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+                if !was_visible {
+                    flags |= SWP_SHOWWINDOW;
+                }
                 let _ = SetWindowPos(
                     self.widget_hwnd,
                     Some(HWND_TOP),
@@ -1558,8 +1601,20 @@ impl MediaUiCtx {
                     0,
                     0,
                     0,
-                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                    flags,
                 );
+            }
+        }
+        if let Some(b) = blocker
+            && (geom_changed || need_raise)
+        {
+            let b_raw = b.0 as isize;
+            if unsafe { overlapping_shell_sibling_above(self.tray_hwnd, self.widget_hwnd) }
+                == Some(b)
+            {
+                self.z_guard.mark_unbeatable(b_raw);
+            } else {
+                self.z_guard.record_success(b_raw, now);
             }
         }
         if geom_changed || force_paint {
@@ -1862,7 +1917,10 @@ impl MediaUiCtx {
     }
 
     fn tick_marquee(&mut self) {
-        if !alcor_core::qos::is_display_on() || alcor_core::qos::is_fullscreen_active() {
+        if !alcor_core::qos::is_display_on()
+            || alcor_core::qos::is_session_locked()
+            || alcor_core::qos::is_fullscreen_active()
+        {
             self.marquee_start = None;
             self.marquee_offset = 0.0;
             unsafe {
@@ -3800,7 +3858,11 @@ unsafe extern "system" fn flyout_wndproc(
                 Some(LRESULT(0))
             }
             WM_TIMER if wparam.0 == TIMER_SEEKBAR => {
-                if !ctx.flyout_open || !ctx.media.is_playing || !alcor_core::qos::is_display_on() {
+                if !ctx.flyout_open
+                    || !ctx.media.is_playing
+                    || !alcor_core::qos::is_display_on()
+                    || alcor_core::qos::is_session_locked()
+                {
                     unsafe {
                         let _ = KillTimer(Some(ctx.flyout_hwnd), TIMER_SEEKBAR);
                     }

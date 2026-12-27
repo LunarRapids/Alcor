@@ -10,9 +10,9 @@ pub(crate) use hover::{Placed, hovered, shown_rect, spot, spot_count};
 
 use super::RUNTIME;
 use crate::settings::{DeskAnchor, DesktopMonitor};
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
-use std::time::Duration;
+use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU8, Ordering};
+use std::time::{Duration, Instant};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::{
     ClientToScreen, GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL,
@@ -22,14 +22,126 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
+/// Cached `--test` flag so 1 Hz and foreground-switch topmost checks never re-scan `std::env::args()`.
+pub(crate) fn is_test_instance() -> bool {
+    static IS_TEST: OnceLock<bool> = OnceLock::new();
+    *IS_TEST.get_or_init(|| std::env::args().any(|arg| arg == "--test"))
+}
+
+/// Zero-allocation exact ASCII comparison against a UTF-16 Win32 class name buffer.
+#[inline]
+pub(crate) fn utf16_eq_ascii(wide: &[u16], ascii: &[u8]) -> bool {
+    wide.len() == ascii.len()
+        && wide
+            .iter()
+            .zip(ascii.iter())
+            .all(|(&w, &b)| w == u16::from(b))
+}
+
+#[inline]
+pub(crate) fn utf16_matches_any(wide: &[u16], names: &[&[u8]]) -> bool {
+    names.iter().any(|&n| utf16_eq_ascii(wide, n))
+}
+
 /// The window cannot be dragged when locked.
 static LOCKED: AtomicBool = AtomicBool::new(false);
+/// Whether click-through mode is currently enabled on the desktop monitor window.
+static CLICK_THROUGH: AtomicBool = AtomicBool::new(false);
+/// Current desktop monitor HWND (`0` when closed), used for event-driven topmost reassertion.
+static DESK_HWND: AtomicIsize = AtomicIsize::new(0);
 /// Last layered alpha applied to the desktop monitor window (`0` when unset).
 static APPLIED_ALPHA: AtomicU8 = AtomicU8::new(0);
 /// Cached DWM backdrop bitmask (`0` = unset, bit 0 = dark, bit 1 = pure_transparent, bit 7 = set).
 static APPLIED_BACKDROP: AtomicU8 = AtomicU8::new(0);
 /// Suppresses recursive click replay inside `WM_LBUTTONUP`.
 static REPLAYING_CLICK: AtomicBool = AtomicBool::new(false);
+/// Tracks OS higher-band windows that `SetWindowPos(HWND_TOPMOST)` physically cannot surpass,
+/// plus rapid Z-order ping-pong backoff against aggressive third-party topmost apps.
+static TOPMOST_GUARD: Mutex<TopmostGuard> = Mutex::new(TopmostGuard::new());
+
+/// State machine preventing futile `SetWindowPos(HWND_TOPMOST)` spam against Windows higher
+/// Z-order bands (`ZBID_UIACCESS` / system overlays) or aggressive third-party topmost timers,
+/// while still promoting immediately over every new normal/game/topmost window.
+pub(crate) struct TopmostGuard {
+    /// HWNDs verified to remain strictly above us immediately after `SetWindowPos(HWND_TOPMOST)`.
+    unbeatable: Vec<isize>,
+    /// Last external HWND we successfully promoted above, with rapid-reentry count and cooldown.
+    last_blocker: isize,
+    rapid_hits: u8,
+    last_promote: Option<Instant>,
+    cooldown_until: Option<Instant>,
+}
+
+impl TopmostGuard {
+    pub(crate) const fn new() -> Self {
+        Self {
+            unbeatable: Vec::new(),
+            last_blocker: 0,
+            rapid_hits: 0,
+            last_promote: None,
+            cooldown_until: None,
+        }
+    }
+
+    pub(crate) fn reset(&mut self) {
+        self.unbeatable.clear();
+        self.last_blocker = 0;
+        self.rapid_hits = 0;
+        self.last_promote = None;
+        self.cooldown_until = None;
+    }
+
+    pub(crate) fn is_unbeatable(&self, hwnd_raw: isize) -> bool {
+        self.unbeatable.contains(&hwnd_raw)
+    }
+
+    pub(crate) fn mark_unbeatable(&mut self, hwnd_raw: isize) {
+        if hwnd_raw == 0 || self.unbeatable.contains(&hwnd_raw) {
+            return;
+        }
+        if self.unbeatable.len() >= 16 {
+            self.unbeatable.remove(0);
+        }
+        self.unbeatable.push(hwnd_raw);
+    }
+
+    pub(crate) fn prune_unbeatable<F: Fn(isize) -> bool>(&mut self, still_valid: F) {
+        self.unbeatable.retain(|&h| still_valid(h));
+    }
+
+    /// Returns `true` if we should skip promoting right now because `blocker` is actively
+    /// ping-ponging `SetWindowPos(HWND_TOPMOST)` against us.
+    pub(crate) fn in_ping_pong_cooldown(&self, blocker: isize, now: Instant) -> bool {
+        self.last_blocker == blocker
+            && self.cooldown_until.is_some_and(|until| now < until)
+    }
+
+    /// Records a successful promotion over `blocker` and engages progressive backoff only
+    /// if the exact same HWND keeps jumping back above us within 8 seconds.
+    pub(crate) fn record_success(&mut self, blocker: isize, now: Instant) {
+        const RAPID_WINDOW: Duration = Duration::from_secs(8);
+        if self.last_blocker == blocker
+            && self
+                .last_promote
+                .is_some_and(|prev| now.saturating_duration_since(prev) <= RAPID_WINDOW)
+        {
+            self.rapid_hits = self.rapid_hits.saturating_add(1);
+            if self.rapid_hits >= 3 {
+                let secs = match self.rapid_hits {
+                    3 => 6,
+                    4 => 15,
+                    _ => 30,
+                };
+                self.cooldown_until = Some(now + Duration::from_secs(secs));
+            }
+        } else {
+            self.last_blocker = blocker;
+            self.rapid_hits = 1;
+            self.cooldown_until = None;
+        }
+        self.last_promote = Some(now);
+    }
+}
 
 #[derive(Clone, Copy)]
 struct Press {
@@ -76,12 +188,16 @@ fn emit(event: crate::native_runtime::DesktopMonitorEvent) {
 /// Handles the pointer, rounded corners and activation of the monitor's window before GPUI.
 pub(crate) fn install(window: &gpui_kit::gpui::Window) -> super::WindowHandle {
     let hwnd = super::hwnd_of(window);
+    DESK_HWND.store(hwnd.0 as isize, Ordering::Release);
     APPLIED_ALPHA.store(0, Ordering::Relaxed);
     APPLIED_BACKDROP.store(0, Ordering::Relaxed);
+    if let Ok(mut g) = TOPMOST_GUARD.lock() {
+        g.reset();
+    }
     super::round_corners(hwnd);
     unsafe {
         use windows::Win32::Graphics::Dwm::{
-            DWM_SYSTEMBACKDROP_TYPE, DWMSBT_TRANSIENTWINDOW, DWMWA_SYSTEMBACKDROP_TYPE,
+            DWM_SYSTEMBACKDROP_TYPE, DWMSBT_NONE, DWMWA_SYSTEMBACKDROP_TYPE,
             DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute,
         };
         let dark: i32 = 1;
@@ -91,7 +207,10 @@ pub(crate) fn install(window: &gpui_kit::gpui::Window) -> super::WindowHandle {
             (&dark as *const i32).cast(),
             std::mem::size_of_val(&dark) as u32,
         );
-        let backdrop: DWM_SYSTEMBACKDROP_TYPE = DWMSBT_TRANSIENTWINDOW;
+        // Keep DWMWA_SYSTEMBACKDROP_TYPE disabled on this borderless WS_EX_NOACTIVATE popup so
+        // we never stack Win11 SystemBackdrop on top of WCA acrylic blur (double-acrylic causes
+        // MPO cursor flicker, and DWMSBT_TRANSIENTWINDOW turns opaque grey when inactive).
+        let backdrop: DWM_SYSTEMBACKDROP_TYPE = DWMSBT_NONE;
         let _ = DwmSetWindowAttribute(
             hwnd,
             DWMWA_SYSTEMBACKDROP_TYPE,
@@ -116,6 +235,13 @@ unsafe extern "system" fn procedure(
         return super::ignored_pointer(message);
     }
     match message {
+        // Click-through overlay never captures hit-tests or alters the system cursor.
+        WM_NCHITTEST if CLICK_THROUGH.load(Ordering::Relaxed) => {
+            return LRESULT(HTTRANSPARENT as isize);
+        }
+        WM_SETCURSOR if CLICK_THROUGH.load(Ordering::Relaxed) => {
+            return LRESULT(0);
+        }
         // Clicks leave the active window active.
         WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
         WM_LBUTTONDOWN => {
@@ -171,7 +297,7 @@ unsafe extern "system" fn procedure(
             if REPLAYING_CLICK.load(Ordering::Acquire) {
                 return unsafe { DefSubclassProc(hwnd, message, w, l) };
             }
-            let press = PRESS.lock().unwrap().take();
+            let press = PRESS.lock().unwrap_or_else(|e| e.into_inner()).take();
             unsafe {
                 let _ = ReleaseCapture();
             }
@@ -202,7 +328,7 @@ unsafe extern "system" fn procedure(
         }
         WM_CAPTURECHANGED => {
             // Lost to another window mid-drag: where it got to stays.
-            if let Some(press) = PRESS.lock().unwrap().take()
+            if let Some(press) = PRESS.lock().unwrap_or_else(|e| e.into_inner()).take()
                 && press.moved
             {
                 emit_moved_with_anchor(hwnd);
@@ -234,7 +360,17 @@ unsafe extern "system" fn procedure(
             }
         }
         WM_NCDESTROY => {
-            *PRESS.lock().unwrap() = None;
+            *PRESS.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            let _ = DESK_HWND.compare_exchange(
+                hwnd.0 as isize,
+                0,
+                Ordering::AcqRel,
+                Ordering::Relaxed,
+            );
+            CLICK_THROUGH.store(false, Ordering::Relaxed);
+            if let Ok(mut g) = TOPMOST_GUARD.lock() {
+                g.reset();
+            }
             hover::destroyed(hwnd);
             APPLIED_ALPHA.store(0, Ordering::Relaxed);
             APPLIED_BACKDROP.store(0, Ordering::Relaxed);
@@ -270,6 +406,9 @@ fn move_client(hwnd: HWND, x: i32, y: i32) {
 
 /// Captures the window's final position and nearest screen-corner anchor after a user drag.
 fn emit_moved_with_anchor(hwnd: HWND) {
+    if let Ok(mut g) = TOPMOST_GUARD.lock() {
+        g.reset();
+    }
     let origin = client_origin(hwnd);
     let mut client = RECT::default();
     let _ = unsafe { GetClientRect(hwnd, &mut client) };
@@ -495,6 +634,7 @@ pub(crate) fn show(
 ) {
     let hwnd = window.0;
     LOCKED.store(monitor.locked, Ordering::Relaxed);
+    CLICK_THROUGH.store(monitor.click_through, Ordering::Relaxed);
     let alpha = 255u8;
     let (backdrop_is_dark, pure_transparent) = RUNTIME
         .host
@@ -531,8 +671,8 @@ pub(crate) fn show(
     unsafe {
         use windows::Win32::Graphics::Dwm::{
             DWM_BB_ENABLE, DWM_BLURBEHIND, DWM_SYSTEMBACKDROP_TYPE, DWM_WINDOW_CORNER_PREFERENCE,
-            DWMNCRP_DISABLED, DWMNCRP_ENABLED, DWMSBT_NONE, DWMSBT_TRANSIENTWINDOW,
-            DWMWA_NCRENDERING_POLICY, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE,
+            DWMNCRP_DISABLED, DWMNCRP_ENABLED, DWMSBT_NONE, DWMWA_NCRENDERING_POLICY,
+            DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE,
             DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DWMWCP_ROUND,
             DwmEnableBlurBehindWindow, DwmSetWindowAttribute,
         };
@@ -578,12 +718,12 @@ pub(crate) fn show(
                 (&no_border as *const u32).cast(),
                 std::mem::size_of_val(&no_border) as u32,
             );
-            // Pure Transparent toggles ACCENT_DISABLED (0) + DWMSBT_NONE + blur-behind OFF so wallpaper shows crisp with ZERO frost/shadow!
-            let backdrop: DWM_SYSTEMBACKDROP_TYPE = if pure_transparent {
-                DWMSBT_NONE
-            } else {
-                DWMSBT_TRANSIENTWINDOW
-            };
+            // Always keep DWMWA_SYSTEMBACKDROP_TYPE = DWMSBT_NONE and use single-pipeline WCA
+            // acrylic in frosted mode (matching GPUI's Blurred appearance):
+            // 1. Unlike DWMSBT_TRANSIENTWINDOW, WCA acrylic stays genuinely blurred on a
+            //    borderless WS_POPUP + WS_EX_NOACTIVATE overlay (never turns flat grey when inactive).
+            // 2. Keeping DWMSBT_NONE prevents double-acrylic DWM/MPO hardware cursor flicker.
+            let backdrop: DWM_SYSTEMBACKDROP_TYPE = DWMSBT_NONE;
             let _ = DwmSetWindowAttribute(
                 hwnd,
                 DWMWA_SYSTEMBACKDROP_TYPE,
@@ -648,21 +788,36 @@ pub(crate) fn show(
         let target_w = width + (frame.right - frame.left) - client.right;
         let target_h = height + (frame.bottom - frame.top) - client.bottom;
         // Desktop monitor always stays topmost in normal runs; test instances stay beneath desktop windows.
-        let test = std::env::args().any(|arg| arg == "--test");
+        let test = is_test_instance();
+        let geom_same = frame.left == target_x
+            && frame.top == target_y
+            && (frame.right - frame.left) == target_w
+            && (frame.bottom - frame.top) == target_h;
+        if !geom_same {
+            if let Ok(mut g) = TOPMOST_GUARD.lock() {
+                g.reset();
+            }
+        }
+        let blocker = if !test
+            && ((wanted & (WS_EX_TOPMOST.0 as isize)) != 0)
+            && IsWindowVisible(hwnd).as_bool()
+        {
+            find_overlapping_blocker_above(hwnd)
+        } else {
+            None
+        };
         let z_same = !test
             && ((wanted & (WS_EX_TOPMOST.0 as isize)) != 0)
             && IsWindowVisible(hwnd).as_bool()
-            && !has_visible_window_above(hwnd);
-        if !style_changed
-            && z_same
-            && frame.left == target_x
-            && frame.top == target_y
-            && (frame.right - frame.left) == target_w
-            && (frame.bottom - frame.top) == target_h
-        {
+            && blocker.is_none();
+        if !style_changed && z_same && geom_same {
             return;
         }
-        let mut flags = SWP_NOACTIVATE | SWP_SHOWWINDOW;
+        let already_visible = IsWindowVisible(hwnd).as_bool();
+        let mut flags = SWP_NOACTIVATE | SWP_NOOWNERZORDER;
+        if !already_visible {
+            flags |= SWP_SHOWWINDOW;
+        }
         if style_changed {
             flags |= SWP_FRAMECHANGED;
         }
@@ -675,21 +830,46 @@ pub(crate) fn show(
             target_h,
             flags,
         );
+        if !test && let Some(blocker_hwnd) = blocker {
+            verify_post_promote(hwnd, blocker_hwnd);
+        }
     }
 }
 
-/// Returns `true` if any visible, uncloaked, overlapping non-shell-OSD window sits higher
-/// in Z-order than `hwnd` (e.g. a fullscreen game or taskbar overlapping Desktop Monitor).
-/// Deliberately ignores DWM-cloaked windows, non-overlapping windows, and Windows 11 native
-/// Volume/Brightness/Shell flyouts (`XamlExplorerHostIslandWindow`, `CoreWindow`, etc.) so
-/// periodic topmost verification never dismisses system OSDs or spams `SetWindowPos`.
-unsafe fn has_visible_window_above(hwnd: HWND) -> bool {
+/// Returns `true` if `candidate` is still strictly above `hwnd` in Z-order.
+pub(crate) unsafe fn is_window_above(hwnd: HWND, candidate: HWND) -> bool {
+    let mut cur = unsafe { GetWindow(hwnd, GW_HWNDPREV) }.ok();
+    let mut steps = 0usize;
+    while let Some(prev) = cur {
+        if prev.0.is_null() || steps >= 64 {
+            break;
+        }
+        if prev == candidate {
+            return true;
+        }
+        steps += 1;
+        cur = unsafe { GetWindow(prev, GW_HWNDPREV) }.ok();
+    }
+    false
+}
+
+/// Returns the first visible, uncloaked, overlapping window sitting above `hwnd` that is NOT
+/// a transient OS shell OSD/menu/IME, an Alcor popup, or a previously verified unbeatable
+/// OS higher-band window (or currently in ping-pong cooldown).
+unsafe fn find_overlapping_blocker_above(hwnd: HWND) -> Option<HWND> {
     let mut my_rect = RECT::default();
     if unsafe { GetWindowRect(hwnd, &mut my_rect) }.is_err()
         || my_rect.right <= my_rect.left
         || my_rect.bottom <= my_rect.top
     {
-        return false;
+        return None;
+    }
+    let now = Instant::now();
+    if let Ok(mut g) = TOPMOST_GUARD.lock() {
+        g.prune_unbeatable(|raw| {
+            let h = HWND(raw as *mut _);
+            unsafe { IsWindow(Some(h)).as_bool() && IsWindowVisible(h).as_bool() }
+        });
     }
     let mut cur = unsafe { GetWindow(hwnd, GW_HWNDPREV) }.ok();
     let mut steps = 0usize;
@@ -720,57 +900,103 @@ unsafe fn has_visible_window_above(hwnd: HWND) -> bool {
                 if overlaps {
                     let mut cls = [0u16; 64];
                     let n = unsafe { GetClassNameW(prev, &mut cls) } as usize;
-                    let name = String::from_utf16_lossy(&cls[..n]);
-                    if !matches!(
-                        name.as_str(),
-                        "AlcorDCompPopupClass"
-                            | "AlcorMediaFlyoutPopup"
-                            | "AlcorMediaTaskbarWidget"
-                            | "AlcorTaskbarMonitor"
-                            | "XamlExplorerHostIslandWindow"
-                            | "NativeHWNDHost"
-                            | "Windows.UI.Core.CoreWindow"
-                            | "ControlCenterWindow"
-                            | "Shell_InputSwitchTopLevelWindow"
-                            | "TopLevelWindowForOverflowXamlIsland"
-                            | "NotifyIconOverflowWindow"
-                            | "TaskListThumbnailWnd"
-                            | "EdgeUiInputTopWndClass"
-                            | "ForegroundStaging"
-                            | "IME"
-                            | "MSCTFIME UI"
-                    ) {
-                        return true;
+                    let exempt_transient = utf16_matches_any(
+                        &cls[..n],
+                        &[
+                            b"AlcorDCompPopupClass",
+                            b"AlcorMediaFlyoutPopup",
+                            b"AlcorMediaTaskbarWidget",
+                            b"AlcorTaskbarMonitor",
+                            b"AlcorWindowPickerOverlay",
+                            b"#32768",
+                            b"tooltips_class32",
+                            b"XamlExplorerHostIslandWindow",
+                            b"NativeHWNDHost",
+                            b"Windows.UI.Core.CoreWindow",
+                            b"ControlCenterWindow",
+                            b"Shell_InputSwitchTopLevelWindow",
+                            b"TopLevelWindowForOverflowXamlIsland",
+                            b"NotifyIconOverflowWindow",
+                            b"TaskListThumbnailWnd",
+                            b"EdgeUiInputTopWndClass",
+                            b"ForegroundStaging",
+                            b"IME",
+                            b"MSCTFIME UI",
+                        ],
+                    );
+                    if !exempt_transient {
+                        let raw = prev.0 as isize;
+                        let skip = TOPMOST_GUARD.lock().is_ok_and(|g| {
+                            g.is_unbeatable(raw) || g.in_ping_pong_cooldown(raw, now)
+                        });
+                        if !skip {
+                            return Some(prev);
+                        }
                     }
                 }
             }
         }
         cur = unsafe { GetWindow(prev, GW_HWNDPREV) }.ok();
     }
-    false
+    None
+}
+
+unsafe fn verify_post_promote(hwnd: HWND, blocker: HWND) {
+    let still_above = unsafe { is_window_above(hwnd, blocker) };
+    let now = Instant::now();
+    if let Ok(mut g) = TOPMOST_GUARD.lock() {
+        if still_above {
+            // OS refused to place us above `blocker` (higher Z-order band, e.g. UIAccess /
+            // shell band): stop spamming `SetWindowPos` every second against an immutable band.
+            g.mark_unbeatable(blocker.0 as isize);
+        } else {
+            g.record_success(blocker.0 as isize, now);
+        }
+    }
 }
 
 pub(crate) fn reassert_topmost(window: super::WindowHandle, topmost: bool) {
-    if !topmost || std::env::args().any(|arg| arg == "--test") {
+    if !topmost
+        || is_test_instance()
+        || !alcor_core::qos::is_display_on()
+        || alcor_core::qos::is_session_locked()
+    {
         return;
     }
     let hwnd = window.0;
     if hwnd.0.is_null() || !unsafe { IsWindowVisible(hwnd).as_bool() } {
         return;
     }
-    if unsafe { has_visible_window_above(hwnd) } {
-        let _ = unsafe {
-            SetWindowPos(
-                hwnd,
-                Some(HWND_TOPMOST),
-                0,
-                0,
-                0,
-                0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-            )
-        };
+    let missing_topmost_bit =
+        (unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) } & (WS_EX_TOPMOST.0 as isize)) == 0;
+    let blocker = unsafe { find_overlapping_blocker_above(hwnd) };
+    if !missing_topmost_bit && blocker.is_none() {
+        return;
     }
+    let _ = unsafe {
+        SetWindowPos(
+            hwnd,
+            Some(HWND_TOPMOST),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+        )
+    };
+    if let Some(blocker_hwnd) = blocker {
+        unsafe { verify_post_promote(hwnd, blocker_hwnd) };
+    }
+}
+
+/// Event-driven topmost reassertion called on `EVENT_SYSTEM_FOREGROUND` so Desktop Monitor
+/// stays instantaneously above newly focused games/windows without waiting for the 1s tick.
+pub(crate) fn reassert_topmost_current() {
+    let raw = DESK_HWND.load(Ordering::Acquire);
+    if raw == 0 {
+        return;
+    }
+    reassert_topmost(super::WindowHandle(HWND(raw as *mut _)), true);
 }
 
 /// The client area's top-left corner, physical pixels.
@@ -880,5 +1106,38 @@ mod tests {
         let tr = compute_anchor(WORK.right - 20 - 240, 18, 240, 500, WORK);
         assert!(tr.right && !tr.bottom);
         assert_eq!(place_from_anchor(tr, 720, 140, WORK), (WORK.right - 20 - 720, 18));
+    }
+
+    #[test]
+    fn topmost_guard_caches_unbeatable_band_and_backs_off_ping_pong() {
+        use super::TopmostGuard;
+        use std::time::{Duration, Instant};
+
+        let mut guard = TopmostGuard::new();
+        let t0 = Instant::now();
+
+        // Higher-band window that refuses to go behind us is cached immediately and pruned on close.
+        assert!(!guard.is_unbeatable(0x1001));
+        guard.mark_unbeatable(0x1001);
+        assert!(guard.is_unbeatable(0x1001));
+        guard.prune_unbeatable(|h| h != 0x1001);
+        assert!(!guard.is_unbeatable(0x1001));
+
+        // 1st and 2nd promotions against the same external HWND do NOT enter cooldown.
+        guard.record_success(0x2002, t0);
+        assert!(!guard.in_ping_pong_cooldown(0x2002, t0 + Duration::from_secs(1)));
+        guard.record_success(0x2002, t0 + Duration::from_secs(1));
+        assert!(!guard.in_ping_pong_cooldown(0x2002, t0 + Duration::from_secs(2)));
+
+        // 3rd rapid hit within 8s triggers cooldown for that colliding HWND ONLY.
+        guard.record_success(0x2002, t0 + Duration::from_secs(2));
+        assert!(guard.in_ping_pong_cooldown(0x2002, t0 + Duration::from_secs(3)));
+        // A different new window (e.g. launching a game) is NEVER throttled!
+        assert!(!guard.in_ping_pong_cooldown(0x3003, t0 + Duration::from_secs(3)));
+        // After cooldown expires (6s), promotion is allowed again.
+        assert!(!guard.in_ping_pong_cooldown(0x2002, t0 + Duration::from_secs(9)));
+
+        guard.reset();
+        assert!(!guard.in_ping_pong_cooldown(0x2002, t0 + Duration::from_secs(3)));
     }
 }

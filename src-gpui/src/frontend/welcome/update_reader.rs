@@ -593,7 +593,7 @@ impl Desktop {
         let subtitle = self.update_subtitle(None, current, false);
         let narrow = f32::from(window.viewport_size().width) < 620.;
 
-        let highlights: [(&str, Hsla, &str, &str); 6] = [
+        let highlights: [(&str, Hsla, &str, &str); 4] = [
             (
                 "DashboardIcon",
                 p.cpu,
@@ -607,28 +607,16 @@ impl Desktop {
                 "updates.whatsNewDialog.highlights.h2.summary",
             ),
             (
-                "WarningIcon",
-                p.io,
+                "PulseIcon",
+                p.gpu,
                 "updates.whatsNewDialog.highlights.h3.title",
                 "updates.whatsNewDialog.highlights.h3.summary",
             ),
             (
-                "PulseIcon",
-                p.gpu,
-                "updates.whatsNewDialog.highlights.h4.title",
-                "updates.whatsNewDialog.highlights.h4.summary",
-            ),
-            (
-                "StorageIcon",
-                p.memory,
-                "updates.whatsNewDialog.highlights.h5.title",
-                "updates.whatsNewDialog.highlights.h5.summary",
-            ),
-            (
                 "BoltIcon",
                 p.accent,
-                "updates.whatsNewDialog.highlights.h6.title",
-                "updates.whatsNewDialog.highlights.h6.summary",
+                "updates.whatsNewDialog.highlights.h4.title",
+                "updates.whatsNewDialog.highlights.h4.summary",
             ),
         ];
 
