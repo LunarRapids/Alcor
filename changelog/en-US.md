@@ -4,6 +4,19 @@
 
 User-visible changes in each Alcor release. Versions follow [Semantic Versioning](https://semver.org/). Alcor is refactored from [Argus](https://github.com/Ray-lea/Argus) (v0.8.0); earlier upstream history is maintained in the upstream repository.
 
+## [1.1.1](https://github.com/LunarRapids/Alcor/compare/v1.1.0...v1.1.1) - 2026-12-27
+
+### Fixes
+
+- **Eliminated Intermittent Mouse Cursor Flicker**: Unified the Desktop Monitor frosted acrylic rendering pipeline to prevent double-acrylic hardware cursor flicker, and tightened cursor hit-testing across click-through overlays, status popups, and the main window so non-interactive overlays never hijack the system cursor.
+- **Stable Always-on-Top Desktop Monitor Without Flicker**: Added topmost conflict detection with automatic backoff and event-driven reassertion on foreground changes, fullscreen exits, and external window pinning; automatically yields to higher-band OS overlays to prevent rapid Z-order fighting and flicker.
+- **Taskbar Overlays, Recording Badge & Stability Fixes**: Narrowed taskbar monitor and media player Z-order checks to overlapping siblings only; scoped recording timer and countdown capture-exclusion strictly to visible windows with cached styling to eliminate 1 Hz DWM redraw spam; fixed a potential unwrap in Game Stutter Trace completion and updated the release channel link.
+
+### Performance
+
+- **Lower Background Allocations & Redundant Repaints**: Added pixel-level dirty detection to layered software surfaces to skip unchanged window commits; paused taskbar marquee/seekbar timers, monitor redraws, and audio capture polling while locked or display-off, and skipped main-window recording refreshes while minimized.
+- **Fewer Background Wakeups & Better Laptop Battery Life**: Filtered media timeline callbacks at the WinRT layer while the flyout is closed to keep the media thread asleep; skipped pointer shape queries and idle encoder wakeups when cursor capture is disabled; extended battery cache intervals during background DC power save and tightened drain-alert pre-filtering to reduce idle power draw.
+
 ## [1.1.0](https://github.com/LunarRapids/Alcor/compare/v1.0.3...v1.1.0) - 2026-12-26
 
 ### Features

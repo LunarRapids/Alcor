@@ -4,7 +4,7 @@
 
 # Alcor
 
-![Version](https://img.shields.io/badge/版本-v1.1.0-009498)
+![Version](https://img.shields.io/badge/版本-v1.1.1-009498)
 ![Platform](https://img.shields.io/badge/平台-Windows%2010%20%2F%2011%20(x64)-0078D4)
 ![Language](https://img.shields.io/badge/原生构建-Rust%20%2B%20GPUI-dea584)
 ![License](https://img.shields.io/badge/开源协议-AGPL--3.0-A42E2B)
