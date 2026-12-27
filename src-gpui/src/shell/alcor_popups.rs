@@ -23,13 +23,13 @@ use windows::Win32::Foundation::{
     COLORREF, CloseHandle, HANDLE, HWND, LPARAM, LRESULT, POINT, RECT, TRUE, WAIT_OBJECT_0, WPARAM,
 };
 use windows::Win32::Graphics::Gdi::{
-    EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITOR_DEFAULTTOPRIMARY, MONITORINFO,
-    MONITORINFOEXW, MonitorFromPoint,
+    BeginPaint, EndPaint, EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR,
+    MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MONITORINFOEXW, MonitorFromPoint, PAINTSTRUCT,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::{
     CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, CancelWaitableTimer, CreateWaitableTimerExW, INFINITE,
-    SetWaitableTimer,
+    SetWaitableTimer, WaitForSingleObject,
 };
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -186,6 +186,11 @@ unsafe fn reassert_topmost_if_obscured(hwnd: HWND) {
     }
 }
 
+#[cfg(test)]
+static TEST_OFFSCREEN: AtomicBool = AtomicBool::new(false);
+#[cfg(test)]
+static TEST_LOOP_WAKES: AtomicU32 = AtomicU32::new(0);
+
 fn compute_popup_origin(
     wa: RECT,
     w: i32,
@@ -196,6 +201,15 @@ fn compute_popup_origin(
     bottom_margin_dip: f32,
     fs_quiet: bool,
 ) -> (i32, i32, i32) {
+    #[cfg(test)]
+    if TEST_OFFSCREEN.load(Ordering::Relaxed) {
+        let slide_abs = if fs_quiet {
+            0
+        } else {
+            (12.0 * s).round() as i32
+        };
+        return (-10000, -10000, if pos.is_bottom() { slide_abs } else { -slide_abs });
+    }
     let side_margin = (24.0 * s).round() as i32;
     let top_margin = (top_margin_dip * s).round() as i32;
     let bottom_margin = (bottom_margin_dip * s).round() as i32;
@@ -865,14 +879,28 @@ fn run_popups_thread(shared: Arc<SharedPopups>, hwnd_out: Arc<AtomicIsize>) {
     let mut msg = MSG::default();
     let handles = [anim_timer];
     'msg_loop: loop {
+        // Cap each message drain batch so high-frequency messages can never starve
+        // waitable-timer animation ticks; BeginPaint/EndPaint in WM_PAINT guarantees
+        // hidden WS_EX_NOREDIRECTIONBITMAP windows never loop WM_PAINT.
+        let mut drained = 0u32;
         unsafe {
-            while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+            while drained < 64 && PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                drained += 1;
                 if msg.message == WM_QUIT {
                     break 'msg_loop;
                 }
                 let _ = TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
+        }
+        if drained >= 64 {
+            if ctx.anim_armed
+                && !anim_timer.is_invalid()
+                && unsafe { WaitForSingleObject(anim_timer, 0) } == WAIT_OBJECT_0
+            {
+                ctx.tick_all_anims();
+            }
+            continue;
         }
         let wait_res = if !anim_timer.is_invalid() {
             unsafe {
@@ -886,6 +914,10 @@ fn run_popups_thread(shared: Arc<SharedPopups>, hwnd_out: Arc<AtomicIsize>) {
         } else {
             unsafe { MsgWaitForMultipleObjectsEx(None, INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE) }
         };
+        #[cfg(test)]
+        if TEST_OFFSCREEN.load(Ordering::Relaxed) {
+            TEST_LOOP_WAKES.fetch_add(1, Ordering::Relaxed);
+        }
         if wait_res == WAIT_OBJECT_0 {
             ctx.tick_all_anims();
         }
@@ -1404,6 +1436,7 @@ impl PopupsCtx {
         self.countdown_h = h;
 
         // Pure transparent floating HUD: no background card, no acrylic sheet, no 1px border.
+        // Render digit & step bars in 100% solid opaque colors (zero blur halo, zero fade wash-out).
         strip_transparent_hud_frame(self.countdown_hwnd);
 
         let mut canvas = self.countdown_canvas.take().unwrap_or_else(Canvas::empty);
@@ -1413,10 +1446,10 @@ impl PopupsCtx {
         } else {
             rgb_hex(0x16181F)
         };
-        let halo = if sys_dark {
-            rgb_hex(0x000000)
+        let unlit_bar = if sys_dark {
+            rgb_hex(0x5A6070)
         } else {
-            rgb_hex(0xFFFFFF)
+            rgb_hex(0xB8BFC9)
         };
 
         let digit = state.remaining.clamp(1, 9).to_string();
@@ -1426,32 +1459,9 @@ impl PopupsCtx {
         let tx = ((w as f32 - text_w) * 0.5).max(0.0);
         let ty = h as f32 * 0.43 + cap_h * 0.46;
 
-        // Subtle inverse soft halo keeps pure floating digits crisp over busy light or dark scenes.
-        let hr = (2.2 * s).max(1.5);
-        let hd = hr * 0.72;
-        for (dx, dy, a) in [
-            (-hr, 0.0, 0.16),
-            (hr, 0.0, 0.16),
-            (0.0, -hr, 0.16),
-            (0.0, hr, 0.22),
-            (-hd, -hd, 0.11),
-            (hd, -hd, 0.11),
-            (-hd, hd, 0.13),
-            (hd, hd, 0.13),
-        ] {
-            canvas.draw_text(
-                &self.painter,
-                &digit,
-                font_sz,
-                true,
-                [tx + dx, ty + dy],
-                halo,
-                a,
-            );
-        }
-        canvas.draw_text(&self.painter, &digit, font_sz, true, [tx, ty], ink, 0.98);
+        canvas.draw_text(&self.painter, &digit, font_sz, true, [tx, ty], ink, 1.0);
 
-        // Three scaled bottom step pills (3 -> 2 -> 1 crimson indicators).
+        // Three crisp solid bottom step bars (3 -> 2 -> 1 crimson indicators, zero halo blur).
         let pill_w = 26.0 * s;
         let pill_h = 5.5 * s;
         let pill_gap = 9.0 * s;
@@ -1460,41 +1470,40 @@ impl PopupsCtx {
         let py = h as f32 - 26.0 * s - pill_h;
         let lit_count = usize::from(state.remaining.min(3));
         let rec_red = rgb_hex(0xFF4757);
-        let unlit_alpha = if sys_dark { 0.30 } else { 0.24 };
-        let pad = 1.6 * s;
         for i in 0..3 {
             let x0 = px0 + i as f32 * (pill_w + pill_gap);
             let lit = i < lit_count;
             canvas.fill_rounded_rect(
-                [x0 - pad, py - pad, x0 + pill_w + pad, py + pill_h + pad],
-                (pill_h + pad * 2.0) * 0.5,
-                halo,
-                0.20,
-            );
-            canvas.fill_rounded_rect(
                 [x0, py, x0 + pill_w, py + pill_h],
                 pill_h * 0.5,
-                if lit { rec_red } else { ink },
-                if lit { 0.98 } else { unlit_alpha },
+                if lit { rec_red } else { unlit_bar },
+                1.0,
             );
         }
 
-        let x = mon_rc.left + (mon_rc.right - mon_rc.left - w) / 2;
-        let y = mon_rc.top + (mon_rc.bottom - mon_rc.top - h) / 2;
-        let slide = if fs_quiet { 0 } else { (8.0 * s).round() as i32 };
+        #[cfg(test)]
+        let (x, y) = if TEST_OFFSCREEN.load(Ordering::Relaxed) {
+            (-10000, -10000)
+        } else {
+            (
+                mon_rc.left + (mon_rc.right - mon_rc.left - w) / 2,
+                mon_rc.top + (mon_rc.bottom - mon_rc.top - h) / 2,
+            )
+        };
+        #[cfg(not(test))]
+        let (x, y) = (
+            mon_rc.left + (mon_rc.right - mon_rc.left - w) / 2,
+            mon_rc.top + (mon_rc.bottom - mon_rc.top - h) / 2,
+        );
 
         self.countdown_canvas = Some(canvas);
         self.countdown_anim = AnimState {
-            phase: if fs_quiet {
-                AnimPhase::Visible
-            } else {
-                AnimPhase::Entering
-            },
+            phase: AnimPhase::Visible,
             started: Instant::now(),
             base_x: x,
             base_y: y,
-            slide_px: slide,
-            last_dy: slide,
+            slide_px: 0,
+            last_dy: 0,
         };
 
         if self
@@ -1508,11 +1517,7 @@ impl PopupsCtx {
             self.countdown_dcomp = self.share_or_new_dcomp(self.countdown_hwnd, hmon, w, h);
         }
         if let (Some(dcomp), Some(c)) = (&mut self.countdown_dcomp, &self.countdown_canvas) {
-            c.to_bgra_bytes_alpha_into(
-                &mut self.countdown_scratch,
-                false,
-                if fs_quiet { 1.0 } else { 0.18 },
-            );
+            c.to_bgra_bytes_alpha_into(&mut self.countdown_scratch, false, 1.0);
             dcomp.present(w, h, &self.countdown_scratch);
         }
 
@@ -1533,7 +1538,7 @@ impl PopupsCtx {
                 self.countdown_hwnd,
                 Some(HWND_TOPMOST),
                 x,
-                y + slide,
+                y,
                 w,
                 h,
                 flags,
@@ -1775,7 +1780,7 @@ impl PopupsCtx {
         let fullscreen = alcor_core::qos::is_fullscreen_active();
         let interactive = payload.is_interactive(fullscreen);
 
-        unsafe {
+        let style_changed = unsafe {
             let ex = GetWindowLongPtrW(self.slots[idx].hwnd, GWL_EXSTYLE);
             let pass_bits = (WS_EX_TRANSPARENT.0 | WS_EX_LAYERED.0) as isize;
             let wanted = if interactive {
@@ -1793,17 +1798,11 @@ impl PopupsCtx {
                         LWA_ALPHA,
                     );
                 }
-                let _ = SetWindowPos(
-                    self.slots[idx].hwnd,
-                    None,
-                    0,
-                    0,
-                    0,
-                    0,
-                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
-                );
+                true
+            } else {
+                false
             }
-        }
+        };
 
         let dur = payload.duration_ms;
         if !in_place {
@@ -1812,7 +1811,7 @@ impl PopupsCtx {
         }
         self.slots[idx].active = Some(payload);
         self.slots[idx].hover_btn = None;
-        self.build_status_canvas(idx, !in_place);
+        self.build_status_canvas(idx, !in_place, style_changed);
 
         unsafe {
             let timer_id = TIMER_HIDE_STATUS_BASE + idx;
@@ -1829,7 +1828,7 @@ impl PopupsCtx {
         self.reflow_anchor(pos);
     }
 
-    fn build_status_canvas(&mut self, idx: usize, animate_enter: bool) {
+    fn build_status_canvas(&mut self, idx: usize, animate_enter: bool, style_changed: bool) {
         let Some(payload) = self.slots[idx].active.clone() else {
             return;
         };
@@ -1994,6 +1993,10 @@ impl PopupsCtx {
             dcomp.present(w, h, &sl.scratch);
         }
 
+        let mut swp_flags = SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOOWNERZORDER;
+        if style_changed {
+            swp_flags |= SWP_FRAMECHANGED;
+        }
         if animate_enter {
             unsafe {
                 let _ = SetWindowPos(
@@ -2003,7 +2006,7 @@ impl PopupsCtx {
                     y + slide,
                     w,
                     h,
-                    SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOOWNERZORDER,
+                    swp_flags,
                 );
                 if !fs_quiet {
                     let keep_ms = if alcor_core::qos::is_on_ac_power() {
@@ -2024,7 +2027,7 @@ impl PopupsCtx {
                     y,
                     w,
                     h,
-                    SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOOWNERZORDER,
+                    swp_flags,
                 );
             }
         }
@@ -2303,9 +2306,38 @@ unsafe extern "system" fn popups_wndproc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    // Handle stateless paint/erase messages before touching `POPUPS_PTR` so synchronous
+    // `SetWindowPos`/`ShowWindow` calls inside `with_popups` never alias `&mut PopupsCtx`.
+    // Crucially, `BeginPaint`/`EndPaint` (unlike bare `ValidateRect`) clears the update region
+    // on hidden `WS_EX_NOREDIRECTIONBITMAP | WS_EX_LAYERED` windows, preventing infinite `WM_PAINT`
+    // spin loops that would starve `WM_TIMER` and `MsgWaitForMultipleObjectsEx`.
+    match msg {
+        WM_ERASEBKGND => return LRESULT(1),
+        WM_PAINT => {
+            unsafe {
+                let mut ps = PAINTSTRUCT::default();
+                let _ = BeginPaint(hwnd, &mut ps);
+                let _ = EndPaint(hwnd, &ps);
+            }
+            return LRESULT(0);
+        }
+        WM_MOUSEACTIVATE
+        | WM_NCHITTEST
+        | WM_SETCURSOR
+        | WM_MOUSEMOVE
+        | WM_LBUTTONUP
+        | MSG_SHOW_LOCK
+        | MSG_SHOW_STATUS
+        | MSG_HIDE_STATUS
+        | MSG_UPDATE_REC_IND
+        | MSG_UPDATE_REC_COUNTDOWN
+        | MSG_CLOSE_POPUPS
+        | WM_TIMER => {}
+        _ => return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
+
     let handled = with_popups(|ctx| -> Option<LRESULT> {
         match msg {
-            WM_ERASEBKGND => Some(LRESULT(1)),
             WM_MOUSEACTIVATE => {
                 let fullscreen = alcor_core::qos::is_fullscreen_active();
                 let interactive = ctx.slot_index_for_hwnd(hwnd).is_some_and(|i| {
@@ -2348,12 +2380,6 @@ unsafe extern "system" fn popups_wndproc(
                     None
                 }
             }
-            WM_PAINT => {
-                unsafe {
-                    let _ = windows::Win32::Graphics::Gdi::ValidateRect(Some(hwnd), None);
-                }
-                Some(LRESULT(0))
-            }
             WM_MOUSEMOVE => {
                 if let Some(idx) = ctx.slot_index_for_hwnd(hwnd) {
                     let x = (lparam.0 & 0xFFFF) as i16 as f32;
@@ -2364,7 +2390,7 @@ unsafe extern "system" fn popups_wndproc(
                         .position(|[l, t, r, b]| x >= *l && x <= *r && y >= *t && y <= *b);
                     if hit != ctx.slots[idx].hover_btn {
                         ctx.slots[idx].hover_btn = hit;
-                        ctx.build_status_canvas(idx, false);
+                        ctx.build_status_canvas(idx, false, false);
                     }
                     return Some(LRESULT(0));
                 }
@@ -2487,4 +2513,109 @@ unsafe extern "system" fn popups_wndproc(
         return res;
     }
     unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn popups_auto_hide_cleanly_with_zero_idle_spin() {
+        TEST_OFFSCREEN.store(true, Ordering::SeqCst);
+        TEST_LOOP_WAKES.store(0, Ordering::SeqCst);
+        let handle = AlcorPopupsHandle::spawn(500, PopupPosition::TopCenter, true, false);
+        let t0 = Instant::now();
+        while handle.hwnd.load(Ordering::Acquire) == 0 && t0.elapsed().as_secs() < 5 {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let lock_hwnd_raw = handle.hwnd.load(Ordering::Acquire);
+        assert_ne!(lock_hwnd_raw, 0, "popup thread failed to initialize");
+
+        // Trigger 3 stacked toasts (non-interactive + interactive + slot eviction),
+        // lock-key flyout, and 3-2-1 countdown.
+        handle.show_channel_status(
+            "replay_state",
+            "Instant Replay off",
+            StatusTone::Error,
+            500,
+            PopupPosition::TopCenter,
+            None,
+        );
+        handle.show_channel_status(
+            "desktop_state",
+            "Desktop Monitor off",
+            StatusTone::Error,
+            500,
+            PopupPosition::TopCenter,
+            None,
+        );
+        handle.show_channel_status(
+            "rec_save",
+            "Saved recording: test.mp4",
+            StatusTone::Success,
+            500,
+            PopupPosition::TopCenter,
+            Some(Arc::new(|| {})),
+        );
+        handle.show_lock_key(LockKeyEvent {
+            key: LockKeyKind::CapsLock,
+            is_on: true,
+        });
+        handle.update_record_countdown(3, "primary".into());
+        std::thread::sleep(std::time::Duration::from_millis(120));
+        handle.update_record_countdown(0, String::new());
+        handle.show_channel_status(
+            "general",
+            "Exported config",
+            StatusTone::Success,
+            500,
+            PopupPosition::TopCenter,
+            None,
+        );
+
+        // Wait for all 500ms timers + 140ms exit animations to complete.
+        std::thread::sleep(std::time::Duration::from_millis(1200));
+
+        // Verify ALL windows created by our process's AlcorDCompPopupClass are hidden
+        // and leave zero idle loop wakes over the next 400ms (proving zero WM_PAINT spin).
+        let wakes_before = TEST_LOOP_WAKES.load(Ordering::Acquire);
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        let wakes_after = TEST_LOOP_WAKES.load(Ordering::Acquire);
+        let idle_wakes = wakes_after.saturating_sub(wakes_before);
+
+        // Enumerate only our own process's popup windows so an already-running app cannot interfere.
+        let my_pid = std::process::id();
+        let mut visible_own_popups = 0u32;
+        unsafe {
+            let mut cur = windows::Win32::UI::WindowsAndMessaging::GetTopWindow(None).ok();
+            while let Some(h) = cur {
+                if h.0.is_null() {
+                    break;
+                }
+                let mut pid = 0u32;
+                GetWindowThreadProcessId(h, Some(&mut pid));
+                if pid == my_pid && IsWindowVisible(h).as_bool() {
+                    let mut cls = [0u16; 64];
+                    let n = GetClassNameW(h, &mut cls) as usize;
+                    if super::super::desk::utf16_eq_ascii(&cls[..n], b"AlcorDCompPopupClass") {
+                        visible_own_popups += 1;
+                    }
+                }
+                cur = GetWindow(h, windows::Win32::UI::WindowsAndMessaging::GW_HWNDNEXT).ok();
+            }
+        }
+
+        handle.close();
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        TEST_OFFSCREEN.store(false, Ordering::SeqCst);
+
+        assert_eq!(
+            visible_own_popups, 0,
+            "all popups must auto-hide after duration + exit animation"
+        );
+        assert!(
+            idle_wakes <= 4,
+            "popup thread spun while idle: {idle_wakes} wakes in 400ms"
+        );
+    }
 }

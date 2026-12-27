@@ -973,18 +973,18 @@ pub(crate) fn reassert_topmost(window: super::WindowHandle, topmost: bool) {
     if !missing_topmost_bit && blocker.is_none() {
         return;
     }
-    let _ = unsafe {
-        SetWindowPos(
-            hwnd,
-            Some(HWND_TOPMOST),
-            0,
-            0,
-            0,
-            0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
-        )
-    };
-    if let Some(blocker_hwnd) = blocker {
+    let owner_tid = unsafe { GetWindowThreadProcessId(hwnd, None) };
+    let cross_thread = owner_tid != 0
+        && owner_tid != unsafe { windows::Win32::System::Threading::GetCurrentThreadId() };
+    let mut flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
+    if cross_thread {
+        // Never synchronously block the WinEvent foreground hook or worker threads on the UI thread.
+        flags |= SWP_ASYNCWINDOWPOS;
+    }
+    let _ = unsafe { SetWindowPos(hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, flags) };
+    // Only verify Z-order synchronously when executed on the owner thread; cross-thread async
+    // promotions haven't applied yet, and the 1s owner-thread pass will verify any persistent blocker.
+    if !cross_thread && let Some(blocker_hwnd) = blocker {
         unsafe { verify_post_promote(hwnd, blocker_hwnd) };
     }
 }

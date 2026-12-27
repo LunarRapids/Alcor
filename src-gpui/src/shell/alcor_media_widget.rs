@@ -31,12 +31,13 @@ use windows::Win32::Foundation::{
     CloseHandle, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WAIT_OBJECT_0, WPARAM,
 };
 use windows::Win32::Graphics::Gdi::{
-    GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow, ScreenToClient,
+    BeginPaint, EndPaint, GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO,
+    MonitorFromWindow, PAINTSTRUCT, ScreenToClient,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::{
     CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, CancelWaitableTimer, CreateWaitableTimerExW, INFINITE,
-    SetWaitableTimer,
+    SetWaitableTimer, WaitForSingleObject,
 };
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
@@ -745,14 +746,25 @@ fn run_media_flyout_thread(smtc: Arc<SmtcController>, bridge: Arc<FlyoutBridge>)
     let mut msg = MSG::default();
     let handles = [anim_timer];
     'flyout_loop: loop {
+        let mut drained = 0u32;
         unsafe {
-            while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+            while drained < 64 && PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                drained += 1;
                 if msg.message == WM_QUIT {
                     break 'flyout_loop;
                 }
                 let _ = TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
+        }
+        if drained >= 64 {
+            if ctx.anim_armed
+                && !anim_timer.is_invalid()
+                && unsafe { WaitForSingleObject(anim_timer, 0) } == WAIT_OBJECT_0
+            {
+                ctx.tick_flyout_anim();
+            }
+            continue;
         }
         let wait_res = if !anim_timer.is_invalid() {
             unsafe {
@@ -3529,7 +3541,9 @@ unsafe extern "system" fn flyout_wndproc(
             WM_MOUSEACTIVATE => Some(LRESULT(MA_NOACTIVATE as isize)),
             WM_PAINT => {
                 unsafe {
-                    let _ = windows::Win32::Graphics::Gdi::ValidateRect(Some(hwnd), None);
+                    let mut ps = PAINTSTRUCT::default();
+                    let _ = BeginPaint(hwnd, &mut ps);
+                    let _ = EndPaint(hwnd, &ps);
                 }
                 Some(LRESULT(0))
             }
