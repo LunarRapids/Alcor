@@ -16,6 +16,7 @@ mod kernel_sensors;
 mod memory;
 mod net;
 mod npu;
+pub mod ping;
 #[cfg(windows)]
 mod nvml;
 #[cfg(windows)]
@@ -29,6 +30,7 @@ mod smooth_motion;
 pub mod startup_probe;
 mod support;
 mod vendor_gpu;
+pub mod wifi;
 
 #[cfg(windows)]
 use std::collections::HashSet;
@@ -56,9 +58,13 @@ pub use kernel_sensors::{
 };
 #[cfg(windows)]
 pub use memory::memory_info;
-pub use memory::{MemoryInfo, MemorySensors, MemorySlot, MemoryTemperature, MemoryTiming};
+pub use memory::{
+    MemoryInfo, MemorySensors, MemorySlot, MemoryTemperature, MemoryTiming, decode_jedec_vendor,
+};
 pub use net::{NicInfo, NicStats};
 pub use npu::NpuStats;
+pub use ping::{PingSnapshot, PingTargetMode};
+pub use wifi::WifiInfo;
 pub use sensors::{CpuIdle, CpuPower, MeterPowerOrigin};
 #[cfg(windows)]
 pub use smooth_motion::smooth_motion_enabled;

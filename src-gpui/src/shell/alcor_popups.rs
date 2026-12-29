@@ -14,7 +14,7 @@ use super::alcor_render::{
 use super::taskbar_draw::Painter;
 use alcor_media::lock_keys::{LockKeyEvent, LockKeyKind};
 use crate::settings::PopupPosition;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU8, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
@@ -42,9 +42,11 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
     SetLayeredWindowAttributes, SetTimer, SetWindowDisplayAffinity, SetWindowLongPtrW,
     SetWindowPos, ShowWindow, SystemParametersInfoW, TranslateMessage, WINDOW_DISPLAY_AFFINITY,
-    WM_APP, WM_ERASEBKGND, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_NCHITTEST, WM_PAINT,
-    WM_QUIT, WM_SETCURSOR, WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
-    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    WM_APP, WM_ERASEBKGND, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE,
+    WM_NCHITTEST, WM_PAINT, WM_POINTERCAPTURECHANGED, WM_POINTERDOWN,
+    WM_POINTERACTIVATE, WM_POINTERUP, WM_QUIT, WM_SETCURSOR, WM_TIMER, WNDCLASSW, WS_EX_LAYERED,
+    WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_EX_TRANSPARENT, WS_POPUP, PA_NOACTIVATE, PT_TOUCH,
 };
 use windows::core::{BOOL, PCWSTR, w};
 
@@ -191,6 +193,10 @@ static TEST_OFFSCREEN: AtomicBool = AtomicBool::new(false);
 #[cfg(test)]
 static TEST_LOOP_WAKES: AtomicU32 = AtomicU32::new(0);
 
+thread_local! {
+    static POPUP_TOUCH_PID: std::cell::Cell<Option<(isize, u32)>> = const { std::cell::Cell::new(None) };
+}
+
 fn compute_popup_origin(
     wa: RECT,
     w: i32,
@@ -263,6 +269,7 @@ struct StatusPayload {
     position: PopupPosition,
     actions: Vec<PopupAction>,
     on_body_click: Option<Arc<dyn Fn() + Send + Sync>>,
+    allow_click_in_fullscreen: bool,
 }
 
 impl StatusPayload {
@@ -274,18 +281,19 @@ impl StatusPayload {
         if !self.actions.is_empty() {
             return true;
         }
-        // In fullscreen games, keep body-click toasts strictly click-through so mouse lock/focus
-        // in games (e.g. League of Legends) is NEVER interrupted.
-        !fullscreen && self.on_body_click.is_some()
+        // In fullscreen games, keep DesktopOnly body-click toasts click-through so mouse lock
+        // is never interrupted, while honoring explicit ToastClickMode::Always.
+        self.on_body_click.is_some() && (!fullscreen || self.allow_click_in_fullscreen)
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct RecIndicatorState {
     visible: bool,
     paused: bool,
     elapsed_secs: u64,
     position: PopupPosition,
+    target_monitor: String,
 }
 
 impl Default for RecIndicatorState {
@@ -295,6 +303,7 @@ impl Default for RecIndicatorState {
             paused: false,
             elapsed_secs: 0,
             position: PopupPosition::TopRight,
+            target_monitor: String::new(),
         }
     }
 }
@@ -308,12 +317,14 @@ struct RecCountdownState {
 struct SharedPopups {
     lock_payload: Mutex<Option<LockKeyEvent>>,
     status_queue: Mutex<VecDeque<StatusPayload>>,
+    dismiss_channels: Mutex<Vec<String>>,
     rec_indicator: Mutex<RecIndicatorState>,
     rec_countdown: Mutex<RecCountdownState>,
     lock_duration_ms: AtomicU32,
     lock_position: AtomicU8,
     lock_acrylic: AtomicBool,
     dark_mode: AtomicBool,
+    closed: AtomicBool,
 }
 
 pub struct AlcorPopupsHandle {
@@ -331,12 +342,14 @@ impl AlcorPopupsHandle {
         let shared = Arc::new(SharedPopups {
             lock_payload: Mutex::new(None),
             status_queue: Mutex::new(VecDeque::with_capacity(8)),
+            dismiss_channels: Mutex::new(Vec::new()),
             rec_indicator: Mutex::new(RecIndicatorState::default()),
             rec_countdown: Mutex::new(RecCountdownState::default()),
             lock_duration_ms: AtomicU32::new(lock_duration_ms.clamp(500, 10_000)),
             lock_position: AtomicU8::new(lock_position.as_u8()),
             lock_acrylic: AtomicBool::new(lock_acrylic),
             dark_mode: AtomicBool::new(dark_mode),
+            closed: AtomicBool::new(false),
         });
         let hwnd = Arc::new(AtomicIsize::new(0));
 
@@ -378,12 +391,14 @@ impl AlcorPopupsHandle {
         paused: bool,
         elapsed_secs: u64,
         position: PopupPosition,
+        target_monitor: String,
     ) {
         let next = RecIndicatorState {
             visible,
             paused,
             elapsed_secs,
             position,
+            target_monitor,
         };
         let changed = {
             let mut g = self
@@ -543,6 +558,20 @@ impl AlcorPopupsHandle {
         position: PopupPosition,
         on_body_click: Option<Arc<dyn Fn() + Send + Sync>>,
     ) {
+        self.show_channel_status_ex(channel, text, tone, duration_ms, position, on_body_click, false);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn show_channel_status_ex(
+        &self,
+        channel: impl Into<String>,
+        text: impl Into<String>,
+        tone: StatusTone,
+        duration_ms: u32,
+        position: PopupPosition,
+        on_body_click: Option<Arc<dyn Fn() + Send + Sync>>,
+        allow_click_in_fullscreen: bool,
+    ) {
         let clamped_dur = if duration_ms == 0 {
             0
         } else {
@@ -556,6 +585,7 @@ impl AlcorPopupsHandle {
             position,
             actions: Vec::new(),
             on_body_click,
+            allow_click_in_fullscreen,
         });
     }
 
@@ -604,7 +634,25 @@ impl AlcorPopupsHandle {
             position,
             actions,
             on_body_click: None,
+            allow_click_in_fullscreen: true,
         });
+    }
+
+    pub fn dismiss_channel(&self, channel: &str) {
+        if let Ok(mut list) = self.shared.dismiss_channels.lock() {
+            list.push(channel.to_string());
+        }
+        let raw = self.hwnd.load(Ordering::Acquire);
+        if raw != 0 {
+            unsafe {
+                let _ = PostMessageW(
+                    Some(HWND(raw as *mut _)),
+                    MSG_HIDE_STATUS,
+                    WPARAM(1),
+                    LPARAM(0),
+                );
+            }
+        }
     }
 
     #[allow(dead_code)]
@@ -623,6 +671,7 @@ impl AlcorPopupsHandle {
     }
 
     pub fn close(&self) {
+        self.shared.closed.store(true, Ordering::Release);
         let raw = self.hwnd.swap(0, Ordering::AcqRel);
         if raw != 0 {
             unsafe {
@@ -678,6 +727,9 @@ struct StatusSlot {
     active: Option<StatusPayload>,
     btn_rects: Vec<[f32; 4]>,
     hover_btn: Option<usize>,
+    down_btn: Option<Option<usize>>,
+    tracking_leave: bool,
+    styled_key: Option<(bool, bool)>,
     fullscreen_quiet: bool,
     seq: u64,
 }
@@ -695,6 +747,9 @@ impl StatusSlot {
             active: None,
             btn_rects: Vec::new(),
             hover_btn: None,
+            down_btn: None,
+            tracking_leave: false,
+            styled_key: None,
             fullscreen_quiet: false,
             seq: 0,
         }
@@ -748,16 +803,49 @@ struct PopupsCtx {
 
 thread_local! {
     static POPUPS_PTR: RefCell<*mut PopupsCtx> = const { RefCell::new(std::ptr::null_mut()) };
+    static POPUPS_BORROWED: Cell<bool> = const { Cell::new(false) };
+    /// Lock-free mirror of `(slot_hwnd, is_live_and_interactive)` so synchronous Win32 callbacks
+    /// (`WM_NCHITTEST`, `WM_SETCURSOR`, `WM_MOUSEACTIVATE`) during `SetWindowPos`/`ShowWindow`
+    /// never re-enter `with_popups` and alias `&mut PopupsCtx`.
+    static SLOT_INTERACTIVE: Cell<[(isize, bool); STATUS_SLOT_COUNT]> =
+        const { Cell::new([(0, false); STATUS_SLOT_COUNT]) };
+}
+
+fn set_slot_interactive(idx: usize, hwnd: HWND, interactive: bool) {
+    SLOT_INTERACTIVE.with(|cell| {
+        let mut arr = cell.get();
+        arr[idx] = (hwnd.0 as isize, interactive);
+        cell.set(arr);
+    });
+}
+
+fn is_hwnd_slot_interactive(hwnd: HWND) -> bool {
+    let raw = hwnd.0 as isize;
+    SLOT_INTERACTIVE.with(|cell| {
+        cell.get()
+            .iter()
+            .any(|&(h, inter)| h == raw && inter)
+    })
 }
 
 fn with_popups<R>(f: impl FnOnce(&mut PopupsCtx) -> R) -> Option<R> {
     POPUPS_PTR.with(|cell| {
         let ptr = *cell.borrow();
         if ptr.is_null() {
-            None
-        } else {
-            Some(f(unsafe { &mut *ptr }))
+            return None;
         }
+        let already = POPUPS_BORROWED.with(|b| b.replace(true));
+        if already {
+            return None;
+        }
+        struct ResetBorrow;
+        impl Drop for ResetBorrow {
+            fn drop(&mut self) {
+                POPUPS_BORROWED.with(|b| b.set(false));
+            }
+        }
+        let _guard = ResetBorrow;
+        Some(f(unsafe { &mut *ptr }))
     })
 }
 
@@ -874,7 +962,32 @@ fn run_popups_thread(shared: Arc<SharedPopups>, hwnd_out: Arc<AtomicIsize>) {
     });
     let raw = &mut *ctx as *mut PopupsCtx;
     POPUPS_PTR.with(|c| *c.borrow_mut() = raw);
+    for (i, h) in [s0, s1, s2].into_iter().enumerate() {
+        set_slot_interactive(i, h, false);
+    }
     hwnd_out.store(lock_hwnd.0 as isize, Ordering::Release);
+
+    // Handle close() racing before hwnd_out was published, and drain pre-queued items cleanly.
+    if ctx.shared.closed.load(Ordering::Acquire) {
+        hwnd_out.store(0, Ordering::Release);
+        POPUPS_PTR.with(|c| *c.borrow_mut() = std::ptr::null_mut());
+        drop(ctx);
+        unsafe {
+            if !anim_timer.is_invalid() {
+                let _ = CancelWaitableTimer(anim_timer);
+                let _ = CloseHandle(anim_timer);
+            }
+            for h in [s0, s1, s2, rec_hwnd, countdown_hwnd, lock_hwnd] {
+                if !h.0.is_null() {
+                    let _ = DestroyWindow(h);
+                }
+            }
+        }
+        return;
+    }
+    ctx.drain_status_queue();
+    ctx.update_record_indicator();
+    ctx.update_record_countdown();
 
     let mut msg = MSG::default();
     let handles = [anim_timer];
@@ -925,6 +1038,8 @@ fn run_popups_thread(shared: Arc<SharedPopups>, hwnd_out: Arc<AtomicIsize>) {
 
     hwnd_out.store(0, Ordering::Release);
     POPUPS_PTR.with(|c| *c.borrow_mut() = std::ptr::null_mut());
+    // Drop `ctx` (releasing all IDCompositionTarget handles) BEFORE destroying HWNDs.
+    drop(ctx);
     unsafe {
         if !anim_timer.is_invalid() {
             let _ = CancelWaitableTimer(anim_timer);
@@ -1235,14 +1350,15 @@ impl PopupsCtx {
     }
 
     fn update_record_indicator(&mut self) {
-        let state = *self
+        let state = self
             .shared
             .rec_indicator
             .lock()
-            .unwrap_or_else(|e| e.into_inner());
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         let prev_pos = self.rec_state.position;
         let prev_vis = self.rec_state.visible;
-        self.rec_state = state;
+        self.rec_state = state.clone();
 
         if self.rec_hwnd.0.is_null() {
             return;
@@ -1272,7 +1388,7 @@ impl PopupsCtx {
         }
 
         let dark = self.shared.dark_mode.load(Ordering::Acquire);
-        let (primary_hmon, wa, s) = primary_monitor_info();
+        let (primary_hmon, _mon, wa, s) = monitor_info_for_target(&state.target_monitor);
         let mins = state.elapsed_secs / 60;
         let secs = state.elapsed_secs % 60;
         let time_text = if mins >= 60 {
@@ -1811,6 +1927,8 @@ impl PopupsCtx {
         }
         self.slots[idx].active = Some(payload);
         self.slots[idx].hover_btn = None;
+        self.slots[idx].down_btn = None;
+        set_slot_interactive(idx, self.slots[idx].hwnd, interactive);
         self.build_status_canvas(idx, !in_place, style_changed);
 
         unsafe {
@@ -1869,7 +1987,11 @@ impl PopupsCtx {
 
         self.slots[idx].w = w;
         self.slots[idx].h = h;
-        apply_win11_acrylic_popup(self.slots[idx].hwnd, dark, !fs_quiet);
+        let next_style = (dark, !fs_quiet);
+        if self.slots[idx].styled_key != Some(next_style) {
+            self.slots[idx].styled_key = Some(next_style);
+            apply_win11_acrylic_popup(self.slots[idx].hwnd, dark, !fs_quiet);
+        }
 
         let mut canvas = self.slots[idx].canvas.take().unwrap_or_else(Canvas::empty);
         canvas.reset(w, h);
@@ -2066,10 +2188,22 @@ impl PopupsCtx {
         let all_hidden = matches!(self.lock_anim.phase, AnimPhase::Hidden)
             && matches!(self.countdown_anim.phase, AnimPhase::Hidden)
             && self.slots.iter().all(StatusSlot::is_hidden);
-        if all_hidden {
+        let any_topmost_visible = !matches!(self.lock_anim.phase, AnimPhase::Hidden)
+            || (!matches!(self.countdown_anim.phase, AnimPhase::Hidden)
+                && !self.countdown_fs_quiet)
+            || self
+                .slots
+                .iter()
+                .any(|sl| !sl.is_hidden() && !sl.fullscreen_quiet);
+        if !any_topmost_visible
+            || !alcor_core::qos::is_display_on()
+            || alcor_core::qos::is_session_locked()
+        {
             unsafe {
                 let _ = KillTimer(Some(self.lock_hwnd), TIMER_KEEP_TOPMOST);
             }
+        }
+        if all_hidden {
             if !self.rec_state.visible {
                 if let Some(ref dcomp) = self.lock_dcomp {
                     dcomp.trim();
@@ -2284,6 +2418,10 @@ impl PopupsCtx {
             return;
         }
         let pos = self.slots[idx].active.as_ref().map(|p| p.position);
+        self.slots[idx].hover_btn = None;
+        self.slots[idx].down_btn = None;
+        self.slots[idx].tracking_leave = false;
+        set_slot_interactive(idx, self.slots[idx].hwnd, false);
         self.slots[idx].anim.phase = AnimPhase::Exiting;
         self.slots[idx].anim.started = Instant::now();
         unsafe {
@@ -2321,11 +2459,42 @@ unsafe extern "system" fn popups_wndproc(
             }
             return LRESULT(0);
         }
-        WM_MOUSEACTIVATE
-        | WM_NCHITTEST
-        | WM_SETCURSOR
-        | WM_MOUSEMOVE
+        WM_MOUSEACTIVATE => {
+            return LRESULT(if is_hwnd_slot_interactive(hwnd) {
+                MA_NOACTIVATE as isize
+            } else {
+                MA_NOACTIVATEANDEAT as isize
+            });
+        }
+        WM_POINTERACTIVATE => return LRESULT(PA_NOACTIVATE as isize),
+        WM_NCHITTEST => {
+            return LRESULT(if is_hwnd_slot_interactive(hwnd) {
+                HTCLIENT as isize
+            } else {
+                HTTRANSPARENT as isize
+            });
+        }
+        WM_SETCURSOR => {
+            if !is_hwnd_slot_interactive(hwnd) {
+                return LRESULT(0);
+            }
+            return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
+        }
+        WM_POINTERCAPTURECHANGED => {
+            let pid = (wparam.0 & 0xFFFF) as u32;
+            POPUP_TOUCH_PID.with(|cell| {
+                if cell.get().is_some_and(|(_, p)| p == pid) {
+                    cell.set(None);
+                }
+            });
+            return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
+        }
+        WM_MOUSEMOVE
+        | WM_LBUTTONDOWN
         | WM_LBUTTONUP
+        | windows::Win32::UI::Controls::WM_MOUSELEAVE
+        | WM_POINTERDOWN
+        | WM_POINTERUP
         | MSG_SHOW_LOCK
         | MSG_SHOW_STATUS
         | MSG_HIDE_STATUS
@@ -2338,50 +2507,117 @@ unsafe extern "system" fn popups_wndproc(
 
     let handled = with_popups(|ctx| -> Option<LRESULT> {
         match msg {
-            WM_MOUSEACTIVATE => {
-                let fullscreen = alcor_core::qos::is_fullscreen_active();
-                let interactive = ctx.slot_index_for_hwnd(hwnd).is_some_and(|i| {
-                    ctx.slots[i]
-                        .active
-                        .as_ref()
-                        .is_some_and(|p| p.is_interactive(fullscreen))
-                });
-                Some(LRESULT(if interactive {
-                    MA_NOACTIVATE as isize
-                } else {
-                    MA_NOACTIVATEANDEAT as isize
-                }))
-            }
-            WM_NCHITTEST => {
-                let fullscreen = alcor_core::qos::is_fullscreen_active();
-                let interactive = ctx.slot_index_for_hwnd(hwnd).is_some_and(|i| {
-                    ctx.slots[i]
-                        .active
-                        .as_ref()
-                        .is_some_and(|p| p.is_interactive(fullscreen))
-                });
-                Some(LRESULT(if interactive {
-                    HTCLIENT as isize
-                } else {
-                    HTTRANSPARENT as isize
-                }))
-            }
-            WM_SETCURSOR => {
-                let fullscreen = alcor_core::qos::is_fullscreen_active();
-                let interactive = ctx.slot_index_for_hwnd(hwnd).is_some_and(|i| {
-                    ctx.slots[i]
-                        .active
-                        .as_ref()
-                        .is_some_and(|p| p.is_interactive(fullscreen))
-                });
-                if !interactive {
-                    Some(LRESULT(0))
-                } else {
-                    None
+            WM_POINTERDOWN => {
+                let pid = (wparam.0 & 0xFFFF) as u32;
+                let mut kind =
+                    windows::Win32::UI::WindowsAndMessaging::POINTER_INPUT_TYPE::default();
+                if unsafe {
+                    windows::Win32::UI::Input::Pointer::GetPointerType(pid, &mut kind)
                 }
+                .is_ok()
+                    && kind == PT_TOUCH
+                {
+                    POPUP_TOUCH_PID.with(|cell| {
+                        if cell.get().is_none() {
+                            cell.set(Some((hwnd.0 as isize, pid)));
+                        }
+                    });
+                    return Some(LRESULT(0));
+                }
+                None
+            }
+            WM_POINTERUP => {
+                let pid = (wparam.0 & 0xFFFF) as u32;
+                let cancelled = ((wparam.0 >> 16) & 0x8000) != 0;
+                let matched = POPUP_TOUCH_PID.with(|cell| {
+                    if cell.get() == Some((hwnd.0 as isize, pid)) {
+                        cell.set(None);
+                        true
+                    } else {
+                        false
+                    }
+                });
+                let mut kind =
+                    windows::Win32::UI::WindowsAndMessaging::POINTER_INPUT_TYPE::default();
+                if unsafe {
+                    windows::Win32::UI::Input::Pointer::GetPointerType(pid, &mut kind)
+                }
+                .is_ok()
+                    && kind == PT_TOUCH
+                {
+                    if !matched || cancelled {
+                        return Some(LRESULT(0));
+                    }
+                    if let Some(idx) = ctx.slot_index_for_hwnd(hwnd) {
+                        if !ctx.slots[idx].is_live() {
+                            return Some(LRESULT(0));
+                        }
+                        let fullscreen = alcor_core::qos::is_fullscreen_active();
+                        let interactive = ctx.slots[idx]
+                            .active
+                            .as_ref()
+                            .is_some_and(|p| p.is_interactive(fullscreen));
+                        if !interactive {
+                            return Some(LRESULT(0));
+                        }
+                        let mut pt = POINT {
+                            x: (lparam.0 & 0xFFFF) as i16 as i32,
+                            y: ((lparam.0 >> 16) & 0xFFFF) as i16 as i32,
+                        };
+                        let _ = unsafe {
+                            windows::Win32::Graphics::Gdi::ScreenToClient(hwnd, &mut pt)
+                        };
+                        let x = pt.x as f32;
+                        let y = pt.y as f32;
+                        let hit = ctx.slots[idx]
+                            .btn_rects
+                            .iter()
+                            .position(|[l, t, r, b]| x >= *l && x <= *r && y >= *t && y <= *b);
+                        if let Some(bidx) = hit {
+                            if let Some(cb) = ctx.slots[idx]
+                                .active
+                                .as_ref()
+                                .and_then(|p| p.actions.get(bidx))
+                                .map(|a| a.on_click.clone())
+                            {
+                                ctx.begin_hide_slot(idx);
+                                std::thread::spawn(move || cb());
+                            }
+                        } else if let Some(cb) = ctx.slots[idx]
+                            .active
+                            .as_ref()
+                            .and_then(|p| p.on_body_click.clone())
+                        {
+                            ctx.begin_hide_slot(idx);
+                            std::thread::spawn(move || cb());
+                        }
+                        return Some(LRESULT(0));
+                    }
+                }
+                None
             }
             WM_MOUSEMOVE => {
                 if let Some(idx) = ctx.slot_index_for_hwnd(hwnd) {
+                    if !ctx.slots[idx].is_live() {
+                        return Some(LRESULT(0));
+                    }
+                    if !ctx.slots[idx].tracking_leave {
+                        let mut tme = windows::Win32::UI::Input::KeyboardAndMouse::TRACKMOUSEEVENT {
+                            cbSize: std::mem::size_of::<
+                                windows::Win32::UI::Input::KeyboardAndMouse::TRACKMOUSEEVENT,
+                            >() as u32,
+                            dwFlags: windows::Win32::UI::Input::KeyboardAndMouse::TME_LEAVE,
+                            hwndTrack: hwnd,
+                            dwHoverTime: 0,
+                        };
+                        if unsafe {
+                            windows::Win32::UI::Input::KeyboardAndMouse::TrackMouseEvent(&mut tme)
+                        }
+                        .is_ok()
+                        {
+                            ctx.slots[idx].tracking_leave = true;
+                        }
+                    }
                     let x = (lparam.0 & 0xFFFF) as i16 as f32;
                     let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
                     let hit = ctx.slots[idx]
@@ -2390,20 +2626,60 @@ unsafe extern "system" fn popups_wndproc(
                         .position(|[l, t, r, b]| x >= *l && x <= *r && y >= *t && y <= *b);
                     if hit != ctx.slots[idx].hover_btn {
                         ctx.slots[idx].hover_btn = hit;
+                        if matches!(ctx.slots[idx].anim.phase, AnimPhase::Visible) {
+                            ctx.build_status_canvas(idx, false, false);
+                        }
+                    }
+                    return Some(LRESULT(0));
+                }
+                None
+            }
+            windows::Win32::UI::Controls::WM_MOUSELEAVE => {
+                if let Some(idx) = ctx.slot_index_for_hwnd(hwnd) {
+                    ctx.slots[idx].tracking_leave = false;
+                    ctx.slots[idx].down_btn = None;
+                    if ctx.slots[idx].hover_btn.take().is_some()
+                        && matches!(ctx.slots[idx].anim.phase, AnimPhase::Visible)
+                    {
                         ctx.build_status_canvas(idx, false, false);
                     }
                     return Some(LRESULT(0));
                 }
                 None
             }
-            WM_LBUTTONUP => {
+            WM_LBUTTONDOWN => {
                 if let Some(idx) = ctx.slot_index_for_hwnd(hwnd) {
+                    if !ctx.slots[idx].is_live() {
+                        return Some(LRESULT(0));
+                    }
                     let x = (lparam.0 & 0xFFFF) as i16 as f32;
                     let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
                     let hit = ctx.slots[idx]
                         .btn_rects
                         .iter()
                         .position(|[l, t, r, b]| x >= *l && x <= *r && y >= *t && y <= *b);
+                    ctx.slots[idx].down_btn = Some(hit);
+                    return Some(LRESULT(0));
+                }
+                None
+            }
+            WM_LBUTTONUP => {
+                if let Some(idx) = ctx.slot_index_for_hwnd(hwnd) {
+                    let Some(down_hit) = ctx.slots[idx].down_btn.take() else {
+                        return Some(LRESULT(0));
+                    };
+                    if !ctx.slots[idx].is_live() {
+                        return Some(LRESULT(0));
+                    }
+                    let x = (lparam.0 & 0xFFFF) as i16 as f32;
+                    let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
+                    let hit = ctx.slots[idx]
+                        .btn_rects
+                        .iter()
+                        .position(|[l, t, r, b]| x >= *l && x <= *r && y >= *t && y <= *b);
+                    if hit != down_hit {
+                        return Some(LRESULT(0));
+                    }
                     if let Some(bidx) = hit {
                         if let Some(cb) = ctx.slots[idx]
                             .active
@@ -2427,11 +2703,12 @@ unsafe extern "system" fn popups_wndproc(
                 None
             }
             MSG_SHOW_LOCK => {
-                let ev = *ctx
+                let ev = ctx
                     .shared
                     .lock_payload
                     .lock()
-                    .unwrap_or_else(|e| e.into_inner());
+                    .unwrap_or_else(|e| e.into_inner())
+                    .take();
                 if let Some(ev) = ev {
                     ctx.show_lock(ev);
                 }
@@ -2442,8 +2719,28 @@ unsafe extern "system" fn popups_wndproc(
                 Some(LRESULT(0))
             }
             MSG_HIDE_STATUS => {
-                for idx in 0..STATUS_SLOT_COUNT {
-                    ctx.begin_hide_slot(idx);
+                if wparam.0 == 1 {
+                    let channels: Vec<String> = ctx
+                        .shared
+                        .dismiss_channels
+                        .lock()
+                        .map(|mut v| std::mem::take(&mut *v))
+                        .unwrap_or_default();
+                    for ch in channels {
+                        for idx in 0..STATUS_SLOT_COUNT {
+                            if ctx.slots[idx]
+                                .active
+                                .as_ref()
+                                .is_some_and(|p| p.channel == ch)
+                            {
+                                ctx.begin_hide_slot(idx);
+                            }
+                        }
+                    }
+                } else {
+                    for idx in 0..STATUS_SLOT_COUNT {
+                        ctx.begin_hide_slot(idx);
+                    }
                 }
                 Some(LRESULT(0))
             }
@@ -2482,15 +2779,22 @@ unsafe extern "system" fn popups_wndproc(
                     TIMER_KEEP_TOPMOST => unsafe {
                         let lock_hidden = matches!(ctx.lock_anim.phase, AnimPhase::Hidden);
                         let countdown_hidden =
-                            matches!(ctx.countdown_anim.phase, AnimPhase::Hidden);
-                        let all_slots_hidden = ctx.slots.iter().all(StatusSlot::is_hidden);
-                        if lock_hidden && countdown_hidden && all_slots_hidden {
+                            matches!(ctx.countdown_anim.phase, AnimPhase::Hidden)
+                                || ctx.countdown_fs_quiet;
+                        let any_slot_topmost = ctx
+                            .slots
+                            .iter()
+                            .any(|sl| !sl.is_hidden() && !sl.fullscreen_quiet);
+                        if (lock_hidden && countdown_hidden && !any_slot_topmost)
+                            || !alcor_core::qos::is_display_on()
+                            || alcor_core::qos::is_session_locked()
+                        {
                             let _ = KillTimer(Some(ctx.lock_hwnd), TIMER_KEEP_TOPMOST);
-                        } else if alcor_core::qos::is_display_on() {
+                        } else {
                             if !lock_hidden {
                                 reassert_topmost_if_obscured(ctx.lock_hwnd);
                             }
-                            if !countdown_hidden && !ctx.countdown_fs_quiet {
+                            if !countdown_hidden {
                                 reassert_topmost_if_obscured(ctx.countdown_hwnd);
                             }
                             for sl in &ctx.slots {

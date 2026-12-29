@@ -1631,7 +1631,7 @@ impl Render for Flyout {
             Kind::Monitor => self.monitor_panel(p, window, cx),
             Kind::Media => self.media_panel(p, cx),
             Kind::Cut => self.cut_card(p, window),
-            Kind::Detail => self.detail_card(p, cx),
+            Kind::Detail => self.detail_card(p, window, cx),
         };
         let content = match self.refilled() {
             Some(shown) => content.opacity(shown),
@@ -2083,6 +2083,9 @@ impl Desktop {
 
     /// Closes the flyout, if `kind` (or any) shows, with its fade.
     fn close_tray(&mut self, kind: Option<Kind>, cx: &mut App) {
+        if matches!(kind, None | Some(Kind::Detail) | Some(Kind::Cut)) {
+            crate::shell::clear_taskbar_card_touch_opened();
+        }
         if let Some(Open { window, flyout }) = self.tray.open.clone()
             && flyout.read(cx).showing(kind)
         {

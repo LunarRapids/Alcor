@@ -184,6 +184,7 @@ enum InternalEvent {
     RefreshPlayback,
     RefreshTimeline,
     Command(MediaCommand),
+    Shutdown,
 }
 
 fn run_smtc_loop(
@@ -208,6 +209,7 @@ fn run_smtc_loop(
                     break;
                 }
             }
+            let _ = cmd_forward_tx.send(InternalEvent::Shutdown);
         })
         .ok();
 
@@ -241,7 +243,7 @@ fn run_smtc_loop(
                         _ => 4000,
                     };
                     match ev_rx.recv_timeout(std::time::Duration::from_millis(delay_ms)) {
-                        Err(mpsc::RecvTimeoutError::Disconnected) => {
+                        Err(mpsc::RecvTimeoutError::Disconnected) | Ok(InternalEvent::Shutdown) => {
                             unsafe {
                                 RoUninitialize();
                                 CoUninitialize();
@@ -300,6 +302,7 @@ fn run_smtc_loop(
         let mut need_media = false;
         let mut need_playback = false;
         let mut need_timeline = false;
+        let mut shutdown = false;
         let mut commands = Vec::new();
 
         let mut push_ev = |ev: InternalEvent| match ev {
@@ -308,10 +311,14 @@ fn run_smtc_loop(
             InternalEvent::RefreshPlayback => need_playback = true,
             InternalEvent::RefreshTimeline => need_timeline = true,
             InternalEvent::Command(c) => commands.push(c),
+            InternalEvent::Shutdown => shutdown = true,
         };
         push_ev(first_ev);
         while let Ok(next_ev) = ev_rx.try_recv() {
             push_ev(next_ev);
+        }
+        if shutdown {
+            break;
         }
 
         if need_session {
@@ -453,7 +460,7 @@ fn run_smtc_loop(
                             let start = tl.StartTime().map(|t| t.duration).unwrap_or(0);
                             let pos = tl
                                 .Position()
-                                .map(|t| ((t.duration - start) / 10_000).max(0) as u64)
+                                .map(|t| (t.duration.saturating_sub(start) / 10_000).max(0) as u64)
                                 .unwrap_or(0);
                             let mut w = state.write();
                             w.position_ms = pos;
@@ -481,6 +488,9 @@ fn run_smtc_loop(
     if let Ok(tok) = _cur_token {
         let _ = manager.RemoveCurrentSessionChanged(tok);
     }
+    // Release all WinRT/COM objects strictly BEFORE RoUninitialize/CoUninitialize.
+    drop(active_session);
+    drop(manager);
     drop(wic_factory);
     unsafe {
         RoUninitialize();
@@ -504,11 +514,11 @@ fn update_timeline_only(
     let start = tl.StartTime().map(|t| t.duration).unwrap_or(0);
     let pos = tl
         .Position()
-        .map(|t| ((t.duration - start) / 10_000).max(0) as u64)
+        .map(|t| (t.duration.saturating_sub(start) / 10_000).max(0) as u64)
         .unwrap_or(0);
     let end = tl
         .EndTime()
-        .map(|t| ((t.duration - start) / 10_000).max(0) as u64)
+        .map(|t| (t.duration.saturating_sub(start) / 10_000).max(0) as u64)
         .unwrap_or(0);
     let mut w = state.write();
     if !w.has_session || w.is_blocked {
@@ -568,11 +578,11 @@ fn update_playback_and_timeline(
         let start = tl.StartTime().map(|t| t.duration).unwrap_or(0);
         let pos = tl
             .Position()
-            .map(|t| ((t.duration - start) / 10_000).max(0) as u64)
+            .map(|t| (t.duration.saturating_sub(start) / 10_000).max(0) as u64)
             .unwrap_or(0);
         let end = tl
             .EndTime()
-            .map(|t| ((t.duration - start) / 10_000).max(0) as u64)
+            .map(|t| (t.duration.saturating_sub(start) / 10_000).max(0) as u64)
             .unwrap_or(0);
         (pos, end)
     });
@@ -724,11 +734,11 @@ fn update_state(
         let start = tl.StartTime().map(|t| t.duration).unwrap_or(0);
         let pos = tl
             .Position()
-            .map(|t| ((t.duration - start) / 10_000).max(0) as u64)
+            .map(|t| (t.duration.saturating_sub(start) / 10_000).max(0) as u64)
             .unwrap_or(0);
         let end = tl
             .EndTime()
-            .map(|t| ((t.duration - start) / 10_000).max(0) as u64)
+            .map(|t| (t.duration.saturating_sub(start) / 10_000).max(0) as u64)
             .unwrap_or(0);
         (pos, end)
     } else {
@@ -763,10 +773,11 @@ fn update_state(
 fn read_stream_bytes(
     stream: &windows::Storage::Streams::IRandomAccessStreamWithContentType,
 ) -> Option<Vec<u8>> {
-    let size = stream.Size().ok()? as u32;
-    if size == 0 || size > 16 * 1024 * 1024 {
+    let size_u64 = stream.Size().ok()?;
+    if size_u64 == 0 || size_u64 > 16 * 1024 * 1024 {
         return None;
     }
+    let size = size_u64 as u32;
     let buf = Buffer::Create(size).ok()?;
     let read_buf = stream
         .ReadAsync(&buf, size, InputStreamOptions::ReadAhead)

@@ -486,7 +486,7 @@ impl Desktop {
             .nav
             .drag
             .as_ref()
-            .is_some_and(|(kind, _, _)| kind == "details");
+            .is_some_and(|(kind, _, _, _)| kind == "details");
         let shown = dragging || focus.is_focused(window);
         let grip = div()
             .absolute()
@@ -505,6 +505,7 @@ impl Desktop {
                 grip.opacity(0.)
                     .group_hover("details-splitter", |style| style.opacity(1.))
             });
+        let details_touch_owner = cx.entity().downgrade();
         div()
             .id("details-splitter")
             .group("details-splitter")
@@ -518,6 +519,42 @@ impl Desktop {
             .track_focus(&focus)
             .role(Role::Splitter)
             .aria_label(label("details.resize"))
+            .child(
+                canvas(
+                    |bounds, window, _| {
+                        let hit = Bounds::new(
+                            point(bounds.origin.x - px(8.), bounds.origin.y),
+                            gpui_kit::size(bounds.size.width + px(16.), bounds.size.height),
+                        );
+                        window.insert_hitbox(hit, gpui_kit::HitboxBehavior::Normal)
+                    },
+                    move |_, hitbox, window, _| {
+                        let owner = details_touch_owner.clone();
+                        window.on_mouse_event(move |ev: &TouchDragEvent, phase, window, cx| {
+                            if phase != DispatchPhase::Bubble
+                                || ev.phase != TouchPhase::Started
+                                || window.default_prevented()
+                                || !hitbox.is_hovered(window)
+                            {
+                                return;
+                            }
+                            window.prevent_default();
+                            cx.stop_propagation();
+                            let _ = owner.update(cx, |this, cx| {
+                                this.nav.drag = Some((
+                                    "details".into(),
+                                    ev.start_position,
+                                    this.process.details_width,
+                                    true,
+                                ));
+                                cx.notify();
+                            });
+                        });
+                    },
+                )
+                .absolute()
+                .inset_0(),
+            )
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, event: &MouseDownEvent, window, cx| {
@@ -529,8 +566,12 @@ impl Desktop {
                         );
                         this.prefs.set("detailsWidth", this.process.details_width);
                     } else {
-                        this.nav.drag =
-                            Some(("details".into(), event.position, this.process.details_width));
+                        this.nav.drag = Some((
+                            "details".into(),
+                            event.position,
+                            this.process.details_width,
+                            false,
+                        ));
                     }
                     cx.stop_propagation();
                     cx.notify();
@@ -688,13 +729,17 @@ impl Desktop {
         let win_ctrl = (self.options.fixture.is_none())
             .then(|| self.details_window_control(process.pid, &member_pids, cx))
             .flatten();
+        let audio_ctrl = (self.options.fixture.is_none())
+            .then(|| self.details_audio_control(&process.name, &member_pids, process.path.as_deref(), cx))
+            .flatten();
         let mut body = div()
             .flex()
             .flex_col()
             .child(head)
             .children(leak)
             .child(charts)
-            .children(win_ctrl);
+            .children(win_ctrl)
+            .children(audio_ctrl);
 
         let hosted = self.hosted_service_list(&picked.members);
         if !hosted.is_empty() {
@@ -796,6 +841,111 @@ impl Desktop {
         body.into_any_element()
     }
 
+    /// Embedded per-application audio mute control inside the right-hand Process Inspector
+    /// drawer (appears automatically only when the process/group has an active WASAPI session).
+    fn details_audio_control(
+        &self,
+        title: &str,
+        member_pids: &[u32],
+        exe_path: Option<&str>,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let s = &self.process.audio_summary;
+        let exe_key = exe_path
+            .filter(|p| !p.is_empty())
+            .map(alcor_core::firewall::exe_path_key);
+        let has_direct = member_pids.iter().any(|p| s.active_pids.contains(p));
+        let has_audio = has_direct
+            || exe_key
+                .as_ref()
+                .is_some_and(|k| s.active_exes.contains(k));
+        if !has_audio {
+            return None;
+        }
+        let muted = if has_direct {
+            member_pids
+                .iter()
+                .filter(|p| s.active_pids.contains(p))
+                .all(|p| s.muted_pids.contains(p))
+        } else {
+            exe_key
+                .as_ref()
+                .is_some_and(|k| s.muted_exes.contains(k))
+        };
+        let p = self.nav.palette;
+        let pids_owned = member_pids.to_vec();
+        let exe_owned = exe_path.filter(|p| !p.is_empty()).map(str::to_owned);
+        let name_owned = title.to_owned();
+        let btn = self
+            .btn_small(
+                "inspector-audio-mute",
+                label(if muted {
+                    "processes.audio.unmute"
+                } else {
+                    "processes.audio.mute"
+                }),
+                Some(if muted { "Volume2Icon" } else { "VolumeXIcon" }),
+                if muted { Tone::Accent } else { Tone::Plain },
+            )
+            .flex_shrink_0()
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.act(
+                    FrontendAction::ToggleProcessMute {
+                        pids: pids_owned.clone(),
+                        exe_path: exe_owned.clone(),
+                        name: name_owned.clone(),
+                    },
+                    window,
+                    cx,
+                );
+            }));
+        Some(
+            div()
+                .mt(px(10.))
+                .px(px(10.))
+                .py(px(8.))
+                .rounded(px(8.))
+                .border_1()
+                .border_color(p.stroke)
+                .bg(p.layer)
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(8.))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .text_size(theme::font(12.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(p.ink)
+                        .child(
+                            icon(
+                                if muted { "VolumeXIcon" } else { "Volume2Icon" },
+                                if muted { p.io } else { p.muted },
+                            )
+                            .flex_shrink_0(),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .child(label(if muted {
+                                    "processes.marks.muted"
+                                } else {
+                                    "processes.subprocess.audio"
+                                })),
+                        ),
+                )
+                .child(btn)
+                .into_any_element(),
+        )
+    }
+
     /// Embedded external Window Control section inside the right-hand Process Inspector drawer
     /// (appears automatically for processes or app groups with a controllable visible window).
     fn details_window_control(
@@ -805,15 +955,35 @@ impl Desktop {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let p = self.nav.palette;
-        let hwnd = self
-            .process
-            .picked_window_hwnd
-            .filter(|(p_id, _)| {
-                *p_id == u64::from(pid) || member_pids.iter().any(|&mp| u64::from(mp) == *p_id)
-            })
-            .map(|(_, h)| h)
-            .or_else(|| crate::shell::alcor_window_ctrl::find_primary_window_for_pids(member_pids))?;
-        let win = crate::shell::alcor_window_ctrl::query_window_state(hwnd)?;
+        let picked = self.process.picked_window_hwnd.filter(|(p_id, _)| {
+            *p_id == u64::from(pid) || member_pids.iter().any(|&mp| u64::from(mp) == *p_id)
+        });
+        const WIN_QUERY_TTL: Duration = Duration::from_millis(400);
+        let (hwnd, win) = {
+            let mut cache_slot = self.overlay.inspector_win_cache.borrow_mut();
+            let cache_hit = cache_slot.as_ref().is_some_and(|c| {
+                c.picked == picked
+                    && c.member_pids == member_pids
+                    && c.checked_at.elapsed() < WIN_QUERY_TTL
+            });
+            if !cache_hit {
+                let resolved = picked
+                    .map(|(_, h)| h)
+                    .or_else(|| {
+                        crate::shell::alcor_window_ctrl::find_primary_window_for_pids(member_pids)
+                    })
+                    .and_then(|h| {
+                        crate::shell::alcor_window_ctrl::query_window_state(h).map(|st| (h, st))
+                    });
+                *cache_slot = Some(crate::frontend::state::InspectorWindowCache {
+                    picked,
+                    member_pids: member_pids.to_vec(),
+                    resolved,
+                    checked_at: Instant::now(),
+                });
+            }
+            cache_slot.as_ref()?.resolved.clone()?
+        };
         if !win.controllable {
             return None;
         }
@@ -823,8 +993,13 @@ impl Desktop {
             .filter(|(h, _)| *h == hwnd)
             .map(|(_, v)| v)
             .unwrap_or(win.opacity_pct);
-        let is_modified = win.topmost || cur_opacity < 100;
-        let top_now = win.topmost;
+        let top_now = self
+            .overlay
+            .inspector_win_topmost_preview
+            .filter(|(h, _, at)| *h == hwnd && at.elapsed() < Duration::from_millis(800))
+            .map(|(_, v, _)| v)
+            .unwrap_or(win.topmost);
+        let is_modified = top_now || cur_opacity < 100;
 
         let pin_btn = self
             .btn_small(
@@ -838,16 +1013,22 @@ impl Desktop {
                 if let Err(code) =
                     crate::shell::alcor_window_ctrl::set_window_topmost_async(hwnd, next)
                 {
-                    let key = if code == "protected" {
+                    this.overlay.inspector_win_topmost_preview = None;
+                    this.overlay.inspector_win_cache.borrow_mut().take();
+                    let key = if code == "protected" || code == "unsupported_layered" {
                         "processes.window.protected"
                     } else {
                         "processes.window.accessDenied"
                     };
                     this.notify_toast(widgets::ToastKind::Error, label(key));
-                } else if next
-                    && let Some(main_hwnd) = this.host.hwnd()
-                {
-                    crate::shell::main_wndproc::lift_main_temporarily_topmost(main_hwnd);
+                } else {
+                    this.overlay.inspector_win_topmost_preview = Some((hwnd, next, Instant::now()));
+                    this.overlay.inspector_win_cache.borrow_mut().take();
+                    if next
+                        && let Some(main_hwnd) = this.host.hwnd()
+                    {
+                        crate::shell::main_wndproc::lift_main_temporarily_topmost(main_hwnd);
+                    }
                 }
                 cx.notify();
             }));
@@ -862,6 +1043,8 @@ impl Desktop {
             .inert(!is_modified)
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.overlay.inspector_win_opacity_preview = None;
+                this.overlay.inspector_win_topmost_preview = Some((hwnd, false, Instant::now()));
+                this.overlay.inspector_win_cache.borrow_mut().take();
                 let _ = crate::shell::alcor_window_ctrl::restore_window_async(hwnd);
                 cx.notify();
             }));
@@ -880,18 +1063,23 @@ impl Desktop {
                 this.overlay.inspector_win_opacity_preview = Some((hwnd, pct));
                 let _ = crate::shell::alcor_window_ctrl::set_window_opacity_async(hwnd, pct);
             },
-            move |this, val, _, _| {
+            move |this, val, _, cx| {
                 let pct = val.round().clamp(20.0, 100.0) as u8;
                 this.overlay.inspector_win_opacity_preview = Some((hwnd, pct));
                 if let Err(code) =
                     crate::shell::alcor_window_ctrl::set_window_opacity_async(hwnd, pct)
                 {
-                    let key = if code == "protected" {
+                    this.overlay.inspector_win_opacity_preview = None;
+                    this.overlay.inspector_win_cache.borrow_mut().take();
+                    let key = if code == "protected" || code == "unsupported_layered" {
                         "processes.window.protected"
                     } else {
                         "processes.window.accessDenied"
                     };
                     this.notify_toast(widgets::ToastKind::Error, label(key));
+                    cx.notify();
+                } else {
+                    this.overlay.inspector_win_cache.borrow_mut().take();
                 }
             },
             cx,

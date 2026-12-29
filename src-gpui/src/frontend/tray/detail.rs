@@ -338,9 +338,51 @@ impl Desktop {
                         Some(_) => crate::shell::desk_monitor_rect(),
                         None => crate::shell::taskbar_monitor_rect(),
                     };
+                    let flyout_rect = crate::shell::flyout::rect(flyout.hwnd);
+                    // Touch-opened taskbar detail card stays open until the taskbar monitor
+                    // hides, the user re-taps the monitor, or taps/clicks outside both surfaces.
+                    if flyout.anchor.aside.is_none() && crate::shell::taskbar_card_touch_opened() {
+                        if monitor.is_none() {
+                            crate::shell::clear_taskbar_card_touch_opened();
+                            this.close_tray(None, cx);
+                            return false;
+                        }
+                        let primary_down = unsafe {
+                            use windows::Win32::UI::Input::KeyboardAndMouse::{
+                                GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON,
+                            };
+                            use windows::Win32::UI::WindowsAndMessaging::{
+                                GetSystemMetrics, SM_SWAPBUTTON,
+                            };
+                            let vk = if GetSystemMetrics(SM_SWAPBUTTON) != 0 {
+                                VK_RBUTTON.0 as i32
+                            } else {
+                                VK_LBUTTON.0 as i32
+                            };
+                            (GetAsyncKeyState(vk) as u16 & 0x8000) != 0
+                        };
+                        if primary_down {
+                            // Do not close if the detail card itself is currently the active window
+                            // or cursor/pointer sits inside either the monitor or the detail card.
+                            if !crate::shell::flyout::is_foreground(flyout.hwnd) {
+                                let pt = crate::shell::cursor();
+                                let in_rect = |r: Option<[i32; 4]>| {
+                                    r.is_some_and(|[l, t, ri, b]| {
+                                        pt[0] >= l && pt[0] <= ri && pt[1] >= t && pt[1] <= b
+                                    })
+                                };
+                                if !in_rect(monitor) && !in_rect(Some(flyout_rect)) {
+                                    crate::shell::clear_taskbar_card_touch_opened();
+                                    this.close_tray(None, cx);
+                                    return false;
+                                }
+                            }
+                        }
+                        return true;
+                    }
                     if keep_monitor_card(
                         monitor,
-                        crate::shell::flyout::rect(flyout.hwnd),
+                        flyout_rect,
                         crate::shell::cursor(),
                         &mut away,
                         Instant::now(),
@@ -364,7 +406,12 @@ impl Flyout {
     /// The card of a reading (`Detail`): its device's main value and curve,
     /// three more figures, the applications using it the most, and where
     /// to see more.
-    pub(super) fn detail_card(&self, p: Palette, cx: &mut Context<Self>) -> Div {
+    pub(super) fn detail_card(
+        &self,
+        p: Palette,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let Some(detail) = self.readings.detail.clone() else {
             return div();
         };
@@ -555,11 +602,12 @@ impl Flyout {
                 )
                 .child(div().flex_shrink_0().w(px(MORE)))
             });
+        let touch = window.last_input_was_touch() || crate::shell::taskbar_card_touch_opened();
         let rows = detail
             .listed
             .iter()
             .enumerate()
-            .map(|(index, app)| self.detail_row(index, app, pair, color, p, cx))
+            .map(|(index, app)| self.detail_row(index, app, pair, color, p, touch, cx))
             .collect::<Vec<_>>();
         let empty = detail.listed.is_empty().then(|| {
             div()
@@ -674,6 +722,7 @@ impl Flyout {
         pair: bool,
         color: Hsla,
         p: Palette,
+        touch: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let group: SharedString = format!("detail-row-{index}").into();
@@ -765,7 +814,7 @@ impl Flyout {
             // Clear rather than hidden: a hidden button takes no presses and
             // leaves assistive technology nothing to find.
             .when(open, |more| more.bg(p.press))
-            .when(!open, |more| {
+            .when(!open && !touch, |more| {
                 more.opacity(0.)
                     .group_hover(group.clone(), |style| style.opacity(1.))
             })

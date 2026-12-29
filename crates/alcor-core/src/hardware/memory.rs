@@ -76,6 +76,18 @@ impl MemorySensors {
 #[serde(default, rename_all = "camelCase")]
 pub struct MemorySlot {
     pub locator: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bank_locator: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub manufacturer: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub part_number: Option<String>,
+    /// DRAM die vendor decoded from SPD (e.g. "SK Hynix", "Samsung", "Micron"), only when readable.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dram_manufacturer: Option<String>,
+    /// XMP / EXPO overclock profile flag decoded from SPD (e.g. "XMP 3.0", "EXPO"), only when readable.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub xmp_expo: Option<String>,
     pub populated: bool,
     pub capacity: Option<u64>,
     pub speed: Option<u32>,
@@ -84,6 +96,160 @@ pub struct MemorySlot {
     pub data_width: Option<u16>,
     pub total_width: Option<u16>,
     pub configured_mv: Option<u16>,
+}
+
+impl MemoryInfo {
+    /// Infers the active memory channel count (e.g. 1 = Single, 2 = Dual, 4 = Quad) when
+    /// SMBIOS bank/channel locators clearly distinguish channels; returns `None` if ambiguous.
+    pub fn inferred_channels(&self) -> Option<u32> {
+        let populated: Vec<&MemorySlot> = self.slots.iter().filter(|s| s.populated).collect();
+        if populated.is_empty() {
+            return None;
+        }
+        let mut channels = std::collections::HashSet::<String>::new();
+        for slot in &populated {
+            let ch = slot
+                .bank_locator
+                .as_deref()
+                .and_then(extract_channel_token)
+                .or_else(|| slot.locator.as_deref().and_then(extract_channel_token));
+            if let Some(ch) = ch {
+                channels.insert(ch);
+            }
+        }
+        if !channels.is_empty() {
+            return Some(channels.len() as u32);
+        }
+        // If total_slots >= 2 and only 1 populated, single channel is unambiguous.
+        if populated.len() == 1 && self.slots_total >= 2 {
+            return Some(1);
+        }
+        None
+    }
+}
+
+fn extract_channel_token(text: &str) -> Option<String> {
+    let upper = text.to_ascii_uppercase();
+    for prefix in ["CHANNEL ", "CHANNEL_", "CHANNEL-", "CHANNEL", "CH ", "CH_", "CH-", "CH"] {
+        if let Some(idx) = upper.find(prefix) {
+            let rest = upper[idx + prefix.len()..].trim_start();
+            let tok: String = rest
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric())
+                .collect();
+            if !tok.is_empty() && tok.len() <= 2 {
+                return Some(tok);
+            }
+        }
+    }
+    // Common desktop/laptop labels like "DIMM_A1", "DIMM B2", "P0 CHANNEL A".
+    for word in upper.split(|c: char| !c.is_ascii_alphanumeric()) {
+        if word.len() == 2
+            && matches!(word.as_bytes()[0], b'A'..=b'H')
+            && word.as_bytes()[1].is_ascii_digit()
+        {
+            return Some(word[..1].to_owned());
+        }
+    }
+    None
+}
+
+/// Decodes a JEDEC JEP106 manufacturer ID (`(continuation_count, id_byte_with_or_without_parity)`).
+pub fn decode_jedec_vendor(continuation: u8, id_raw: u8) -> Option<&'static str> {
+    // Strip odd-parity bit 7 so both raw SPD/SMBIOS bytes (e.g. 0xAD, 0xCE) and 7-bit IDs match.
+    let id = id_raw & 0x7F;
+    match (continuation, id) {
+        (0, 0x2C) => Some("Micron"),
+        (0, 0x2D) => Some("SK Hynix"),         // 0xAD & 0x7F
+        (0, 0x4E) => Some("Samsung"),          // 0xCE & 0x7F
+        (0, 0x18) => Some("Kioxia / Toshiba"), // 0x98 & 0x7F
+        (0, 0x1C) => Some("Eon"),
+        (0, 0x3D) => Some("Tektronix"),
+        (0, 0x7F) => None,
+        (1, 0x18) => Some("Kingston"),         // 0x98 & 0x7F
+        (2, 0x1A) => Some("Crucial"),
+        (2, 0x1E) => Some("Corsair"),          // 0x9E & 0x7F
+        (2, 0x7E) => Some("Elpida"),           // 0xFE & 0x7F
+        (3, 0x0B) => Some("Nanya"),            // 0x0B (Bank 4)
+        (3, 0x32) => Some("G.Skill"),
+        (4, 0x4B) => Some("ADATA"),            // 0xCB & 0x7F
+        (4, 0x30) => Some("OCZ"),              // 0xB0 & 0x7F
+        (4, 0x4D) => Some("G.Skill"),          // 0xCD & 0x7F
+        (4, 0x6F) => Some("TeamGroup"),        // 0xEF & 0x7F (Bank 5)
+        (5, 0x02) => Some("Patriot"),
+        (5, 0x51) => Some("Qimonda"),
+        (5, 0x1B) => Some("Crucial"),          // 0x9B & 0x7F
+        (6, 0x14) => Some("Mushkin"),          // 0x94 & 0x7F
+        (7, 0x32) => Some("Winbond"),
+        (8, 0x18) => Some("CXMT"),             // 0x98 & 0x7F
+        _ => None,
+    }
+}
+
+/// Normalizes a raw SMBIOS manufacturer string (often a 4-digit hex JEDEC code or vendor string).
+fn normalize_manufacturer(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.contains("hynix") || lower == "01ad" || lower == "80ad" || lower == "ad00000000000000" {
+        return Some("SK Hynix".to_owned());
+    }
+    if lower.contains("samsung") || lower == "01ce" || lower == "80ce" || lower == "ce00000000000000" {
+        return Some("Samsung".to_owned());
+    }
+    if lower.contains("micron") || lower == "012c" || lower == "802c" || lower == "2c00000000000000" {
+        return Some("Micron".to_owned());
+    }
+    if lower.contains("kingston") || lower == "0198" || lower == "9801" {
+        return Some("Kingston".to_owned());
+    }
+    if lower.contains("corsair") || lower == "029e" || lower == "02fe" {
+        return Some("Corsair".to_owned());
+    }
+    if lower.contains("g.skill") || lower.contains("gskill") || lower == "04cd" {
+        return Some("G.Skill".to_owned());
+    }
+    if lower.contains("crucial") {
+        return Some("Crucial".to_owned());
+    }
+    if lower.contains("nanya") || lower == "030b" || lower == "830b" {
+        return Some("Nanya".to_owned());
+    }
+    if lower.contains("cxmt") || lower.contains("changxin") || lower == "0918" || lower == "8918" {
+        return Some("CXMT".to_owned());
+    }
+    if lower.contains("adata") || lower == "04cb" {
+        return Some("ADATA".to_owned());
+    }
+    if lower.contains("team") {
+        return Some("TeamGroup".to_owned());
+    }
+    if lower.contains("elpida") {
+        return Some("Elpida".to_owned());
+    }
+    // Check 4-char hex JEDEC code like "80AD" or "0198".
+    if trimmed.len() == 4 && trimmed.chars().all(|c| c.is_ascii_hexdigit()) {
+        if let Ok(val) = u16::from_str_radix(trimmed, 16) {
+            let bank = ((val >> 8) as u8) & 0x7F;
+            let id = (val & 0xFF) as u8;
+            if let Some(vendor) = decode_jedec_vendor(bank, id) {
+                return Some(vendor.to_owned());
+            }
+            if bank > 0
+                && let Some(vendor) = decode_jedec_vendor(bank - 1, id)
+            {
+                return Some(vendor.to_owned());
+            }
+        }
+        return None;
+    }
+    // Reject all-hex/all-zero garbage strings like "0000", "FFFFFFFF".
+    if trimmed.chars().all(|c| c == '0' || c == 'F' || c == 'f') {
+        return None;
+    }
+    Some(trimmed.to_owned())
 }
 
 #[cfg(windows)]
@@ -166,28 +332,53 @@ fn read_memory_device(d: &[u8], strings: &[u8], info: &mut MemoryInfo) {
     };
     info.slots_total += 1;
     let size = u16_at(0x0C).unwrap_or(0);
-    let locator = d[0x10]
-        .checked_sub(1)
-        .and_then(|index| strings.split(|&b| b == 0).nth(index as usize))
-        .and_then(|b| std::str::from_utf8(b).ok())
-        .map(str::trim)
-        .filter(|s| {
-            !s.is_empty()
-                && s.len() <= 64
-                && !s.chars().any(char::is_control)
-                && ![
-                    "unknown",
-                    "not specified",
-                    "none",
-                    "default string",
-                    "to be filled by o.e.m.",
-                ]
-                .iter()
-                .any(|x| s.eq_ignore_ascii_case(x))
-        })
-        .map(str::to_owned);
+    let smbios_str = |offset: usize| -> Option<String> {
+        let idx = *d.get(offset)?;
+        idx.checked_sub(1)
+            .and_then(|index| strings.split(|&b| b == 0).nth(index as usize))
+            .and_then(|b| std::str::from_utf8(b).ok())
+            .map(str::trim)
+            .filter(|s| {
+                !s.is_empty()
+                    && s.len() <= 64
+                    && !s.chars().any(char::is_control)
+                    && ![
+                        "unknown",
+                        "not specified",
+                        "none",
+                        "no dimm",
+                        "empty",
+                        "undefined",
+                        "default string",
+                        "to be filled by o.e.m.",
+                        "manufacturer",
+                        "partnum",
+                        "part number",
+                        "sernum",
+                        "00000000",
+                        "0000",
+                    ]
+                    .iter()
+                    .any(|x| s.eq_ignore_ascii_case(x))
+            })
+            .map(str::to_owned)
+    };
+    let locator = smbios_str(0x10);
+    let bank_locator = smbios_str(0x11);
+    let raw_manufacturer = smbios_str(0x17).and_then(|m| normalize_manufacturer(&m));
+    // SMBIOS 3.2+ Type 17 offset 0x2C: Module Manufacturer ID (JEP106 continuation + code).
+    let jedec_module_vendor = u16_at(0x2C).and_then(|id| {
+        let cont = (id & 0x7F) as u8;
+        let code = ((id >> 8) & 0xFF) as u8;
+        decode_jedec_vendor(cont, code).map(str::to_owned)
+    });
+    let manufacturer = raw_manufacturer.or(jedec_module_vendor);
+    let part_number = smbios_str(0x1A).filter(|p| !p.chars().all(|c| c == '0' || c == '-'));
     let mut slot = MemorySlot {
         locator,
+        bank_locator,
+        manufacturer,
+        part_number,
         populated: size != 0,
         ..Default::default()
     };
@@ -302,5 +493,21 @@ mod tests {
         parse_table(&raw, &mut info);
         assert_eq!(info.slots[0].speed, Some(84000));
         assert_eq!(info.speed, Some(70000));
+    }
+
+    #[test]
+    fn jedec_vendor_decodes_parity_and_stripped_ids() {
+        assert_eq!(decode_jedec_vendor(0, 0xAD), Some("SK Hynix"));
+        assert_eq!(decode_jedec_vendor(0, 0x2D), Some("SK Hynix"));
+        assert_eq!(decode_jedec_vendor(0, 0xCE), Some("Samsung"));
+        assert_eq!(decode_jedec_vendor(0, 0x4E), Some("Samsung"));
+        assert_eq!(decode_jedec_vendor(0, 0x2C), Some("Micron"));
+        assert_eq!(decode_jedec_vendor(1, 0x98), Some("Kingston"));
+        assert_eq!(decode_jedec_vendor(2, 0x9E), Some("Corsair"));
+        assert_eq!(decode_jedec_vendor(3, 0x0B), Some("Nanya"));
+        assert_eq!(decode_jedec_vendor(4, 0xCD), Some("G.Skill"));
+        assert_eq!(decode_jedec_vendor(4, 0xEF), Some("TeamGroup"));
+        assert_eq!(decode_jedec_vendor(5, 0x9B), Some("Crucial"));
+        assert_eq!(decode_jedec_vendor(8, 0x98), Some("CXMT"));
     }
 }

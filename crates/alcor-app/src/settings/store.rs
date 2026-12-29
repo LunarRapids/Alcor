@@ -179,7 +179,11 @@ impl SettingsStore {
     }
 
     pub fn get(&self) -> Settings {
-        self.current.lock().unwrap().settings.clone()
+        self.current
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .settings
+            .clone()
     }
 
     /// Whether the file that is there could not be read at start: the
@@ -217,12 +221,12 @@ impl SettingsStore {
     /// the file takes to reach the disk: not for the interface thread.
     pub fn update(&self, f: impl FnOnce(&mut Settings)) -> std::io::Result<Settings> {
         self.writable()?;
-        let mut written = self.saving.lock().unwrap();
+        let mut written = self.saving.lock().unwrap_or_else(|e| e.into_inner());
         let (mut next, revision) = self.copy();
         f(&mut next);
         write(&self.path, &saved(&next)?)?;
         *written = revision;
-        let mut current = self.current.lock().unwrap();
+        let mut current = self.current.lock().unwrap_or_else(|e| e.into_inner());
         for change in current.since_copy.drain(..) {
             change(&mut next);
         }
@@ -234,7 +238,7 @@ impl SettingsStore {
     /// readers see the change before it is saved. `save` writes it, off that
     /// thread; a save in progress does not undo it.
     pub fn change(&self, f: impl Fn(&mut Settings) + Send + 'static) -> Unsaved {
-        let mut current = self.current.lock().unwrap();
+        let mut current = self.current.lock().unwrap_or_else(|e| e.into_inner());
         f(&mut current.settings);
         if !self.unread() {
             current.since_copy.push(Box::new(f));
@@ -249,7 +253,7 @@ impl SettingsStore {
     /// the next save writes it.
     pub fn save(&self, change: &Unsaved) -> std::io::Result<()> {
         self.writable()?;
-        let mut written = self.saving.lock().unwrap();
+        let mut written = self.saving.lock().unwrap_or_else(|e| e.into_inner());
         if *written >= change.0 {
             return Ok(());
         }
@@ -262,7 +266,11 @@ impl SettingsStore {
     /// Writes what `change` has changed and the file has yet to reach, as
     /// the process ends; waits for a save in progress.
     pub fn flush(&self) -> std::io::Result<()> {
-        let revision = self.current.lock().unwrap().revision;
+        let revision = self
+            .current
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .revision;
         self.save(&Unsaved(revision))
     }
 
@@ -270,7 +278,7 @@ impl SettingsStore {
     /// reaches the file with the next save. Does not wait for one in
     /// progress.
     pub fn amend(&self, f: impl Fn(&mut Settings) + Send + 'static) {
-        let mut current = self.current.lock().unwrap();
+        let mut current = self.current.lock().unwrap_or_else(|e| e.into_inner());
         f(&mut current.settings);
         if !self.unread() {
             current.since_copy.push(Box::new(f));
@@ -281,7 +289,7 @@ impl SettingsStore {
     /// `saving` copies, so the changes made before are in the copy and no
     /// longer needed on top of it.
     fn copy(&self) -> (Settings, u64) {
-        let mut current = self.current.lock().unwrap();
+        let mut current = self.current.lock().unwrap_or_else(|e| e.into_inner());
         current.since_copy.clear();
         (current.settings.clone(), current.revision)
     }

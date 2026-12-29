@@ -148,6 +148,12 @@ product_icons! {
     "OrderIcon" => ListOrdered,
     "SortAscendingIcon" => ArrowUpNarrowWide,
     "SortDescendingIcon" => ArrowDownWideNarrow,
+    "VolumeXIcon" => VolumeX,
+    "Volume2Icon" => Volume2,
+    "WifiOffIcon" => WifiOff,
+    "ShieldBanIcon" => ShieldBan,
+    "ClockIcon" => Clock,
+    "SaveIcon" => Save,
     // The catalog keeps GitHub's solid mark under this name, not a line icon.
     "GithubIcon" => Github,
 }

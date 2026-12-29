@@ -1349,6 +1349,7 @@ pub struct Window {
     pub(crate) window_profiler: profiler::WindowProfiler,
     last_input_modality: InputModality,
     touch_gestures: TouchGestureRecognizer,
+    touch_momentum_scheduled: bool,
     touch_prediction_enabled: bool,
     long_press_timer: Option<Task<()>>,
     long_press_capture: Option<EntityId>,
@@ -2360,6 +2361,11 @@ impl Window {
                 handle
                     .update(&mut cx, |_, window, cx| {
                         window.active.set(active);
+                        if !active
+                            && let Some(gesture) = window.touch_gestures.cancel_momentum()
+                        {
+                            window.dispatch_recognized_touch_gesture(gesture, cx);
+                        }
                         window.modifiers = window.platform_window.modifiers();
                         window.capslock = window.platform_window.capslock();
                         window
@@ -2666,6 +2672,7 @@ impl Window {
                     .gestures()
                     .map_or_else(GestureTuning::default, |gestures| gestures.tuning()),
             ),
+            touch_momentum_scheduled: false,
             touch_prediction_enabled: true,
             long_press_timer: None,
             long_press_capture: None,
@@ -6476,6 +6483,8 @@ impl Window {
                 PlatformInput::MousePressure(mouse_pressure)
             }
             PlatformInput::MouseExited(mouse_exited) => {
+                self.mouse_position = mouse_exited.position;
+                self.mouse_hit_test = HitTest::default();
                 self.modifiers = mouse_exited.modifiers;
                 PlatformInput::MouseExited(mouse_exited)
             }
@@ -6795,7 +6804,12 @@ impl Window {
     }
 
     fn schedule_touch_momentum_tick(&mut self) {
+        if self.touch_momentum_scheduled {
+            return;
+        }
+        self.touch_momentum_scheduled = true;
         self.on_next_frame(|window, cx| {
+            window.touch_momentum_scheduled = false;
             if let Some(gesture) = window.touch_gestures.tick_momentum() {
                 window.dispatch_recognized_touch_gesture(gesture, cx);
             }

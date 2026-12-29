@@ -13,7 +13,8 @@ use windows::Win32::Media::MediaFoundation::{
     CODECAPI_AVEncVideoForceKeyFrame, ICodecAPI, IMFActivate, IMFAsyncCallback,
     IMFAsyncCallback_Impl, IMFAsyncResult, IMFDXGIDeviceManager, IMFMediaBuffer,
     IMFMediaEventGenerator, IMFSample, IMFTransform, MEError, METransformHaveOutput,
-    METransformNeedInput, MF_E_TRANSFORM_NEED_MORE_INPUT, MF_E_TRANSFORM_STREAM_CHANGE,
+    METransformNeedInput, MF_E_NOTACCEPTING, MF_E_TRANSFORM_NEED_MORE_INPUT,
+    MF_E_TRANSFORM_STREAM_CHANGE,
     MF_MT_AVG_BITRATE, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE,
     MF_MT_MPEG_SEQUENCE_HEADER, MF_MT_MPEG2_PROFILE, MF_MT_PIXEL_ASPECT_RATIO, MF_MT_SUBTYPE,
     MF_MT_TRANSFER_FUNCTION, MF_MT_VIDEO_NOMINAL_RANGE, MF_MT_VIDEO_PRIMARIES, MF_MT_YUV_MATRIX,
@@ -342,22 +343,36 @@ impl HardwareVideoEncoder {
 
             // Start async event subscription BEFORE NotifyStartOfStream so the initial
             // METransformNeedInput events are captured immediately with zero polling delay.
-            let async_hub = if is_async {
+            // Use a drop guard so if ProcessMessage fails below, the cyclic Arc/COM refs
+            // inside AsyncEventHub are broken before returning Err.
+            struct AsyncHubGuard(Option<Arc<AsyncEventHub>>);
+            impl Drop for AsyncHubGuard {
+                fn drop(&mut self) {
+                    if let Some(hub) = self.0.take() {
+                        hub.shutdown();
+                    }
+                }
+            }
+            let mut async_hub_guard = AsyncHubGuard(if is_async {
                 if let Ok(ev_gen) = mft.cast::<IMFMediaEventGenerator>() {
                     let hub = AsyncEventHub::new(ev_gen.clone());
                     let cb: IMFAsyncCallback = MftEventCallback { hub: hub.clone() }.into();
                     *hub.callback.lock() = Some(SendCom(cb.clone()));
-                    ev_gen.BeginGetEvent(&cb, None)?;
+                    if let Err(e) = ev_gen.BeginGetEvent(&cb, None) {
+                        hub.shutdown();
+                        return Err(e.into());
+                    }
                     Some(hub)
                 } else {
                     None
                 }
             } else {
                 None
-            };
+            });
 
             mft.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0)?;
             mft.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0)?;
+            let async_hub = async_hub_guard.0.take();
 
             Ok(Self {
                 mft: Some(mft),
@@ -509,10 +524,16 @@ impl HardwareVideoEncoder {
 
                 if got_token {
                     if let Err(e) = mft.ProcessInput(0, &sample, 0) {
-                        // Return token if MFT rejected temporarily so we never starve future frames.
-                        let mut c = hub.counts.lock();
-                        c.need_input = c.need_input.saturating_add(1);
-                        log::warn!("Hardware MFT ProcessInput error: {e}");
+                        if e.code() == MF_E_NOTACCEPTING {
+                            // Transient backpressure: return token so future frames don't starve.
+                            let mut c = hub.counts.lock();
+                            c.need_input = c.need_input.saturating_add(1);
+                            log::warn!("Hardware MFT ProcessInput MF_E_NOTACCEPTING: {e}");
+                        } else {
+                            // Fatal error (e.g. DXGI_ERROR_DEVICE_REMOVED / GPU TDR): propagate
+                            // so the capture loop rebuilds the D3D11 device & encoder cleanly.
+                            return Err(e.into());
+                        }
                     }
                 }
 

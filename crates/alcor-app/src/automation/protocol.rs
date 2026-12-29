@@ -11,7 +11,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-pub const PROTOCOL: u32 = 2;
+pub const PROTOCOL: u32 = 3;
 /// The longest request the instance reads.
 pub const MAX_REQUEST: usize = 64 * 1024;
 /// The longest reply the bridge reads.
@@ -60,6 +60,16 @@ pub enum Query {
     StutterTraceSummary,
     HealthAudit,
     MonitorLayout,
+    Connections {
+        /// `all` | `listen` | `external`
+        exposure: Option<String>,
+        limit: usize,
+    },
+    NetworkStatus,
+    RecentSystemEvents {
+        days: u32,
+        limit: usize,
+    },
     ConfigureDesktopMonitor {
         payload: Value,
     },
@@ -88,41 +98,60 @@ pub fn is_mcp_protected_process(pid: u32, name: &str) -> bool {
     if pid <= 4 || pid == std::process::id() {
         return true;
     }
-    let lower = name.trim().to_ascii_lowercase();
-    matches!(
-        lower.as_str(),
-        "" | "system"
-            | "system idle process"
-            | "registry"
-            | "memory compression"
-            | "secure system"
-            | "smss.exe"
-            | "csrss.exe"
-            | "wininit.exe"
-            | "winlogon.exe"
-            | "services.exe"
-            | "lsass.exe"
-            | "lsaiso.exe"
-            | "svchost.exe"
-            | "dwm.exe"
-            | "fontdrvhost.exe"
-            | "sihost.exe"
-            | "explorer.exe"
-            | "ntoskrnl.exe"
-            | "lockapp.exe"
-            | "logonui.exe"
-            | "taskmgr.exe"
-            | "msmpeng.exe"
-            | "nissrv.exe"
-            | "securityhealthservice.exe"
-            | "werfault.exe"
-            | "alcor.exe"
-            | "alcor-admin.exe"
-            | "alcor-service.exe"
-            | "argus.exe"
-            | "argus-admin.exe"
-            | "argus-service.exe"
-    )
+    // Reject delimiter-smuggling or multi-entry payloads immediately.
+    if name.contains(',') || name.contains(';') {
+        return true;
+    }
+    let stripped = name
+        .trim()
+        .trim_matches('"')
+        .trim()
+        .rsplit(['\\', '/'])
+        .next()
+        .unwrap_or("");
+    let no_ads = stripped.split(':').next().unwrap_or(stripped);
+    let clean = no_ads.trim_end_matches(['.', ' ']).to_ascii_lowercase();
+    let check_one = |s: &str| {
+        matches!(
+            s,
+            "" | "system"
+                | "system idle process"
+                | "registry"
+                | "memory compression"
+                | "secure system"
+                | "smss.exe"
+                | "csrss.exe"
+                | "wininit.exe"
+                | "winlogon.exe"
+                | "services.exe"
+                | "lsass.exe"
+                | "lsaiso.exe"
+                | "svchost.exe"
+                | "dwm.exe"
+                | "fontdrvhost.exe"
+                | "sihost.exe"
+                | "explorer.exe"
+                | "ntoskrnl.exe"
+                | "lockapp.exe"
+                | "logonui.exe"
+                | "taskmgr.exe"
+                | "msmpeng.exe"
+                | "mpdefendercoreservice.exe"
+                | "nissrv.exe"
+                | "securityhealthservice.exe"
+                | "trustedinstaller.exe"
+                | "werfault.exe"
+                | "alcor.exe"
+                | "alcor-admin.exe"
+                | "alcor-service.exe"
+                | "alcor-taskmgr-ui.exe"
+                | "argus.exe"
+                | "argus-admin.exe"
+                | "argus-service.exe"
+                | "argus-taskmgr-ui.exe"
+        )
+    };
+    check_one(&clean) || (!clean.ends_with(".exe") && check_one(&format!("{clean}.exe")))
 }
 
 /// Hardcoded backend safety redline: Windows core & Alcor services that MCP AI clients

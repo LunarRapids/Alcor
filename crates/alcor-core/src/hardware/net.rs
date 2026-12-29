@@ -95,6 +95,10 @@ pub struct NicStats {
     pub rx: u64,
     #[serde(deserialize_with = "crate::serde_intern::flex_u64")]
     pub tx: u64,
+    /// Live Wi-Fi radio metrics (signal %, RSSI, band, channel, PHY, link rates).
+    /// Strictly `None` for non-Wi-Fi adapters (and `wlanapi.dll` is never called on Ethernet-only PCs).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wifi: Option<super::wifi::WifiInfo>,
 }
 
 #[cfg(windows)]
@@ -104,6 +108,8 @@ pub(crate) struct NicTracker {
     infos: HashMap<u64, Arc<NicInfo>>,
     addresses: HashMap<u64, (Vec<String>, Vec<String>)>,
     addresses_at: Option<Instant>,
+    wifi_cache: HashMap<String, super::wifi::WifiInfo>,
+    wifi_at: Option<Instant>,
     last: Option<Instant>,
 }
 
@@ -116,6 +122,8 @@ impl NicTracker {
             infos: HashMap::new(),
             addresses: HashMap::new(),
             addresses_at: None,
+            wifi_cache: HashMap::new(),
+            wifi_at: None,
             last: None,
         }
     }
@@ -134,16 +142,26 @@ impl NicTracker {
             self.infos.clear(); // rebuilt below with fresh addresses
         }
 
+        struct MibTableGuard(*mut MIB_IF_TABLE2);
+        impl Drop for MibTableGuard {
+            fn drop(&mut self) {
+                if !self.0.is_null() {
+                    unsafe { FreeMibTable(self.0.cast()) };
+                }
+            }
+        }
         let mut table: *mut MIB_IF_TABLE2 = std::ptr::null_mut();
         if unsafe { GetIfTable2(&mut table) }.is_err() || table.is_null() {
             return Vec::new();
         }
+        let _table_guard = MibTableGuard(table);
         let rows = unsafe {
             std::slice::from_raw_parts((*table).Table.as_ptr(), (*table).NumEntries as usize)
         };
 
         let mut out = Vec::with_capacity(self.prev.len().max(4));
         self.next_prev.clear();
+        let mut has_wifi = false;
         for row in rows {
             if !wanted(row) {
                 continue;
@@ -154,6 +172,9 @@ impl NicTracker {
                 .entry(luid)
                 .or_insert_with(|| Arc::new(describe(row, self.addresses.get(&luid))))
                 .clone();
+            if info.kind == "wifi" {
+                has_wifi = true;
+            }
             let (rx, tx) = match (self.prev.get(&luid), secs) {
                 (Some(&(pin, pout)), Some(s)) if s > 0.0 => (
                     (row.InOctets.saturating_sub(pin) as f64 / s) as u64,
@@ -162,10 +183,34 @@ impl NicTracker {
                 _ => (0, 0),
             };
             self.next_prev.insert(luid, (row.InOctets, row.OutOctets));
-            out.push(NicStats { info, rx, tx });
+            out.push(NicStats {
+                info,
+                rx,
+                tx,
+                wifi: None,
+            });
         }
-        unsafe { FreeMibTable(table.cast()) };
+        drop(_table_guard);
         std::mem::swap(&mut self.prev, &mut self.next_prev);
+
+        // Zero overhead on Ethernet-only PCs: only query wlanapi when an active Wi-Fi NIC is up.
+        if has_wifi {
+            if self
+                .wifi_at
+                .is_none_or(|t| t.elapsed() >= Duration::from_secs(3))
+            {
+                self.wifi_cache = super::wifi::query_wifi_by_guid();
+                self.wifi_at = Some(now);
+            }
+            for nic in &mut out {
+                if nic.info.kind == "wifi" {
+                    nic.wifi = self.wifi_cache.get(&nic.info.history_guid).cloned();
+                }
+            }
+        } else if !self.wifi_cache.is_empty() {
+            self.wifi_cache.clear();
+            self.wifi_at = None;
+        }
 
         // Physical adapters first, busiest-capable first.
         out.sort_by_key(|n| {
@@ -191,7 +236,7 @@ mod ops {
         if filter || row.Type == IF_TYPE_LOOPBACK || row.OperStatus != IfOperStatusUp {
             return false;
         }
-        hardware || row.InOctets + row.OutOctets > 0
+        hardware || row.InOctets > 0 || row.OutOctets > 0
     }
 
     pub(super) fn describe(
@@ -219,7 +264,19 @@ mod ops {
                 IF_TYPE_WIFI => "wifi",
                 _ => "other",
             },
-            link_speed: row.ReceiveLinkSpeed.max(row.TransmitLinkSpeed),
+            link_speed: {
+                let rx_spd = if row.ReceiveLinkSpeed == u64::MAX {
+                    0
+                } else {
+                    row.ReceiveLinkSpeed
+                };
+                let tx_spd = if row.TransmitLinkSpeed == u64::MAX {
+                    0
+                } else {
+                    row.TransmitLinkSpeed
+                };
+                rx_spd.max(tx_spd)
+            },
             mac,
             ipv4,
             ipv6,
@@ -266,8 +323,10 @@ mod ops {
             while !u.is_null() {
                 let ua = unsafe { &*u };
                 let sa = ua.Address.lpSockaddr;
-                let len = ua.Address.iSockaddrLength as usize;
-                if !sa.is_null() && len >= 8 {
+                if let Ok(len) = usize::try_from(ua.Address.iSockaddrLength)
+                    && !sa.is_null()
+                    && len >= 8
+                {
                     let bytes = unsafe { std::slice::from_raw_parts(sa as *const u8, len) };
                     let family = u16::from_le_bytes([bytes[0], bytes[1]]);
                     if family == AF_INET.0 && len >= 8 {

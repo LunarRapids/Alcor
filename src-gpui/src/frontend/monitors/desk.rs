@@ -88,6 +88,7 @@ pub(in crate::frontend) struct XboxExtras {
     pub minimal_form: crate::settings::MinimalLayoutForm,
     pub minimal_strip_groups: Vec<crate::settings::MinimalStripGroup>,
     pub minimal_strip_separator: bool,
+    pub clock_show_seconds: bool,
     /// Per-GPU used VRAM in GB (Task Manager order) for Minimal Mode clean `GB` display.
     pub gpu_vram_used_gb: Vec<Option<f64>>,
 }
@@ -472,10 +473,10 @@ fn cat_of_metric(m: Metric) -> &'static str {
         | Metric::GpuFan => "gpu",
         Metric::Memory | Metric::MemoryUsed | Metric::MemoryTemperature => "memory",
         Metric::Disk | Metric::DiskActive | Metric::DiskTemperature => "disk",
-        Metric::Network => "network",
+        Metric::Network | Metric::NetworkPing => "network",
         Metric::BoardFan => "board",
         Metric::Battery | Metric::BatteryPower | Metric::BatteryRemaining => "battery",
-        Metric::Uptime => "other",
+        Metric::Uptime | Metric::Clock => "other",
         Metric::Frametime => "fps",
     }
 }
@@ -523,10 +524,12 @@ fn clean_metric_label(m: Metric) -> String {
         Metric::Disk => label("components.alcor.desk.rw"),
         Metric::DiskActive => label("components.alcor.desk.activeTime"),
         Metric::Network => label("components.alcor.desk.netIo"),
+        Metric::NetworkPing => label("components.metric.networkPing.short"),
         Metric::Battery => label("components.metric.battery.option"),
         Metric::BatteryPower => label("components.metric.batteryPower.option"),
         Metric::BatteryRemaining => label("components.metric.batteryRemaining.option"),
         Metric::Uptime => label("components.alcor.desk.uptime"),
+        Metric::Clock => label("components.metric.clock.short"),
         Metric::Frametime => label("components.metrics.fpsFrametime"),
     }
 }
@@ -540,6 +543,9 @@ fn metric_full_title(m: Metric, gpu_idx: Option<usize>, multi_gpu: bool) -> Stri
     }
     if m == Metric::Battery {
         return crate::frontend::theme::label("components.metric.battery.name");
+    }
+    if m == Metric::Clock {
+        return crate::frontend::theme::label("components.metric.clock.name");
     }
     let cat = if let Some(idx) = gpu_idx
         && multi_gpu
@@ -1120,6 +1126,7 @@ fn minimal_group_icon(
         "fps" => "GaugeIcon",
         "board" => "GaugeIcon",
         "battery" => "BatteryIcon",
+        "other" => "ClockIcon",
         _ => "TimerIcon",
     };
     let icon_el = crate::frontend::theme::icon(icon_name, accent).size(px(size_px));
@@ -1204,6 +1211,9 @@ fn minimal_strip_slot_widths(mk: &str, val_fs: f32, unit_fs: f32) -> (f32, f32) 
         "fps_frametime" => ((val_fs * 2.05).round(), (unit_fs * 1.25).round()),
         "fps_api" => ((val_fs * 2.40).round(), 0.0),
         "disk" | "network" => ((val_fs * 2.30).round(), (unit_fs * 2.15).round()),
+        "networkPing" => ((val_fs * 2.10).round(), (unit_fs * 1.35).round()),
+        "clock" => ((val_fs * 2.95).round(), 0.0),
+        "clock_sec" => ((val_fs * 4.65).round(), 0.0),
         "batteryRemaining" => ((val_fs * 3.15).round(), 0.0),
         _ => ((val_fs * 1.85).round(), (unit_fs * 1.15).round()),
     }
@@ -1354,9 +1364,11 @@ fn minimal_strip_panel(
     let val_fs = (12.5 * scale).round();
     let unit_fs = (val_fs * 0.78).max(9.0).round();
     let icon_sz = (14.0 * scale).round();
-    let item_gap = (5.5 * scale).round();
-    // Respect full 0..=24 px spacing slider down to 0px (no 4px floor clamp).
-    let grp_gap = (extras.map_or(10, |e| e.section_gap.min(24)) as f32 * scale).round();
+    // Respect full 0..=24 px spacing slider down to 0px (no 4px floor clamp), and
+    // smoothly tighten intra-group item spacing when the user chooses 0..3 px compact gaps.
+    let raw_gap = extras.map_or(10, |e| e.section_gap.min(24)) as f32;
+    let item_gap = ((2.5 + (raw_gap / 4.0).min(1.0) * 3.0) * scale).round();
+    let grp_gap = (raw_gap * scale).round();
     let strip_h = (val_fs * 1.32 + 12.0 * scale).round();
 
     let groups = extras
@@ -1447,6 +1459,50 @@ fn minimal_strip_panel(
                 ));
                 continue;
             }
+            if mk == "clock" {
+                let show_sec = extras.is_some_and(|e| e.clock_show_seconds);
+                let txt = alcor_core::monitors::local_clock_text(show_sec);
+                let slot_key = if show_sec { "clock_sec" } else { "clock" };
+                items.push(minimal_value_el_sized(
+                    None,
+                    &txt,
+                    ink_hi,
+                    unit_col,
+                    val_fs,
+                    shadow_col,
+                    Some(minimal_strip_slot_widths(slot_key, val_fs, unit_fs)),
+                ));
+                continue;
+            }
+            if mk == "networkPing" {
+                let ping = alcor_core::hardware::ping::latest_ping();
+                let txt = ping
+                    .as_ref()
+                    .and_then(|p| p.rtt_ms)
+                    .map(|ms| {
+                        if ms < 10.0 {
+                            format!("{ms:.1} ms")
+                        } else {
+                            format!("{} ms", ms.round() as u32)
+                        }
+                    })
+                    .unwrap_or_else(|| "-- ms".into());
+                let lvl = drawn
+                    .gauges
+                    .iter()
+                    .find(|g| g.reading.metric == Metric::NetworkPing)
+                    .map_or(Level::Normal, |g| g.level);
+                items.push(minimal_value_el_sized(
+                    None,
+                    &txt,
+                    value_color(lvl, ink_hi),
+                    unit_col,
+                    val_fs,
+                    shadow_col,
+                    Some(minimal_strip_slot_widths("networkPing", val_fs, unit_fs)),
+                ));
+                continue;
+            }
             if mk == "disk" || mk == "network" {
                 let target_metric = if mk == "disk" {
                     Metric::Disk
@@ -1523,7 +1579,7 @@ fn minimal_strip_panel(
         let is_first = children.is_empty();
         if !is_first {
             if show_sep {
-                let half_gap = (grp_gap * 0.5).max(3.0).round();
+                let half_gap = (grp_gap * 0.5).round();
                 let mut sep = div()
                     .w(px(1.5))
                     .h(px((14.0 * scale).round()))

@@ -804,7 +804,8 @@ impl NativeTable {
             // A program's heading has no state of its own.
             CellKind::ConnectionState if row.expandable => {}
             CellKind::ConnectionState => {
-                let state = row.connection_info().and_then(|c| c.state).unwrap_or("");
+                let conn = row.connection_info();
+                let state = conn.and_then(|c| c.state).unwrap_or("");
                 element = element.gap(px(7.)).child(dot(match state {
                     "established" => p.network,
                     "listen" => p.cpu,
@@ -812,6 +813,38 @@ impl NativeTable {
                 }));
                 if !value.is_empty() {
                     element = element.child(value);
+                }
+                if let Some(exposure) = conn.and_then(|c| c.exposure()) {
+                    let is_tcp_listen = state == "listen";
+                    match exposure {
+                        alcor_core::connections::PortExposure::Loopback => {
+                            let badge = tag(
+                                label("connections.exposure.loopback"),
+                                p.stroke_strong,
+                                p.muted,
+                            );
+                            element = element.child(self.hint_text(
+                                badge,
+                                row,
+                                "exposure",
+                                Some(label("connections.exposure.loopbackTip")),
+                            ));
+                        }
+                        alcor_core::connections::PortExposure::External => {
+                            let (border, fg) = if is_tcp_listen {
+                                (p.io.opacity(0.55), p.io)
+                            } else {
+                                (p.stroke_strong, p.muted)
+                            };
+                            let badge = tag(label("connections.exposure.external"), border, fg);
+                            element = element.child(self.hint_text(
+                                badge,
+                                row,
+                                "exposure",
+                                Some(label("connections.exposure.externalTip")),
+                            ));
+                        }
+                    }
                 }
             }
             CellKind::Protocol => {
@@ -1181,7 +1214,7 @@ impl NativeTable {
                 } else {
                     format!("{}\n{}", row.title, detail)
                 };
-                match self.name_marks_line(row) {
+                match self.name_marks_line(row, cx) {
                     Some(marks) => format!("{hint}\n{marks}"),
                     None => hint,
                 }
@@ -1208,7 +1241,7 @@ impl NativeTable {
     }
     /// The marks after a process's name (`name_cell`) as one line of its
     /// name's hint, where those a narrow column cuts off can still be read.
-    fn name_marks_line(&self, row: &Row) -> Option<String> {
+    fn name_marks_line(&self, row: &Row, cx: &App) -> Option<String> {
         let group = row.member_count() > 1;
         let mut parts = Vec::new();
         let marks = name_marks::Counts::of_row(row).shown(self.cell_values.shown_marks);
@@ -1228,6 +1261,19 @@ impl NativeTable {
             } else {
                 label("common.efficiencyMode")
             });
+        }
+        if let Some(owner) = self.owner.upgrade() {
+            let app = owner.read(cx);
+            if app.row_is_muted(row) {
+                parts.push(label("processes.marks.mutedHint"));
+            } else if app.row_is_playing_audio(row) {
+                parts.push(label("processes.marks.audioPlayingHint"));
+            }
+            if app.row_is_net_blocked(row) {
+                parts.push(label("processes.marks.netBlockedHint"));
+            } else if app.row_has_live_network(row) {
+                parts.push(label("processes.marks.netActiveHint"));
+            }
         }
         if row.members().all(|p| p.suspended) && row.member_count() > 0 {
             parts.push(label("processes.suspended"));
@@ -1581,6 +1627,64 @@ impl NativeTable {
                     ))
                 } else {
                     element.child(leaf)
+                };
+            }
+            let (is_muted, is_playing_audio, is_blocked, is_net_active) = self
+                .owner
+                .upgrade()
+                .map(|o| {
+                    let app = o.read(cx);
+                    let muted = app.row_is_muted(row);
+                    let playing = !muted && app.row_is_playing_audio(row);
+                    let blocked = app.row_is_net_blocked(row);
+                    let net_active = !blocked && app.row_has_live_network(row);
+                    (muted, playing, blocked, net_active)
+                })
+                .unwrap_or((false, false, false, false));
+            if is_muted {
+                let vol_x = icon("VolumeXIcon", p.io).size(px(12.)).flex_shrink_0();
+                element = if near {
+                    element.child(hint(
+                        plain().flex().flex_shrink_0().child(vol_x),
+                        "muted",
+                        Some(label("processes.marks.mutedHint")),
+                    ))
+                } else {
+                    element.child(vol_x)
+                };
+            } else if is_playing_audio {
+                let vol_on = icon("Volume2Icon", p.muted).size(px(12.)).flex_shrink_0();
+                element = if near {
+                    element.child(hint(
+                        plain().flex().flex_shrink_0().child(vol_on),
+                        "audioPlaying",
+                        Some(label("processes.marks.audioPlayingHint")),
+                    ))
+                } else {
+                    element.child(vol_on)
+                };
+            }
+            if is_blocked {
+                let net_x = icon("WifiOffIcon", p.danger).size(px(12.)).flex_shrink_0();
+                element = if near {
+                    element.child(hint(
+                        plain().flex().flex_shrink_0().child(net_x),
+                        "netBlocked",
+                        Some(label("processes.marks.netBlockedHint")),
+                    ))
+                } else {
+                    element.child(net_x)
+                };
+            } else if is_net_active {
+                let net_on = icon("NetworkIcon", p.muted).size(px(12.)).flex_shrink_0();
+                element = if near {
+                    element.child(hint(
+                        plain().flex().flex_shrink_0().child(net_on),
+                        "netActive",
+                        Some(label("processes.marks.netActiveHint")),
+                    ))
+                } else {
+                    element.child(net_on)
                 };
             }
             if facts.all_suspended {

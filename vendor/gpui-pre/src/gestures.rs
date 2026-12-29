@@ -498,9 +498,9 @@ const MAX_FLING_VELOCITY: f32 = 8000.;
 
 /// Momentum below this speed, in pixels per second, is imperceptible. The
 /// exponential model, which never mathematically stops, treats reaching this
-/// speed as the end of the fling. (The friction spline has a finite duration
-/// of its own.)
-const MOMENTUM_STOP_VELOCITY: f32 = 10.;
+/// speed as the end of the fling. Raising this slightly above 10 px/s avoids
+/// a near-stationary tail silently absorbing the user's next tap as a fling catch.
+const MOMENTUM_STOP_VELOCITY: f32 = 35.;
 
 /// How far back the release-velocity estimate looks. Samples older than this
 /// reflect an earlier part of the gesture, not the speed at release.
@@ -660,6 +660,7 @@ impl TouchGestureRecognizer {
                         velocity_tracker,
                     };
                     if caught_fling {
+                        self.last_tap = None;
                         // A touch that catches a fling is a drag from the
                         // first pixel: waiting out the slop would freeze the
                         // content mid-scroll and then jump. It can also never
@@ -694,6 +695,7 @@ impl TouchGestureRecognizer {
                     touch.last_position = event.position;
                     let accumulated = event.position - touch.start_position;
                     if accumulated.magnitude() > f64::from(self.tuning.touch_slop) {
+                        self.last_tap = None;
                         // Carry the full movement so far into the first scroll
                         // step: the content catches up to the finger instead
                         // of losing the slop distance.
@@ -726,10 +728,11 @@ impl TouchGestureRecognizer {
                 }
                 TouchGestureState::Caught(touch) if touch.id == event.id => {
                     let accumulated = event.position - touch.start_position;
-                    if accumulated == Point::default() {
+                    // Avoid locking pan axis on 1px landing jitter; wait for clear travel (>= 4px).
+                    if accumulated.magnitude() < 4.0 {
                         self.state = TouchGestureState::Caught(touch);
                     } else {
-                        // The first movement picks the axis; from here on this
+                        // The first clear movement picks the axis; from here on this
                         // is an ordinary pan, so let the pan arm emit it.
                         let axis = dominant_axis(accumulated);
                         self.state = TouchGestureState::Panning { touch, axis };
@@ -809,10 +812,11 @@ impl TouchGestureRecognizer {
                         )));
                         return recognized;
                     }
+                    let tap_position = touch.start_position;
                     let tap_count = match &self.last_tap {
                         Some(tap)
                             if now.duration_since(tap.time) <= self.tuning.multi_tap_interval
-                                && (event.position - tap.position).magnitude()
+                                && (tap_position - tap.position).magnitude()
                                     <= f64::from(self.tuning.multi_tap_slop) =>
                         {
                             tap.count + 1
@@ -820,21 +824,21 @@ impl TouchGestureRecognizer {
                         _ => 1,
                     };
                     self.last_tap = Some(CompletedTap {
-                        position: event.position,
+                        position: tap_position,
                         time: now,
                         count: tap_count,
                     });
                     recognized.push(RecognizedTouchGesture::Tap {
                         down: MouseDownEvent {
                             button: MouseButton::Left,
-                            position: event.position,
+                            position: tap_position,
                             modifiers: Modifiers::default(),
                             click_count: tap_count,
                             first_mouse: false,
                         },
                         up: MouseUpEvent {
                             button: MouseButton::Left,
-                            position: event.position,
+                            position: tap_position,
                             modifiers: Modifiers::default(),
                             click_count: tap_count,
                         },
@@ -929,33 +933,37 @@ impl TouchGestureRecognizer {
                 }
                 other => self.state = other,
             },
-            TouchPhase::Cancelled => match mem::replace(&mut self.state, TouchGestureState::Idle) {
-                TouchGestureState::Pending { touch, .. } if touch.id == event.id => {}
-                TouchGestureState::Panning { touch, .. } | TouchGestureState::Caught(touch)
-                    if touch.id == event.id =>
-                {
-                    recognized.push(RecognizedTouchGesture::Scroll(scroll_event(
-                        touch.start_position,
-                        Point::default(),
-                        TouchPhase::Cancelled,
-                    )));
+            TouchPhase::Cancelled => {
+                self.last_tap = None;
+                self.momentum = None;
+                match mem::replace(&mut self.state, TouchGestureState::Idle) {
+                    TouchGestureState::Pending { touch, .. } if touch.id == event.id => {}
+                    TouchGestureState::Panning { touch, .. } | TouchGestureState::Caught(touch)
+                        if touch.id == event.id =>
+                    {
+                        recognized.push(RecognizedTouchGesture::Scroll(scroll_event(
+                            touch.start_position,
+                            Point::default(),
+                            TouchPhase::Cancelled,
+                        )));
+                    }
+                    TouchGestureState::LongPressing(touch) if touch.id == event.id => {
+                        recognized.push(RecognizedTouchGesture::LongPress(LongPressEvent {
+                            phase: TouchPhase::Cancelled,
+                            start_position: touch.start_position,
+                            position: event.position,
+                        }));
+                    }
+                    TouchGestureState::TouchDragging(touch) if touch.id == event.id => {
+                        recognized.push(RecognizedTouchGesture::TouchDrag(TouchDragEvent {
+                            phase: TouchPhase::Cancelled,
+                            start_position: touch.start_position,
+                            position: event.position,
+                        }));
+                    }
+                    other => self.state = other,
                 }
-                TouchGestureState::LongPressing(touch) if touch.id == event.id => {
-                    recognized.push(RecognizedTouchGesture::LongPress(LongPressEvent {
-                        phase: TouchPhase::Cancelled,
-                        start_position: touch.start_position,
-                        position: event.position,
-                    }));
-                }
-                TouchGestureState::TouchDragging(touch) if touch.id == event.id => {
-                    recognized.push(RecognizedTouchGesture::TouchDrag(TouchDragEvent {
-                        phase: TouchPhase::Cancelled,
-                        start_position: touch.start_position,
-                        position: event.position,
-                    }));
-                }
-                other => self.state = other,
-            },
+            }
         }
         recognized
     }
@@ -1003,7 +1011,10 @@ impl TouchGestureRecognizer {
                 touch,
                 long_press_offered: true,
                 ..
-            } => TouchGestureState::LongPressing(touch),
+            } => {
+                self.last_tap = None;
+                TouchGestureState::LongPressing(touch)
+            }
             other => other,
         };
     }
@@ -1038,9 +1049,21 @@ impl TouchGestureRecognizer {
                 touch,
                 touch_drag_offered: true,
                 ..
-            } => TouchGestureState::TouchDragging(touch),
+            } => {
+                self.last_tap = None;
+                TouchGestureState::TouchDragging(touch)
+            }
             other => other,
         };
+    }
+
+    pub(crate) fn cancel_momentum(&mut self) -> Option<RecognizedTouchGesture> {
+        let momentum = self.momentum.take()?;
+        Some(RecognizedTouchGesture::Scroll(scroll_event(
+            momentum.position,
+            Point::default(),
+            TouchPhase::Cancelled,
+        )))
     }
 
     pub(crate) fn has_momentum(&self) -> bool {
@@ -1342,7 +1365,8 @@ mod tests {
             panic!("expected tap, got {recognized:?}");
         };
         assert_eq!(down.click_count, 1);
-        assert_eq!(down.position, point(px(12.), px(11.)));
+        assert_eq!(down.position, point(px(10.), px(10.)));
+        assert_eq!(up.position, point(px(10.), px(10.)));
         assert_eq!(up.click_count, 1);
     }
 

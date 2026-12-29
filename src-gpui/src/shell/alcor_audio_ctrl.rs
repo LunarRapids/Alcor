@@ -19,7 +19,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use windows::Win32::Foundation::{
-    CloseHandle, HANDLE, HMODULE, PROPERTYKEY, S_OK, WAIT_FAILED, WAIT_OBJECT_0,
+    CloseHandle, FILETIME, HANDLE, HMODULE, PROPERTYKEY, S_OK, WAIT_FAILED, WAIT_OBJECT_0,
 };
 use windows::Win32::Media::Audio::{
     AudioSessionStateActive, AudioSessionStateExpired, DEVICE_STATE_ACTIVE,
@@ -35,9 +35,9 @@ use windows::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, KEY_READ, RegCloseKey, RegDeleteTreeW, RegEnumKeyExW, RegOpenKeyExW,
 };
 use windows::Win32::System::Threading::{
-    CreateEventW, GetExitCodeProcess, INFINITE, OpenProcess, PROCESS_NAME_WIN32,
+    CreateEventW, GetExitCodeProcess, GetProcessTimes, INFINITE, OpenProcess, PROCESS_NAME_WIN32,
     PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, QueryFullProcessImageNameW, SetEvent,
-    WaitForMultipleObjects,
+    WaitForMultipleObjects, WaitForSingleObject,
 };
 use windows::core::{GUID, HRESULT, HSTRING, Interface, PCSTR, PCWSTR, PWSTR, w};
 
@@ -84,9 +84,20 @@ struct MatchedSession {
     vol: ISimpleAudioVolume,
 }
 
-fn ensure_com() {
-    unsafe {
-        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+struct ScopedCom(bool);
+
+impl ScopedCom {
+    fn enter() -> Self {
+        let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        Self(hr.is_ok())
+    }
+}
+
+impl Drop for ScopedCom {
+    fn drop(&mut self) {
+        if self.0 {
+            unsafe { CoUninitialize() };
+        }
     }
 }
 
@@ -123,19 +134,67 @@ fn process_exe_info(pid: u32) -> (String, String) {
     }
 }
 
-fn is_pid_alive(pid: u32) -> bool {
+fn process_identity(pid: u32) -> Option<(u64, String)> {
     if pid == 0 {
-        return false;
+        return None;
     }
     unsafe {
-        let Ok(h) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
-            return false;
-        };
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
         let mut code = 0u32;
-        let ok = GetExitCodeProcess(h, &mut code).is_ok() && code == STILL_ACTIVE_CODE;
+        let alive = GetExitCodeProcess(h, &mut code).is_ok() && code == STILL_ACTIVE_CODE;
+        if !alive {
+            let _ = CloseHandle(h);
+            return None;
+        }
+        let mut create_ft = FILETIME::default();
+        let mut exit_ft = FILETIME::default();
+        let mut kernel_ft = FILETIME::default();
+        let mut user_ft = FILETIME::default();
+        let create_time = if GetProcessTimes(
+            h,
+            &mut create_ft,
+            &mut exit_ft,
+            &mut kernel_ft,
+            &mut user_ft,
+        )
+        .is_ok()
+        {
+            ((create_ft.dwHighDateTime as u64) << 32) | (create_ft.dwLowDateTime as u64)
+        } else {
+            0
+        };
+        let mut buf = [0u16; 520];
+        let mut len = buf.len() as u32;
+        let exe_path = if QueryFullProcessImageNameW(
+            h,
+            PROCESS_NAME_WIN32,
+            PWSTR(buf.as_mut_ptr()),
+            &mut len,
+        )
+        .is_ok()
+            && len > 0
+        {
+            String::from_utf16_lossy(&buf[..len as usize]).to_ascii_lowercase()
+        } else {
+            String::new()
+        };
         let _ = CloseHandle(h);
-        ok
+        Some((create_time, exe_path))
     }
+}
+
+fn is_same_process_alive(pid: u32, expected_create_time: u64, expected_exe: &str) -> bool {
+    let Some((cur_create, cur_exe)) = process_identity(pid) else {
+        return false;
+    };
+    if expected_create_time != 0 && cur_create != 0 && cur_create != expected_create_time {
+        return false;
+    }
+    if !expected_exe.is_empty() && !cur_exe.is_empty() && !cur_exe.eq_ignore_ascii_case(expected_exe)
+    {
+        return false;
+    }
+    true
 }
 
 /// Normalizes an SMTC `(app_id, app_display_name)` pair into candidate lowercase tokens for
@@ -488,20 +547,18 @@ impl Drop for AudioPolicyFactory {
 
 impl AudioPolicyFactory {
     fn open() -> Option<Self> {
-        // Win10 20H1+ & Win11 21H2-26H2 IID, followed by Win10 1809-1909 fallback IID.
+        // Win10 20H1+ & Win11 21H2-26H2 IID. Pre-20H1 downlevel IID uses a different vtable layout,
+        // so do not cast it to `IAudioPolicyConfigVtbl` (cleanly return `None` on unsupported builds).
         const IID_21H2: GUID = GUID::from_u128(0xab3d4648_e242_459f_b02f_541c70306324);
-        const IID_DOWNLEVEL: GUID = GUID::from_u128(0x2a59116d_6c4f_45e0_a74f_707e3fef9258);
 
         let api = combase_winrt()?;
         let class_hs = HSTRING::from("Windows.Media.Internal.AudioPolicyConfig");
         let class_raw = unsafe { std::mem::transmute_copy::<HSTRING, *mut std::ffi::c_void>(&class_hs) };
 
-        for iid in [IID_21H2, IID_DOWNLEVEL] {
-            let mut ptr: *mut std::ffi::c_void = std::ptr::null_mut();
-            let hr = unsafe { (api.ro_get_activation_factory)(class_raw, &iid, &mut ptr) };
-            if hr.is_ok() && !ptr.is_null() {
-                return Some(Self { raw: ptr });
-            }
+        let mut ptr: *mut std::ffi::c_void = std::ptr::null_mut();
+        let hr = unsafe { (api.ro_get_activation_factory)(class_raw, &IID_21H2, &mut ptr) };
+        if hr.is_ok() && !ptr.is_null() {
+            return Some(Self { raw: ptr });
         }
         None
     }
@@ -586,12 +643,18 @@ struct PersistedAppRoute {
     pid: u32,
     app_key: String,
     subkeys: Vec<String>,
+    #[serde(default)]
+    create_time_100ns: u64,
+    #[serde(default)]
+    exe_path: String,
 }
 
 struct TrackedRoute {
     pid: u32,
     app_key: String,
     subkeys: Vec<String>,
+    create_time_100ns: u64,
+    exe_path: String,
     /// Open `SYNCHRONIZE` process handle so kernel `WaitForMultipleObjects` wakes instantaneously
     /// on exit with 0% idle CPU and zero polling.
     proc_handle: usize,
@@ -650,6 +713,8 @@ fn save_routes_snapshot(routes: &HashMap<u32, TrackedRoute>) {
             pid: r.pid,
             app_key: r.app_key.clone(),
             subkeys: r.subkeys.clone(),
+            create_time_100ns: r.create_time_100ns,
+            exe_path: r.exe_path.clone(),
         })
         .collect();
     if let Ok(json) = serde_json::to_vec(&list) {
@@ -724,7 +789,7 @@ fn delete_default_endpoint_subkeys(subkeys: &[String]) {
 }
 
 fn clear_route_in_windows(pid: u32, subkeys: &[String]) {
-    ensure_com();
+    let _com = ScopedCom::enter();
     if let Some(factory) = AudioPolicyFactory::open() {
         let _ = factory.set_persisted_render(pid, None);
     }
@@ -761,7 +826,7 @@ fn spawn_exit_watcher_if_needed() {
     g.watcher_running = true;
     drop(g);
 
-    let _ = std::thread::Builder::new()
+    if std::thread::Builder::new()
         .name("alcor-audio-route-wait".into())
         .spawn(|| {
             alcor_core::qos::apply_background_eco_qos();
@@ -795,7 +860,9 @@ fn spawn_exit_watcher_if_needed() {
                         return;
                     }
                     let wake = HANDLE(g.wake_event as *mut _);
-                    let has_poll_only = g.routes.values().any(|r| r.proc_handle == 0);
+                    let handle_total = g.routes.values().filter(|r| r.proc_handle != 0).count();
+                    let has_poll_only =
+                        g.routes.values().any(|r| r.proc_handle == 0) || handle_total > 63;
                     // WaitForMultipleObjects cap is 64; reserve slot 0 for wake_event.
                     let list: Vec<(u32, HANDLE)> = g
                         .routes
@@ -822,7 +889,7 @@ fn spawn_exit_watcher_if_needed() {
                 }
 
                 // Pure kernel sleep (`INFINITE`, 0% CPU) when all routes have kernel wait handles;
-                // bounded 3s poll ONLY when an elevated player blocked PROCESS_SYNCHRONIZE.
+                // bounded 3s poll ONLY when an elevated player blocked PROCESS_SYNCHRONIZE or >63 routes.
                 let wait_ms = if has_poll_only { 3_000 } else { INFINITE };
                 let res = unsafe { WaitForMultipleObjects(&handles, false, wait_ms) };
                 if res == windows::Win32::Foundation::WAIT_TIMEOUT {
@@ -832,7 +899,9 @@ fn spawn_exit_watcher_if_needed() {
                         let dead_pids: Vec<u32> = g
                             .routes
                             .values()
-                            .filter(|r| r.proc_handle == 0 && !is_pid_alive(r.pid))
+                            .filter(|r| {
+                                !is_same_process_alive(r.pid, r.create_time_100ns, &r.exe_path)
+                            })
                             .map(|r| r.pid)
                             .collect();
                         for pid in dead_pids {
@@ -853,33 +922,59 @@ fn spawn_exit_watcher_if_needed() {
                             route.pid,
                             if clear_subkeys { &route.subkeys } else { &[] },
                         );
+                        if route.proc_handle != 0 {
+                            unsafe {
+                                let _ = CloseHandle(HANDLE(route.proc_handle as *mut _));
+                            }
+                        }
                     }
                     continue;
                 }
                 if res == WAIT_FAILED {
-                    // Never spin at 100% CPU on an invalid wait handle: prune any dead PIDs
-                    // and exit cleanly if none remain, or sleep briefly before retrying.
-                    let mut exited = Vec::<TrackedRoute>::new();
+                    // Never spin at 100% CPU on an invalid wait handle: prune dead PIDs (preserving
+                    // sibling checks) and demote any invalid live handle to poll-only (`proc_handle = 0`).
+                    let mut exited = Vec::<(TrackedRoute, bool)>::new();
+                    let mut bad_handles = Vec::<usize>::new();
                     {
                         let mut g = tracker().lock().unwrap_or_else(|e| e.into_inner());
                         let dead_pids: Vec<u32> = g
                             .routes
-                            .keys()
-                            .copied()
-                            .filter(|&pid| !is_pid_alive(pid))
+                            .values()
+                            .filter(|r| {
+                                !is_same_process_alive(r.pid, r.create_time_100ns, &r.exe_path)
+                            })
+                            .map(|r| r.pid)
                             .collect();
                         for pid in dead_pids {
                             if let Some(r) = g.routes.remove(&pid) {
-                                exited.push(r);
+                                let still_has_sibling = !r.app_key.is_empty()
+                                    && g.routes
+                                        .values()
+                                        .any(|o| o.app_key.eq_ignore_ascii_case(&r.app_key));
+                                exited.push((r, !still_has_sibling));
+                            }
+                        }
+                        for r in g.routes.values_mut() {
+                            if r.proc_handle != 0 {
+                                let probe =
+                                    unsafe { WaitForSingleObject(HANDLE(r.proc_handle as *mut _), 0) };
+                                if probe == WAIT_FAILED {
+                                    bad_handles.push(r.proc_handle);
+                                    r.proc_handle = 0;
+                                }
                             }
                         }
                         if !exited.is_empty() {
                             save_routes_snapshot(&g.routes);
                         }
                     }
-                    let progressed = !exited.is_empty();
-                    for route in exited {
-                        clear_route_in_windows(route.pid, &route.subkeys);
+                    let progressed = !exited.is_empty() || !bad_handles.is_empty();
+                    close_raw_handles(bad_handles);
+                    for (route, clear_subkeys) in exited {
+                        clear_route_in_windows(
+                            route.pid,
+                            if clear_subkeys { &route.subkeys } else { &[] },
+                        );
                         if route.proc_handle != 0 {
                             unsafe {
                                 let _ = CloseHandle(HANDLE(route.proc_handle as *mut _));
@@ -929,7 +1024,14 @@ fn spawn_exit_watcher_if_needed() {
                     }
                 }
             }
-        });
+        })
+        .is_err()
+    {
+        let (lock, cvar) = tracker_pair();
+        let mut g = lock.lock().unwrap_or_else(|e| e.into_inner());
+        g.watcher_running = false;
+        cvar.notify_all();
+    }
 }
 
 fn signal_watcher() {
@@ -948,6 +1050,9 @@ fn track_app_route(pid: u32, app_key: &str, new_subkeys: Vec<String>) {
     if pid == 0 {
         return;
     }
+    let Some((create_time_100ns, exe_path)) = process_identity(pid) else {
+        return;
+    };
     let handle_raw = unsafe {
         OpenProcess(PROCESS_SYNCHRONIZE, false, pid)
             .map(|h| h.0 as usize)
@@ -955,11 +1060,26 @@ fn track_app_route(pid: u32, app_key: &str, new_subkeys: Vec<String>) {
     };
     {
         let mut g = tracker().lock().unwrap_or_else(|e| e.into_inner());
+        if g.shutting_down {
+            drop(g);
+            if handle_raw != 0 {
+                unsafe {
+                    let _ = CloseHandle(HANDLE(handle_raw as *mut _));
+                }
+            }
+            return;
+        }
         if let Some(existing) = g.routes.get_mut(&pid) {
             for s in new_subkeys {
                 if !existing.subkeys.iter().any(|x| x.eq_ignore_ascii_case(&s)) {
                     existing.subkeys.push(s);
                 }
+            }
+            if existing.create_time_100ns == 0 {
+                existing.create_time_100ns = create_time_100ns;
+            }
+            if existing.exe_path.is_empty() {
+                existing.exe_path = exe_path;
             }
             if existing.proc_handle == 0 {
                 existing.proc_handle = handle_raw;
@@ -975,6 +1095,8 @@ fn track_app_route(pid: u32, app_key: &str, new_subkeys: Vec<String>) {
                     pid,
                     app_key: app_key.to_string(),
                     subkeys: new_subkeys,
+                    create_time_100ns,
+                    exe_path,
                     proc_handle: handle_raw,
                 },
             );
@@ -1033,7 +1155,12 @@ pub(crate) fn cleanup_stale_app_routes() {
     };
     let mut any_rearmed = false;
     for entry in saved {
-        if is_pid_alive(entry.pid) {
+        // Require creation-time / exe match (or legacy entry with no metadata) so recycled PIDs
+        // after reboot never get wrongly re-armed or have their audio routes cleared.
+        let legacy_no_meta = entry.create_time_100ns == 0 && entry.exe_path.is_empty();
+        if !legacy_no_meta
+            && is_same_process_alive(entry.pid, entry.create_time_100ns, &entry.exe_path)
+        {
             track_app_route(entry.pid, &entry.app_key, entry.subkeys);
             any_rearmed = true;
         } else {
@@ -1057,21 +1184,38 @@ pub(crate) fn reset_all_tracked_app_routes() {
         (items, g.watcher_running)
     };
     signal_watcher();
-    if had_watcher {
+    let watcher_exited = if had_watcher {
         // Wait briefly for the watcher thread to exit WaitForMultipleObjects before closing handles.
         let g = lock.lock().unwrap_or_else(|e| e.into_inner());
-        let _ = cvar.wait_timeout_while(g, Duration::from_millis(500), |st| st.watcher_running);
-    }
-    let leftover_pending = {
-        let mut g = lock.lock().unwrap_or_else(|e| e.into_inner());
-        std::mem::take(&mut g.pending_close)
+        let (guard, _) = cvar
+            .wait_timeout_while(g, Duration::from_millis(500), |st| st.watcher_running)
+            .unwrap_or_else(|e| e.into_inner());
+        !guard.watcher_running
+    } else {
+        true
     };
-    close_raw_handles(leftover_pending);
+    if watcher_exited {
+        let leftover_pending = {
+            let mut g = lock.lock().unwrap_or_else(|e| e.into_inner());
+            std::mem::take(&mut g.pending_close)
+        };
+        close_raw_handles(leftover_pending);
+    }
     for route in drained {
-        clear_route_in_windows(route.pid, &route.subkeys);
+        if is_same_process_alive(route.pid, route.create_time_100ns, &route.exe_path) {
+            clear_route_in_windows(route.pid, &route.subkeys);
+        } else {
+            delete_default_endpoint_subkeys(&route.subkeys);
+        }
         if route.proc_handle != 0 {
-            unsafe {
-                let _ = CloseHandle(HANDLE(route.proc_handle as *mut _));
+            if watcher_exited {
+                unsafe {
+                    let _ = CloseHandle(HANDLE(route.proc_handle as *mut _));
+                }
+            } else {
+                // Defer to watcher's finish_watcher() to avoid CloseHandle-while-waiting UB.
+                let mut g = lock.lock().unwrap_or_else(|e| e.into_inner());
+                g.pending_close.push(route.proc_handle);
             }
         }
     }
@@ -1088,7 +1232,7 @@ pub(crate) fn query_audio_state(
     app_id: &str,
     app_display_name: &str,
 ) -> AudioFlyoutState {
-    ensure_com();
+    let _com = ScopedCom::enter();
     let mut out = AudioFlyoutState::default();
     unsafe {
         let Ok(enumerator): Result<IMMDeviceEnumerator, _> =
@@ -1179,7 +1323,7 @@ pub(crate) fn query_audio_state(
 /// Sets the per-app volume (`0..=100`) on all matching WASAPI audio sessions for the active
 /// SMTC player. Never modifies global Windows master volume.
 pub(crate) fn set_media_volume(app_id: &str, app_display_name: &str, pct: u8) -> bool {
-    ensure_com();
+    let _com = ScopedCom::enter();
     let scalar = f32::from(pct.min(100)) / 100.0;
     unsafe {
         let Ok(enumerator): Result<IMMDeviceEnumerator, _> =
@@ -1201,6 +1345,55 @@ pub(crate) fn set_media_volume(app_id: &str, app_display_name: &str, pct: u8) ->
     }
 }
 
+/// Coalesced off-thread per-app volume setter so rapid slider drag / wheel events on the
+/// media flyout UI thread never block on synchronous Core Audio + `OpenProcess` enumeration.
+pub(crate) fn set_media_volume_async(app_id: &str, app_display_name: &str, pct: u8) {
+    struct VolJob {
+        app_id: String,
+        app_display_name: String,
+        pct: u8,
+    }
+    struct VolWorker {
+        pending: Mutex<Option<VolJob>>,
+        cv: Condvar,
+    }
+    static VOL_WORKER: OnceLock<VolWorker> = OnceLock::new();
+    let w = VOL_WORKER.get_or_init(|| {
+        let worker = VolWorker {
+            pending: Mutex::new(None),
+            cv: Condvar::new(),
+        };
+        let _ = std::thread::Builder::new()
+            .name("alcor-media-vol".into())
+            .spawn(|| {
+                alcor_core::qos::apply_background_eco_qos();
+                let w = VOL_WORKER.get().expect("VOL_WORKER initialized");
+                loop {
+                    let job = {
+                        let mut g = w.pending.lock().unwrap_or_else(|e| e.into_inner());
+                        while g.is_none() {
+                            g = w.cv.wait(g).unwrap_or_else(|e| e.into_inner());
+                        }
+                        g.take()
+                    };
+                    if let Some(j) = job {
+                        let _ = set_media_volume(&j.app_id, &j.app_display_name, j.pct);
+                    }
+                }
+            });
+        worker
+    });
+    {
+        let mut g = w.pending.lock().unwrap_or_else(|e| e.into_inner());
+        *g = Some(VolJob {
+            app_id: app_id.to_owned(),
+            app_display_name: app_display_name.to_owned(),
+            pct,
+        });
+    }
+    w.cv.notify_one();
+}
+
 /// Routes ONLY the active SMTC media app's audio output to `target_device_id`, and arms a
 /// zero-polling kernel process-exit watcher so the app automatically resets to the Windows
 /// default output device as soon as it exits.
@@ -1215,7 +1408,7 @@ pub(crate) fn set_media_output_device(
     if target_device_id.trim().is_empty() {
         return false;
     }
-    ensure_com();
+    let _com = ScopedCom::enter();
     let mut pids = Vec::<u32>::new();
     unsafe {
         let Ok(enumerator): Result<IMMDeviceEnumerator, _> =
@@ -1288,4 +1481,242 @@ pub(crate) fn set_media_output_device(
         track_app_route(pid, app_key, tracked_subkeys.clone());
     }
     true
+}
+
+/// Live summary of running processes that currently own an active (non-expired) WASAPI audio
+/// session on any active render endpoint, plus which of those are currently muted or actively playing.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct ProcessAudioSummary {
+    pub active_pids: HashSet<u32>,
+    pub muted_pids: HashSet<u32>,
+    /// PIDs currently in `AudioSessionStateActive` (actively playing sound, not muted).
+    pub playing_pids: HashSet<u32>,
+    /// Lowercase normalized executable paths with active audio sessions.
+    pub active_exes: HashSet<String>,
+    /// Lowercase normalized executable paths where all matching sessions are currently muted.
+    pub muted_exes: HashSet<String>,
+    /// Lowercase normalized executable paths currently actively playing sound (unmuted).
+    pub playing_exes: HashSet<String>,
+}
+
+/// Scans all active render endpoints for non-expired WASAPI audio sessions (standard user rights).
+pub(crate) fn query_process_audio_summary() -> ProcessAudioSummary {
+    let _com = ScopedCom::enter();
+    let mut out = ProcessAudioSummary::default();
+    let mut pid_any_unmuted = HashSet::<u32>::new();
+    let mut pid_any_muted = HashSet::<u32>::new();
+    let mut exe_any_unmuted = HashSet::<String>::new();
+    let mut exe_any_muted = HashSet::<String>::new();
+
+    unsafe {
+        let Ok(enumerator): Result<IMMDeviceEnumerator, _> =
+            CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
+        else {
+            return out;
+        };
+        let Ok(coll) = enumerator.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE) else {
+            return out;
+        };
+        let Ok(dev_count) = coll.GetCount() else {
+            return out;
+        };
+        for d_idx in 0..dev_count {
+            let Ok(dev) = coll.Item(d_idx) else {
+                continue;
+            };
+            let Ok(mgr) = dev.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None) else {
+                continue;
+            };
+            let Ok(sess_enum) = mgr.GetSessionEnumerator() else {
+                continue;
+            };
+            let Ok(sess_count) = sess_enum.GetCount() else {
+                continue;
+            };
+            for s_idx in 0..sess_count {
+                let Ok(ctrl) = sess_enum.GetSession(s_idx) else {
+                    continue;
+                };
+                let state = ctrl.GetState().ok();
+                if state == Some(AudioSessionStateExpired) {
+                    continue;
+                }
+                let Ok(ctrl2) = ctrl.cast::<IAudioSessionControl2>() else {
+                    continue;
+                };
+                if ctrl2.IsSystemSoundsSession() == S_OK {
+                    continue;
+                }
+                let Ok(pid) = ctrl2.GetProcessId() else {
+                    continue;
+                };
+                if pid == 0 {
+                    continue;
+                }
+                let Ok(vol) = ctrl.cast::<ISimpleAudioVolume>() else {
+                    continue;
+                };
+                let muted = vol.GetMute().map(|b| b.as_bool()).unwrap_or(false);
+                let playing = state == Some(AudioSessionStateActive) && !muted;
+                out.active_pids.insert(pid);
+                if playing {
+                    out.playing_pids.insert(pid);
+                }
+                if muted {
+                    pid_any_muted.insert(pid);
+                } else {
+                    pid_any_unmuted.insert(pid);
+                }
+                let (path, _) = process_exe_info(pid);
+                if !path.is_empty() {
+                    let key = alcor_core::firewall::exe_path_key(&path);
+                    out.active_exes.insert(key.clone());
+                    if playing {
+                        out.playing_exes.insert(key.clone());
+                    }
+                    if muted {
+                        exe_any_muted.insert(key);
+                    } else {
+                        exe_any_unmuted.insert(key);
+                    }
+                }
+            }
+        }
+    }
+    for pid in pid_any_muted {
+        if !pid_any_unmuted.contains(&pid) {
+            out.muted_pids.insert(pid);
+        }
+    }
+    // Mark an executable muted if it has at least one muted session and no active unmuted session.
+    for key in exe_any_muted {
+        if !exe_any_unmuted.contains(&key) {
+            out.muted_exes.insert(key);
+        }
+    }
+    out
+}
+
+/// Sets mute state for all non-expired WASAPI sessions belonging to `pids` (or matching `exe_path`
+/// when `pids` alone had no direct session, e.g. Chromium audio utility subprocess).
+pub(crate) fn set_processes_mute(pids: &[u32], exe_path: Option<&str>, muted: bool) -> bool {
+    let _com = ScopedCom::enter();
+    let pid_set: HashSet<u32> = pids.iter().copied().filter(|&p| p != 0).collect();
+    let exe_key = exe_path
+        .map(alcor_core::firewall::exe_path_key)
+        .filter(|k| !k.is_empty());
+    if pid_set.is_empty() && exe_key.is_none() {
+        return false;
+    }
+
+    let mut direct_vols = Vec::<ISimpleAudioVolume>::new();
+    let mut exe_vols = Vec::<ISimpleAudioVolume>::new();
+
+    unsafe {
+        let Ok(enumerator): Result<IMMDeviceEnumerator, _> =
+            CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
+        else {
+            return false;
+        };
+        let Ok(coll) = enumerator.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE) else {
+            return false;
+        };
+        let Ok(dev_count) = coll.GetCount() else {
+            return false;
+        };
+        for d_idx in 0..dev_count {
+            let Ok(dev) = coll.Item(d_idx) else {
+                continue;
+            };
+            let Ok(mgr) = dev.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None) else {
+                continue;
+            };
+            let Ok(sess_enum) = mgr.GetSessionEnumerator() else {
+                continue;
+            };
+            let Ok(sess_count) = sess_enum.GetCount() else {
+                continue;
+            };
+            for s_idx in 0..sess_count {
+                let Ok(ctrl) = sess_enum.GetSession(s_idx) else {
+                    continue;
+                };
+                if matches!(ctrl.GetState(), Ok(st) if st == AudioSessionStateExpired) {
+                    continue;
+                }
+                let Ok(ctrl2) = ctrl.cast::<IAudioSessionControl2>() else {
+                    continue;
+                };
+                if ctrl2.IsSystemSoundsSession() == S_OK {
+                    continue;
+                }
+                let Ok(pid) = ctrl2.GetProcessId() else {
+                    continue;
+                };
+                if pid == 0 {
+                    continue;
+                }
+                let Ok(vol) = ctrl.cast::<ISimpleAudioVolume>() else {
+                    continue;
+                };
+                if pid_set.contains(&pid) {
+                    let exe_matches = match exe_key {
+                        Some(ref target_exe) => {
+                            let (path, _) = process_exe_info(pid);
+                            path.is_empty()
+                                || alcor_core::firewall::exe_path_key(&path) == *target_exe
+                        }
+                        None => true,
+                    };
+                    if exe_matches {
+                        direct_vols.push(vol);
+                    }
+                } else if let Some(ref target_exe) = exe_key {
+                    let (path, _) = process_exe_info(pid);
+                    if !path.is_empty() && alcor_core::firewall::exe_path_key(&path) == *target_exe
+                    {
+                        exe_vols.push(vol);
+                    }
+                }
+            }
+        }
+        let targets = if !direct_vols.is_empty() {
+            direct_vols
+        } else {
+            exe_vols
+        };
+        let mut any_ok = false;
+        for vol in targets {
+            if vol.SetMute(muted, std::ptr::null()).is_ok() {
+                any_ok = true;
+            }
+        }
+        any_ok
+    }
+}
+
+/// Toggles mute state for a process (or app process group), returning `Some(new_muted)` on success.
+pub(crate) fn toggle_processes_mute(pids: &[u32], exe_path: Option<&str>) -> Option<bool> {
+    let summary = query_process_audio_summary();
+    let exe_key = exe_path
+        .map(alcor_core::firewall::exe_path_key)
+        .filter(|k| !k.is_empty());
+    let has_session = pids.iter().any(|p| summary.active_pids.contains(p))
+        || exe_key
+            .as_ref()
+            .is_some_and(|k| summary.active_exes.contains(k));
+    if !has_session {
+        return None;
+    }
+    let currently_muted = if pids.iter().any(|p| summary.active_pids.contains(p)) {
+        pids.iter()
+            .filter(|p| summary.active_pids.contains(p))
+            .all(|p| summary.muted_pids.contains(p))
+    } else {
+        exe_key
+            .as_ref()
+            .is_some_and(|k| summary.muted_exes.contains(k))
+    };
+    let next = !currently_muted;
+    set_processes_mute(pids, exe_path, next).then_some(next)
 }

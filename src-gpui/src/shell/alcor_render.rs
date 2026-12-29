@@ -181,6 +181,9 @@ impl Canvas {
         let y0 = (t.floor() as i32).max(0);
         let x1 = (r.ceil() as i32).min(self.width);
         let y1 = (b.ceil() as i32).min(self.height);
+        if x0 >= x1 || y0 >= y1 {
+            return;
+        }
         let a = alpha.min(1.0);
         let inv_a = 1.0 - a;
         let src_r = color[0] * a;
@@ -247,6 +250,9 @@ impl Canvas {
         let y0 = (t.floor() as i32).max(0);
         let x1 = (r.ceil() as i32).min(self.width);
         let y1 = (b.ceil() as i32).min(self.height);
+        if x0 >= x1 || y0 >= y1 {
+            return;
+        }
         // Interior strictly inside the inner rounded rect has outer == 1 && inside == 1 (ring == 0).
         // Skipping it avoids ~95% of redundant per-pixel sqrt() calls on cards and borders.
         let pad = thickness + inner_r + 1.5;
@@ -387,6 +393,9 @@ impl Canvas {
         let y0 = (t.floor() as i32).max(0);
         let x1 = (r.ceil() as i32).min(self.width);
         let y1 = (b.ceil() as i32).min(self.height);
+        if x0 >= x1 || y0 >= y1 {
+            return;
+        }
         let r_pad = radius.max(0.0) + 1.0;
         let in_x0 = ((l + r_pad).ceil() as i32).clamp(x0, x1);
         let in_x1 = ((r - r_pad).floor() as i32).clamp(in_x0, x1);
@@ -446,6 +455,9 @@ impl Canvas {
         let y0 = (t.floor() as i32).max(0);
         let x1 = (r.ceil() as i32).min(self.width);
         let y1 = (b.ceil() as i32).min(self.height);
+        if x0 >= x1 || y0 >= y1 {
+            return;
+        }
         let r_pad = radius.max(0.0) + 1.0;
         let in_x0 = ((l + r_pad).ceil() as i32).clamp(x0, x1);
         let in_x1 = ((r - r_pad).floor() as i32).clamp(in_x0, x1);
@@ -951,10 +963,41 @@ pub fn apply_win11_acrylic_popup(hwnd: HWND, dark: bool, acrylic: bool) {
     }
 }
 
+static MONITOR_LUID_CACHE: std::sync::Mutex<Vec<(isize, LUID)>> = std::sync::Mutex::new(Vec::new());
+
+/// Invalidates the cached `HMONITOR -> LUID` mapping on `WM_DISPLAYCHANGE`.
+pub fn invalidate_monitor_adapter_cache() {
+    if let Ok(mut g) = MONITOR_LUID_CACHE.lock() {
+        g.clear();
+    }
+}
+
 /// Finds the exact hardware DXGI adapter physically driving `hmon` (zero cross-GPU copy:
 /// dGPU-connected displays use that dGPU directly; iGPU-connected laptop panels use the iGPU).
+/// Cached per `HMONITOR` until `WM_DISPLAYCHANGE` so toast hovers and 1 Hz badges never
+/// recreate `IDXGIFactory1` or wake a sleeping Optimus dGPU.
 pub fn adapter_luid_for_monitor(hmon: HMONITOR) -> Option<LUID> {
-    unsafe { pick_adapter_for_monitor(hmon) }.map(|(_, luid)| luid)
+    let key = hmon.0 as isize;
+    if key != 0
+        && let Ok(g) = MONITOR_LUID_CACHE.lock()
+        && let Some((_, luid)) = g.iter().find(|(k, _)| *k == key)
+    {
+        return Some(*luid);
+    }
+    let luid = unsafe { pick_adapter_for_monitor(hmon) }.map(|(_, luid)| luid)?;
+    if key != 0
+        && let Ok(mut g) = MONITOR_LUID_CACHE.lock()
+    {
+        if let Some(entry) = g.iter_mut().find(|(k, _)| *k == key) {
+            entry.1 = luid;
+        } else {
+            if g.len() >= 16 {
+                g.clear();
+            }
+            g.push((key, luid));
+        }
+    }
+    Some(luid)
 }
 
 unsafe fn pick_adapter_for_monitor(hmon: HMONITOR) -> Option<(IDXGIAdapter1, LUID)> {
@@ -988,15 +1031,26 @@ unsafe fn pick_adapter_for_monitor(hmon: HMONITOR) -> Option<(IDXGIAdapter1, LUI
 /// DirectComposition + DXGI premultiplied alpha SwapChain presenter for genuine Win11 Acrylic popups,
 /// always bound directly to the GPU driving the monitor where the popup is displayed (zero cross-GPU).
 pub struct DCompSurface {
-    _d3d_device: ID3D11Device,
-    d3d_context: ID3D11DeviceContext,
-    dcomp_device: IDCompositionDevice,
-    _target: IDCompositionTarget,
-    _visual: IDCompositionVisual,
+    // Declare children before parents so COM drop order releases swapchain/visual/target before devices.
     swap_chain: IDXGISwapChain1,
+    _visual: IDCompositionVisual,
+    _target: IDCompositionTarget,
+    dcomp_device: IDCompositionDevice,
+    d3d_context: ID3D11DeviceContext,
+    _d3d_device: ID3D11Device,
     adapter_luid: LUID,
     width: i32,
     height: i32,
+}
+
+impl Drop for DCompSurface {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = self._visual.SetContent(None);
+            let _ = self._target.SetRoot(None);
+            let _ = self.dcomp_device.Commit();
+        }
+    }
 }
 
 impl DCompSurface {
@@ -1144,11 +1198,13 @@ impl DCompSurface {
         }
     }
 
-    pub fn present(&mut self, width: i32, height: i32, bgra: &[u8]) {
+    /// Presents a premultiplied BGRA buffer; returns `false` if the swap chain/device failed
+    /// (e.g. GPU TDR / `DXGI_ERROR_DEVICE_REMOVED`) so the caller can drop and recreate it.
+    pub fn present(&mut self, width: i32, height: i32, bgra: &[u8]) -> bool {
         let w = width.max(1);
         let h = height.max(1);
         if bgra.len() < (w * h * 4) as usize {
-            return;
+            return true;
         }
         unsafe {
             if w != self.width || h != self.height {
@@ -1163,25 +1219,26 @@ impl DCompSurface {
                     )
                     .is_err()
                 {
-                    return;
+                    return false;
                 }
                 self.width = w;
                 self.height = h;
                 let _ = self.dcomp_device.Commit();
             }
-            if let Ok(back) = self.swap_chain.GetBuffer::<ID3D11Texture2D>(0) {
-                self.d3d_context.UpdateSubresource(
-                    &back,
-                    0,
-                    None,
-                    bgra.as_ptr().cast(),
-                    (w * 4) as u32,
-                    0,
-                );
-                let _ = self
-                    .swap_chain
-                    .Present(0, windows::Win32::Graphics::Dxgi::DXGI_PRESENT(0));
-            }
+            let Ok(back) = self.swap_chain.GetBuffer::<ID3D11Texture2D>(0) else {
+                return false;
+            };
+            self.d3d_context.UpdateSubresource(
+                &back,
+                0,
+                None,
+                bgra.as_ptr().cast(),
+                (w * 4) as u32,
+                0,
+            );
+            self.swap_chain
+                .Present(0, windows::Win32::Graphics::Dxgi::DXGI_PRESENT(0))
+                .is_ok()
         }
     }
 
@@ -1318,6 +1375,10 @@ impl LayeredSurface {
                     return;
                 }
                 let screen_dc = GetDC(None);
+                if screen_dc.is_invalid() {
+                    self.presented_hwnd = 0;
+                    return;
+                }
                 let size = SIZE {
                     cx: width,
                     cy: height,
@@ -1330,7 +1391,7 @@ impl LayeredSurface {
                     AlphaFormat: AC_SRC_ALPHA as u8,
                 };
                 let dst_ptr = dst.as_ref().map(|p| p as *const POINT);
-                let _ = UpdateLayeredWindow(
+                if UpdateLayeredWindow(
                     hwnd,
                     Some(screen_dc),
                     dst_ptr,
@@ -1340,11 +1401,19 @@ impl LayeredSurface {
                     windows::Win32::Foundation::COLORREF(0),
                     Some(&blend),
                     ULW_ALPHA,
-                );
+                )
+                .is_err()
+                {
+                    self.presented_hwnd = 0;
+                }
                 ReleaseDC(None, screen_dc);
                 return;
             }
             let screen_dc = GetDC(None);
+            if screen_dc.is_invalid() {
+                self.presented_hwnd = 0;
+                return;
+            }
             if self.ensure_size(screen_dc, width, height) {
                 let byte_len = (width * height * 4) as usize;
                 let dst_slice = std::slice::from_raw_parts_mut(self.bits, byte_len);

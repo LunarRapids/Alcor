@@ -6,17 +6,18 @@
 use std::collections::HashMap;
 use std::sync::{Condvar, Mutex, OnceLock};
 
-use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, RECT};
+use windows::Win32::Foundation::{CloseHandle, COLORREF, FILETIME, HWND, LPARAM, RECT};
 use windows::Win32::System::Threading::{
-    OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+    GetCurrentProcess, GetProcessTimes, OpenProcess, PROCESS_NAME_WIN32,
+    PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
 use windows::core::{BOOL, PWSTR};
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GWL_EXSTYLE, GetClassNameW, GetLayeredWindowAttributes, GetWindowLongPtrW,
     GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, HWND_NOTOPMOST, HWND_TOPMOST,
-    IsHungAppWindow, IsIconic, IsWindow, IsWindowVisible, LWA_ALPHA, SWP_NOACTIVATE, SWP_NOMOVE,
-    SWP_NOSIZE, SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos, WS_EX_LAYERED,
-    WS_EX_TOPMOST,
+    IsHungAppWindow, IsIconic, IsWindow, IsWindowVisible, LAYERED_WINDOW_ATTRIBUTES_FLAGS,
+    LWA_ALPHA, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos, WS_EX_LAYERED, WS_EX_TOPMOST,
 };
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -34,10 +35,59 @@ pub(crate) struct ExternalWindowState {
 
 #[derive(Debug, Clone, Copy)]
 struct TrackedMod {
+    pid: u32,
+    create_time_100ns: u64,
     orig_topmost: bool,
     orig_layered: bool,
+    orig_color_key: u32,
+    orig_alpha: u8,
+    orig_lwa_flags: u32,
     cur_topmost: bool,
     cur_opacity: u8,
+}
+
+fn query_pid_create_time(pid: u32) -> u64 {
+    if pid <= 4 {
+        return 0;
+    }
+    unsafe {
+        let Ok(handle) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
+            return 0;
+        };
+        let (mut c, mut e, mut k, mut u) = (
+            FILETIME::default(),
+            FILETIME::default(),
+            FILETIME::default(),
+            FILETIME::default(),
+        );
+        let ok = GetProcessTimes(handle, &mut c, &mut e, &mut k, &mut u).is_ok();
+        let _ = CloseHandle(handle);
+        if ok {
+            ((c.dwHighDateTime as u64) << 32) | (c.dwLowDateTime as u64)
+        } else {
+            0
+        }
+    }
+}
+
+fn hwnd_matches_tracked(hwnd: HWND, tracked: &TrackedMod) -> bool {
+    if !unsafe { IsWindow(Some(hwnd)).as_bool() } {
+        return false;
+    }
+    let mut pid = 0u32;
+    unsafe {
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+    }
+    if pid == 0 || (tracked.pid != 0 && pid != tracked.pid) {
+        return false;
+    }
+    if tracked.create_time_100ns != 0 {
+        let ct = query_pid_create_time(pid);
+        if ct != 0 && ct != tracked.create_time_100ns {
+            return false;
+        }
+    }
+    true
 }
 
 static TRACKED_WINDOWS: Mutex<Option<HashMap<isize, TrackedMod>>> = Mutex::new(None);
@@ -181,7 +231,7 @@ pub(crate) fn query_window_state(hwnd_raw: isize) -> Option<ExternalWindowState>
     if !unsafe { IsWindow(Some(hwnd)).as_bool() } {
         return None;
     }
-    let controllable = !is_protected_window(hwnd);
+    let controllable = !is_protected_window(hwnd) && !is_uipi_blocked(hwnd);
     let mut pid = 0u32;
     unsafe {
         GetWindowThreadProcessId(hwnd, Some(&mut pid));
@@ -221,23 +271,54 @@ pub(crate) fn query_window_state(hwnd_raw: isize) -> Option<ExternalWindowState>
 
 fn ensure_tracked(hwnd: HWND) {
     let raw = hwnd.0 as isize;
+    let mut pid = 0u32;
+    unsafe {
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+    }
+    let create_time_100ns = query_pid_create_time(pid);
     let ex = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) } as u32;
     let orig_topmost = (ex & WS_EX_TOPMOST.0) != 0;
     let orig_layered = (ex & WS_EX_LAYERED.0) != 0;
+    let mut orig_key = COLORREF(0);
+    let mut orig_alpha = 255u8;
+    let mut orig_flags = LAYERED_WINDOW_ATTRIBUTES_FLAGS(0);
+    let has_lwa = orig_layered
+        && unsafe {
+            GetLayeredWindowAttributes(
+                hwnd,
+                Some(&mut orig_key),
+                Some(&mut orig_alpha),
+                Some(&mut orig_flags),
+            )
+        }
+        .is_ok();
     if let Ok(mut guard) = TRACKED_WINDOWS.lock() {
         let map = guard.get_or_insert_with(HashMap::new);
-        map.entry(raw).or_insert(TrackedMod {
-            orig_topmost,
-            orig_layered,
-            cur_topmost: orig_topmost,
-            cur_opacity: 100,
-        });
+        let replace = map
+            .get(&raw)
+            .is_none_or(|existing| !hwnd_matches_tracked(hwnd, existing));
+        if replace {
+            map.insert(
+                raw,
+                TrackedMod {
+                    pid,
+                    create_time_100ns,
+                    orig_topmost,
+                    orig_layered,
+                    orig_color_key: orig_key.0,
+                    orig_alpha: if has_lwa { orig_alpha } else { 255 },
+                    orig_lwa_flags: if has_lwa { orig_flags.0 } else { 0 },
+                    cur_topmost: orig_topmost,
+                    cur_opacity: 100,
+                },
+            );
+        }
     }
 }
 
 fn prune_dead_locked(map: &mut HashMap<isize, TrackedMod>) {
     map.retain(|&raw, m| {
-        let alive = unsafe { IsWindow(Some(HWND(raw as *mut _))).as_bool() };
+        let alive = hwnd_matches_tracked(HWND(raw as *mut _), m);
         alive && (m.cur_topmost != m.orig_topmost || m.cur_opacity < 100)
     });
 }
@@ -265,7 +346,7 @@ pub(crate) fn set_window_topmost(hwnd_raw: isize, topmost: bool) -> Result<(), &
             0,
             0,
             0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
         )
     };
     if res.is_err() {
@@ -286,11 +367,79 @@ pub(crate) fn set_window_topmost(hwnd_raw: isize, topmost: bool) -> Result<(), &
     Ok(())
 }
 
-/// Checks whether UIPI will block a non-elevated Alcor from modifying `hwnd` (target process is elevated).
-fn is_uipi_blocked(hwnd: HWND) -> bool {
-    if alcor_core::privilege::is_elevated() {
-        return false;
+fn query_token_uipi_level(token: windows::Win32::Foundation::HANDLE) -> Option<(u32, bool)> {
+    use windows::Win32::Security::{
+        GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, TOKEN_MANDATORY_LABEL,
+        TokenIntegrityLevel, TokenUIAccess,
+    };
+    unsafe {
+        let mut needed = 0u32;
+        let _ = GetTokenInformation(token, TokenIntegrityLevel, None, 0, &mut needed);
+        if needed < std::mem::size_of::<TOKEN_MANDATORY_LABEL>() as u32 || needed > 4096 {
+            return None;
+        }
+        let mut buf = vec![0u64; (needed as usize).div_ceil(8)];
+        if GetTokenInformation(
+            token,
+            TokenIntegrityLevel,
+            Some(buf.as_mut_ptr().cast()),
+            needed,
+            &mut needed,
+        )
+        .is_err()
+        {
+            return None;
+        }
+        let label = &*(buf.as_ptr().cast::<TOKEN_MANDATORY_LABEL>());
+        if label.Label.Sid.0.is_null() {
+            return None;
+        }
+        let count_ptr = GetSidSubAuthorityCount(label.Label.Sid);
+        if count_ptr.is_null() || *count_ptr == 0 {
+            return None;
+        }
+        let rid = *GetSidSubAuthority(label.Label.Sid, u32::from(*count_ptr - 1));
+        let mut ui_access = 0u32;
+        let mut ui_ret = 0u32;
+        let ui_ok = GetTokenInformation(
+            token,
+            TokenUIAccess,
+            Some((&mut ui_access as *mut u32).cast()),
+            std::mem::size_of::<u32>() as u32,
+            &mut ui_ret,
+        )
+        .is_ok();
+        Some((rid, ui_ok && ui_access != 0))
     }
+}
+
+fn self_uipi_level() -> (u32, bool) {
+    static SELF_LEVEL: OnceLock<(u32, bool)> = OnceLock::new();
+    *SELF_LEVEL.get_or_init(|| {
+        use windows::Win32::Security::TOKEN_QUERY;
+        use windows::Win32::System::Threading::OpenProcessToken;
+        unsafe {
+            let mut tok = windows::Win32::Foundation::HANDLE::default();
+            if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut tok).is_ok() {
+                let res = query_token_uipi_level(tok);
+                let _ = CloseHandle(tok);
+                if let Some(level) = res {
+                    return level;
+                }
+            }
+        }
+        let fallback_il = if alcor_core::privilege::is_elevated() {
+            0x3000 // SECURITY_MANDATORY_HIGH_RID
+        } else {
+            0x2000 // SECURITY_MANDATORY_MEDIUM_RID
+        };
+        (fallback_il, false)
+    })
+}
+
+/// Checks whether UIPI will block Alcor from modifying `hwnd` (target has higher Integrity Level,
+/// or equal Integrity Level with `TokenUIAccess` while Alcor lacks UIAccess).
+fn is_uipi_blocked(hwnd: HWND) -> bool {
     let mut pid = 0u32;
     unsafe {
         GetWindowThreadProcessId(hwnd, Some(&mut pid));
@@ -298,9 +447,8 @@ fn is_uipi_blocked(hwnd: HWND) -> bool {
     if pid <= 4 {
         return true;
     }
-    use windows::Win32::Security::{
-        GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation,
-    };
+    let (my_il, my_ui_access) = self_uipi_level();
+    use windows::Win32::Security::TOKEN_QUERY;
     use windows::Win32::System::Threading::OpenProcessToken;
     unsafe {
         let Ok(proc_h) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
@@ -309,18 +457,14 @@ fn is_uipi_blocked(hwnd: HWND) -> bool {
         };
         let mut tok = windows::Win32::Foundation::HANDLE::default();
         let blocked = if OpenProcessToken(proc_h, TOKEN_QUERY, &mut tok).is_ok() {
-            let mut elev = TOKEN_ELEVATION::default();
-            let mut ret = 0u32;
-            let ok = GetTokenInformation(
-                tok,
-                TokenElevation,
-                Some((&mut elev as *mut TOKEN_ELEVATION).cast()),
-                std::mem::size_of::<TOKEN_ELEVATION>() as u32,
-                &mut ret,
-            )
-            .is_ok();
+            let target = query_token_uipi_level(tok);
             let _ = CloseHandle(tok);
-            ok && elev.TokenIsElevated != 0
+            match target {
+                Some((target_il, target_ui_access)) => {
+                    target_il > my_il || (target_il == my_il && target_ui_access && !my_ui_access)
+                }
+                None => !alcor_core::privilege::is_elevated(),
+            }
         } else {
             true
         };
@@ -329,7 +473,8 @@ fn is_uipi_blocked(hwnd: HWND) -> bool {
     }
 }
 
-/// Sets external window opacity (`20..=100`). At `100`, removes `WS_EX_LAYERED` if Alcor added it.
+/// Sets external window opacity (`20..=100`). At `100`, removes `WS_EX_LAYERED` if Alcor added it,
+/// or restores the window's original layered attributes if it was already layered.
 pub(crate) fn set_window_opacity(hwnd_raw: isize, pct: u8) -> Result<(), &'static str> {
     let hwnd = HWND(hwnd_raw as *mut _);
     if is_protected_window(hwnd) {
@@ -341,18 +486,35 @@ pub(crate) fn set_window_opacity(hwnd_raw: isize, pct: u8) -> Result<(), &'stati
     let clamped = pct.clamp(20, 100);
     ensure_tracked(hwnd);
 
-    let orig_layered = TRACKED_WINDOWS
+    let tracked = TRACKED_WINDOWS
         .lock()
         .ok()
-        .and_then(|g| g.as_ref()?.get(&hwnd_raw).map(|m| m.orig_layered))
-        .unwrap_or(false);
+        .and_then(|g| g.as_ref()?.get(&hwnd_raw).copied());
+    let orig_layered = tracked.is_some_and(|m| m.orig_layered);
+    let orig_lwa_flags = tracked.map_or(0, |m| m.orig_lwa_flags);
+
+    // Windows that already use `WS_EX_LAYERED` via `UpdateLayeredWindow` return `ERROR_INVALID_PARAMETER`
+    // from `GetLayeredWindowAttributes` (`orig_lwa_flags == 0`); calling `SetLayeredWindowAttributes`
+    // on them corrupts their rendering surface, so refuse opacity changes cleanly.
+    if orig_layered && orig_lwa_flags == 0 {
+        return Err("unsupported_layered");
+    }
 
     unsafe {
         let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
         if clamped >= 100 {
             if (ex & WS_EX_LAYERED.0) != 0 {
-                let _ = SetLayeredWindowAttributes(hwnd, windows::Win32::Foundation::COLORREF(0), 255, LWA_ALPHA);
-                if !orig_layered {
+                if orig_layered {
+                    if let Some(m) = tracked {
+                        let _ = SetLayeredWindowAttributes(
+                            hwnd,
+                            COLORREF(m.orig_color_key),
+                            m.orig_alpha,
+                            LAYERED_WINDOW_ATTRIBUTES_FLAGS(m.orig_lwa_flags),
+                        );
+                    }
+                } else {
+                    let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA);
                     let _ = SetWindowLongPtrW(hwnd, GWL_EXSTYLE, (ex & !WS_EX_LAYERED.0) as isize);
                     let _ = SetWindowPos(
                         hwnd,
@@ -364,6 +526,7 @@ pub(crate) fn set_window_opacity(hwnd_raw: isize, pct: u8) -> Result<(), &'stati
                         SWP_NOMOVE
                             | SWP_NOSIZE
                             | SWP_NOACTIVATE
+                            | SWP_ASYNCWINDOWPOS
                             | windows::Win32::UI::WindowsAndMessaging::SWP_NOZORDER
                             | windows::Win32::UI::WindowsAndMessaging::SWP_FRAMECHANGED,
                     );
@@ -375,14 +538,16 @@ pub(crate) fn set_window_opacity(hwnd_raw: isize, pct: u8) -> Result<(), &'stati
                 SetWindowLongPtrW(hwnd, GWL_EXSTYLE, (ex | WS_EX_LAYERED.0) as isize);
             }
             let alpha = ((u16::from(clamped) * 255 + 50) / 100).clamp(51, 255) as u8;
-            if SetLayeredWindowAttributes(
-                hwnd,
-                windows::Win32::Foundation::COLORREF(0),
-                alpha,
-                LWA_ALPHA,
-            )
-            .is_err()
-            {
+            let (key, flags) = if orig_layered {
+                let m = tracked.unwrap();
+                (
+                    COLORREF(m.orig_color_key),
+                    LAYERED_WINDOW_ATTRIBUTES_FLAGS(m.orig_lwa_flags | LWA_ALPHA.0),
+                )
+            } else {
+                (COLORREF(0), LWA_ALPHA)
+            };
+            if SetLayeredWindowAttributes(hwnd, key, alpha, flags).is_err() {
                 if added_layered {
                     let _ = SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex as isize);
                 }
@@ -535,36 +700,73 @@ pub(crate) fn restore_window_async(hwnd_raw: isize) -> Result<(), &'static str> 
 
 /// Restores one external window back to its original topmost state + 100% opaque.
 pub(crate) fn restore_window(hwnd_raw: isize) -> Result<(), &'static str> {
-    let orig_top = TRACKED_WINDOWS
+    // Cancel any queued async slider/topmost updates so they cannot re-apply after restore.
+    {
+        let w = worker();
+        let mut q = w.queue.lock().unwrap_or_else(|e| e.into_inner());
+        q.opacity.remove(&hwnd_raw);
+        q.topmost.remove(&hwnd_raw);
+    }
+    let tracked = TRACKED_WINDOWS
         .lock()
         .ok()
-        .and_then(|g| g.as_ref()?.get(&hwnd_raw).map(|m| m.orig_topmost))
-        .unwrap_or(false);
+        .and_then(|g| g.as_ref()?.get(&hwnd_raw).copied());
+    let hwnd = HWND(hwnd_raw as *mut _);
+    if let Some(m) = tracked
+        && !hwnd_matches_tracked(hwnd, &m)
+    {
+        if let Ok(mut guard) = TRACKED_WINDOWS.lock()
+            && let Some(ref mut map) = *guard
+        {
+            map.remove(&hwnd_raw);
+        }
+        return Ok(());
+    }
+    let orig_top = tracked.is_some_and(|m| m.orig_topmost);
     let r1 = set_window_topmost(hwnd_raw, orig_top);
     let r2 = set_window_opacity(hwnd_raw, 100);
-    if r1.is_ok() && r2.is_ok()
+    if r1.is_ok()
+        && (r2.is_ok() || r2 == Err("unsupported_layered"))
         && let Ok(mut guard) = TRACKED_WINDOWS.lock()
         && let Some(ref mut map) = *guard
     {
         map.remove(&hwnd_raw);
     }
-    r1.and(r2)
+    r1.and(if r2 == Err("unsupported_layered") { Ok(()) } else { r2 })
 }
 
-/// Tray emergency restore: unpins and restores 100% opacity on every Alcor-modified window.
+/// Tray emergency restore: unpins and restores 100% opacity on every Alcor-modified window
+/// without stalling the GPUI main thread on hung external windows.
 pub(crate) fn restore_all_modified_windows() -> usize {
-    let hwnds: Vec<isize> = TRACKED_WINDOWS
+    let entries: Vec<(isize, TrackedMod)> = TRACKED_WINDOWS
         .lock()
         .ok()
-        .and_then(|g| g.as_ref().map(|m| m.keys().copied().collect()))
+        .and_then(|mut g| {
+            let map = g.as_mut()?;
+            prune_dead_locked(map);
+            Some(map.iter().map(|(&k, &v)| (k, v)).collect())
+        })
         .unwrap_or_default();
-    let mut restored = 0usize;
-    for raw in hwnds {
-        if restore_window(raw).is_ok() {
-            restored += 1;
+    if entries.is_empty() {
+        return 0;
+    }
+    let w = worker();
+    let mut queued = 0usize;
+    {
+        let mut q = w.queue.lock().unwrap_or_else(|e| e.into_inner());
+        for (raw, m) in &entries {
+            if !hwnd_matches_tracked(HWND(*raw as *mut _), m) {
+                continue;
+            }
+            q.topmost.insert(*raw, m.orig_topmost);
+            if !(m.orig_layered && m.orig_lwa_flags == 0) {
+                q.opacity.insert(*raw, 100);
+            }
+            queued += 1;
         }
     }
-    restored
+    w.cv.notify_one();
+    queued
 }
 
 /// Count of live external windows currently modified by Alcor (drives dynamic tray menu item).

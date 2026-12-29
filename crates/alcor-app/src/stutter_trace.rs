@@ -134,7 +134,8 @@ pub struct StutterTraceOverview {
 
 struct PendingCapture {
     event: StutterEvent,
-    finish_at_ms: u64,
+    finish_at: std::time::Instant,
+    last_dpc_seq: u64,
 }
 
 struct StutterRuntime {
@@ -146,7 +147,8 @@ struct StutterRuntime {
     last_auto_trigger_ms: u64,
     frame_ring: VecDeque<FrameSample>,
     hw_ring: VecDeque<StutterHwSlice>,
-    dpc_ring: VecDeque<DriverDelaySpike>,
+    dpc_ring: VecDeque<(u64, DriverDelaySpike)>,
+    next_dpc_seq: u64,
     pending: Option<PendingCapture>,
     events: Vec<StutterEvent>,
     deep_active: bool,
@@ -168,6 +170,7 @@ impl Default for StutterRuntime {
             frame_ring: VecDeque::with_capacity(512),
             hw_ring: VecDeque::with_capacity(RING_HW_CAPACITY),
             dpc_ring: VecDeque::with_capacity(64),
+            next_dpc_seq: 0,
             pending: None,
             events: Vec::new(),
             deep_active: false,
@@ -180,6 +183,8 @@ impl Default for StutterRuntime {
 }
 
 static STUTTER_STATE: Mutex<Option<StutterRuntime>> = Mutex::new(None);
+static STUTTER_IO_LOCK: Mutex<()> = Mutex::new(());
+static STUTTER_TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 /// Lock-free fast-path guards so disabled Stutter Trace performs zero mutex locking,
 /// zero clock syscalls, zero ring allocation, and zero disk reads on 1 Hz ticks.
 static STUTTER_SESSION_ACTIVE: AtomicBool = AtomicBool::new(false);
@@ -205,16 +210,25 @@ fn load_events() -> Vec<StutterEvent> {
 }
 
 fn save_events(events: &[StutterEvent]) {
+    use std::io::Write;
+    let _io = STUTTER_IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let dir = stutter_trace_dir();
     let _ = fs::create_dir_all(&dir);
     if let Ok(json) = serde_json::to_string_pretty(events) {
         let path = events_path();
-        let tmp = path.with_extension("json.tmp");
-        if fs::write(&tmp, json.as_bytes()).is_ok() {
+        let seq = STUTTER_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let pid = std::process::id();
+        let tmp = path.with_file_name(format!("events.{pid}.{seq}.tmp"));
+        let ok = fs::File::create(&tmp).and_then(|mut f| {
+            f.write_all(json.as_bytes())?;
+            f.sync_all()
+        });
+        if ok.is_ok() {
             if fs::rename(&tmp, &path).is_err() {
-                let _ = fs::write(&path, json.as_bytes());
                 let _ = fs::remove_file(&tmp);
             }
+        } else {
+            let _ = fs::remove_file(&tmp);
         }
     }
 }
@@ -259,11 +273,16 @@ pub fn ingest_tick(
     }
 
     if !settings.enabled {
-        if rt.active_game.is_some() {
+        if rt.deep_active {
+            stop_deep_trace_locked(rt);
+        }
+        if rt.active_game.is_some() || rt.pending.is_some() || !rt.dpc_ring.is_empty() {
             rt.active_game = None;
             rt.game_entered_ms = None;
             rt.frame_ring.clear();
             rt.hw_ring.clear();
+            rt.dpc_ring.clear();
+            rt.pending = None;
             STUTTER_SESSION_ACTIVE.store(false, Ordering::Release);
         }
         return;
@@ -285,7 +304,8 @@ pub fn ingest_tick(
         }
         (Some(prev), Some(cur)) if !prev.eq_ignore_ascii_case(cur) => {
             if let Some(p) = rt.pending.take() {
-                finalize_pending_locked(rt, p);
+                let snap_events = finalize_pending_locked(rt, p);
+                std::thread::spawn(move || save_events(&snap_events));
             }
             rt.active_game = Some(cur.to_string());
             STUTTER_SESSION_ACTIVE.store(true, Ordering::Release);
@@ -298,7 +318,8 @@ pub fn ingest_tick(
         (Some(_), None) => {
             // Flush any pending post-capture window before leaving game session
             if let Some(p) = rt.pending.take() {
-                finalize_pending_locked(rt, p);
+                let snap_events = finalize_pending_locked(rt, p);
+                std::thread::spawn(move || save_events(&snap_events));
             }
             rt.active_game = None;
             STUTTER_SESSION_ACTIVE.store(false, Ordering::Release);
@@ -393,33 +414,37 @@ pub fn ingest_tick(
         top_bg_procs,
     });
 
-    // If a pending post-capture window is active, append and flush once 15s elapsed
+    // If a pending post-capture window is active, append and flush once 15s elapsed (monotonic).
+    let mut events_to_save: Option<Vec<StutterEvent>> = None;
     if let Some(ref mut pending) = rt.pending {
-        if let Some(last_f) = rt.frame_ring.back() {
+        if ft.is_some()
+            && pending.event.frames.len() < 200
+            && let Some(last_f) = rt.frame_ring.back()
+        {
             pending.event.frames.push(last_f.clone());
             if last_f.frametime_ms > pending.event.peak_frametime_ms {
                 pending.event.peak_frametime_ms = last_f.frametime_ms;
             }
         }
-        if let Some(last_hw) = rt.hw_ring.back() {
+        if pending.event.hw_slices.len() < 120
+            && let Some(last_hw) = rt.hw_ring.back()
+        {
             pending.event.hw_slices.push(last_hw.clone());
         }
-        let last_dpc_ts = pending
-            .event
-            .driver_spikes
-            .iter()
-            .map(|d| d.ts_ms)
-            .max()
-            .unwrap_or(pending.event.triggered_ms);
-        for d in &rt.dpc_ring {
-            if d.ts_ms > last_dpc_ts {
+        for (seq, d) in &rt.dpc_ring {
+            if *seq > pending.last_dpc_seq && pending.event.driver_spikes.len() < 256 {
                 pending.event.driver_spikes.push(d.clone());
+                pending.last_dpc_seq = *seq;
             }
         }
-        if now >= pending.finish_at_ms
+        if std::time::Instant::now() >= pending.finish_at
             && let Some(done) = rt.pending.take()
         {
-            finalize_pending_locked(rt, done);
+            events_to_save = Some(finalize_pending_locked(rt, done));
+        }
+        drop(guard);
+        if let Some(snapshot_events) = events_to_save {
+            save_events(&snapshot_events);
         }
         return;
     }
@@ -523,8 +548,8 @@ fn start_capture_locked(
     let driver_spikes: Vec<DriverDelaySpike> = rt
         .dpc_ring
         .iter()
-        .filter(|d| d.ts_ms >= cutoff)
-        .cloned()
+        .filter(|(_, d)| d.ts_ms >= cutoff)
+        .map(|(_, d)| d.clone())
         .collect();
 
     let boot_id = current_boot_id_ms();
@@ -541,7 +566,7 @@ fn start_capture_locked(
     };
 
     let (causes, top_culprit_name, evidence_strength) =
-        diagnose_stutter_evidence(&hw_slices, &driver_spikes, peak_ft);
+        diagnose_stutter_evidence(&hw_slices, &driver_spikes, peak_ft, now);
 
     let event = StutterEvent {
         id: format!("stut-{now}"),
@@ -566,19 +591,22 @@ fn start_capture_locked(
     };
 
     if let Some(prev) = rt.pending.take() {
-        finalize_pending_locked(rt, prev);
+        let snap_events = finalize_pending_locked(rt, prev);
+        std::thread::spawn(move || save_events(&snap_events));
     }
     rt.pending = Some(PendingCapture {
         event,
-        finish_at_ms: now.saturating_add(POST_CAPTURE_MS),
+        finish_at: std::time::Instant::now() + std::time::Duration::from_millis(POST_CAPTURE_MS),
+        last_dpc_seq: rt.next_dpc_seq,
     });
 }
 
-fn finalize_pending_locked(rt: &mut StutterRuntime, mut p: PendingCapture) {
+fn finalize_pending_locked(rt: &mut StutterRuntime, mut p: PendingCapture) -> Vec<StutterEvent> {
     let (causes, culprit, strength) = diagnose_stutter_evidence(
         &p.event.hw_slices,
         &p.event.driver_spikes,
         p.event.peak_frametime_ms,
+        p.event.triggered_ms,
     );
     p.event.causes = causes;
     p.event.top_culprit_name = culprit;
@@ -586,21 +614,32 @@ fn finalize_pending_locked(rt: &mut StutterRuntime, mut p: PendingCapture) {
 
     rt.events.insert(0, p.event);
     rt.events.truncate(MAX_SAVED_EVENTS);
-    save_events(&rt.events);
+    rt.events.clone()
 }
 
 fn diagnose_stutter_evidence(
     hw_slices: &[StutterHwSlice],
     driver_spikes: &[DriverDelaySpike],
     peak_ft: f32,
+    triggered_ms: u64,
 ) -> (Vec<String>, Option<String>, String) {
     let mut causes = Vec::new();
     let mut culprit: Option<String> = None;
 
-    let recent_slices: &[StutterHwSlice] = if hw_slices.len() > 8 {
-        &hw_slices[hw_slices.len() - 8..]
+    // Inspect hardware slices centered around the actual stutter (`[t-5s, t+3s]`)
+    // instead of the post-capture tail 7-15s after the spike.
+    let win_start = triggered_ms.saturating_sub(5_000);
+    let win_end = triggered_ms.saturating_add(3_000);
+    let focused: Vec<&StutterHwSlice> = hw_slices
+        .iter()
+        .filter(|s| s.ts_ms >= win_start && s.ts_ms <= win_end)
+        .collect();
+    let recent_slices: Vec<&StutterHwSlice> = if !focused.is_empty() {
+        focused
+    } else if hw_slices.len() > 8 {
+        hw_slices[hw_slices.len() - 8..].iter().collect()
     } else {
-        hw_slices
+        hw_slices.iter().collect()
     };
 
     if let Some(dpc) = driver_spikes.iter().max_by_key(|d| d.duration_us)
@@ -731,21 +770,33 @@ pub fn start_deep_trace(minutes: u16, is_elevated: bool) -> Result<(), String> {
     rt.deep_error = None;
 
     // Spawn lightweight bounded DPC/ISR consumer thread (native Win11 system logger ETW).
-    let _ = std::thread::Builder::new()
+    if let Err(err) = std::thread::Builder::new()
         .name("alcor-deep-dpc".into())
         .spawn(move || {
             alcor_core::qos::apply_background_eco_qos();
             run_depth_dpc_session(stop_flag, generation);
-        });
+        })
+    {
+        stop_deep_trace_locked(rt);
+        return Err(format!("spawn deep-dpc worker failed: {err}"));
+    }
 
     Ok(())
 }
 
 pub fn stop_deep_trace() {
-    if let Ok(mut guard) = STUTTER_STATE.lock() {
+    let pending_save = if let Ok(mut guard) = STUTTER_STATE.lock() {
         if let Some(ref mut rt) = *guard {
             stop_deep_trace_locked(rt);
+            rt.pending.take().map(|p| finalize_pending_locked(rt, p))
+        } else {
+            None
         }
+    } else {
+        None
+    };
+    if let Some(events) = pending_save {
+        save_events(&events);
     }
 }
 
@@ -1104,20 +1155,20 @@ fn run_depth_dpc_session(stop_flag: Arc<AtomicBool>, generation: u64) {
             open_failed = true;
         }
     }
-    // Only stop the shared ETW session & clear active state if we are still the current generation!
-    // Prevents an exiting previous thread from killing a newly restarted Deep Trace session.
-    if DEEP_TRACE_GEN.load(Ordering::Acquire) == generation {
-        stop_depth_dpc_etw_session();
-        if let Ok(mut guard) = STUTTER_STATE.lock()
-            && let Some(ref mut rt) = *guard
-        {
-            rt.deep_active = false;
-            rt.deep_end_ms = None;
-            if open_failed && !stop_flag.load(Ordering::Acquire) {
-                rt.deep_error = Some("etw_open_failed".into());
+    // Lock STUTTER_STATE BEFORE comparing DEEP_TRACE_GEN so a concurrent start_deep_trace
+    // cannot interleave and have its newly started ETW session killed by this exiting thread.
+    if let Ok(mut guard) = STUTTER_STATE.lock() {
+        if DEEP_TRACE_GEN.load(Ordering::Acquire) == generation {
+            stop_depth_dpc_etw_session();
+            if let Some(ref mut rt) = *guard {
+                rt.deep_active = false;
+                rt.deep_end_ms = None;
+                if open_failed && !stop_flag.load(Ordering::Acquire) {
+                    rt.deep_error = Some("etw_open_failed".into());
+                }
             }
+            DEEP_TRACE_ACTIVE.store(false, Ordering::Release);
         }
-        DEEP_TRACE_ACTIVE.store(false, Ordering::Release);
     }
 }
 
@@ -1134,7 +1185,9 @@ pub fn push_driver_spike(spike: DriverDelaySpike) {
             if rt.dpc_ring.len() >= RING_DPC_CAPACITY {
                 rt.dpc_ring.pop_front();
             }
-            rt.dpc_ring.push_back(spike);
+            rt.next_dpc_seq = rt.next_dpc_seq.wrapping_add(1);
+            let seq = rt.next_dpc_seq;
+            rt.dpc_ring.push_back((seq, spike));
         }
     }
 }
@@ -1191,7 +1244,10 @@ fn snapshot_dpc_ring() -> Vec<DriverDelaySpike> {
     STUTTER_STATE
         .lock()
         .ok()
-        .and_then(|g| g.as_ref().map(|rt| rt.dpc_ring.iter().cloned().collect()))
+        .and_then(|g| {
+            g.as_ref()
+                .map(|rt| rt.dpc_ring.iter().map(|(_, d)| d.clone()).collect())
+        })
         .unwrap_or_default()
 }
 
@@ -1267,7 +1323,7 @@ pub fn export_stutter_zip(
     active_leaks: &[alcor_core::leaks::Leak],
     compressor: Option<fn(&[u8]) -> Vec<u8>>,
 ) -> Result<usize, String> {
-    let ov = overview(true, false);
+    let ov = overview(true, alcor_core::privilege::is_elevated());
     let filtered: Vec<StutterEvent> = ov
         .events
         .into_iter()
@@ -1352,7 +1408,7 @@ pub fn export_stutter_zip(
 }
 
 pub fn mcp_summary() -> serde_json::Value {
-    let ov = overview(true, false);
+    let ov = overview(true, alcor_core::privilege::is_elevated());
     serde_json::json!({
         "activeGame": ov.active_game,
         "deepTrace": ov.deep_trace,

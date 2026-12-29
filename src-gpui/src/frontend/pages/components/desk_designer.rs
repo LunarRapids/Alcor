@@ -109,6 +109,7 @@ struct DeskDesignerSnapshot {
     fps_order: Vec<String>,
     minimal_form: MinimalLayoutForm,
     strip_groups: Vec<MinimalStripGroup>,
+    strip_separator: bool,
 }
 
 const DESIGNER_ALL_FPS: [&str; 6] = [
@@ -230,10 +231,10 @@ fn count_group_rows(
             | Metric::GpuFan => "gpu",
             Metric::Memory | Metric::MemoryUsed | Metric::MemoryTemperature => "memory",
             Metric::Disk | Metric::DiskActive | Metric::DiskTemperature => "disk",
-            Metric::Network => "network",
+            Metric::Network | Metric::NetworkPing => "network",
             Metric::BoardFan => "board",
             Metric::Battery | Metric::BatteryPower | Metric::BatteryRemaining => "battery",
-            Metric::Uptime => "other",
+            Metric::Uptime | Metric::Clock => "other",
             Metric::Frametime => "fps",
         };
         if c == cat {
@@ -247,8 +248,18 @@ fn count_group_rows(
     n.max(1)
 }
 
-fn move_metric_within_kind(order: &mut Vec<Metric>, kind_key: &str, metric: Metric, delta: isize) -> bool {
+fn desk_arranged(order: &[Metric]) -> Vec<alcor_view_logic::monitor_projection::Kind> {
     let mut kinds = arranged(order);
+    if let Some(other) = kinds.iter_mut().find(|k| k.key == "other")
+        && !other.metrics.contains(&Metric::Clock)
+    {
+        other.metrics.push(Metric::Clock);
+    }
+    kinds
+}
+
+fn move_metric_within_kind(order: &mut Vec<Metric>, kind_key: &str, metric: Metric, delta: isize) -> bool {
+    let mut kinds = desk_arranged(order);
     let Some(kind) = kinds.iter_mut().find(|k| k.key == kind_key) else {
         return false;
     };
@@ -294,13 +305,17 @@ pub(in crate::frontend) struct DeskDesignerState {
     canvas_scroll: ScrollHandle,
     palette_scroll: ScrollHandle,
     strip_preview_scroll: ScrollHandle,
+    strip_slots_scroll: ScrollHandle,
     /// Canvas zoom factor (`0.5..=1.5`, default `1.0`).
     zoom: f32,
     /// True when opened while Desktop Monitor is in Minimal Mode.
     minimal_mode: bool,
     minimal_form: MinimalLayoutForm,
     strip_groups: Vec<MinimalStripGroup>,
+    strip_separator: bool,
     strip_selected_idx: usize,
+    strip_touch_drag_group: Option<usize>,
+    strip_touch_drag_metric: Option<(usize, usize)>,
 }
 
 impl DeskDesignerState {
@@ -323,6 +338,7 @@ impl DeskDesignerState {
         minimal_mode: bool,
         minimal_form: MinimalLayoutForm,
         strip_groups: Vec<MinimalStripGroup>,
+        strip_separator: bool,
     ) -> Self {
         let mut modules = if initial_mods.is_empty() {
             desk_template_modules("classic")
@@ -380,11 +396,29 @@ impl DeskDesignerState {
         });
         let draft_fps_order = normalize_fps_order(&draft_fps_order);
         let next_id = modules.len() + 10;
-        let strip_groups = if strip_groups.is_empty() {
+        let mut strip_groups = if strip_groups.is_empty() {
             default_minimal_strip_groups()
         } else {
             strip_groups
         };
+        if gpu_keys.len() > 1 {
+            let target = format!("gpu:{main_gpu_idx}");
+            let has_target = strip_groups.iter().any(|g| g.cat == target);
+            for g in &mut strip_groups {
+                if g.cat.eq_ignore_ascii_case("gpu") && !has_target {
+                    g.cat = target.clone();
+                }
+            }
+        } else {
+            let has_gpu = strip_groups
+                .iter()
+                .any(|g| g.cat.eq_ignore_ascii_case("gpu"));
+            for g in &mut strip_groups {
+                if g.cat.eq_ignore_ascii_case("gpu:0") && !has_gpu {
+                    g.cat = "gpu".into();
+                }
+            }
+        }
         let initial = DeskDesignerSnapshot {
             modules: modules.clone(),
             metrics: draft_metrics.clone(),
@@ -398,6 +432,7 @@ impl DeskDesignerState {
             fps_order: draft_fps_order.clone(),
             minimal_form,
             strip_groups: strip_groups.clone(),
+            strip_separator,
         };
         set_designer_dirty(false);
         Self {
@@ -429,11 +464,15 @@ impl DeskDesignerState {
             canvas_scroll: ScrollHandle::new(),
             palette_scroll: ScrollHandle::new(),
             strip_preview_scroll: ScrollHandle::new(),
+            strip_slots_scroll: ScrollHandle::new(),
             zoom: 1.0,
             minimal_mode,
             minimal_form,
             strip_groups,
+            strip_separator,
             strip_selected_idx: 0,
+            strip_touch_drag_group: None,
+            strip_touch_drag_metric: None,
         }
     }
 
@@ -451,6 +490,7 @@ impl DeskDesignerState {
             fps_order: self.draft_fps_order.clone(),
             minimal_form: self.minimal_form,
             strip_groups: self.strip_groups.clone(),
+            strip_separator: self.strip_separator,
         }
     }
 
@@ -519,6 +559,7 @@ impl DeskDesignerState {
         self.draft_fps_order = prev.fps_order;
         self.minimal_form = prev.minimal_form;
         self.strip_groups = prev.strip_groups;
+        self.strip_separator = prev.strip_separator;
         if self.strip_selected_idx >= self.strip_groups.len() {
             self.strip_selected_idx = self.strip_groups.len().saturating_sub(1);
         }
@@ -592,14 +633,14 @@ const PALETTE_METRICS: &[PaletteEntry] = &[
         cat: "gpu",
         title_key: "components.metric.gpuHotspot.name",
         unit: "°C",
-        tip_key: "components.alcor.metricTip.gpuTemperature",
+        tip_key: "components.alcor.metricTip.gpuHotspot",
     },
     PaletteEntry {
         key: "gpuMemoryTemperature",
         cat: "gpu",
         title_key: "components.metric.gpuMemoryTemperature.name",
         unit: "°C",
-        tip_key: "components.alcor.metricTip.gpuTemperature",
+        tip_key: "components.alcor.metricTip.gpuMemoryTemperature",
     },
     PaletteEntry {
         key: "gpuMemory",
@@ -626,7 +667,7 @@ const PALETTE_METRICS: &[PaletteEntry] = &[
         key: "gpuFan",
         cat: "gpu",
         title_key: "components.alcor.designer.mGpuFan",
-        unit: "%",
+        unit: "RPM",
         tip_key: "components.alcor.metricTip.gpuFan",
     },
     PaletteEntry {
@@ -648,7 +689,7 @@ const PALETTE_METRICS: &[PaletteEntry] = &[
         cat: "memory",
         title_key: "components.metric.memoryTemperature.name",
         unit: "°C",
-        tip_key: "components.alcor.metricTip.memory",
+        tip_key: "components.alcor.metricTip.memoryTemperature",
     },
     PaletteEntry {
         key: "disk",
@@ -679,11 +720,25 @@ const PALETTE_METRICS: &[PaletteEntry] = &[
         tip_key: "components.alcor.metricTip.network",
     },
     PaletteEntry {
+        key: "networkPing",
+        cat: "network",
+        title_key: "components.metric.networkPing.name",
+        unit: "ms",
+        tip_key: "components.alcor.metricTip.networkPing",
+    },
+    PaletteEntry {
+        key: "clock",
+        cat: "other",
+        title_key: "components.metric.clock.name",
+        unit: "",
+        tip_key: "components.alcor.metricTip.clock",
+    },
+    PaletteEntry {
         key: "boardFan",
         cat: "board",
         title_key: "components.metric.boardFan.name",
         unit: "RPM",
-        tip_key: "components.alcor.metricTip.gpuFan",
+        tip_key: "components.alcor.metricTip.boardFan",
     },
     PaletteEntry {
         key: "fps",
@@ -829,6 +884,8 @@ fn designer_kpi_sample(key: &str, unit: &str) -> String {
         "diskActive" => "12%".into(),
         "diskTemperature" => "42 °C".into(),
         "network" => "24.6 MB/s".into(),
+        "networkPing" => "14 ms".into(),
+        "clock" => "14:32".into(),
         "boardFan" => "1200 RPM".into(),
         "fps" => "144 FPS".into(),
         "fps_low" => "118 FPS".into(),
@@ -888,7 +945,7 @@ impl Desktop {
         };
         let gpu_devs = devices(self.snapshot.as_deref(), "gpu");
         let main_gpu = main_gpu_key(self.snapshot.as_deref(), &gpu_devs).unwrap_or_default();
-        let kinds = arranged(order);
+        let kinds = desk_arranged(order);
         for kind in &kinds {
             if kind.key == "gpu" && gpu_devs.len() > 1 {
                 for (g_idx, gdev) in gpu_devs.iter().enumerate() {
@@ -1091,6 +1148,7 @@ impl Desktop {
             is_minimal,
             a.desktop_minimal_form,
             a.desktop_minimal_strip_groups.clone(),
+            a.desktop_minimal_strip_separator,
         );
         self.monitors.desk_designer = Some(state);
         self.sync_monitors(None, cx);
@@ -1130,15 +1188,17 @@ impl Desktop {
             .unwrap_or_default();
         let default_name = label("components.alcor.presets.defaultName");
         let rtss_live = self.designer_rtss_live();
-        let (is_minimal, min_form, strip_groups, mut candidate_mods) = match self.monitors.desk_designer.as_ref() {
-            Some(ds) => (
-                ds.minimal_mode,
-                ds.minimal_form,
-                ds.strip_groups.clone(),
-                ds.modules.clone(),
-            ),
-            None => return,
-        };
+        let (is_minimal, min_form, strip_groups, strip_sep, mut candidate_mods) =
+            match self.monitors.desk_designer.as_ref() {
+                Some(ds) => (
+                    ds.minimal_mode,
+                    ds.minimal_form,
+                    ds.strip_groups.clone(),
+                    ds.strip_separator,
+                    ds.modules.clone(),
+                ),
+                None => return,
+            };
         sanitize_desk_modules(&mut candidate_mods);
         enforce_desk_group_min_sizes(&mut candidate_mods, |cat| {
             self.designer_group_row_count(cat, rtss_live)
@@ -1149,6 +1209,7 @@ impl Desktop {
             test_settings.alcor.desktop_minimal_form = min_form;
             test_settings.alcor.desktop_minimal_modules = candidate_mods;
             test_settings.alcor.desktop_minimal_strip_groups = strip_groups;
+            test_settings.alcor.desktop_minimal_strip_separator = strip_sep;
             test_settings.ensure_minimal_desktop_presets();
             test_settings.save_as_new_minimal_preset(&raw_name, &default_name)
         } else {
@@ -1210,12 +1271,24 @@ impl Desktop {
     }
 
     /// Unconditionally closes the Layout Designer, clears the dirty flag, and
-    /// restores the floating Desktop Monitor window if it is enabled.
+    /// restores the floating Desktop Monitor window on the next frame so the main
+    /// window unmounts the designer overlay immediately without stuttering.
     pub(in crate::frontend) fn close_desk_designer(&mut self, cx: &mut Context<Self>) {
         self.monitors.desk_designer = None;
         set_designer_dirty(false);
-        self.sync_monitors(None, cx);
         cx.notify();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(16))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.monitors.desk_designer.is_none() {
+                    this.sync_monitors(None, cx);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     /// Requests closing the Layout Designer: closes immediately if clean, or opens
@@ -1339,6 +1412,7 @@ impl Desktop {
             let is_minimal = ds.minimal_mode;
             let min_form = ds.minimal_form;
             let strip_groups = ds.strip_groups;
+            let strip_sep = ds.strip_separator;
             let show_fps = ds.draft_show_fps;
             let show_low_fps = ds.draft_show_low_fps;
             let rtss_ft = ds.draft_rtss_frametime;
@@ -1355,6 +1429,7 @@ impl Desktop {
                         a.desktop_minimal_modules = next_mods;
                         a.desktop_minimal_form = min_form;
                         a.desktop_minimal_strip_groups = strip_groups;
+                        a.desktop_minimal_strip_separator = strip_sep;
                     } else {
                         a.desktop_modules = next_mods;
                     }
@@ -2140,7 +2215,7 @@ impl Desktop {
                         .child(label("components.alcor.designer.groupTabHint"))
                         .into_any_element(),
                 );
-                let all_kinds = arranged(&state.draft_order);
+                let all_kinds = desk_arranged(&state.draft_order);
                 let expand_hint = label("components.alcor.designer.expandToSelect");
                 for (cat_key, display_title, hw_sub) in dynamic_groups {
                     let accent = designer_cat_color(&cat_key);
@@ -2770,6 +2845,14 @@ impl Desktop {
                         None,
                     ));
                 }
+                if !is_curve {
+                    sections.push((
+                        "other".to_string(),
+                        "other".to_string(),
+                        label("components.metrics.group.other"),
+                        None,
+                    ));
+                }
 
                 let mut items_out: Vec<AnyElement> =
                     Vec::with_capacity(PALETTE_METRICS.len() + sections.len() + 6);
@@ -2778,7 +2861,8 @@ impl Desktop {
                         .iter()
                         .filter(|e| {
                             e.cat == base_cat.as_str()
-                                && !(is_curve && e.key == "batteryRemaining")
+                                && !(is_curve
+                                    && matches!(e.key, "batteryRemaining" | "clock" | "networkPing"))
                         })
                         .collect();
                     if sec_entries.is_empty() {
@@ -3182,78 +3266,17 @@ impl Desktop {
                                     )
                                     .child(
                                         div()
-                                            .px(px(8.))
+                                            .px(px(7.))
                                             .py(px(2.))
-                                            .rounded(px(999.))
+                                            .rounded(px(4.))
                                             .border_1()
-                                            .border_color(p.accent.opacity(0.35))
-                                            .bg(p.accent.opacity(0.10))
+                                            .border_color(p.stroke)
+                                            .bg(p.layer)
                                             .text_size(theme::font(11.5))
                                             .font_weight(FontWeight::MEDIUM)
-                                            .text_color(p.accent)
+                                            .text_color(p.muted)
                                             .child(state.editing_preset_name.clone()),
-                                    )
-                                    .when(state.minimal_mode, |d| {
-                                        let form = state.minimal_form;
-                                        d.child(
-                                            div()
-                                                .ml(px(4.))
-                                                .flex()
-                                                .items_center()
-                                                .p(px(2.))
-                                                .rounded(px(7.))
-                                                .bg(p.background)
-                                                .border_1()
-                                                .border_color(p.stroke)
-                                                .children([
-                                                    (
-                                                        MinimalLayoutForm::Grid,
-                                                        "designer-min-form-grid",
-                                                        label("components.alcor.minimal.formGrid"),
-                                                    ),
-                                                    (
-                                                        MinimalLayoutForm::Strip,
-                                                        "designer-min-form-strip",
-                                                        label("components.alcor.minimal.formStrip"),
-                                                    ),
-                                                ].into_iter().map(|(target, bid, text)| {
-                                                    let active = form == target;
-                                                    Button::new(bid)
-                                                        .px(px(9.))
-                                                        .py(px(2.))
-                                                        .rounded(px(5.))
-                                                        .text_size(theme::font(11.5))
-                                                        .font_weight(if active {
-                                                            FontWeight::SEMIBOLD
-                                                        } else {
-                                                            FontWeight::NORMAL
-                                                        })
-                                                        .bg(if active {
-                                                            p.accent
-                                                        } else {
-                                                            hsla(0., 0., 0., 0.)
-                                                        })
-                                                        .text_color(if active {
-                                                            hsla(0., 0., 1., 0.98)
-                                                        } else {
-                                                            p.muted
-                                                        })
-                                                        .cursor_pointer()
-                                                        .child(text)
-                                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                                            if let Some(ds) = this.monitors.desk_designer.as_mut()
-                                                                && ds.minimal_form != target
-                                                            {
-                                                                ds.push_undo();
-                                                                ds.minimal_form = target;
-                                                                ds.drag = None;
-                                                                ds.sync_dirty();
-                                                                cx.notify();
-                                                            }
-                                                        }))
-                                                })),
-                                        )
-                                    }),
+                                    ),
                             )
                             .child(
                                 div()
@@ -3506,6 +3529,7 @@ impl Desktop {
                                         if let Some(ds) = this.monitors.desk_designer.as_mut() {
                                             ds.push_undo();
                                             ds.strip_groups = default_minimal_strip_groups();
+                                            ds.strip_separator = true;
                                             ds.strip_selected_idx = 0;
                                             ds.sync_dirty();
                                             cx.notify();
@@ -3979,7 +4003,7 @@ impl Desktop {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let multi_gpu = gpu_devs.len() > 1;
-        let show_sep = self.held.settings.alcor.desktop_minimal_strip_separator;
+        let show_sep = state.strip_separator;
         let cat_icon_name = |cat: &str| -> &'static str {
             let base = if cat.starts_with("gpu:") { "gpu" } else { cat };
             match base {
@@ -3991,6 +4015,7 @@ impl Desktop {
                 "fps" => "GaugeIcon",
                 "board" => "GaugeIcon",
                 "battery" => "BatteryIcon",
+                "other" => "ClockIcon",
                 _ => "TimerIcon",
             }
         };
@@ -4025,6 +4050,8 @@ impl Desktop {
                 "diskActive" => "8%",
                 "diskTemperature" => "42 °C",
                 "network" => "↓ 12.4 ↑ 1.8 MB/s",
+                "networkPing" => "14 ms",
+                "clock" => "14:32",
                 "boardFan" => "1200 RPM",
                 "fps" => "142 FPS",
                 "fps_low" => "↓ 118 FPS",
@@ -4073,7 +4100,11 @@ impl Desktop {
                     ("diskActive", label("components.alcor.designer.mDiskActive")),
                     ("diskTemperature", label("components.alcor.designer.mDiskTemp")),
                 ],
-                "network" => vec![("network", label("components.alcor.designer.mNet"))],
+                "network" => vec![
+                    ("network", label("components.alcor.designer.mNet")),
+                    ("networkPing", label("components.metric.networkPing.name")),
+                ],
+                "other" => vec![("clock", label("components.metric.clock.name"))],
                 "board" => vec![("boardFan", label("components.metric.boardFan.name"))],
                 "fps" => {
                     let mut v = vec![
@@ -4176,7 +4207,34 @@ impl Desktop {
             );
         }
 
-        // Middle group ordering cards (indexed + clear bordered move controls)
+        #[derive(Clone, Copy)]
+        struct StripGroupDrag(usize);
+        #[derive(Clone, Copy)]
+        struct StripMetricDrag {
+            group_idx: usize,
+            metric_idx: usize,
+        }
+        struct StripGhost(String);
+        impl Render for StripGhost {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let p = Palette::current(cx);
+                div()
+                    .px(px(10.))
+                    .py(px(5.))
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(p.accent)
+                    .bg(p.layer)
+                    .shadow_md()
+                    .text_size(theme::font(12.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(p.ink)
+                    .child(self.0.clone())
+            }
+        }
+
+        // Single-row slot track (Option B: consistent with Standard/Minimal Grid Bento canvas).
+        // Each slot shows slot index, drag handle, icon, title, live metric preview pills, and × remove.
         let group_cards: Vec<AnyElement> = state
             .strip_groups
             .iter()
@@ -4184,11 +4242,34 @@ impl Desktop {
             .map(|(idx, grp)| {
                 let is_sel = idx == selected_idx;
                 let accent = designer_cat_color(&grp.cat);
+                let title_str = cat_display(&grp.cat);
+                let ghost_label = title_str.clone();
+                let touch_owner = cx.entity().downgrade();
+                let preview_chips: Vec<AnyElement> = grp
+                    .metrics
+                    .iter()
+                    .take(4)
+                    .map(|mk| {
+                        div()
+                            .px(px(5.))
+                            .py(px(1.5))
+                            .rounded(px(4.))
+                            .bg(p.ink.opacity(0.06))
+                            .text_size(theme::font(11.))
+                            .text_color(p.muted)
+                            .whitespace_nowrap()
+                            .child(metric_sample(mk))
+                            .into_any_element()
+                    })
+                    .collect();
                 div()
                     .id(SharedString::from(format!("strip-grp-card-{idx}")))
+                    .relative()
+                    .flex_shrink_0()
+                    .min_w(px(148.))
                     .px(px(10.))
-                    .py(px(7.))
-                    .rounded(px(9.))
+                    .py(px(9.))
+                    .rounded(px(8.))
                     .border_1()
                     .border_color(if is_sel { p.accent } else { p.stroke_strong })
                     .bg(if is_sel {
@@ -4198,168 +4279,197 @@ impl Desktop {
                     })
                     .hover(move |s| {
                         if !is_sel {
-                            s.bg(p.hover)
+                            s.bg(p.hover).border_color(p.accent.opacity(0.55))
                         } else {
                             s
                         }
                     })
                     .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .cursor_pointer()
+                    .flex_col()
+                    .gap(px(7.))
+                    .cursor_grab()
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if let Some(ds) = this.monitors.desk_designer.as_mut() {
                             ds.strip_selected_idx = idx;
                             cx.notify();
                         }
                     }))
+                    .on_drag(StripGroupDrag(idx), move |_, _, _, cx| {
+                        let lbl = ghost_label.clone();
+                        cx.new(|_| StripGhost(lbl))
+                    })
+                    .drag_over::<StripGroupDrag>(move |s, _, _, _| {
+                        s.border_l_2()
+                            .border_color(p.accent)
+                            .bg(p.accent.opacity(0.16))
+                    })
+                    .on_drop(cx.listener(move |this, dragged: &StripGroupDrag, _, cx| {
+                        let from = dragged.0;
+                        if from != idx
+                            && let Some(ds) = this.monitors.desk_designer.as_mut()
+                            && from < ds.strip_groups.len()
+                            && idx < ds.strip_groups.len()
+                        {
+                            ds.push_undo();
+                            let item = ds.strip_groups.remove(from);
+                            ds.strip_groups.insert(idx, item);
+                            ds.strip_selected_idx = idx;
+                            ds.sync_dirty();
+                            cx.notify();
+                        }
+                    }))
+                    .child(
+                        canvas(
+                            |bounds, window, _| {
+                                window.insert_hitbox(bounds, gpui_kit::HitboxBehavior::Normal)
+                            },
+                            move |_, hitbox, window, _| {
+                                let owner = touch_owner.clone();
+                                window.on_mouse_event(move |ev: &TouchDragEvent, phase, window, cx| {
+                                    match ev.phase {
+                                        TouchPhase::Started if phase == DispatchPhase::Bubble => {
+                                            if !window.default_prevented()
+                                                && hitbox.is_hovered(window)
+                                            {
+                                                window.prevent_default();
+                                                cx.stop_propagation();
+                                                let _ = owner.update(cx, |this, cx| {
+                                                    if let Some(ds) = this.monitors.desk_designer.as_mut() {
+                                                        ds.strip_touch_drag_group = Some(idx);
+                                                        ds.strip_selected_idx = idx;
+                                                        cx.notify();
+                                                    }
+                                                });
+                                            }
+                                        }
+                                        TouchPhase::Ended if phase == DispatchPhase::Capture => {
+                                            let dx = f32::from(ev.position.x - ev.start_position.x);
+                                            let _ = owner.update(cx, |this, cx| {
+                                                if let Some(ds) = this.monitors.desk_designer.as_mut()
+                                                    && ds.strip_touch_drag_group == Some(idx)
+                                                {
+                                                    ds.strip_touch_drag_group = None;
+                                                    if dx.abs() >= 36.0 && idx < ds.strip_groups.len() {
+                                                        let target = if dx < 0.0 {
+                                                            idx.saturating_sub(1)
+                                                        } else {
+                                                            (idx + 1).min(ds.strip_groups.len() - 1)
+                                                        };
+                                                        if target != idx {
+                                                            ds.push_undo();
+                                                            ds.strip_groups.swap(idx, target);
+                                                            ds.strip_selected_idx = target;
+                                                            ds.sync_dirty();
+                                                            cx.notify();
+                                                        }
+                                                    }
+                                                }
+                                            });
+                                        }
+                                        TouchPhase::Cancelled if phase == DispatchPhase::Capture => {
+                                            let _ = owner.update(cx, |this, _| {
+                                                if let Some(ds) = this.monitors.desk_designer.as_mut()
+                                                    && ds.strip_touch_drag_group == Some(idx)
+                                                {
+                                                    ds.strip_touch_drag_group = None;
+                                                }
+                                            });
+                                        }
+                                        _ => {}
+                                    }
+                                });
+                            },
+                        )
+                        .absolute()
+                        .inset_0(),
+                    )
                     .child(
                         div()
-                            .size(px(18.))
-                            .rounded_full()
-                            .bg(if is_sel { p.accent } else { p.stroke })
                             .flex()
                             .items_center()
-                            .justify_center()
-                            .text_size(theme::font(10.5))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(if is_sel { p.on_accent } else { p.muted })
-                            .child(format!("{}", idx + 1)),
-                    )
-                    .child(icon(cat_icon_name(&grp.cat), accent).size(px(15.)))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
+                            .justify_between()
+                            .gap(px(8.))
                             .child(
                                 div()
-                                    .text_size(theme::font(12.5))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(p.ink)
-                                    .child(cat_display(&grp.cat)),
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.))
+                                    .child(
+                                        div()
+                                            .text_size(theme::font(11.))
+                                            .text_color(p.faint)
+                                            .child("⋮⋮"),
+                                    )
+                                    .child(icon(cat_icon_name(&grp.cat), accent).size(px(14.)))
+                                    .child(
+                                        div()
+                                            .text_size(theme::font(12.5))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(p.ink)
+                                            .whitespace_nowrap()
+                                            .child(title_str),
+                                    ),
                             )
                             .child(
                                 div()
-                                    .text_size(theme::font(11.))
-                                    .text_color(p.muted)
-                                    .child(tr!(
-                                        "components.alcor.minimal.stripCount",
-                                        count = grp.metrics.len()
-                                    )),
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(4.))
+                                    .child(
+                                        div()
+                                            .text_size(theme::font(10.5))
+                                            .text_color(p.faint)
+                                            .child(format!("#{}", idx + 1)),
+                                    )
+                                    .child(
+                                        Button::new(SharedString::from(format!("strip-grp-del-{idx}")))
+                                            .size(px(20.))
+                                            .rounded(px(4.))
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .text_size(theme::font(12.))
+                                            .text_color(if total_grps > 1 {
+                                                p.muted
+                                            } else {
+                                                p.muted.opacity(0.3)
+                                            })
+                                            .when(total_grps > 1, |b| {
+                                                b.hover(move |s| {
+                                                    s.bg(p.danger.opacity(0.14)).text_color(p.danger)
+                                                })
+                                                .cursor_pointer()
+                                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                                    cx.stop_propagation()
+                                                })
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    cx.stop_propagation();
+                                                    if let Some(ds) =
+                                                        this.monitors.desk_designer.as_mut()
+                                                        && ds.strip_groups.len() > 1
+                                                        && idx < ds.strip_groups.len()
+                                                    {
+                                                        ds.push_undo();
+                                                        ds.strip_groups.remove(idx);
+                                                        ds.strip_selected_idx = ds
+                                                            .strip_selected_idx
+                                                            .min(ds.strip_groups.len().saturating_sub(1));
+                                                        ds.sync_dirty();
+                                                        cx.notify();
+                                                    }
+                                                }))
+                                            })
+                                            .child("×"),
+                                    ),
                             ),
                     )
                     .child(
                         div()
                             .flex()
+                            .flex_wrap()
                             .items_center()
-                            .gap(px(3.))
-                            .child(
-                                Button::new(SharedString::from(format!("strip-grp-left-{idx}")))
-                                    .size(px(24.))
-                                    .rounded(px(5.))
-                                    .border_1()
-                                    .border_color(if idx > 0 { p.stroke } else { hsla(0., 0., 0., 0.) })
-                                    .bg(if idx > 0 { p.control_face } else { hsla(0., 0., 0., 0.) })
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .text_size(theme::font(11.))
-                                    .text_color(if idx > 0 { p.ink } else { p.muted.opacity(0.35) })
-                                    .when(idx > 0, |b| {
-                                        b.cursor_pointer()
-                                            .hover(move |s| s.bg(p.hover).border_color(p.stroke_strong))
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                cx.stop_propagation();
-                                                if let Some(ds) = this.monitors.desk_designer.as_mut()
-                                                    && idx > 0
-                                                    && idx < ds.strip_groups.len()
-                                                {
-                                                    ds.push_undo();
-                                                    ds.strip_groups.swap(idx, idx - 1);
-                                                    ds.strip_selected_idx = idx - 1;
-                                                    ds.sync_dirty();
-                                                    cx.notify();
-                                                }
-                                            }))
-                                    })
-                                    .child("←"),
-                            )
-                            .child(
-                                Button::new(SharedString::from(format!("strip-grp-right-{idx}")))
-                                    .size(px(24.))
-                                    .rounded(px(5.))
-                                    .border_1()
-                                    .border_color(if idx + 1 < total_grps {
-                                        p.stroke
-                                    } else {
-                                        hsla(0., 0., 0., 0.)
-                                    })
-                                    .bg(if idx + 1 < total_grps {
-                                        p.control_face
-                                    } else {
-                                        hsla(0., 0., 0., 0.)
-                                    })
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .text_size(theme::font(11.))
-                                    .text_color(if idx + 1 < total_grps {
-                                        p.ink
-                                    } else {
-                                        p.muted.opacity(0.35)
-                                    })
-                                    .when(idx + 1 < total_grps, |b| {
-                                        b.cursor_pointer()
-                                            .hover(move |s| s.bg(p.hover).border_color(p.stroke_strong))
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                cx.stop_propagation();
-                                                if let Some(ds) = this.monitors.desk_designer.as_mut()
-                                                    && idx + 1 < ds.strip_groups.len()
-                                                {
-                                                    ds.push_undo();
-                                                    ds.strip_groups.swap(idx, idx + 1);
-                                                    ds.strip_selected_idx = idx + 1;
-                                                    ds.sync_dirty();
-                                                    cx.notify();
-                                                }
-                                            }))
-                                    })
-                                    .child("→"),
-                            )
-                            .child(
-                                Button::new(SharedString::from(format!("strip-grp-del-{idx}")))
-                                    .size(px(24.))
-                                    .rounded(px(5.))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .text_size(theme::font(12.))
-                                    .text_color(if total_grps > 1 {
-                                        p.muted
-                                    } else {
-                                        p.muted.opacity(0.3)
-                                    })
-                                    .when(total_grps > 1, |b| {
-                                        b.hover(move |s| s.bg(p.danger.opacity(0.15)).text_color(p.danger))
-                                            .cursor_pointer()
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                cx.stop_propagation();
-                                                if let Some(ds) = this.monitors.desk_designer.as_mut()
-                                                    && ds.strip_groups.len() > 1
-                                                    && idx < ds.strip_groups.len()
-                                                {
-                                                    ds.push_undo();
-                                                    ds.strip_groups.remove(idx);
-                                                    ds.strip_selected_idx = ds
-                                                        .strip_selected_idx
-                                                        .min(ds.strip_groups.len().saturating_sub(1));
-                                                    ds.sync_dirty();
-                                                    cx.notify();
-                                                }
-                                            }))
-                                    })
-                                    .child("×"),
-                            ),
+                            .gap(px(4.))
+                            .children(preview_chips),
                     )
                     .into_any_element()
             })
@@ -4386,6 +4496,7 @@ impl Desktop {
         if has_battery {
             all_cats.push(("battery".into(), vec!["battery", "batteryPower"]));
         }
+        all_cats.push(("other".into(), vec!["clock"]));
         let add_pills: Vec<AnyElement> = all_cats
             .into_iter()
             .filter(|(c, _)| {
@@ -4403,11 +4514,11 @@ impl Desktop {
                 Button::new(SharedString::from(format!("strip-add-grp-{cat_k}")))
                     .px(px(10.))
                     .py(px(5.))
-                    .rounded(px(7.))
+                    .rounded(px(6.))
                     .border_1()
-                    .border_color(p.stroke_strong)
+                    .border_color(p.stroke)
                     .bg(p.layer)
-                    .hover(move |s| s.border_color(p.accent).bg(p.hover))
+                    .hover(move |s| s.border_color(p.stroke_strong).bg(p.hover))
                     .flex()
                     .items_center()
                     .gap(px(5.))
@@ -4432,7 +4543,7 @@ impl Desktop {
             })
             .collect();
 
-        // Right panel: metrics checklist for selected strip group (with in-group up/down reorder)
+        // Right panel: Fluent module library for selected strip group (drag active rows to reorder, click to toggle — zero arrow buttons!)
         let right_metrics: Vec<AnyElement> = if let Some(sel_grp) = state.strip_groups.get(selected_idx) {
             let options = available_metrics_for_cat(&sel_grp.cat);
             let mut ordered: Vec<(&'static str, String, Option<usize>)> = Vec::with_capacity(options.len());
@@ -4452,146 +4563,206 @@ impl Desktop {
                 .map(|(mk, lbl, active_pos)| {
                     let on = active_pos.is_some();
                     let mk_owned = mk.to_owned();
-                    let reorder_ctrls: Option<AnyElement> = active_pos.filter(|_| active_count > 1).map(|pos| {
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(2.))
-                            .child(
-                                Button::new(SharedString::from(format!(
-                                    "strip-m-up-{selected_idx}-{mk}"
-                                )))
-                                .size(px(20.))
-                                .rounded(px(4.))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .text_size(theme::font(10.5))
-                                .text_color(if pos > 0 { p.ink } else { p.muted.opacity(0.3) })
-                                .when(pos > 0, |b| {
-                                    b.cursor_pointer()
-                                        .hover(move |s| s.bg(p.hover))
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            cx.stop_propagation();
-                                            if let Some(ds) = this.monitors.desk_designer.as_mut()
-                                                && let Some(g) = ds.strip_groups.get_mut(selected_idx)
-                                                && pos > 0
-                                                && pos < g.metrics.len()
-                                            {
-                                                ds.push_undo();
-                                                ds.strip_groups[selected_idx].metrics.swap(pos, pos - 1);
-                                                ds.sync_dirty();
-                                                cx.notify();
-                                            }
-                                        }))
-                                })
-                                .child("↑"),
-                            )
-                            .child(
-                                Button::new(SharedString::from(format!(
-                                    "strip-m-dn-{selected_idx}-{mk}"
-                                )))
-                                .size(px(20.))
-                                .rounded(px(4.))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .text_size(theme::font(10.5))
-                                .text_color(if pos + 1 < active_count {
-                                    p.ink
-                                } else {
-                                    p.muted.opacity(0.3)
-                                })
-                                .when(pos + 1 < active_count, |b| {
-                                    b.cursor_pointer()
-                                        .hover(move |s| s.bg(p.hover))
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            cx.stop_propagation();
-                                            if let Some(ds) = this.monitors.desk_designer.as_mut()
-                                                && let Some(g) = ds.strip_groups.get_mut(selected_idx)
-                                                && pos + 1 < g.metrics.len()
-                                            {
-                                                ds.push_undo();
-                                                ds.strip_groups[selected_idx].metrics.swap(pos, pos + 1);
-                                                ds.sync_dirty();
-                                                cx.notify();
-                                            }
-                                        }))
-                                })
-                                .child("↓"),
-                            )
-                            .into_any_element()
-                    });
                     let unavailable_tip = self.designer_metric_unavailable(mk, rtss_live);
                     let is_unavailable = !on && unavailable_tip.is_some();
                     let is_last_checked = on && active_count <= 1;
-                    Button::new(SharedString::from(format!(
-                        "strip-metric-chk-{selected_idx}-{mk}"
-                    )))
-                    .w_full()
-                    .h(px(34.))
-                    .px(px(10.))
-                    .rounded(px(7.))
-                    .border_1()
-                    .border_color(if on { p.accent.opacity(0.45) } else { p.stroke })
-                    .bg(if on { p.accent.opacity(0.08) } else { p.layer })
-                    .when(is_unavailable, |d| d.opacity(0.48))
-                    .when(!is_unavailable && !is_last_checked, |d| {
-                        d.hover(move |s| s.bg(p.hover)).cursor_pointer()
-                    })
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if is_unavailable {
-                            return;
-                        }
-                        if let Some(ds) = this.monitors.desk_designer.as_mut()
-                            && selected_idx < ds.strip_groups.len()
-                        {
-                            let g = &ds.strip_groups[selected_idx];
-                            if let Some(pos) = g.metrics.iter().position(|x| x == &mk_owned) {
-                                // Prevent removing the last metric in a group (avoids ghost empty groups).
-                                if g.metrics.len() <= 1 {
-                                    return;
-                                }
-                                ds.push_undo();
-                                ds.strip_groups[selected_idx].metrics.remove(pos);
-                            } else {
-                                ds.push_undo();
-                                ds.strip_groups[selected_idx].metrics.push(mk_owned.clone());
+                    let ghost_txt = lbl.clone();
+                    let tip_msg = unavailable_tip.clone();
+                    let row = div()
+                        .id(SharedString::from(format!(
+                            "strip-metric-chk-{selected_idx}-{mk}"
+                        )))
+                        .relative()
+                        .w_full()
+                        .h(px(34.))
+                        .px(px(10.))
+                        .rounded(px(6.))
+                        .border_1()
+                        .border_color(if on { p.accent.opacity(0.40) } else { p.stroke })
+                        .bg(if on { p.accent.opacity(0.06) } else { p.layer })
+                        .when(is_unavailable, |d| d.opacity(0.48))
+                        .when(!is_unavailable && !is_last_checked, |d| {
+                            d.hover(move |s| s.bg(p.hover)).cursor_pointer()
+                        })
+                        .when(on && active_count > 1, |d| d.cursor_grab())
+                        .when_some(tip_msg.filter(|_| is_unavailable), |d, block| {
+                            let tip = block.hover_tip();
+                            d.tooltip(move |window, cx| widgets::tooltip(tip.clone(), window, cx))
+                        })
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if is_unavailable {
+                                return;
                             }
-                            ds.sync_dirty();
-                            cx.notify();
-                        }
-                    }))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(8.))
-                            .child(self.check_box(on, false))
-                            .child(
-                                div()
-                                    .text_size(theme::font(12.5))
-                                    .text_color(if on { p.ink } else { p.muted })
-                                    .child(lbl),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(6.))
-                            .child(
-                                div()
-                                    .text_size(theme::font(11.5))
-                                    .text_color(p.muted)
-                                    .child(metric_sample(mk)),
+                            if let Some(ds) = this.monitors.desk_designer.as_mut()
+                                && selected_idx < ds.strip_groups.len()
+                            {
+                                let g = &ds.strip_groups[selected_idx];
+                                if let Some(pos) = g.metrics.iter().position(|x| x == &mk_owned) {
+                                    if g.metrics.len() <= 1 {
+                                        return;
+                                    }
+                                    ds.push_undo();
+                                    ds.strip_groups[selected_idx].metrics.remove(pos);
+                                } else {
+                                    ds.push_undo();
+                                    ds.strip_groups[selected_idx].metrics.push(mk_owned.clone());
+                                }
+                                ds.sync_dirty();
+                                cx.notify();
+                            }
+                        }))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.))
+                                .when(on && active_count > 1, |d| {
+                                    d.child(
+                                        div()
+                                            .text_size(theme::font(11.))
+                                            .text_color(p.faint)
+                                            .child("⋮⋮"),
+                                    )
+                                })
+                                .child(self.check_box(on, is_unavailable || is_last_checked))
+                                .child(
+                                    div()
+                                        .text_size(theme::font(12.5))
+                                        .text_color(if on { p.ink } else { p.muted })
+                                        .child(lbl),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .text_size(theme::font(11.5))
+                                .text_color(p.muted)
+                                .child(metric_sample(mk)),
+                        );
+                    if let Some(pos) = active_pos.filter(|_| active_count > 1) {
+                        let metric_touch_owner = cx.entity().downgrade();
+                        row.on_drag(
+                            StripMetricDrag {
+                                group_idx: selected_idx,
+                                metric_idx: pos,
+                            },
+                            move |_, _, _, cx| {
+                                let txt = ghost_txt.clone();
+                                cx.new(|_| StripGhost(txt))
+                            },
+                        )
+                        .drag_over::<StripMetricDrag>(move |s, _, _, _| {
+                            s.border_t_2()
+                                .border_color(p.accent)
+                                .bg(p.accent.opacity(0.14))
+                        })
+                        .on_drop(cx.listener(move |this, dragged: &StripMetricDrag, _, cx| {
+                            if dragged.group_idx == selected_idx
+                                && dragged.metric_idx != pos
+                                && let Some(ds) = this.monitors.desk_designer.as_mut()
+                                && let Some(g) = ds.strip_groups.get_mut(selected_idx)
+                                && dragged.metric_idx < g.metrics.len()
+                                && pos < g.metrics.len()
+                            {
+                                ds.push_undo();
+                                let item = ds.strip_groups[selected_idx]
+                                    .metrics
+                                    .remove(dragged.metric_idx);
+                                ds.strip_groups[selected_idx].metrics.insert(pos, item);
+                                ds.sync_dirty();
+                                cx.notify();
+                            }
+                        }))
+                        .child(
+                            canvas(
+                                |bounds, window, _| {
+                                    window.insert_hitbox(bounds, gpui_kit::HitboxBehavior::Normal)
+                                },
+                                move |_, hitbox, window, _| {
+                                    let owner = metric_touch_owner.clone();
+                                    window.on_mouse_event(
+                                        move |ev: &TouchDragEvent, phase, window, cx| match ev.phase {
+                                            TouchPhase::Started
+                                                if phase == DispatchPhase::Bubble =>
+                                            {
+                                                if !window.default_prevented()
+                                                    && hitbox.is_hovered(window)
+                                                {
+                                                    window.prevent_default();
+                                                    cx.stop_propagation();
+                                                    let _ = owner.update(cx, |this, _| {
+                                                        if let Some(ds) =
+                                                            this.monitors.desk_designer.as_mut()
+                                                        {
+                                                            ds.strip_touch_drag_metric =
+                                                                Some((selected_idx, pos));
+                                                        }
+                                                    });
+                                                }
+                                            }
+                                            TouchPhase::Ended
+                                                if phase == DispatchPhase::Capture =>
+                                            {
+                                                let dy = f32::from(
+                                                    ev.position.y - ev.start_position.y,
+                                                );
+                                                let _ = owner.update(cx, |this, cx| {
+                                                    if let Some(ds) =
+                                                        this.monitors.desk_designer.as_mut()
+                                                        && ds.strip_touch_drag_metric
+                                                            == Some((selected_idx, pos))
+                                                    {
+                                                        ds.strip_touch_drag_metric = None;
+                                                        if dy.abs() >= 28.0
+                                                            && let Some(g) = ds
+                                                                .strip_groups
+                                                                .get_mut(selected_idx)
+                                                            && pos < g.metrics.len()
+                                                        {
+                                                            let target = if dy < 0.0 {
+                                                                pos.saturating_sub(1)
+                                                            } else {
+                                                                (pos + 1).min(g.metrics.len() - 1)
+                                                            };
+                                                            if target != pos {
+                                                                ds.push_undo();
+                                                                ds.strip_groups[selected_idx]
+                                                                    .metrics
+                                                                    .swap(pos, target);
+                                                                ds.sync_dirty();
+                                                                cx.notify();
+                                                            }
+                                                        }
+                                                    }
+                                                });
+                                            }
+                                            TouchPhase::Cancelled
+                                                if phase == DispatchPhase::Capture =>
+                                            {
+                                                let _ = owner.update(cx, |this, _| {
+                                                    if let Some(ds) =
+                                                        this.monitors.desk_designer.as_mut()
+                                                        && ds.strip_touch_drag_metric
+                                                            == Some((selected_idx, pos))
+                                                    {
+                                                        ds.strip_touch_drag_metric = None;
+                                                    }
+                                                });
+                                            }
+                                            _ => {}
+                                        },
+                                    );
+                                },
                             )
-                            .children(reorder_ctrls),
-                    )
-                    .into_any_element()
+                            .absolute()
+                            .inset_0(),
+                        )
+                        .into_any_element()
+                    } else {
+                        row.into_any_element()
+                    }
                 })
                 .collect()
         } else {
@@ -4663,12 +4834,15 @@ impl Desktop {
                                             .text_size(theme::font(11.5))
                                             .text_color(if show_sep { p.accent } else { p.muted })
                                             .cursor_pointer()
-                                            .on_click(cx.listener(move |this, _, window, cx| {
-                                                this.send_alcor_update(
-                                                    |a| a.desktop_minimal_strip_separator = !show_sep,
-                                                    window,
-                                                    cx,
-                                                );
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                if let Some(ds) =
+                                                    this.monitors.desk_designer.as_mut()
+                                                {
+                                                    ds.push_undo();
+                                                    ds.strip_separator = !ds.strip_separator;
+                                                    ds.sync_dirty();
+                                                    cx.notify();
+                                                }
                                             }))
                                             .child(self.check_box(show_sep, false))
                                             .child(label("components.alcor.minimal.stripSepTitle")),
@@ -4723,10 +4897,37 @@ impl Desktop {
                             )
                             .child(
                                 div()
-                                    .flex()
-                                    .flex_wrap()
-                                    .gap(px(8.))
-                                    .children(group_cards),
+                                    .relative()
+                                    .w_full()
+                                    .rounded(px(10.))
+                                    .border_1()
+                                    .border_color(p.stroke)
+                                    .bg(p.background.opacity(0.55))
+                                    .overflow_hidden()
+                                    .child(
+                                        div()
+                                            .id("strip-slots-track")
+                                            .w_full()
+                                            .px(px(10.))
+                                            .pt(px(10.))
+                                            .pb(px(10. + scrollbar::SIZE))
+                                            .overflow_x_scroll()
+                                            .track_scroll(&state.strip_slots_scroll)
+                                            .flex()
+                                            .flex_row()
+                                            .items_stretch()
+                                            .gap(px(8.))
+                                            .children(group_cards),
+                                    )
+                                    .child(
+                                        scrollbar::scrollbar(
+                                            "strip-slots-hscroll",
+                                            &state.strip_slots_scroll,
+                                            dark_app,
+                                        )
+                                        .horizontal()
+                                        .track_margin(4.),
+                                    ),
                             ),
                     )
                     .when(!add_pills.is_empty(), |d| {

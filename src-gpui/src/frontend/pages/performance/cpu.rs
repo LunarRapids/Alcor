@@ -229,6 +229,83 @@ impl Desktop {
             Some(cpu.name.clone()),
             Some(pages),
         )];
+        // Active CPU throttle status capsules (#36, Option B: silent when unthrottled; Performance -> CPU only).
+        if let Some(sensors) = hw.cpu_sensors.as_ref() {
+            use alcor_core::hardware::CpuLimitReason;
+            let mut has_thermal = sensors.thermal_throttling == Some(true);
+            let mut has_power = false;
+            let mut has_current = false;
+            let mut has_vr = false;
+            for core in &sensors.cores {
+                for lim in &core.limits {
+                    if !lim.active {
+                        continue;
+                    }
+                    match lim.reason {
+                        CpuLimitReason::Thermal
+                        | CpuLimitReason::Prochot
+                        | CpuLimitReason::CriticalTemperature
+                        | CpuLimitReason::AverageThermal => has_thermal = true,
+                        CpuLimitReason::Power
+                        | CpuLimitReason::PowerLimit1
+                        | CpuLimitReason::PowerLimit2 => has_power = true,
+                        CpuLimitReason::Current => has_current = true,
+                        CpuLimitReason::VrThermal => has_vr = true,
+                        _ => {}
+                    }
+                }
+            }
+            if has_thermal || has_power || has_current || has_vr {
+                let p = self.nav.palette;
+                let mut pills: Vec<AnyElement> = Vec::new();
+                let mut push_pill = |id: &'static str, text_key: &'static str, tip_key: &'static str, color: Hsla| {
+                    let tip = label(tip_key);
+                    pills.push(
+                        div()
+                            .id(id)
+                            .px(px(8.))
+                            .py(px(2.))
+                            .rounded(px(4.))
+                            .border_1()
+                            .border_color(color.opacity(0.45))
+                            .bg(color.opacity(0.14))
+                            .text_size(theme::font(11.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(color)
+                            .tooltip(move |window, cx| widgets::tooltip(tip.clone(), window, cx))
+                            .child(label(text_key))
+                            .into_any_element(),
+                    );
+                };
+                if has_thermal {
+                    push_pill("cpu-thr-thermal", "performance.throttle.thermal", "performance.throttle.thermalTip", p.danger);
+                }
+                if has_power {
+                    push_pill("cpu-thr-power", "performance.throttle.power", "performance.throttle.powerTip", p.heat);
+                }
+                if has_current {
+                    push_pill("cpu-thr-current", "performance.throttle.current", "performance.throttle.currentTip", p.heat);
+                }
+                if has_vr {
+                    push_pill("cpu-thr-vr", "performance.throttle.vrThermal", "performance.throttle.vrThermalTip", p.heat);
+                }
+                out.push(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(6.))
+                        .child(
+                            div()
+                                .text_size(theme::font(12.))
+                                .text_color(p.muted)
+                                .child(label("performance.throttle.label")),
+                        )
+                        .children(pills)
+                        .into_any_element(),
+                );
+            }
+        }
         if self.perf.cpu_page == DevicePage::Details {
             out.push(self.cpu_details(hw, window, cx));
             return out;

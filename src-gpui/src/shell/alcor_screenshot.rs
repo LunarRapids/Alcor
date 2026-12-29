@@ -223,14 +223,16 @@ fn capture_once(settings: &AlcorScreenshotSettings) -> Result<ScreenshotSuccess,
 
     let include_cursor = settings.cursor_mode == "followScreen";
     let native_hdr = settings.hdr_mode == "nativeHdr";
+    let need_sdr_copy = !native_hdr || settings.copy_to_clipboard;
 
     // Capture upright pixels at native physical resolution.
     // Prefer HDR-aware + rotation-aware one-shot DXGI capture; fall back to GDI BitBlt if busy/blocked.
-    let mut frame = capture_dxgi_oneshot(&target, native_hdr)
+    let mut frame = capture_dxgi_oneshot(&target, native_hdr, need_sdr_copy)
         .or_else(|_| {
             capture_gdi_oneshot(&target).map(|(rgba, width, height)| CapturedFrame {
                 sdr_rgba: Some(rgba),
                 hdr_rgba16: None,
+                sdr_white_scale: 2.5,
                 width,
                 height,
             })
@@ -245,7 +247,13 @@ fn capture_once(settings: &AlcorScreenshotSettings) -> Result<ScreenshotSuccess,
             composite_visible_cursor(sdr, frame.width, frame.height, target.rect);
         }
         if let Some(ref mut hdr16) = frame.hdr_rgba16 {
-            composite_visible_cursor_u16(hdr16, frame.width, frame.height, target.rect);
+            composite_visible_cursor_u16(
+                hdr16,
+                frame.width,
+                frame.height,
+                target.rect,
+                frame.sdr_white_scale,
+            );
         }
     }
 
@@ -268,7 +276,7 @@ fn capture_once(settings: &AlcorScreenshotSettings) -> Result<ScreenshotSuccess,
                 detail: format!("HDR PNG encode failed: {e}"),
             }
         })?;
-        std::fs::write(&out_path, &hdr_png).map_err(|e| ScreenshotFailure {
+        write_png_atomic(&out_path, &hdr_png).map_err(|e| ScreenshotFailure {
             reason_key: "dir_unwritable",
             detail: format!("HDR PNG save failed: {e}"),
         })?;
@@ -318,6 +326,7 @@ struct CapturedFrame {
     sdr_rgba: Option<Vec<u8>>,
     /// Native 16-bit BT.2020 ST.2084 PQ RGBA pixels when `nativeHdr` is selected on an HDR display.
     hdr_rgba16: Option<Vec<u16>>,
+    sdr_white_scale: f32,
     width: u32,
     height: u32,
 }
@@ -347,16 +356,45 @@ fn next_screenshot_path(out_dir: &Path) -> PathBuf {
     path
 }
 
+fn write_png_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let stem = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("Alcor_Screenshot");
+    let tmp = path.with_file_name(format!(".{stem}.{}.tmp", std::process::id()));
+    if let Err(e) = std::fs::write(&tmp, bytes) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e.to_string());
+    }
+    if let Err(e) = std::fs::rename(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e.to_string());
+    }
+    Ok(())
+}
+
 fn encode_lossless_png(rgba: &[u8], width: u32, height: u32, path: &Path) -> Result<(), String> {
-    image::save_buffer_with_format(
-        path,
+    let stem = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("Alcor_Screenshot");
+    let tmp = path.with_file_name(format!(".{stem}.{}.tmp.png", std::process::id()));
+    if let Err(e) = image::save_buffer_with_format(
+        &tmp,
         rgba,
         width,
         height,
         image::ExtendedColorType::Rgba8,
         image::ImageFormat::Png,
-    )
-    .map_err(|e| e.to_string())
+    ) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e.to_string());
+    }
+    if let Err(e) = std::fs::rename(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e.to_string());
+    }
+    Ok(())
 }
 
 /// Converts scRGB linear Rec.709 (1.0 = 80 nits SDR white) into BT.2020 ST.2084 PQ `u16` channels.
@@ -482,20 +520,76 @@ fn rotate_rgba16_upright(src: &[u16], src_w: u32, src_h: u32, rot_mode: i32) -> 
     }
 }
 
-/// Composites the SDR cursor onto a 16-bit BT.2020 PQ buffer at standard SDR white luminance (~200 nits),
-/// using dual-matte (black + white 64×64 DIB) alpha recovery so untouched pixels preserve HDR verbatim
-/// with only 32 KB temporary memory instead of a full-screen buffer.
+/// Queries cursor hotspot and actual bitmap patch size (`32..=256`, supporting high-DPI /
+/// accessibility cursors without clipping) from `ICONINFO`, freeing the icon bitmaps cleanly.
 #[cfg(windows)]
-fn composite_visible_cursor_u16(hdr16: &mut [u16], img_w: u32, img_h: u32, mon_rect: [i32; 4]) {
+unsafe fn query_cursor_metrics(
+    hcursor: windows::Win32::UI::WindowsAndMessaging::HCURSOR,
+) -> (i32, i32, i32, i32) {
+    use windows::Win32::Graphics::Gdi::{BITMAP, DeleteObject, GetObjectW};
+    use windows::Win32::UI::WindowsAndMessaging::{GetIconInfo, ICONINFO};
+
+    let mut icon_info = ICONINFO::default();
+    if unsafe { GetIconInfo(hcursor.into(), &mut icon_info) }.is_err() {
+        return (0, 0, 64, 64);
+    }
+    let mut bw = 64i32;
+    let mut bh = 64i32;
+    let mut bmp = BITMAP::default();
+    if !icon_info.hbmColor.is_invalid() {
+        if unsafe {
+            GetObjectW(
+                icon_info.hbmColor.into(),
+                std::mem::size_of::<BITMAP>() as i32,
+                Some((&mut bmp as *mut BITMAP).cast()),
+            )
+        } > 0
+        {
+            bw = bmp.bmWidth.abs().clamp(32, 256);
+            bh = bmp.bmHeight.abs().clamp(32, 256);
+        }
+        unsafe {
+            let _ = DeleteObject(icon_info.hbmColor.into());
+        }
+    } else if !icon_info.hbmMask.is_invalid() {
+        if unsafe {
+            GetObjectW(
+                icon_info.hbmMask.into(),
+                std::mem::size_of::<BITMAP>() as i32,
+                Some((&mut bmp as *mut BITMAP).cast()),
+            )
+        } > 0
+        {
+            bw = bmp.bmWidth.abs().clamp(32, 256);
+            bh = (bmp.bmHeight.abs() / 2).clamp(32, 256);
+        }
+    }
+    if !icon_info.hbmMask.is_invalid() {
+        unsafe {
+            let _ = DeleteObject(icon_info.hbmMask.into());
+        }
+    }
+    (icon_info.xHotspot as i32, icon_info.yHotspot as i32, bw, bh)
+}
+
+/// Composites the SDR cursor onto a 16-bit BT.2020 PQ buffer at the display's configured SDR white level,
+/// using dual-matte (black + white DIB) alpha recovery so untouched pixels preserve HDR verbatim.
+#[cfg(windows)]
+fn composite_visible_cursor_u16(
+    hdr16: &mut [u16],
+    img_w: u32,
+    img_h: u32,
+    mon_rect: [i32; 4],
+    sdr_white_scale: f32,
+) {
     use windows::Win32::Graphics::Gdi::{
         BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS,
         DeleteDC, DeleteObject, SelectObject,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        CURSOR_SHOWING, CURSORINFO, DI_NORMAL, DrawIconEx, GetCursorInfo, GetIconInfo, ICONINFO,
+        CURSOR_SHOWING, CURSORINFO, DI_NORMAL, DrawIconEx, GetCursorInfo,
     };
 
-    const PATCH: i32 = 64;
     unsafe {
         let mut ci = CURSORINFO {
             cbSize: std::mem::size_of::<CURSORINFO>() as u32,
@@ -507,21 +601,10 @@ fn composite_visible_cursor_u16(hdr16: &mut [u16], img_w: u32, img_h: u32, mon_r
         {
             return;
         }
-        let mut icon_info = ICONINFO::default();
-        let (hx, hy) = if GetIconInfo(ci.hCursor.into(), &mut icon_info).is_ok() {
-            if !icon_info.hbmColor.is_invalid() {
-                let _ = DeleteObject(icon_info.hbmColor.into());
-            }
-            if !icon_info.hbmMask.is_invalid() {
-                let _ = DeleteObject(icon_info.hbmMask.into());
-            }
-            (icon_info.xHotspot as i32, icon_info.yHotspot as i32)
-        } else {
-            (0, 0)
-        };
+        let (hx, hy, patch_w, patch_h) = query_cursor_metrics(ci.hCursor);
         let cx = ci.ptScreenPos.x - mon_rect[0] - hx;
         let cy = ci.ptScreenPos.y - mon_rect[1] - hy;
-        if cx + PATCH <= 0 || cy + PATCH <= 0 || cx >= img_w as i32 || cy >= img_h as i32 {
+        if cx + patch_w <= 0 || cy + patch_h <= 0 || cx >= img_w as i32 || cy >= img_h as i32 {
             return;
         }
 
@@ -530,8 +613,8 @@ fn composite_visible_cursor_u16(hdr16: &mut [u16], img_w: u32, img_h: u32, mon_r
             let bmi = BITMAPINFO {
                 bmiHeader: BITMAPINFOHEADER {
                     biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-                    biWidth: PATCH,
-                    biHeight: -PATCH,
+                    biWidth: patch_w,
+                    biHeight: -patch_h,
                     biPlanes: 1,
                     biBitCount: 32,
                     biCompression: BI_RGB.0,
@@ -548,10 +631,22 @@ fn composite_visible_cursor_u16(hdr16: &mut [u16], img_w: u32, img_h: u32, mon_r
             let old = SelectObject(mem_dc, hbmp.into());
             let mut out = None;
             if !bits.is_null() {
-                let len = (PATCH * PATCH * 4) as usize;
+                let len = (patch_w * patch_h * 4) as usize;
                 let slice = std::slice::from_raw_parts_mut(bits as *mut u8, len);
                 slice.fill(bg_byte);
-                if DrawIconEx(mem_dc, 0, 0, ci.hCursor.into(), 0, 0, 0, None, DI_NORMAL).is_ok() {
+                if DrawIconEx(
+                    mem_dc,
+                    0,
+                    0,
+                    ci.hCursor.into(),
+                    patch_w,
+                    patch_h,
+                    0,
+                    None,
+                    DI_NORMAL,
+                )
+                .is_ok()
+                {
                     out = Some(slice.to_vec());
                 }
             }
@@ -565,6 +660,7 @@ fn composite_visible_cursor_u16(hdr16: &mut [u16], img_w: u32, img_h: u32, mon_r
             return;
         };
 
+        let white_scale = sdr_white_scale.clamp(1.0, 6.0);
         let srgb_to_lin = |c: f32| -> f32 {
             let c = c.clamp(0.0, 1.0);
             let lin = if c <= 0.04045 {
@@ -572,20 +668,20 @@ fn composite_visible_cursor_u16(hdr16: &mut [u16], img_w: u32, img_h: u32, mon_r
             } else {
                 ((c + 0.055) / 1.055).powf(2.4)
             };
-            lin * 2.5 // ~200 nits SDR white in scRGB (2.5 * 80 nits)
+            lin * white_scale
         };
 
-        for py in 0..PATCH {
+        for py in 0..patch_h {
             let sy = cy + py;
             if sy < 0 || sy >= img_h as i32 {
                 continue;
             }
-            for px in 0..PATCH {
+            for px in 0..patch_w {
                 let sx = cx + px;
                 if sx < 0 || sx >= img_w as i32 {
                     continue;
                 }
-                let si = (py as usize * PATCH as usize + px as usize) * 4;
+                let si = (py as usize * patch_w as usize + px as usize) * 4;
                 // DIB is BGRA
                 let (bb, bg, br) = (on_black[si], on_black[si + 1], on_black[si + 2]);
                 let (wb, wg, wr) = (on_white[si], on_white[si + 1], on_white[si + 2]);
@@ -660,7 +756,7 @@ fn query_sdr_white_level_scale(device_name: &str) -> f32 {
             != 0
             || path_count == 0
         {
-            return 1.0;
+            return 2.5;
         }
         let mut paths = vec![DISPLAYCONFIG_PATH_INFO::default(); path_count as usize];
         let mut modes = vec![DISPLAYCONFIG_MODE_INFO::default(); mode_count as usize];
@@ -674,7 +770,7 @@ fn query_sdr_white_level_scale(device_name: &str) -> f32 {
         )
         .0 != 0
         {
-            return 1.0;
+            return 2.5;
         }
         for path in paths.iter().take(path_count as usize) {
             let mut src_name = DISPLAYCONFIG_SOURCE_DEVICE_NAME {
@@ -715,7 +811,7 @@ fn query_sdr_white_level_scale(device_name: &str) -> f32 {
             }
         }
     }
-    1.0
+    2.5
 }
 
 /// Converts a single scRGB linear HDR float channel (normalized by Windows SDR white level)
@@ -825,6 +921,7 @@ pub fn rotate_rgba_upright(
 fn capture_dxgi_oneshot(
     target: &ConnectedDisplay,
     native_hdr: bool,
+    need_sdr_copy: bool,
 ) -> Result<CapturedFrame, String> {
     use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_UNKNOWN;
     use windows::Win32::Graphics::Direct3D11::{
@@ -833,11 +930,13 @@ fn capture_dxgi_oneshot(
         D3D11CreateDevice, ID3D11Texture2D,
     };
     use windows::Win32::Graphics::Dxgi::Common::{
-        DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_MODE_ROTATION_ROTATE90,
+        DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020, DXGI_FORMAT_B8G8R8A8_UNORM,
+        DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_MODE_ROTATION_ROTATE90,
         DXGI_MODE_ROTATION_ROTATE180, DXGI_MODE_ROTATION_ROTATE270, DXGI_SAMPLE_DESC,
     };
     use windows::Win32::Graphics::Dxgi::{
-        CreateDXGIFactory1, DXGI_OUTDUPL_FRAME_INFO, IDXGIAdapter1, IDXGIFactory1, IDXGIOutput5,
+        CreateDXGIFactory1, DXGI_OUTDUPL_FRAME_INFO, IDXGIAdapter1, IDXGIFactory1, IDXGIOutput1,
+        IDXGIOutput5, IDXGIOutput6,
     };
     use windows::core::Interface;
 
@@ -898,16 +997,34 @@ fn capture_dxgi_oneshot(
         let device = device.ok_or_else(|| "D3D11 device missing".to_string())?;
         let ctx = ctx.ok_or_else(|| "D3D11 context missing".to_string())?;
 
+        let output_is_hdr = output
+            .cast::<IDXGIOutput6>()
+            .ok()
+            .and_then(|o6| o6.GetDesc1().ok())
+            .is_some_and(|d1| d1.ColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020);
+        let want_native_hdr = native_hdr && output_is_hdr;
+
         let dupl = if let Ok(out5) = output.cast::<IDXGIOutput5>() {
-            let formats = [DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_B8G8R8A8_UNORM];
-            out5.DuplicateOutput1(&device, 0, &formats)
-                .map_err(|e| e.to_string())?
+            let res = if output_is_hdr {
+                let formats = [DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_B8G8R8A8_UNORM];
+                out5.DuplicateOutput1(&device, 0, &formats)
+            } else {
+                let formats = [DXGI_FORMAT_B8G8R8A8_UNORM];
+                out5.DuplicateOutput1(&device, 0, &formats)
+            };
+            match res {
+                Ok(d) => d,
+                Err(_) => {
+                    let out1 = output.cast::<IDXGIOutput1>().map_err(|e| e.to_string())?;
+                    out1.DuplicateOutput(&device).map_err(|e| e.to_string())?
+                }
+            }
         } else {
-            let out1 = output
-                .cast::<windows::Win32::Graphics::Dxgi::IDXGIOutput1>()
-                .map_err(|e| e.to_string())?;
+            let out1 = output.cast::<IDXGIOutput1>().map_err(|e| e.to_string())?;
             out1.DuplicateOutput(&device).map_err(|e| e.to_string())?
         };
+        let dupl_rot = dupl.GetDesc().Rotation.0;
+        let rot_mode = if dupl_rot != 0 { dupl_rot } else { rot_mode };
 
         // Acquire a real desktop frame while guarding against BOTH DXGI quirks:
         // 1. On fresh DuplicateOutput1, attempt 0 with LastPresentTime == 0 may be an empty
@@ -988,14 +1105,14 @@ fn capture_dxgi_oneshot(
         let w = desc.Width as usize;
         let h = desc.Height as usize;
         let pitch = mapped.RowPitch as usize;
+        let mut sdr_white_scale = 2.5f32;
         let (mut sdr_rgba, mut hdr_rgba16) = if desc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT {
-            let sdr_white_scale = query_sdr_white_level_scale(&target.device_name);
+            sdr_white_scale = query_sdr_white_level_scale(&target.device_name);
             let base = mapped.pData as *const u8;
-            if native_hdr {
+            if want_native_hdr {
                 let mut hdr = vec![0u16; w * h * 4];
-                // Also build a tone-mapped SDR RGBA copy so standard clipboard consumers (WeChat/QQ/Paint)
-                // receive a crisp CF_DIB fallback alongside the native 16-bit HDR PNG format.
-                let mut sdr = vec![0u8; w * h * 4];
+                // Only build the extra 4K tone-mapped SDR RGBA copy when clipboard copy is enabled.
+                let mut sdr = need_sdr_copy.then(|| vec![0u8; w * h * 4]);
                 for y in 0..h {
                     let row = base.add(y * pitch) as *const u16;
                     for x in 0..w {
@@ -1009,13 +1126,15 @@ fn capture_dxgi_oneshot(
                         hdr[di + 1] = pg;
                         hdr[di + 2] = pb;
                         hdr[di + 3] = 65535;
-                        sdr[di] = hdr_linear_to_srgb_u8(rf, sdr_white_scale);
-                        sdr[di + 1] = hdr_linear_to_srgb_u8(gf, sdr_white_scale);
-                        sdr[di + 2] = hdr_linear_to_srgb_u8(bf, sdr_white_scale);
-                        sdr[di + 3] = 255;
+                        if let Some(ref mut sdr_buf) = sdr {
+                            sdr_buf[di] = hdr_linear_to_srgb_u8(rf, sdr_white_scale);
+                            sdr_buf[di + 1] = hdr_linear_to_srgb_u8(gf, sdr_white_scale);
+                            sdr_buf[di + 2] = hdr_linear_to_srgb_u8(bf, sdr_white_scale);
+                            sdr_buf[di + 3] = 255;
+                        }
                     }
                 }
-                (Some(sdr), Some(hdr))
+                (sdr, Some(hdr))
             } else {
                 let mut rgba = vec![0u8; w * h * 4];
                 for y in 0..h {
@@ -1075,6 +1194,7 @@ fn capture_dxgi_oneshot(
         Ok(CapturedFrame {
             sdr_rgba,
             hdr_rgba16,
+            sdr_white_scale,
             width: out_w,
             height: out_h,
         })
@@ -1159,7 +1279,7 @@ fn composite_visible_cursor(rgba: &mut [u8], w: u32, h: u32, mon_rect: [i32; 4])
         DeleteDC, DeleteObject, SelectObject,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        CURSOR_SHOWING, CURSORINFO, DI_NORMAL, DrawIconEx, GetCursorInfo, GetIconInfo, ICONINFO,
+        CURSOR_SHOWING, CURSORINFO, DI_NORMAL, DrawIconEx, GetCursorInfo,
     };
 
     unsafe {
@@ -1173,25 +1293,12 @@ fn composite_visible_cursor(rgba: &mut [u8], w: u32, h: u32, mon_rect: [i32; 4])
         {
             return;
         }
-        let mut icon_info = ICONINFO::default();
-        let (hx, hy) = if GetIconInfo(ci.hCursor.into(), &mut icon_info).is_ok() {
-            if !icon_info.hbmColor.is_invalid() {
-                let _ = DeleteObject(icon_info.hbmColor.into());
-            }
-            if !icon_info.hbmMask.is_invalid() {
-                let _ = DeleteObject(icon_info.hbmMask.into());
-            }
-            (icon_info.xHotspot as i32, icon_info.yHotspot as i32)
-        } else {
-            (0, 0)
-        };
+        let (hx, hy, patch_w, patch_h) = query_cursor_metrics(ci.hCursor);
         let cx = ci.ptScreenPos.x - mon_rect[0] - hx;
         let cy = ci.ptScreenPos.y - mon_rect[1] - hy;
-        if cx + 64 <= 0 || cy + 64 <= 0 || cx >= w as i32 || cy >= h as i32 {
+        if cx + patch_w <= 0 || cy + patch_h <= 0 || cx >= w as i32 || cy >= h as i32 {
             return;
         }
-        let patch_w = 64i32;
-        let patch_h = 64i32;
         let mem_dc = CreateCompatibleDC(None);
         let bmi = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER {
@@ -1234,7 +1341,19 @@ fn composite_visible_cursor(rgba: &mut [u8], w: u32, h: u32, mon_rect: [i32; 4])
                     patch[di + 3] = 255;
                 }
             }
-            if DrawIconEx(mem_dc, 0, 0, ci.hCursor.into(), 0, 0, 0, None, DI_NORMAL).is_ok() {
+            if DrawIconEx(
+                mem_dc,
+                0,
+                0,
+                ci.hCursor.into(),
+                patch_w,
+                patch_h,
+                0,
+                None,
+                DI_NORMAL,
+            )
+            .is_ok()
+            {
                 for py in 0..patch_h {
                     let sy = cy + py;
                     if sy < 0 || sy >= h as i32 {

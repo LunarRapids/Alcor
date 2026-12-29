@@ -151,7 +151,7 @@ pub(super) fn fields(page: Page, sources: columns::Sources, _available: f32) -> 
                 PortDim,
                 Fixed(88.),
             ),
-            ("state", "common.status", ConnectionState, Fixed(96.)),
+            ("state", "common.status", ConnectionState, Fixed(158.)),
         ],
         _ => return process_fields(&columns::Preferences::default(), sources),
     };
@@ -263,7 +263,7 @@ pub(super) fn cell_labels(kind: CellKind) -> (&'static str, &'static [&'static s
                 "timeWait",
                 "closed",
             ],
-            14.,
+            104.,
         ),
         _ => ("", &[], 0.),
     }

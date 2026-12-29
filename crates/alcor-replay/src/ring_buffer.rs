@@ -6,7 +6,7 @@ use std::fs::{self, OpenOptions};
 use std::io::{BufReader, BufWriter, Read, Write};
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, mpsc};
 use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
 use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
@@ -130,6 +130,7 @@ enum DiskIoCmd {
         seg: Arc<ReplaySegment>,
         ready: Arc<AtomicBool>,
         failed: Arc<AtomicBool>,
+        cancelled: Arc<AtomicBool>,
     },
     Delete(PathBuf),
 }
@@ -142,6 +143,7 @@ enum StorageSlot {
         fallback: Arc<ReplaySegment>,
         ready: Arc<AtomicBool>,
         failed: Arc<AtomicBool>,
+        cancelled: Arc<AtomicBool>,
     },
     Disk {
         end_qpc_us: u64,
@@ -149,10 +151,14 @@ enum StorageSlot {
     },
 }
 
+static RING_SESSION_SEQ: AtomicU64 = AtomicU64::new(1);
+
 pub struct DualModeRingBuffer {
     mode: BufferMode,
+    session_tag: u64,
     max_duration_us: u64,
     segment_duration_us: u64,
+    max_fallback_ram_bytes: usize,
     tmp_dir: PathBuf,
     slots: VecDeque<StorageSlot>,
     next_segment_id: u64,
@@ -217,9 +223,12 @@ impl DualModeRingBuffer {
     ) -> Self {
         let seg_secs = segment_secs.clamp(2, 5) as u64;
         let slot_count = ((duration_secs as u64) / seg_secs + 2) as usize;
+        let session_tag = RING_SESSION_SEQ.fetch_add(1, Ordering::Relaxed);
         let (disk_tx, disk_worker) = if mode == BufferMode::DiskSegments {
             let _ = fs::create_dir_all(&tmp_dir);
-            sweep_orphan_disk_segments(&tmp_dir);
+            // Note: Do NOT sweep_orphan_disk_segments here because an async background export
+            // from the previous session may still be reading its own `.alcorseg` files.
+            // Orphan sweeps run once on ReplayController::new cold startup.
             let (tx, rx) = mpsc::channel::<DiskIoCmd>();
             let worker = std::thread::Builder::new()
                 .name("alcor-seg-io".to_string())
@@ -234,7 +243,11 @@ impl DualModeRingBuffer {
                                 seg,
                                 ready,
                                 failed,
+                                cancelled,
                             } => {
+                                if cancelled.load(Ordering::Acquire) {
+                                    continue;
+                                }
                                 let free = check_free_disk_bytes(&tmp_dir);
                                 if free < 2 * 1024 * 1024 * 1024 {
                                     if !low_disk_warned {
@@ -246,10 +259,15 @@ impl DualModeRingBuffer {
                                 }
                                 low_disk_warned = false;
                                 let tmp_path = path.with_extension("alcorseg.tmp");
-                                if write_segment_file(&tmp_path, &seg).is_ok()
-                                    && fs::rename(&tmp_path, &path).is_ok()
-                                {
-                                    ready.store(true, Ordering::Release);
+                                if write_segment_file(&tmp_path, &seg).is_ok() {
+                                    if cancelled.load(Ordering::Acquire) {
+                                        let _ = fs::remove_file(&tmp_path);
+                                    } else if fs::rename(&tmp_path, &path).is_ok() {
+                                        ready.store(true, Ordering::Release);
+                                    } else {
+                                        let _ = fs::remove_file(&tmp_path);
+                                        failed.store(true, Ordering::Release);
+                                    }
                                 } else {
                                     let _ = fs::remove_file(&tmp_path);
                                     failed.store(true, Ordering::Release);
@@ -270,8 +288,10 @@ impl DualModeRingBuffer {
 
         Self {
             mode,
+            session_tag,
             max_duration_us: (duration_secs as u64) * 1_000_000,
             segment_duration_us: seg_secs * 1_000_000,
+            max_fallback_ram_bytes: 256 * 1024 * 1024,
             tmp_dir,
             slots: VecDeque::with_capacity(slot_count),
             next_segment_id: 1,
@@ -315,12 +335,14 @@ impl DualModeRingBuffer {
         let max_unsealed_us = self.max_duration_us.max(self.segment_duration_us * 2);
         let cutoff = newest.saturating_sub(max_unsealed_us);
         while let Some(front) = self.current_audio.front() {
-            if front.qpc_us < cutoff {
+            if front.qpc_us < cutoff || self.current_audio.len() > 24_000 {
                 self.current_audio.pop_front();
             } else {
                 break;
             }
         }
+        self.promote_completed_disk_slots();
+        self.evict_expired(newest);
     }
 
     fn promote_completed_disk_slots(&mut self) {
@@ -374,10 +396,13 @@ impl DualModeRingBuffer {
                 self.slots.push_back(StorageSlot::Memory(seg));
             }
             BufferMode::DiskSegments => {
-                let path = self.tmp_dir.join(format!("seg_{:08}.alcorseg", id));
+                let path = self
+                    .tmp_dir
+                    .join(format!("seg_{:x}_{:08}.alcorseg", self.session_tag, id));
                 if let Some(ref tx) = self.disk_tx {
                     let ready = Arc::new(AtomicBool::new(false));
                     let failed = Arc::new(AtomicBool::new(false));
+                    let cancelled = Arc::new(AtomicBool::new(false));
                     if tx
                         .send(DiskIoCmd::Write {
                             tmp_dir: self.tmp_dir.clone(),
@@ -385,6 +410,7 @@ impl DualModeRingBuffer {
                             seg: seg.clone(),
                             ready: ready.clone(),
                             failed: failed.clone(),
+                            cancelled: cancelled.clone(),
                         })
                         .is_ok()
                     {
@@ -394,6 +420,7 @@ impl DualModeRingBuffer {
                             fallback: seg,
                             ready,
                             failed,
+                            cancelled,
                         });
                     } else {
                         self.slots.push_back(StorageSlot::Memory(seg));
@@ -405,6 +432,53 @@ impl DualModeRingBuffer {
         }
 
         self.evict_expired(end_qpc_us);
+        if self.mode == BufferMode::DiskSegments {
+            self.evict_excess_ram_fallback();
+        }
+    }
+
+    /// Bounds in-RAM fallback segments in `DiskSegments` mode so a slow/full disk never causes OOM.
+    fn evict_excess_ram_fallback(&mut self) {
+        let mut ram_bytes: usize = self
+            .slots
+            .iter()
+            .map(|s| match s {
+                StorageSlot::Memory(seg) => seg.approx_bytes(),
+                StorageSlot::DiskPending { fallback, .. } => fallback.approx_bytes(),
+                StorageSlot::Disk { .. } => 0,
+            })
+            .sum();
+        while ram_bytes > self.max_fallback_ram_bytes && self.slots.len() > 1 {
+            let Some(evicted) = self.slots.pop_front() else {
+                break;
+            };
+            match evicted {
+                StorageSlot::Memory(seg) => {
+                    ram_bytes = ram_bytes.saturating_sub(seg.approx_bytes());
+                }
+                StorageSlot::DiskPending {
+                    path,
+                    fallback,
+                    cancelled,
+                    ..
+                } => {
+                    ram_bytes = ram_bytes.saturating_sub(fallback.approx_bytes());
+                    cancelled.store(true, Ordering::Release);
+                    if let Some(ref tx) = self.disk_tx {
+                        let _ = tx.send(DiskIoCmd::Delete(path));
+                    } else {
+                        let _ = fs::remove_file(path);
+                    }
+                }
+                StorageSlot::Disk { path, .. } => {
+                    if let Some(ref tx) = self.disk_tx {
+                        let _ = tx.send(DiskIoCmd::Delete(path));
+                    } else {
+                        let _ = fs::remove_file(path);
+                    }
+                }
+            }
+        }
     }
 
     fn evict_expired(&mut self, newest_qpc_us: u64) {
@@ -420,7 +494,17 @@ impl DualModeRingBuffer {
             }
             if let Some(evicted) = self.slots.pop_front() {
                 match evicted {
-                    StorageSlot::Disk { path, .. } | StorageSlot::DiskPending { path, .. } => {
+                    StorageSlot::Disk { path, .. } => {
+                        if let Some(ref tx) = self.disk_tx {
+                            let _ = tx.send(DiskIoCmd::Delete(path));
+                        } else {
+                            let _ = fs::remove_file(path);
+                        }
+                    }
+                    StorageSlot::DiskPending {
+                        path, cancelled, ..
+                    } => {
+                        cancelled.store(true, Ordering::Release);
                         if let Some(ref tx) = self.disk_tx {
                             let _ = tx.send(DiskIoCmd::Delete(path));
                         } else {
@@ -516,9 +600,15 @@ impl DualModeRingBuffer {
         while let Some(slot) = self.slots.pop_front() {
             match slot {
                 StorageSlot::Memory(s) => out.push(ExportSource::Memory(s)),
-                StorageSlot::DiskPending { path, fallback, .. } => {
-                    // Queue FIFO delete after any in-flight write on disk_worker and export
+                StorageSlot::DiskPending {
+                    path,
+                    fallback,
+                    cancelled,
+                    ..
+                } => {
+                    // Cancel any queued disk write, queue FIFO delete, and export
                     // directly from the in-memory `Arc<ReplaySegment>` (zero disk I/O, zero race).
+                    cancelled.store(true, Ordering::Release);
                     if let Some(ref tx) = self.disk_tx {
                         let _ = tx.send(DiskIoCmd::Delete(path));
                     } else {
@@ -576,7 +666,17 @@ impl DualModeRingBuffer {
         self.current_start_qpc = None;
         while let Some(slot) = self.slots.pop_front() {
             match slot {
-                StorageSlot::Disk { path, .. } | StorageSlot::DiskPending { path, .. } => {
+                StorageSlot::Disk { path, .. } => {
+                    if let Some(ref tx) = self.disk_tx {
+                        let _ = tx.send(DiskIoCmd::Delete(path));
+                    } else {
+                        let _ = fs::remove_file(path);
+                    }
+                }
+                StorageSlot::DiskPending {
+                    path, cancelled, ..
+                } => {
+                    cancelled.store(true, Ordering::Release);
                     if let Some(ref tx) = self.disk_tx {
                         let _ = tx.send(DiskIoCmd::Delete(path));
                     } else {
@@ -632,6 +732,13 @@ fn write_segment_file(path: &Path, seg: &ReplaySegment) -> std::io::Result<()> {
 }
 
 fn read_segment_from_file(file: fs::File) -> std::io::Result<ReplaySegment> {
+    let file_len = file.metadata().map(|m| m.len()).unwrap_or(0);
+    if file_len > 1024 * 1024 * 1024 {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "segment file exceeds 1 GiB safety cap",
+        ));
+    }
     let mut f = BufReader::with_capacity(256 * 1024, file);
     let mut buf8 = [0u8; 8];
     let mut buf4 = [0u8; 4];
@@ -647,7 +754,13 @@ fn read_segment_from_file(file: fs::File) -> std::io::Result<ReplaySegment> {
 
     f.read_exact(&mut buf4)?;
     let v_count = u32::from_le_bytes(buf4) as usize;
-    let mut video_packets = Vec::with_capacity(v_count);
+    if (v_count as u64).saturating_mul(21) > file_len {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "corrupt video packet count",
+        ));
+    }
+    let mut video_packets = Vec::with_capacity(v_count.min(4096));
     for _ in 0..v_count {
         f.read_exact(&mut buf8)?;
         let qpc_us = u64::from_le_bytes(buf8);
@@ -657,6 +770,12 @@ fn read_segment_from_file(file: fs::File) -> std::io::Result<ReplaySegment> {
         let is_keyframe = buf1[0] != 0;
         f.read_exact(&mut buf4)?;
         let len = u32::from_le_bytes(buf4) as usize;
+        if len as u64 > file_len {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "corrupt video packet length",
+            ));
+        }
         let mut data = vec![0u8; len];
         f.read_exact(&mut data)?;
         video_packets.push(EncodedVideoPacket {
@@ -669,7 +788,13 @@ fn read_segment_from_file(file: fs::File) -> std::io::Result<ReplaySegment> {
 
     f.read_exact(&mut buf4)?;
     let a_count = u32::from_le_bytes(buf4) as usize;
-    let mut audio_chunks = Vec::with_capacity(a_count);
+    if (a_count as u64).saturating_mul(22) > file_len {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "corrupt audio chunk count",
+        ));
+    }
+    let mut audio_chunks = Vec::with_capacity(a_count.min(4096));
     for _ in 0..a_count {
         f.read_exact(&mut buf8)?;
         let qpc_us = u64::from_le_bytes(buf8);
@@ -681,7 +806,13 @@ fn read_segment_from_file(file: fs::File) -> std::io::Result<ReplaySegment> {
         let silent_frames = u32::from_le_bytes(buf4);
         f.read_exact(&mut buf4)?;
         let len = u32::from_le_bytes(buf4) as usize;
-        let mut pcm_f32 = if len > 0 {
+        if (len as u64).saturating_mul(4) > file_len {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "corrupt audio PCM length",
+            ));
+        }
+        let pcm_f32 = if len > 0 {
             let mut v = vec![0.0f32; len];
             let byte_slice =
                 unsafe { std::slice::from_raw_parts_mut(v.as_mut_ptr() as *mut u8, len * 4) };
@@ -690,7 +821,6 @@ fn read_segment_from_file(file: fs::File) -> std::io::Result<ReplaySegment> {
         } else {
             Vec::new()
         };
-        let _ = &mut pcm_f32;
         audio_chunks.push(AudioChunk {
             qpc_us,
             sample_rate,

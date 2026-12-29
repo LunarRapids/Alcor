@@ -29,6 +29,9 @@ pub const DISK_WARNING: f64 = 70.;
 pub const LOW_BATTERY: f64 = 20.;
 /// The built-in critical stutter limit for frame time, milliseconds (~30 FPS).
 pub const FRAMETIME_CRITICAL: f64 = 33.;
+/// The built-in high/critical latency limits for real-time network Ping, milliseconds.
+pub const PING_HIGH: f64 = 80.;
+pub const PING_CRITICAL: f64 = 150.;
 /// How far inside a limit a held level gives way: degrees or percentage
 /// points, and a share of a rate's limit.
 const MARGIN: f64 = 3.;
@@ -57,9 +60,40 @@ impl Bounds {
         let limited = metric.limited_by()?;
         let limit = thresholds.limit(metric);
         let (high, critical) = if limited == Metric::Frametime {
-            (limit.high, limit.critical.or(Some(FRAMETIME_CRITICAL)))
+            (
+                if limit.high_disabled { None } else { limit.high },
+                if limit.critical_disabled {
+                    None
+                } else {
+                    limit.critical.or(Some(FRAMETIME_CRITICAL))
+                },
+            )
+        } else if limited == Metric::NetworkPing {
+            (
+                if limit.high_disabled {
+                    None
+                } else {
+                    limit.high.or(Some(PING_HIGH))
+                },
+                if limit.critical_disabled {
+                    None
+                } else {
+                    limit.critical.or(Some(PING_CRITICAL))
+                },
+            )
         } else {
-            (limit.high.or(built_in), limit.critical)
+            (
+                if limit.high_disabled {
+                    None
+                } else {
+                    limit.high.or(built_in)
+                },
+                if limit.critical_disabled {
+                    None
+                } else {
+                    limit.critical
+                },
+            )
         };
         Some(Self {
             high,
@@ -375,5 +409,43 @@ mod tests {
         assert_eq!(bounds.level(16.0), Level::Normal);
         assert_eq!(bounds.level(20.0), Level::High);
         assert_eq!(bounds.level(40.0), Level::Critical);
+    }
+
+    #[test]
+    fn disabled_flags_suppress_built_in_high_and_critical_limits() {
+        let cpu_off = thresholds(
+            Metric::Cpu,
+            Limit {
+                high_disabled: true,
+                ..Default::default()
+            },
+        );
+        let cpu_bounds = Bounds::of(Metric::Cpu, &cpu_off, Some(HIGH)).unwrap();
+        assert_eq!(cpu_bounds.high, None);
+        assert_eq!(cpu_bounds.level(99.0), Level::Normal);
+
+        let ft_off = thresholds(
+            Metric::Frametime,
+            Limit {
+                critical_disabled: true,
+                ..Default::default()
+            },
+        );
+        let ft_bounds = Bounds::of(Metric::Frametime, &ft_off, None).unwrap();
+        assert_eq!(ft_bounds.critical, None);
+        assert_eq!(ft_bounds.level(100.0), Level::Normal);
+
+        let ping_off = thresholds(
+            Metric::NetworkPing,
+            Limit {
+                high_disabled: true,
+                critical_disabled: true,
+                ..Default::default()
+            },
+        );
+        let ping_bounds = Bounds::of(Metric::NetworkPing, &ping_off, None).unwrap();
+        assert_eq!(ping_bounds.high, None);
+        assert_eq!(ping_bounds.critical, None);
+        assert_eq!(ping_bounds.level(500.0), Level::Normal);
     }
 }

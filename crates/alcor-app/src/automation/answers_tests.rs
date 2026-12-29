@@ -94,6 +94,7 @@ fn machine() -> Fake {
         info: Arc::new(nic),
         rx: 2048,
         tx: 1024,
+        wifi: None,
     }];
     let mut gpu_info = GpuInfo::default();
     gpu_info.name = "Contoso RTX 4060".into();

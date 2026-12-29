@@ -13,7 +13,9 @@ use windows::Win32::Media::MediaFoundation::{
     MFT_ENUM_FLAG_SORTANDFILTER, MFT_ENUM_HARDWARE_VENDOR_ID_Attribute, MFT_REGISTER_TYPE_INFO,
     MFTEnumEx, MFVideoFormat_AV1, MFVideoFormat_H264, MFVideoFormat_HEVC,
 };
-use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoTaskMemFree};
+use windows::Win32::System::Com::{
+    COINIT_MULTITHREADED, CoInitializeEx, CoTaskMemFree, CoUninitialize,
+};
 use windows::core::PWSTR;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -391,11 +393,32 @@ pub fn enumerate_vendor_hw_mfts(vendor: GpuVendor, codec: VideoCodec) -> Vec<IMF
     if tag.is_empty() {
         return Vec::new();
     }
+    struct ComGuard(bool);
+    impl Drop for ComGuard {
+        fn drop(&mut self) {
+            if self.0 {
+                unsafe { CoUninitialize() };
+            }
+        }
+    }
+    struct MfGuard(bool);
+    impl Drop for MfGuard {
+        fn drop(&mut self) {
+            if self.0 {
+                unsafe {
+                    let _ = windows::Win32::Media::MediaFoundation::MFShutdown();
+                }
+            }
+        }
+    }
     unsafe {
-        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-        let _ = windows::Win32::Media::MediaFoundation::MFStartup(
-            windows::Win32::Media::MediaFoundation::MF_VERSION,
-            windows::Win32::Media::MediaFoundation::MFSTARTUP_LITE,
+        let _com = ComGuard(CoInitializeEx(None, COINIT_MULTITHREADED).is_ok());
+        let _mf = MfGuard(
+            windows::Win32::Media::MediaFoundation::MFStartup(
+                windows::Win32::Media::MediaFoundation::MF_VERSION,
+                windows::Win32::Media::MediaFoundation::MFSTARTUP_LITE,
+            )
+            .is_ok(),
         );
         let output_type = MFT_REGISTER_TYPE_INFO {
             guidMajorType: windows::Win32::Media::MediaFoundation::MFMediaType_Video,

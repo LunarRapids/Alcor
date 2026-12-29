@@ -635,12 +635,28 @@ fn encode_restart_arguments(arguments: &[OsString]) -> OsString {
     OsString::from_wide(&encoded)
 }
 
+struct WindowsPlatformGestures;
+
+impl PlatformGestures for WindowsPlatformGestures {
+    fn tuning(&self) -> GestureTuning {
+        GestureTuning {
+            touch_slop: px(14.),
+            multi_tap_slop: px(24.),
+            ..GestureTuning::default()
+        }
+    }
+}
+
 impl Platform for WindowsPlatform {
     fn platform_info(&self) -> gpui::PlatformInfo {
         gpui::PlatformInfo {
             os: gpui::OperatingSystem::Windows,
             target: gpui::PlatformTarget::Native,
         }
+    }
+
+    fn gestures(&self) -> Option<std::rc::Rc<dyn PlatformGestures>> {
+        Some(std::rc::Rc::new(WindowsPlatformGestures))
     }
 
     fn background_executor(&self) -> BackgroundExecutor {

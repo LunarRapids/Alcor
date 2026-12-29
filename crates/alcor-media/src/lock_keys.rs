@@ -163,8 +163,16 @@ impl LockKeysHook {
                 thread_id: AtomicU32::new(thread_id),
                 join: Some(join),
             }),
-            Ok(Err(err)) => anyhow::bail!("{err}"),
-            Err(_) => anyhow::bail!("alcor-ll-hook thread terminated unexpectedly"),
+            Ok(Err(err)) => {
+                *HOOK_STATE.lock() = None;
+                let _ = join.join();
+                anyhow::bail!("{err}")
+            }
+            Err(_) => {
+                *HOOK_STATE.lock() = None;
+                let _ = join.join();
+                anyhow::bail!("alcor-ll-hook thread terminated unexpectedly")
+            }
         }
     }
 

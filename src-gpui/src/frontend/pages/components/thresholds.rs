@@ -70,7 +70,7 @@ fn reading_names(metric: Metric) -> (String, String) {
         Metric::Disk | Metric::DiskActive | Metric::DiskTemperature => {
             label("components.metrics.group.disk")
         }
-        Metric::Network => label("components.metrics.group.network"),
+        Metric::Network | Metric::NetworkPing => label("components.metrics.group.network"),
         Metric::BoardFan => label("components.metrics.group.board"),
         Metric::Frametime => label("components.metrics.fpsGroup"),
         _ => label("components.metric.battery.name"),
@@ -165,7 +165,7 @@ impl Unit {
             Metric::CpuPower | Metric::GpuPower => Unit::Watts,
             Metric::GpuFan | Metric::BoardFan => Unit::Rpm,
             Metric::Disk | Metric::Network => Unit::Rate,
-            Metric::Frametime => Unit::Millis,
+            Metric::Frametime | Metric::NetworkPing => Unit::Millis,
             _ => Unit::Percent,
         }
     }
@@ -205,6 +205,7 @@ fn box_key(metric: Metric, edge: Edge) -> String {
 fn built_in(metric: Metric) -> Option<f64> {
     match metric {
         Metric::Battery => Some(LOW_BATTERY),
+        Metric::NetworkPing => Some(alcor_view_logic::heat::PING_HIGH),
         Metric::GpuHotspot | Metric::GpuMemoryTemperature => Some(GPU_HOT),
         Metric::DiskTemperature
         | Metric::CpuClock
@@ -223,6 +224,7 @@ fn built_in(metric: Metric) -> Option<f64> {
 fn built_in_critical(metric: Metric) -> Option<f64> {
     match metric {
         Metric::Frametime => Some(FRAMETIME_CRITICAL),
+        Metric::NetworkPing => Some(alcor_view_logic::heat::PING_CRITICAL),
         _ => None,
     }
 }
@@ -316,7 +318,7 @@ impl Desktop {
             window,
             cx,
         );
-        let body = enabled.then(|| self.threshold_table(window, cx));
+        let body = Some(self.threshold_table(enabled, window, cx));
         let metric_terms = Metric::LIMITED.iter().flat_map(|&metric| {
             let (device, option) = reading_names(metric);
             [
@@ -333,9 +335,179 @@ impl Desktop {
             vec![toggle],
             body,
         );
+        // Hardware Overheat & High RAM Proactive Alerts (Option B: decoupled independent thresholds)
+        let hwa = self.held.settings.alcor.hardware_alert.clone();
+        let hwa_any = hwa.cpu_temp_enabled || hwa.gpu_temp_enabled || hwa.ram_enabled;
+        let hwa_title = label("components.alcor.hwAlert.title");
+        let hwa_desc = label("components.alcor.hwAlert.desc");
+        let p = self.nav.palette;
+        let cpu_val = hwa.cpu_temp_c.clamp(50, 120);
+        let gpu_val = hwa.gpu_temp_c.clamp(50, 120);
+        let ram_val = hwa.ram_pct.clamp(50, 99);
+        let cpu_slider = self.slider_ex(
+            "alcor-hwa-cpu-slider",
+            f32::from(cpu_val),
+            50.0,
+            120.0,
+            1.0,
+            150.0,
+            56.0,
+            crate::frontend::widgets::SliderInputMode::Standard,
+            format!("{cpu_val} °C"),
+            !hwa.cpu_temp_enabled,
+            |this, val, _, cx| {
+                this.held.settings.settings.alcor.hardware_alert.cpu_temp_c =
+                    (val.round() as u16).clamp(50, 120);
+                cx.notify();
+            },
+            |this, val, window, cx| {
+                let c = (val.round() as u16).clamp(50, 120);
+                this.send_alcor_update(|a| a.hardware_alert.cpu_temp_c = c, window, cx);
+            },
+            cx,
+        );
+        let gpu_slider = self.slider_ex(
+            "alcor-hwa-gpu-slider",
+            f32::from(gpu_val),
+            50.0,
+            120.0,
+            1.0,
+            150.0,
+            56.0,
+            crate::frontend::widgets::SliderInputMode::Standard,
+            format!("{gpu_val} °C"),
+            !hwa.gpu_temp_enabled,
+            |this, val, _, cx| {
+                this.held.settings.settings.alcor.hardware_alert.gpu_temp_c =
+                    (val.round() as u16).clamp(50, 120);
+                cx.notify();
+            },
+            |this, val, window, cx| {
+                let c = (val.round() as u16).clamp(50, 120);
+                this.send_alcor_update(|a| a.hardware_alert.gpu_temp_c = c, window, cx);
+            },
+            cx,
+        );
+        let ram_slider = self.slider_ex(
+            "alcor-hwa-ram-slider",
+            f32::from(ram_val),
+            50.0,
+            99.0,
+            1.0,
+            150.0,
+            56.0,
+            crate::frontend::widgets::SliderInputMode::Standard,
+            format!("{ram_val}%"),
+            !hwa.ram_enabled,
+            |this, val, _, cx| {
+                this.held.settings.settings.alcor.hardware_alert.ram_pct =
+                    (val.round() as u8).clamp(50, 99);
+                cx.notify();
+            },
+            |this, val, window, cx| {
+                let pct = (val.round() as u8).clamp(50, 99);
+                this.send_alcor_update(|a| a.hardware_alert.ram_pct = pct, window, cx);
+            },
+            cx,
+        );
+        let hwa_row = |top_border: bool, check_el: AnyElement, enabled: bool, slider_el: AnyElement| {
+            div()
+                .w_full()
+                .py(px(6.))
+                .when(top_border, |d| d.border_t_1().border_color(p.stroke))
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap(px(12.))
+                .child(check_el)
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .when(!enabled, |d| d.opacity(0.45))
+                        .child(slider_el),
+                )
+        };
+        let hwa_body = div()
+            .flex()
+            .flex_col()
+            .gap(px(2.))
+            .child(hwa_row(
+                false,
+                self.alcor_check_item(
+                    "alcor-hwa-cpu",
+                    label("components.alcor.hwAlert.cpuTemp"),
+                    hwa.cpu_temp_enabled,
+                    false,
+                    |a, v| a.hardware_alert.cpu_temp_enabled = v,
+                    cx,
+                ),
+                hwa.cpu_temp_enabled,
+                cpu_slider,
+            ))
+            .child(hwa_row(
+                true,
+                self.alcor_check_item(
+                    "alcor-hwa-gpu",
+                    label("components.alcor.hwAlert.gpuTemp"),
+                    hwa.gpu_temp_enabled,
+                    false,
+                    |a, v| a.hardware_alert.gpu_temp_enabled = v,
+                    cx,
+                ),
+                hwa.gpu_temp_enabled,
+                gpu_slider,
+            ))
+            .child(hwa_row(
+                true,
+                self.alcor_check_item(
+                    "alcor-hwa-ram",
+                    label("components.alcor.hwAlert.ramHigh"),
+                    hwa.ram_enabled,
+                    false,
+                    |a, v| a.hardware_alert.ram_enabled = v,
+                    cx,
+                ),
+                hwa.ram_enabled,
+                ram_slider,
+            ))
+            .into_any_element();
+        let hwa_card = super::super::section_rail::SectionCard::new(
+            self.setting_card(
+                "alcor-hw-alert-card",
+                self.glyph("WarningIcon"),
+                hwa_title.clone(),
+                Some(hwa_desc.clone().into_any_element()),
+                None,
+                Vec::new(),
+                Some(hwa_body),
+            ),
+            [
+                hwa_title,
+                hwa_desc,
+                label("components.alcor.hwAlert.cpuTemp"),
+                label("components.alcor.hwAlert.gpuTemp"),
+                label("components.alcor.hwAlert.ramHigh"),
+            ],
+        );
+        let hwa_toast_card = self.alcor_popup_card(
+            "alcor-hwalert-toast",
+            hwa.toast_position,
+            hwa.toast_duration_ms,
+            hwa.suppress_in_fullscreen,
+            None,
+            !hwa_any,
+            |a, pos| a.hardware_alert.toast_position = pos,
+            |a, ms| a.hardware_alert.toast_duration_ms = ms,
+            |a, fs| a.hardware_alert.suppress_in_fullscreen = fs,
+            |_, _| {},
+            cx,
+        );
         vec![
             super::super::section_rail::SectionCard::new(card, [title, desc])
                 .with_terms(metric_terms),
+            hwa_card,
+            hwa_toast_card,
         ]
     }
 
@@ -375,6 +547,23 @@ impl Desktop {
 
     fn limit_text(&self, metric: Metric, value: Option<f64>) -> String {
         written_limit(value, self.limit_scale(metric))
+    }
+
+    /// The effective numeric value currently active in a limit's box: the custom
+    /// value if set, else the built-in default while that edge is enabled, or `None`
+    /// when disabled/unchecked (so unchecked boxes render muted placeholder text
+    /// while all checked boxes render dark active text).
+    fn shown_box_value(metric: Metric, edge: Edge, set: Limit) -> Option<f64> {
+        match edge {
+            Edge::High => set
+                .high
+                .or_else(|| (!set.high_disabled).then(|| built_in(metric)).flatten()),
+            Edge::Critical => set.critical.or_else(|| {
+                (!set.critical_disabled)
+                    .then(|| built_in_critical(metric))
+                    .flatten()
+            }),
+        }
     }
 
     /// The limit a box's text gives: none for an empty box, an error for
@@ -426,6 +615,7 @@ impl Desktop {
         let preferred = match metric {
             Metric::Battery => 10.,
             Metric::Frametime => FRAMETIME_CRITICAL,
+            Metric::NetworkPing => alcor_view_logic::heat::PING_CRITICAL,
             Metric::CpuClock => 5.2,
             Metric::GpuClock => 2.6,
             Metric::CpuPower | Metric::GpuPower => self.power_limit(metric).map_or_else(
@@ -453,6 +643,7 @@ impl Desktop {
     fn offered_high(&self, metric: Metric) -> f64 {
         match metric {
             Metric::Frametime => 20.,
+            Metric::NetworkPing => alcor_view_logic::heat::PING_HIGH,
             Metric::CpuClock => 4.5,
             Metric::GpuClock => 2.2,
             Metric::CpuPower => self.power_limit(metric).map_or(65., |w| (w * 0.8).round()),
@@ -536,7 +727,8 @@ impl Desktop {
         let units_changed = self.monitors.threshold_rate_scale.replace(scale) != Some(scale);
         for metric in Metric::LIMITED {
             let set = self.set_limit(metric);
-            for (edge, value) in [(Edge::High, set.high), (Edge::Critical, set.critical)] {
+            for edge in [Edge::High, Edge::Critical] {
+                let value = Self::shown_box_value(metric, edge, set);
                 let typing = self
                     .overlay
                     .inputs
@@ -566,33 +758,32 @@ impl Desktop {
         };
         let text = input.read(cx).value().to_string();
         let mut limit = self.set_limit(metric);
-        let set = match edge {
-            Edge::High => limit.high,
-            Edge::Critical => limit.critical,
-        };
-        if !edits(&text, set, self.limit_scale(metric)) {
+        let current = Self::shown_box_value(metric, edge, limit);
+        if !edits(&text, current, self.limit_scale(metric)) {
             return;
         }
         let kept = match self.limit_value(metric, &text) {
             Ok(value) => {
                 match edge {
                     Edge::High => {
-                        limit.high = value.filter(|value| Some(*value) != built_in(metric))
+                        if value.is_some() {
+                            limit.high_disabled = false;
+                        }
+                        limit.high = value.filter(|value| Some(*value) != built_in(metric));
                     }
                     Edge::Critical => {
+                        if value.is_some() {
+                            limit.critical_disabled = false;
+                        }
                         limit.critical =
-                            value.filter(|value| Some(*value) != built_in_critical(metric))
+                            value.filter(|value| Some(*value) != built_in_critical(metric));
                     }
                 }
                 true
             }
             Err(()) => false,
         };
-        let shown = match edge {
-            Edge::High => limit.high,
-            Edge::Critical => limit.critical,
-        };
-        let shown = self.limit_text(metric, shown);
+        let shown = self.limit_text(metric, Self::shown_box_value(metric, edge, limit));
         self.fill_box(metric, edge, shown, window, cx);
         if kept {
             self.save_limit(metric, limit, window, cx);
@@ -612,13 +803,7 @@ impl Desktop {
             return input;
         }
         let set = self.set_limit(metric);
-        let text = self.limit_text(
-            metric,
-            match edge {
-                Edge::High => set.high,
-                Edge::Critical => set.critical,
-            },
-        );
+        let text = self.limit_text(metric, Self::shown_box_value(metric, edge, set));
         let input = cx.new(|cx| {
             let mut state = InputState::new(window, cx);
             state.set_value(text, window, cx);
@@ -648,23 +833,53 @@ impl Desktop {
         cx: &mut Context<Self>,
     ) {
         let mut limit = self.set_limit(metric);
-        let value = match edge {
+        match edge {
             Edge::High => {
-                limit.high = match limit.high {
-                    Some(_) => None,
-                    None => Some(self.offered_high(metric)),
-                };
-                limit.high
+                let has_built_in = built_in(metric).is_some() || metric == Metric::DiskTemperature;
+                if has_built_in {
+                    if !limit.high_disabled {
+                        limit.high_off = limit.high.take();
+                        limit.high_disabled = true;
+                    } else {
+                        limit.high_disabled = false;
+                        limit.high = limit.high_off.take();
+                    }
+                } else if let Some(prev) = limit.high.take() {
+                    let offered = self.offered_high(metric);
+                    limit.high_off = ((prev - offered).abs() > 1e-6).then_some(prev);
+                } else {
+                    limit.high = Some(
+                        limit
+                            .high_off
+                            .take()
+                            .unwrap_or_else(|| self.offered_high(metric)),
+                    );
+                }
             }
             Edge::Critical => {
-                limit.critical = match limit.critical {
-                    Some(_) => None,
-                    None => Some(self.offered_critical(metric)),
-                };
-                limit.critical
+                let has_built_in = built_in_critical(metric).is_some();
+                if has_built_in {
+                    if !limit.critical_disabled {
+                        limit.critical_off = limit.critical.take();
+                        limit.critical_disabled = true;
+                    } else {
+                        limit.critical_disabled = false;
+                        limit.critical = limit.critical_off.take();
+                    }
+                } else if let Some(prev) = limit.critical.take() {
+                    let offered = self.offered_critical(metric);
+                    limit.critical_off = ((prev - offered).abs() > 1e-6).then_some(prev);
+                } else {
+                    limit.critical = Some(
+                        limit
+                            .critical_off
+                            .take()
+                            .unwrap_or_else(|| self.offered_critical(metric)),
+                    );
+                }
             }
-        };
-        let text = self.limit_text(metric, value);
+        }
+        let text = self.limit_text(metric, Self::shown_box_value(metric, edge, limit));
         self.fill_box(metric, edge, text, window, cx);
         self.save_limit(metric, limit, window, cx);
     }
@@ -689,7 +904,8 @@ impl Desktop {
         for each in Metric::LIMITED {
             if metric.is_none_or(|metric| metric == each) {
                 for edge in [Edge::High, Edge::Critical] {
-                    self.fill_box(each, edge, String::new(), window, cx);
+                    let text = self.limit_text(each, Self::shown_box_value(each, edge, Limit::default()));
+                    self.fill_box(each, edge, text, window, cx);
                 }
             }
         }
@@ -704,7 +920,12 @@ impl Desktop {
 
     /// The limits' table: a header, a row for each metric with limits, and
     /// a line of notes with the button that puts back every limit.
-    fn threshold_table(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn threshold_table(
+        &mut self,
+        table_enabled: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let p = self.nav.palette;
         let metrics = self.limited_metrics();
         let readings = metrics.iter().copied().map(Reading::from).collect::<Vec<_>>();
@@ -765,7 +986,9 @@ impl Desktop {
         let rows = metrics
             .iter()
             .zip(&now)
-            .map(|(metric, gauge)| self.threshold_row(*metric, gauge, name_width, window, cx))
+            .map(|(metric, gauge)| {
+                self.threshold_row(*metric, gauge, name_width, table_enabled, window, cx)
+            })
             .collect::<Vec<_>>();
         let any_set = !self.held.settings.thresholds.0.is_empty();
         let reset_label = label("components.thresholds.resetAll");
@@ -777,7 +1000,7 @@ impl Desktop {
             .whitespace_normal()
             .min_h(px(24.))
             .h_auto()
-            .inert(!any_set)
+            .inert(!table_enabled || !any_set)
             .child(crate::frontend::layout::anchor_probe(
                 "thresholds-reset",
                 self.nav.anchors.clone(),
@@ -812,6 +1035,7 @@ impl Desktop {
             .flex()
             .flex_col()
             .when(compact, |table| table.ml(px(-BODY_INDENT)))
+            .when(!table_enabled, |table| table.opacity(0.45))
             .text_size(theme::font(13.))
             .child(header)
             .children(rows)
@@ -836,6 +1060,7 @@ impl Desktop {
         metric: Metric,
         gauge: &Gauge,
         name_width: f32,
+        table_enabled: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -900,14 +1125,20 @@ impl Desktop {
                 Level::Critical => p.danger,
             })
             .child(text);
-        let optional_high = built_in(metric).is_none() && metric != Metric::DiskTemperature;
+        let has_built_in_high = built_in(metric).is_some() || metric == Metric::DiskTemperature;
+        let high_on = if has_built_in_high {
+            !set.high_disabled
+        } else {
+            set.high.is_some()
+        };
         let high = self.limit_cell(
             metric,
             Edge::High,
-            optional_high.then_some(set.high.is_some()),
+            high_on,
+            table_enabled,
             match metric {
                 Metric::DiskTemperature => label("components.thresholds.reported"),
-                _ if optional_high => self.limit_text(metric, Some(self.offered_high(metric))),
+                _ if !has_built_in_high => self.limit_text(metric, Some(self.offered_high(metric))),
                 _ => self.limit_text(metric, built_in(metric)),
             },
             below,
@@ -915,11 +1146,17 @@ impl Desktop {
             window,
             cx,
         );
+        let has_built_in_critical = built_in_critical(metric).is_some();
+        let critical_on = if has_built_in_critical {
+            !set.critical_disabled
+        } else {
+            set.critical.is_some()
+        };
         let critical = self.limit_cell(
             metric,
             Edge::Critical,
-            // Frame time uses a built-in critical limit (33 ms) editable directly; others toggle on/off.
-            (metric != Metric::Frametime).then_some(set.critical.is_some()),
+            critical_on,
+            table_enabled,
             self.limit_text(metric, Some(self.offered_critical(metric))),
             below,
             &unit,
@@ -940,7 +1177,7 @@ impl Desktop {
             label("components.thresholds.hold"),
             holds,
             LIMIT_HOLDS.iter().position(|seconds| *seconds == set.hold),
-            false,
+            !table_enabled,
             move |this, index, window, cx| {
                 let mut limit = this.set_limit(metric);
                 limit.hold = LIMIT_HOLDS[index];
@@ -956,6 +1193,7 @@ impl Desktop {
                 14.,
                 Tone::Ghost,
             )
+            .inert(!table_enabled)
             .accessibility_label(label("components.thresholds.reset"))
             .tooltip(move |window, cx| {
                 widgets::tooltip(label("components.thresholds.reset"), window, cx)
@@ -996,15 +1234,15 @@ impl Desktop {
             .into_any_element()
     }
 
-    /// A limit's cell: a box to check where the limit can be off (`on`), a
-    /// "≤" before a limit reached going down, the box (`placeholder` what
-    /// holds while it is empty) and the unit.
+    /// A limit's cell: an enable checkbox (`on`), a "≤" before a limit reached
+    /// going down, the box (`placeholder` what holds while it is empty) and the unit.
     #[allow(clippy::too_many_arguments)]
     fn limit_cell(
         &mut self,
         metric: Metric,
         edge: Edge,
-        on: Option<bool>,
+        on: bool,
+        table_enabled: bool,
         placeholder: String,
         below: bool,
         unit: &str,
@@ -1013,32 +1251,31 @@ impl Desktop {
     ) -> AnyElement {
         let p = self.nav.palette;
         let input = self.limit_box(metric, edge, window, cx);
-        let enabled = on.unwrap_or(true);
+        let field_enabled = table_enabled && on;
         let key = box_key(metric, edge);
-        let check = on.map(|on| {
-            Button::new(SharedString::from(format!("{key}-on")))
-                .flex_none()
-                .role(Role::CheckBox)
-                .aria_toggled(if on { Toggled::True } else { Toggled::False })
-                .accessibility_label(label(match edge {
-                    Edge::High => "components.thresholds.high",
-                    Edge::Critical => "components.thresholds.critical",
-                }))
-                .child(self.check_box(on, false))
-                .child(crate::frontend::layout::anchor_probe(
-                    format!("{key}-on"),
-                    self.nav.anchors.clone(),
-                ))
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.toggle_limit(metric, edge, window, cx)
-                }))
-        });
+        let check = Button::new(SharedString::from(format!("{key}-on")))
+            .flex_none()
+            .role(Role::CheckBox)
+            .aria_toggled(if on { Toggled::True } else { Toggled::False })
+            .accessibility_label(label(match edge {
+                Edge::High => "components.thresholds.high",
+                Edge::Critical => "components.thresholds.critical",
+            }))
+            .inert(!table_enabled)
+            .child(self.check_box(on, !table_enabled))
+            .child(crate::frontend::layout::anchor_probe(
+                format!("{key}-on"),
+                self.nav.anchors.clone(),
+            ))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.toggle_limit(metric, edge, window, cx)
+            }));
         let field = self.text_field(
             &input,
-            widgets::input(&input).disabled(!enabled),
+            widgets::input(&input).disabled(!field_enabled),
             Field::Boxed,
             placeholder.into(),
-            enabled,
+            field_enabled,
             window,
             cx,
         );
@@ -1046,7 +1283,7 @@ impl Desktop {
             div()
                 .flex_none()
                 .text_color(p.muted)
-                .when(!enabled, |sign| sign.opacity(0.45))
+                .when(!on, |sign| sign.opacity(0.45))
                 .child("≤")
         });
         // A compact table's cell narrower than its content cuts the unit
@@ -1065,7 +1302,7 @@ impl Desktop {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child(div().flex_none().children(check))
+                    .child(div().flex_none().child(check))
                     .children(sign),
             )
             .child(div().w(px(BOX)).flex_none().child(field.child(
@@ -1077,7 +1314,7 @@ impl Desktop {
                     .when(!compact, |text| text.flex_none())
                     .truncate()
                     .text_color(p.muted)
-                    .when(!enabled, |text| text.opacity(0.45))
+                    .when(!on, |text| text.opacity(0.45))
                     .child(unit.to_owned()),
             )
             .into_any_element()
@@ -1126,5 +1363,36 @@ mod tests {
         assert!(edits("41", saved, bits));
         assert!(edits("", saved, bits));
         assert!(!edits("", None, bits));
+    }
+
+    #[test]
+    fn shown_box_value_shows_built_in_when_enabled_and_hides_when_unchecked() {
+        use super::{Desktop, Edge};
+        use alcor_core::monitors::{Limit, Metric};
+
+        let def = Limit::default();
+        assert_eq!(Desktop::shown_box_value(Metric::Cpu, Edge::High, def), Some(80.));
+        assert_eq!(Desktop::shown_box_value(Metric::Cpu, Edge::Critical, def), None);
+        assert_eq!(Desktop::shown_box_value(Metric::CpuClock, Edge::High, def), None);
+        assert_eq!(Desktop::shown_box_value(Metric::Frametime, Edge::Critical, def), Some(33.));
+        assert_eq!(Desktop::shown_box_value(Metric::NetworkPing, Edge::High, def), Some(80.));
+        assert_eq!(Desktop::shown_box_value(Metric::NetworkPing, Edge::Critical, def), Some(150.));
+
+        let off = Limit {
+            high_disabled: true,
+            critical_disabled: true,
+            ..Default::default()
+        };
+        assert_eq!(Desktop::shown_box_value(Metric::Cpu, Edge::High, off), None);
+        assert_eq!(Desktop::shown_box_value(Metric::Frametime, Edge::Critical, off), None);
+        assert_eq!(Desktop::shown_box_value(Metric::NetworkPing, Edge::High, off), None);
+
+        let custom = Limit {
+            high: Some(85.),
+            critical: Some(40.),
+            ..Default::default()
+        };
+        assert_eq!(Desktop::shown_box_value(Metric::Cpu, Edge::High, custom), Some(85.));
+        assert_eq!(Desktop::shown_box_value(Metric::Frametime, Edge::Critical, custom), Some(40.));
     }
 }

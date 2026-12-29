@@ -47,6 +47,9 @@ pub(super) fn ignored_pointer_result(msg: u32) -> Option<isize> {
         | WM_POINTERDOWN
         | WM_POINTERUPDATE
         | WM_POINTERUP
+        | WM_NCPOINTERDOWN
+        | WM_NCPOINTERUPDATE
+        | WM_NCPOINTERUP
         | WM_POINTERENTER
         | WM_POINTERLEAVE
         | WM_POINTERCAPTURECHANGED
@@ -82,6 +85,7 @@ fn is_touch_pointer(pointer: u32, message: u32, flags: u32) -> bool {
 
 impl WindowsWindowInner {
     fn dispatch_touch(self: &Rc<Self>, event: TouchEvent) {
+        self.state.mouse_position.set(None);
         let cancelled = event.phase == TouchPhase::Cancelled;
         self.state.pending_touches.borrow_mut().push_back(event);
         if cancelled {
@@ -92,16 +96,26 @@ impl WindowsWindowInner {
     }
 
     fn flush_touches(self: &Rc<Self>) {
+        self.state.touch_flush_scheduled.set(false);
         let Some(mut callback) = self.state.callbacks.input.take() else {
+            if !self.state.flushing_touches.get()
+                && !self.state.pending_touches.borrow().is_empty()
+            {
+                self.defer_touches();
+            }
             return;
         };
+        self.state.flushing_touches.set(true);
         let mut released_at = None;
         loop {
             let event = self.state.pending_touches.borrow_mut().pop_front();
             let Some(event) = event else { break };
-            released_at = (event.phase == TouchPhase::Ended).then_some(event.position);
+            if event.phase == TouchPhase::Ended {
+                released_at = Some(event.position);
+            }
             callback(PlatformInput::Touch(event));
         }
+        self.state.flushing_touches.set(false);
         self.state.callbacks.input.set(Some(callback));
         if let Some(position) = released_at {
             self.update_touch_keyboard(position);
@@ -121,6 +135,9 @@ impl WindowsWindowInner {
     }
 
     fn defer_touches(self: &Rc<Self>) {
+        if self.state.touch_flush_scheduled.replace(true) {
+            return;
+        }
         let this = self.clone();
         self.executor
             .spawn(async move { this.flush_touches() })
@@ -153,7 +170,8 @@ impl WindowsWindowInner {
                 if pane.TryShow().unwrap_or(false) {
                     self.state.touch_keyboard_shown.set(true);
                 }
-            } else if pane.TryHide().unwrap_or(false) {
+            } else {
+                let _ = pane.TryHide();
                 self.state.touch_keyboard_shown.set(false);
             }
         }
@@ -192,26 +210,45 @@ impl WindowsWindowInner {
         };
         // Detailed pointer data can expire after another message is retrieved.
         // The message itself still carries the contact's flags and screen point.
+        // Prefer unpredicted `ptPixelLocationRaw` for raw contact coordinates so
+        // Windows touch prediction overshoot does not turn quick taps into pans
+        // or miss compact hitboxes on lift-off; pass `ptPixelLocation` only as
+        // `predicted_position` during active movement.
         let mut info = POINTER_INFO::default();
         let has_info = unsafe { GetPointerInfo(pointer, &mut info) }.is_ok();
-        let mut position = if has_info {
-            info.ptPixelLocation
+        let mut raw_point = if has_info {
+            let raw = info.ptPixelLocationRaw;
+            let pred = info.ptPixelLocation;
+            if raw.x == 0 && raw.y == 0 && (pred.x != 0 || pred.y != 0) {
+                pred
+            } else {
+                raw
+            }
         } else {
             POINT {
                 x: lparam.signed_loword().into(),
                 y: lparam.signed_hiword().into(),
             }
         };
+        let scale = self.state.scale_factor.get();
+        let predicted = if has_info
+            && phase == TouchPhase::Moved
+            && (info.ptPixelLocation.x != raw_point.x || info.ptPixelLocation.y != raw_point.y)
+        {
+            let mut pred_pt = info.ptPixelLocation;
+            unsafe { ScreenToClient(handle, &mut pred_pt) }
+                .as_bool()
+                .then(|| logical_point(pred_pt.x as f32, pred_pt.y as f32, scale))
+        } else {
+            None
+        };
         let cancelled = has_info && info.pointerFlags.contains(POINTER_FLAG_CANCELED);
-        let event = if !cancelled && unsafe { ScreenToClient(handle, &mut position) }.as_bool() {
+        let event = if !cancelled && unsafe { ScreenToClient(handle, &mut raw_point) }.as_bool() {
             self.state.touch.borrow_mut().update(
                 pointer,
                 phase,
-                logical_point(
-                    position.x as f32,
-                    position.y as f32,
-                    self.state.scale_factor.get(),
-                ),
+                logical_point(raw_point.x as f32, raw_point.y as f32, scale),
+                predicted,
             )
         } else {
             self.state.touch.borrow_mut().cancel(pointer)

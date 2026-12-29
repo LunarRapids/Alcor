@@ -204,7 +204,7 @@ impl Desktop {
             ),
             None => plain(missing()),
         };
-        let rows = vec![
+        let mut rows = vec![
             (
                 label("performance.network.connectionType"),
                 plain(label(&format!(
@@ -227,10 +227,38 @@ impl Desktop {
                     missing()
                 }),
             ),
-            (label("performance.network.ipv4"), ipv4),
-            (label("performance.network.ipv6"), ipv6),
-            (label("performance.network.mac"), mac),
         ];
+        // Native Wi-Fi telemetry (#26): shown ONLY on connected Wi-Fi adapters (0 overhead on Ethernet).
+        if let Some(ref wifi) = nic.wifi {
+            let signal_text = match wifi.rssi_dbm {
+                Some(dbm) => format!("{}% ({dbm} dBm)", wifi.signal_pct),
+                None => format!("{}%", wifi.signal_pct),
+            };
+            rows.push((label("performance.network.wifiSignal"), plain(signal_text)));
+            let band_ch = match (&wifi.band, wifi.channel) {
+                (Some(b), Some(ch)) => {
+                    format!("{b} · {}", tr!("performance.network.wifiChannel", ch = ch))
+                }
+                (Some(b), None) => b.clone(),
+                (None, Some(ch)) => tr!("performance.network.wifiChannel", ch = ch),
+                (None, None) => String::new(),
+            };
+            if !band_ch.is_empty() {
+                rows.push((label("performance.network.wifiBand"), plain(band_ch)));
+            }
+            if let Some(ref phy) = wifi.phy_label {
+                rows.push((label("performance.network.wifiPhy"), plain(phy.clone())));
+            }
+            if let (Some(rx_m), Some(tx_m)) = (wifi.rx_rate_mbps, wifi.tx_rate_mbps) {
+                rows.push((
+                    label("performance.network.wifiRates"),
+                    plain(format!("{rx_m} / {tx_m} Mbps")),
+                ));
+            }
+        }
+        rows.push((label("performance.network.ipv4"), ipv4));
+        rows.push((label("performance.network.ipv6"), ipv6));
+        rows.push((label("performance.network.mac"), mac));
         vec![
             self.perf_head(device.title.clone(), Some(device.model.clone()), None),
             self.chart_view(

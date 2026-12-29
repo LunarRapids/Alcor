@@ -38,6 +38,31 @@ pub(crate) const WM_GPUI_PRESENTABILITY_CHANGED: u32 = WM_USER + 13;
 const SIZE_MOVE_LOOP_TIMER_ID: usize = 1;
 pub(crate) const SCROLL_COPY_TIMER_ID: usize = 2;
 
+#[inline]
+fn mouse_button_bit(button: MouseButton) -> u8 {
+    match button {
+        MouseButton::Left => 1 << 0,
+        MouseButton::Right => 1 << 1,
+        MouseButton::Middle => 1 << 2,
+        MouseButton::Navigate(NavigationDirection::Back) => 1 << 3,
+        MouseButton::Navigate(NavigationDirection::Forward) => 1 << 4,
+    }
+}
+
+/// Returns `true` when the currently dispatched `WM_MOUSE*` message was synthesized by
+/// Windows from a touch contact (preserving pen/stylus `0xFF515700` on the mouse path).
+#[inline]
+fn is_touch_synthesized_mouse_msg() -> bool {
+    let mut source = INPUT_MESSAGE_SOURCE::default();
+    if unsafe { GetCurrentInputMessageSource(&mut source) }.is_ok()
+        && source.deviceType != IMDT_UNAVAILABLE
+    {
+        return source.deviceType == IMDT_TOUCH;
+    }
+    let extra = unsafe { GetMessageExtraInfo() }.0 as u32;
+    (extra & 0xFFFF_FF80) == 0xFF51_5780
+}
+
 #[cfg(test)]
 mod paint_tests;
 
@@ -119,6 +144,7 @@ impl WindowsWindowInner {
             // press, `DefWindowProc` never sees it, so the window is never activated at all.
             // So, let's eagerly activate the window.
             WM_MOUSEACTIVATE => Some(MA_ACTIVATE as isize),
+            WM_POINTERACTIVATE => Some(PA_ACTIVATE as isize),
             WM_ACTIVATE => self.handle_activate_msg(wparam),
             WM_CREATE => self.handle_create_msg(handle),
             WM_MOVE => self.handle_move_msg(handle, lparam),
@@ -186,8 +212,9 @@ impl WindowsWindowInner {
             | WM_POINTERENTER
             | WM_POINTERLEAVE
             | WM_POINTERCAPTURECHANGED => self.handle_touch_msg(handle, msg, wparam, lparam),
-            WM_CANCELMODE => {
+            WM_CANCELMODE | WM_CAPTURECHANGED => {
                 self.cancel_touches();
+                self.cancel_pressed_mouse_buttons();
                 None
             }
             WM_SYSKEYUP => self.handle_syskeyup_msg(wparam, lparam),
@@ -416,6 +443,9 @@ impl WindowsWindowInner {
     }
 
     fn handle_mouse_move_msg(&self, handle: HWND, lparam: LPARAM, wparam: WPARAM) -> Option<isize> {
+        if is_touch_synthesized_mouse_msg() {
+            return Some(0);
+        }
         self.start_tracking_mouse(handle, TME_LEAVE);
         self.restore_cursor_after_hide();
 
@@ -441,10 +471,10 @@ impl WindowsWindowInner {
         // repaints under the cursor (e.g. command palette opening). These are not
         // real mouse movements and should not move the editor cursor or clobber
         // selections. A real move always has a different position OR a button held.
-        if pressed_button.is_none() && new_position == self.state.mouse_position.get() {
+        if pressed_button.is_none() && self.state.mouse_position.get() == Some(new_position) {
             return Some(1);
         }
-        self.state.mouse_position.set(new_position);
+        self.state.mouse_position.set(Some(new_position));
 
         let Some(mut func) = self.state.callbacks.input.take() else {
             return Some(1);
@@ -462,9 +492,20 @@ impl WindowsWindowInner {
 
     fn handle_mouse_leave_msg(&self) -> Option<isize> {
         self.state.hovered.set(false);
+        self.state.tracked_mouse_flags.set(0);
+        self.state.mouse_position.set(None);
         // The next window's `WM_SETCURSOR` picks its own cursor, so we just clear
         // the flag for tight `is_cursor_visible()` semantics.
         self.state.cursor_visible.store(true, Ordering::Relaxed);
+        if let Some(mut func) = self.state.callbacks.input.take() {
+            let input = PlatformInput::MouseExited(MouseExitEvent {
+                position: point(px(-1.), px(-1.)),
+                pressed_button: None,
+                modifiers: current_modifiers(),
+            });
+            func(input);
+            self.state.callbacks.input.set(Some(func));
+        }
         if let Some(mut callback) = self.state.callbacks.hovered_status_change.take() {
             callback(false);
             self.state
@@ -550,6 +591,11 @@ impl WindowsWindowInner {
         button: MouseButton,
         lparam: LPARAM,
     ) -> Option<isize> {
+        if is_touch_synthesized_mouse_msg() {
+            return Some(0);
+        }
+        let mask = self.state.pressed_mouse_buttons.get() | mouse_button_bit(button);
+        self.state.pressed_mouse_buttons.set(mask);
         unsafe { SetCapture(handle) };
 
         let Some(mut func) = self.state.callbacks.input.take() else {
@@ -560,10 +606,12 @@ impl WindowsWindowInner {
         let physical_point = point(DevicePixels(x as i32), DevicePixels(y as i32));
         let click_count = self.state.click_state.update(button, physical_point);
         let scale_factor = self.state.scale_factor.get();
+        let pos = logical_point(x as f32, y as f32, scale_factor);
+        self.state.mouse_position.set(Some(pos));
 
         let input = PlatformInput::MouseDown(MouseDownEvent {
             button,
-            position: logical_point(x as f32, y as f32, scale_factor),
+            position: pos,
             modifiers: current_modifiers(),
             click_count,
             first_mouse: false,
@@ -580,7 +628,14 @@ impl WindowsWindowInner {
         button: MouseButton,
         lparam: LPARAM,
     ) -> Option<isize> {
-        unsafe { ReleaseCapture().log_err() };
+        if is_touch_synthesized_mouse_msg() {
+            return Some(0);
+        }
+        let remaining = self.state.pressed_mouse_buttons.get() & !mouse_button_bit(button);
+        self.state.pressed_mouse_buttons.set(remaining);
+        if remaining == 0 {
+            unsafe { ReleaseCapture().log_err() };
+        }
 
         let Some(mut func) = self.state.callbacks.input.take() else {
             return Some(1);
@@ -589,10 +644,12 @@ impl WindowsWindowInner {
         let y = lparam.signed_hiword() as f32;
         let click_count = self.state.click_state.current_count.get();
         let scale_factor = self.state.scale_factor.get();
+        let pos = logical_point(x, y, scale_factor);
+        self.state.mouse_position.set(Some(pos));
 
         let input = PlatformInput::MouseUp(MouseUpEvent {
             button,
-            position: logical_point(x, y, scale_factor),
+            position: pos,
             modifiers: current_modifiers(),
             click_count,
         });
@@ -600,6 +657,36 @@ impl WindowsWindowInner {
         self.state.callbacks.input.set(Some(func));
 
         if handled { Some(0) } else { Some(1) }
+    }
+
+    fn cancel_pressed_mouse_buttons(&self) {
+        self.state.nc_button_pressed.set(None);
+        let mask = self.state.pressed_mouse_buttons.replace(0);
+        if mask == 0 {
+            return;
+        }
+        let Some(mut func) = self.state.callbacks.input.take() else {
+            return;
+        };
+        let modifiers = current_modifiers();
+        const ALL_BUTTONS: [MouseButton; 5] = [
+            MouseButton::Left,
+            MouseButton::Right,
+            MouseButton::Middle,
+            MouseButton::Navigate(NavigationDirection::Back),
+            MouseButton::Navigate(NavigationDirection::Forward),
+        ];
+        for button in ALL_BUTTONS {
+            if (mask & mouse_button_bit(button)) != 0 {
+                func(PlatformInput::MouseUp(MouseUpEvent {
+                    button,
+                    position: point(px(-1.), px(-1.)),
+                    modifiers,
+                    click_count: 1,
+                }));
+            }
+        }
+        self.state.callbacks.input.set(Some(func));
     }
 
     fn handle_xbutton_msg(
@@ -903,6 +990,7 @@ impl WindowsWindowInner {
 
         if !activated {
             this.cancel_touches();
+            this.cancel_pressed_mouse_buttons();
             this.state.cursor_visible.store(true, Ordering::Relaxed);
         }
 
@@ -1133,19 +1221,27 @@ impl WindowsWindowInner {
     }
 
     fn handle_nc_mouse_move_msg(&self, handle: HWND, lparam: LPARAM) -> Option<isize> {
+        if is_touch_synthesized_mouse_msg() {
+            return Some(0);
+        }
         self.start_tracking_mouse(handle, TME_LEAVE | TME_NONCLIENT);
         self.restore_cursor_after_hide();
 
-        let mut func = self.state.callbacks.input.take()?;
         let scale_factor = self.state.scale_factor.get();
-
         let mut cursor_point = POINT {
             x: lparam.signed_loword().into(),
             y: lparam.signed_hiword().into(),
         };
         unsafe { ScreenToClient(handle, &mut cursor_point).ok().log_err() };
+        let new_position = logical_point(cursor_point.x as f32, cursor_point.y as f32, scale_factor);
+        if self.state.mouse_position.get() == Some(new_position) {
+            return None;
+        }
+        self.state.mouse_position.set(Some(new_position));
+
+        let mut func = self.state.callbacks.input.take()?;
         let input = PlatformInput::MouseMove(MouseMoveEvent {
-            position: logical_point(cursor_point.x as f32, cursor_point.y as f32, scale_factor),
+            position: new_position,
             pressed_button: None,
             modifiers: current_modifiers(),
         });
@@ -1221,7 +1317,7 @@ impl WindowsWindowInner {
                 button,
                 position: logical_point(cursor_point.x as f32, cursor_point.y as f32, scale_factor),
                 modifiers: current_modifiers(),
-                click_count: 1,
+                click_count: self.state.click_state.current_count.get(),
             });
             let handled = !func(input).propagate;
             self.state.callbacks.input.set(Some(func));
@@ -1612,8 +1708,10 @@ impl WindowsWindowInner {
     }
 
     fn start_tracking_mouse(&self, handle: HWND, flags: TRACKMOUSEEVENT_FLAGS) {
-        if !self.state.hovered.get() {
-            self.state.hovered.set(true);
+        let bit = if flags.contains(TME_NONCLIENT) { 2u32 } else { 1u32 };
+        let prev = self.state.tracked_mouse_flags.get();
+        if (prev & bit) == 0 {
+            self.state.tracked_mouse_flags.set(prev | bit);
             unsafe {
                 TrackMouseEvent(&mut TRACKMOUSEEVENT {
                     cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
@@ -1623,6 +1721,8 @@ impl WindowsWindowInner {
                 })
                 .log_err()
             };
+        }
+        if !self.state.hovered.replace(true) {
             if let Some(mut callback) = self.state.callbacks.hovered_status_change.take() {
                 callback(true);
                 self.state

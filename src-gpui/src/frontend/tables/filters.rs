@@ -59,6 +59,7 @@ const CONNECTION_FILTERS: &[ColumnFilter] = &[
             ("all", "connections.filter.all.label"),
             ("listen", "connections.filter.listen.label"),
             ("established", "connections.filter.established.label"),
+            ("external", "connections.filter.external.label"),
         ],
     },
 ];
@@ -120,6 +121,12 @@ impl Desktop {
     }
     /// Sets every column filter of `page`'s list back to "all".
     pub(in crate::frontend) fn clear_filters(&mut self, page: Page, cx: &mut Context<Self>) {
+        if page == Page::Processes {
+            self.process.filter_muted = false;
+            self.process.filter_blocked = false;
+        } else if page == Page::Network {
+            self.net_lists.connection_filter_blocked = false;
+        }
         for filter in column_filters(page) {
             self.table_chrome
                 .filters

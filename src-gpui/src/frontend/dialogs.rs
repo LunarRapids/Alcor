@@ -431,6 +431,7 @@ impl Desktop {
             "columns" => (label("processes.columns.choose"), String::new(), None),
             "visibility" => (label("processes.visibility.edit"), String::new(), None),
             "gameRules" => (label("settings.gameRules.dialogTitle"), String::new(), None),
+            "blockedApps" => (label("connections.firewall.dialogTitle"), String::new(), None),
             "note" => (label("common.marks.note"), name.clone(), None),
             "update" => (String::new(), String::new(), None),
             "license" => (
@@ -503,6 +504,20 @@ impl Desktop {
                 ModalKind::GameRules => {
                     let rules = self.held.settings.alcor.game_rules.clone();
                     self.game_rules_forms(&rules, window, cx);
+                }
+                ModalKind::BlockedApps => {
+                    self.refresh_blocked_apps();
+                }
+                ModalKind::Shortcuts => {
+                    if !self.held.taskmgr.came() {
+                        self.request(
+                            crate::app_command::AppCommand::TaskManagerStatus,
+                            Some(Answer::Taskmgr),
+                            crate::app_command::RequestMeta::default(),
+                            window,
+                            cx,
+                        );
+                    }
                 }
                 ModalKind::Columns => {
                     self.form("columnsSearch", "", window, cx);
@@ -898,6 +913,180 @@ impl Desktop {
             _ => {}
         }
         self.close_overlay(window, cx);
+    }
+
+    /// Lists all applications currently blocked by Alcor's Windows Firewall rules,
+    /// with one-click unblock buttons.
+    pub(super) fn blocked_apps_dialog(
+        &self,
+        dialog: Dialog,
+        modal: &Modal,
+        cx: &mut Context<Self>,
+    ) -> Dialog {
+        let p = self.nav.palette;
+        let id = modal.id;
+        let apps = self.process.blocked_apps.clone();
+        let mut content = div()
+            .pt(px(22.))
+            .px(px(24.))
+            .pb(px(18.))
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .child(self.dialog_title(modal.title.clone()))
+                    .child(
+                        div()
+                            .text_size(theme::font(12.5))
+                            .text_color(p.muted)
+                            .child(label("connections.firewall.dialogDesc")),
+                    ),
+            );
+
+        if !self.process.firewall_enabled {
+            content = content.child(
+                div()
+                    .px(px(12.))
+                    .py(px(9.))
+                    .rounded(px(7.))
+                    .border_1()
+                    .border_color(p.io.opacity(0.45))
+                    .bg(p.io.opacity(0.10))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(icon("WarningIcon", p.io).size(px(15.)).flex_shrink_0())
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(theme::font(12.5))
+                            .text_color(p.ink)
+                            .child(label("connections.firewall.disabledBanner")),
+                    ),
+            );
+        }
+
+        if apps.is_empty() {
+            content = content.child(
+                div()
+                    .py(px(28.))
+                    .px(px(16.))
+                    .rounded(px(8.))
+                    .border_1()
+                    .border_color(p.stroke)
+                    .bg(p.layer)
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(icon("ShieldCheckIcon", p.muted).size(px(22.)))
+                    .child(
+                        div()
+                            .text_size(theme::font(13.))
+                            .text_color(p.muted)
+                            .child(label("connections.firewall.empty")),
+                    ),
+            );
+        } else {
+            let mut list = div().flex().flex_col().gap(px(6.));
+            for (idx, app) in apps.into_iter().enumerate() {
+                let exe_path = app.path.clone();
+                let app_name = app.name.clone();
+                list = list.child(
+                    div()
+                        .px(px(12.))
+                        .py(px(9.))
+                        .rounded(px(7.))
+                        .border_1()
+                        .border_color(p.stroke)
+                        .bg(p.layer)
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(12.))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(6.))
+                                        .child(icon("WifiOffIcon", p.danger).size(px(14.)))
+                                        .child(
+                                            div()
+                                                .text_size(theme::font(13.))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(p.ink)
+                                                .truncate()
+                                                .child(app.name),
+                                        ),
+                                )
+                                .child({
+                                    let tip_path = app.path.clone();
+                                    div()
+                                        .id(SharedString::from(format!("blocked-app-path-{idx}")))
+                                        .text_size(theme::font(11.5))
+                                        .font_family(theme::mono_font())
+                                        .text_color(p.muted)
+                                        .truncate()
+                                        .tooltip(move |window, cx| {
+                                            widgets::tooltip(tip_path.clone(), window, cx)
+                                        })
+                                        .child(app.path)
+                                }),
+                        )
+                        .child(
+                            self.btn_small(
+                                format!("unblock-app-{idx}"),
+                                label("connections.firewall.unblock"),
+                                None,
+                                Tone::Plain,
+                            )
+                            .on_click(cx.listener(
+                                move |this, _, window, cx| {
+                                    this.act(
+                                        FrontendAction::UnblockProcessNetwork {
+                                            exe_path: exe_path.clone(),
+                                            name: app_name.clone(),
+                                        },
+                                        window,
+                                        cx,
+                                    );
+                                },
+                            )),
+                        ),
+                );
+            }
+            content = content.child(list);
+        }
+
+        dialog.child(self.dialog_body(id).child(content)).footer(
+            self.measure(id, 1).child(
+                self.dialog_footer().child(
+                    self.btn(
+                        format!("modal-{id}-close"),
+                        label("common.close"),
+                        None,
+                        Tone::Accent,
+                    )
+                    .min_w(px(96.))
+                    .track_focus(&self.primary_focus(id, cx))
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.close_overlay(window, cx)),
+                    ),
+                ),
+            ),
+        )
     }
 
     fn note_dialog(

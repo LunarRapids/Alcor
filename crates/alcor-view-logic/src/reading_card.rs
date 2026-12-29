@@ -42,9 +42,9 @@ impl Device {
             | Metric::GpuPower
             | Metric::GpuFan => Self::Gpu,
             Metric::Disk | Metric::DiskActive | Metric::DiskTemperature => Self::Disk,
-            Metric::Network => Self::Network,
+            Metric::Network | Metric::NetworkPing => Self::Network,
             Metric::Battery | Metric::BatteryPower | Metric::BatteryRemaining => Self::Battery,
-            Metric::BoardFan | Metric::Uptime | Metric::Frametime => return None,
+            Metric::BoardFan | Metric::Uptime | Metric::Clock | Metric::Frametime => return None,
         })
     }
 

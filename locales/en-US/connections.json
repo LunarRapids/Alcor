@@ -6,9 +6,36 @@
     "listen": {
       "label": "Listening"
     },
+    "external": {
+      "label": "Exposed"
+    },
     "established": {
       "label": "Established"
     }
+  },
+  "exposure": {
+    "loopback": "Local only",
+    "loopbackTip": "Bound only to loopback (127.0.0.1 / ::1); unreachable from LAN or external devices",
+    "external": "Exposed",
+    "externalTip": "Bound to wildcard or a LAN adapter; reachable from other devices if allowed by the firewall"
+  },
+  "firewall": {
+    "manageBtn": "Blocked apps",
+    "manageBtnCount": "Blocked apps ({count})",
+    "filterBlocked": "Show connections of blocked apps only",
+    "dialogTitle": "Network-blocked applications",
+    "dialogDesc": "These applications are blocked on both outbound and inbound traffic via Windows Firewall rules managed by Alcor.",
+    "disabledBanner": "Windows Firewall is currently turned off; the rules below are not enforced.",
+    "empty": "No applications are currently blocked by Alcor.",
+    "unblock": "Restore access",
+    "blockAction": "Block network access",
+    "unblockAction": "Restore network access",
+    "blockedToast": "Blocked network access for {name} (outbound + inbound)",
+    "unblockedToast": "Restored network access for {name}",
+    "needAdmin": "Administrator privileges are required to modify Windows Firewall rules.",
+    "protected": "Windows core system processes and Alcor itself cannot be blocked.",
+    "disabled": "Windows Firewall is currently turned off, so blocking will not take effect. Enable Windows Firewall first.",
+    "failed": "Firewall operation failed: {error}"
   },
   "protocolFilter": {
     "tcp": "TCP",
@@ -18,6 +45,7 @@
   },
   "state": {
     "listen": "Listening",
+    "bound": "Bound",
     "established": "Established",
     "synSent": "SYN sent",
     "synReceived": "SYN received",

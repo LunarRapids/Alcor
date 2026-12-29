@@ -39,6 +39,8 @@ pub enum Metric {
     DiskTemperature,
     /// Receive and send rates of all adapters.
     Network,
+    /// Real-time ICMP network latency (Ping) in milliseconds.
+    NetworkPing,
     /// The fastest motherboard fan's speed.
     BoardFan,
     /// The battery's charge.
@@ -49,14 +51,38 @@ pub enum Metric {
     BatteryRemaining,
     /// Time since Windows started.
     Uptime,
+    /// Current local wall-clock time (Desktop Monitor only).
+    Clock,
     /// Frame render time in milliseconds (used by thresholds & desktop FPS curves).
     Frametime,
 }
 
+/// Formats the current local wall-clock time as `HH:MM` or `HH:MM:SS` using Windows `GetLocalTime`.
+pub fn local_clock_text(show_seconds: bool) -> String {
+    #[cfg(windows)]
+    {
+        let st = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
+        if show_seconds {
+            format!("{:02}:{:02}:{:02}", st.wHour, st.wMinute, st.wSecond)
+        } else {
+            format!("{:02}:{:02}", st.wHour, st.wMinute)
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        if show_seconds {
+            "00:00:00".to_owned()
+        } else {
+            "00:00".to_owned()
+        }
+    }
+}
+
 impl Metric {
     /// Every metric, in the order the components page offers them and the
-    /// monitors show them: by device.
-    pub const ALL: [Metric; 24] = [
+    /// monitors show them: by device. (`Clock` is Desktop-Monitor-only and
+    /// intentionally omitted from shared/taskbar `ALL`.)
+    pub const ALL: [Metric; 25] = [
         Metric::Cpu,
         Metric::CpuTemperature,
         Metric::CpuClock,
@@ -76,6 +102,7 @@ impl Metric {
         Metric::DiskActive,
         Metric::DiskTemperature,
         Metric::Network,
+        Metric::NetworkPing,
         Metric::BoardFan,
         Metric::Battery,
         Metric::BatteryPower,
@@ -120,7 +147,7 @@ impl Metric {
 
     /// The metrics with limits of their own, in the order the thresholds
     /// list them.
-    pub const LIMITED: [Metric; 21] = [
+    pub const LIMITED: [Metric; 22] = [
         Metric::Cpu,
         Metric::CpuTemperature,
         Metric::CpuClock,
@@ -139,6 +166,7 @@ impl Metric {
         Metric::DiskActive,
         Metric::DiskTemperature,
         Metric::Network,
+        Metric::NetworkPing,
         Metric::BoardFan,
         Metric::Battery,
         Metric::Frametime,
@@ -186,6 +214,12 @@ pub struct Limit {
     /// The critical limit as it was when turned off, as `high_off`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub critical_off: Option<f64>,
+    /// Explicitly disables a metric's built-in high threshold when unchecked.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub high_disabled: bool,
+    /// Explicitly disables a metric's built-in critical threshold when unchecked.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub critical_disabled: bool,
 }
 
 fn at_once(hold: &u8) -> bool {
@@ -209,6 +243,8 @@ impl Limit {
             },
             high_off: usable(self.high_off).filter(|_| high.is_none()),
             critical_off: usable(self.critical_off).filter(|_| critical.is_none()),
+            high_disabled: self.high_disabled && high.is_none(),
+            critical_disabled: self.critical_disabled && critical.is_none(),
         }
     }
 }
@@ -1080,6 +1116,8 @@ mod tests {
                 hold: 0,
                 high_off: None,
                 critical_off: None,
+                high_disabled: false,
+                critical_disabled: false,
             }
         );
         assert_eq!(

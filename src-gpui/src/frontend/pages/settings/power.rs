@@ -261,20 +261,6 @@ impl Desktop {
             },
             cx,
         );
-        let pos_select = self.popup_position_select(
-            "alcor-power-drain-pos",
-            power.drain_alert_position,
-            drain_sub_disabled,
-            |a, p| a.power.drain_alert_position = p,
-            cx,
-        );
-        let dur_select = self.popup_duration_select(
-            "alcor-power-drain-dur",
-            power.drain_alert_duration_ms,
-            drain_sub_disabled,
-            |a, ms| a.power.drain_alert_duration_ms = ms,
-            cx,
-        );
         let p = self.nav.palette;
         let drain_body = div()
             .pt(px(8.))
@@ -284,7 +270,8 @@ impl Desktop {
             .flex_wrap()
             .items_center()
             .gap(px(14.))
-            .when(drain_sub_disabled, |d| d.opacity(0.55))
+            // Avoid double-dimming when the outer SectionCard is already `.disabled(dc_disabled)`.
+            .when(!dc_disabled && !drain_on, |d| d.opacity(0.55))
             .child(
                 div()
                     .flex()
@@ -297,32 +284,6 @@ impl Desktop {
                             .child(label("settings.power.drainSensLabel")),
                     )
                     .child(sens_select),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .child(
-                        div()
-                            .text_size(theme::font(12.))
-                            .text_color(p.muted)
-                            .child(label("components.alcor.popup.posLabel")),
-                    )
-                    .child(pos_select),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .child(
-                        div()
-                            .text_size(theme::font(12.))
-                            .text_color(p.muted)
-                            .child(label("components.alcor.lockkeys.duration")),
-                    )
-                    .child(dur_select),
             )
             .into_any_element();
         let drain_card = SectionCard::new(
@@ -338,27 +299,63 @@ impl Desktop {
             [drain_title, drain_desc, label("settings.power.drainSensLabel")],
         )
         .disabled(dc_disabled);
+        let drain_toast_card = self.alcor_popup_card(
+            "alcor-power-drain-toast",
+            power.drain_alert_position,
+            power.drain_alert_duration_ms,
+            power.drain_alert_suppress_in_fullscreen,
+            None,
+            drain_sub_disabled,
+            |a, pos| a.power.drain_alert_position = pos,
+            |a, ms| a.power.drain_alert_duration_ms = ms,
+            |a, fs| a.power.drain_alert_suppress_in_fullscreen = fs,
+            |_, _| {},
+            cx,
+        );
 
-        // 6. Optional game-triggered Windows power plan auto-switch (default OFF)
+        // 6. Optional game-triggered Windows power plan / Win11 3-mode auto-switch (default OFF)
         static CACHED_PLANS: std::sync::LazyLock<
-            std::sync::Mutex<(std::time::Instant, Vec<alcor_core::power::PowerPlan>)>,
+            std::sync::Mutex<(
+                Option<std::time::Instant>,
+                alcor_core::power::PowerModeBackend,
+                Vec<alcor_core::power::PowerPlan>,
+            )>,
         > = std::sync::LazyLock::new(|| {
             std::sync::Mutex::new((
-                std::time::Instant::now() - std::time::Duration::from_secs(60),
+                None,
+                alcor_core::power::PowerModeBackend::ControlPanel,
                 Vec::new(),
             ))
         });
-        let plans: Vec<alcor_core::power::PowerPlan> = {
-            let mut guard = CACHED_PLANS.lock().unwrap();
-            if guard.1.is_empty() || guard.0.elapsed() > std::time::Duration::from_secs(10) {
-                guard.1 = alcor_core::power::list_power_plans();
-                guard.0 = std::time::Instant::now();
+        let (power_backend, plans): (
+            alcor_core::power::PowerModeBackend,
+            Vec<alcor_core::power::PowerPlan>,
+        ) = if self.options.fixture.is_some() {
+            (alcor_core::power::PowerModeBackend::ControlPanel, Vec::new())
+        } else {
+            let mut guard = CACHED_PLANS.lock().unwrap_or_else(|e| e.into_inner());
+            if guard
+                .0
+                .is_none_or(|at| at.elapsed() > std::time::Duration::from_secs(10))
+            {
+                let (backend, list) = alcor_core::power::list_effective_power_modes();
+                guard.1 = backend;
+                guard.2 = list;
+                guard.0 = Some(std::time::Instant::now());
             }
-            guard.1.clone()
+            (guard.1, guard.2.clone())
+        };
+        let backend_badge = match power_backend {
+            alcor_core::power::PowerModeBackend::ControlPanel => {
+                label("settings.power.gamePlanBackendControlPanel")
+            }
+            alcor_core::power::PowerModeBackend::Win11Overlay => {
+                label("settings.power.gamePlanBackendWin11")
+            }
         };
         let gp_on = power.game_power_plan_enabled;
         let gp_title = label("settings.power.gamePlanTitle");
-        let gp_desc = label("settings.power.gamePlanDesc");
+        let gp_desc = format!("{} ({})", label("settings.power.gamePlanDesc"), backend_badge);
         let gp_rules_btn = self
             .btn_small(
                 "alcor-power-game-rules",
@@ -375,6 +372,9 @@ impl Desktop {
             .find(|pl| {
                 pl.guid.eq_ignore_ascii_case("8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c")
                     || pl.guid.eq_ignore_ascii_case("e9a42b02-d5df-448d-aa00-03f14749eb61")
+                    || pl
+                        .guid
+                        .eq_ignore_ascii_case(alcor_core::power::OVERLAY_BEST_PERFORMANCE)
             })
             .or_else(|| plans.first())
             .map(|pl| pl.guid.clone())
@@ -401,7 +401,18 @@ impl Desktop {
             cx,
         );
         let plan_guids: Vec<String> = plans.iter().map(|pl| pl.guid.clone()).collect();
-        let plan_names: Vec<String> = plans.iter().map(|pl| pl.name.clone()).collect();
+        let plan_names: Vec<String> = plans
+            .iter()
+            .map(|pl| match power_backend {
+                alcor_core::power::PowerModeBackend::Win11Overlay => match pl.name.as_str() {
+                    "efficiency" => label("settings.power.overlayEfficiency"),
+                    "balanced" => label("settings.power.overlayBalanced"),
+                    "performance" => label("settings.power.overlayPerformance"),
+                    _ => pl.name.clone(),
+                },
+                alcor_core::power::PowerModeBackend::ControlPanel => pl.name.clone(),
+            })
+            .collect();
         let plan_sel = plan_guids
             .iter()
             .position(|g| g.eq_ignore_ascii_case(&power.game_power_plan_guid))
@@ -477,22 +488,25 @@ impl Desktop {
                 )
             })
             .into_any_element();
+        let mut gp_terms = vec![
+            gp_title.clone(),
+            gp_desc.clone(),
+            label("settings.gameRules.editBtn"),
+            label("settings.power.gamePlanTarget"),
+            label("settings.power.gamePlanAcOnly"),
+        ];
+        gp_terms.extend(plan_names);
         let gp_card = SectionCard::new(
             self.setting_card(
                 "alcor-power-game-plan",
                 self.glyph("BoltIcon"),
-                gp_title.clone(),
-                Some(gp_desc.clone().into_any_element()),
+                gp_title,
+                Some(gp_desc.into_any_element()),
                 None,
                 vec![gp_rules_btn, gp_toggle],
                 Some(gp_body),
             ),
-            [
-                gp_title,
-                gp_desc,
-                label("settings.power.gamePlanTarget"),
-                label("settings.power.gamePlanAcOnly"),
-            ],
+            gp_terms,
         );
 
         vec![
@@ -503,6 +517,7 @@ impl Desktop {
             fps_card,
             anim_card,
             drain_card,
+            drain_toast_card,
         ]
     }
 }

@@ -20,6 +20,8 @@ use std::cmp::Ordering;
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Owner {
     app_key: String,
+    /// Lowercase normalized executable path for firewall rule matching (empty if unknown).
+    exe_key: String,
     pub name: String,
     pub description: String,
     pub icon: Option<u32>,
@@ -79,6 +81,12 @@ pub(super) fn owners(processes: &[ProcessRow], connections: &[Arc<Connection>]) 
                         Some(path) => model::normalized_image_path(path),
                         None => p.name.to_lowercase(),
                     },
+                    exe_key: p
+                        .path
+                        .as_deref()
+                        .filter(|s| !s.is_empty())
+                        .map(alcor_core::firewall::exe_path_key)
+                        .unwrap_or_default(),
                     name: p.name.as_ref().to_owned(),
                     description: p.description.as_deref().unwrap_or("").to_owned(),
                     icon: p.icon,
@@ -114,6 +122,9 @@ pub(super) struct ListSpec {
     /// the programs whose connections show, by `app_key`.
     pub grouped: bool,
     pub opened: HashSet<String>,
+    /// When set on the Connections page, only include connections whose owning
+    /// executable matches one of these normalized firewall-blocked path keys.
+    pub blocked_exe_keys: Option<HashSet<String>>,
 }
 
 /// How a row compares in the chosen order, computed once per row.
@@ -349,6 +360,12 @@ pub(super) fn list_rows(spec: &ListSpec, source: ListSource<'_>, owners: &Owners
                     })
                 })
                 .filter(|c| {
+                    spec.blocked_exe_keys.as_ref().is_none_or(|blocked| {
+                        owner_of(c)
+                            .is_some_and(|p| !p.exe_key.is_empty() && blocked.contains(&p.exe_key))
+                    })
+                })
+                .filter(|c| {
                     spec.filters.iter().all(|(col, choice)| match *col {
                         // "tcp6" is TCP over IPv6, "tcp" over IPv4.
                         "protocol" => {
@@ -357,7 +374,13 @@ pub(super) fn list_rows(spec: &ListSpec, source: ListSource<'_>, owners: &Owners
                                 .map_or((choice.as_str(), false), |protocol| (protocol, true));
                             c.protocol == protocol && c.ipv6 == ipv6
                         }
-                        "state" => c.state == Some(choice.as_str()),
+                        "state" => match choice.as_str() {
+                            "external" => {
+                                c.exposure()
+                                    == Some(alcor_core::connections::PortExposure::External)
+                            }
+                            other => c.state == Some(other),
+                        },
                         _ => false,
                     })
                 })
@@ -604,6 +627,8 @@ impl Desktop {
             } else {
                 HashSet::new()
             },
+            blocked_exe_keys: (page == Page::Network && self.net_lists.connection_filter_blocked)
+                .then(|| self.process.blocked_exe_keys.clone()),
         }
     }
     /// The connections' owners in the current snapshot, read again only for
@@ -825,6 +850,7 @@ mod tests {
             visibility: None,
             grouped: false,
             opened: Default::default(),
+            blocked_exe_keys: None,
         }
     }
     fn conns_from(list: Vec<Value>) -> Vec<Arc<Connection>> {

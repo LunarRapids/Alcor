@@ -131,6 +131,40 @@ const TOOLS: &[Tool] = &[
         required: &[],
     },
     Tool {
+        name: "list_connections",
+        description: "Read-only snapshot of active TCP/UDP network connections and listening ports with owning process, local exposure classification (loopback vs external), and whether the application is currently blocked by Alcor's Windows Firewall rules.",
+        arguments: || {
+            vec![
+                (
+                    "exposure",
+                    json!({"type": "string", "enum": ["all", "listen", "external"], "description": "Filter sockets: all, listen (listening/bound only), or external (non-loopback listening/bound only); all when omitted."}),
+                ),
+                ("limit", limit_argument(60, 300)),
+            ]
+        },
+        required: &[],
+    },
+    Tool {
+        name: "get_network_status",
+        description: "Read-only real-time network adapter status including Wi-Fi signal quality, RSSI (dBm), frequency band, channel, Wi-Fi generation, negotiated link speed, throughput, and live/one-shot gateway ICMP Ping latency.",
+        arguments: Vec::new,
+        required: &[],
+    },
+    Tool {
+        name: "get_recent_system_events",
+        description: "Read-only sanitized summary of recent critical Windows system events (Kernel-Power abnormal shutdowns, BSOD/BugCheck, WHEA hardware errors, GPU TDR resets, and minidump index) over the past N days.",
+        arguments: || {
+            vec![
+                (
+                    "days",
+                    json!({"type": "integer", "minimum": 1, "maximum": 30, "description": "How many days back to inspect; 7 when omitted."}),
+                ),
+                ("limit", limit_argument(25, 100)),
+            ]
+        },
+        required: &[],
+    },
+    Tool {
         name: "configure_desktop_monitor",
         description: "Requires 'Components & capture control' permission. Configure Alcor's Desktop Monitor: toggle enabled, switch Standard vs Minimal mode, switch Minimal Grid vs Single-Row Strip, apply a preset, adjust opacity/transparent/fontScalePct/sectionGap, or design Minimal Strip groups.",
         arguments: || {
@@ -319,19 +353,72 @@ pub fn query(
         "get_stutter_trace_summary" => Query::StutterTraceSummary,
         "get_health_audit" => Query::HealthAudit,
         "get_monitor_layout" => Query::MonitorLayout,
-        "configure_desktop_monitor" => Query::ConfigureDesktopMonitor {
-            payload: Value::Object(given.clone()),
+        "list_connections" => Query::Connections {
+            exposure: match args.text("exposure")?.as_deref() {
+                None | Some("all") => None,
+                Some(mode @ ("listen" | "external")) => Some(mode.to_owned()),
+                Some(_) => return Err(bad("`exposure` is all, listen or external.")),
+            },
+            limit: args.limit(60, 300)?,
         },
+        "get_network_status" => Query::NetworkStatus,
+        "get_recent_system_events" => Query::RecentSystemEvents {
+            days: args.count("days", 7, 30)? as u32,
+            limit: args.limit(25, 100)?,
+        },
+        "configure_desktop_monitor" => {
+            if let Some(groups) = given.get("stripGroups").and_then(Value::as_array) {
+                if groups.len() > 24 {
+                    return Err(bad("`stripGroups` accepts at most 24 groups."));
+                }
+                for g in groups {
+                    if let Some(metrics) = g.get("metrics").and_then(Value::as_array)
+                        && metrics.len() > 24
+                    {
+                        return Err(bad("Each group in `stripGroups` accepts at most 24 metrics."));
+                    }
+                }
+            }
+            Query::ConfigureDesktopMonitor {
+                payload: Value::Object(given.clone()),
+            }
+        }
         "configure_taskbar_monitor" => Query::ConfigureTaskbarMonitor {
             payload: Value::Object(given.clone()),
         },
-        "control_capture" => Query::ControlCapture {
-            action: args.text("action")?.unwrap_or_default(),
-        },
+        "control_capture" => {
+            let action = args.text("action")?.unwrap_or_default();
+            if !matches!(
+                action.as_str(),
+                "startRecord"
+                    | "stopRecord"
+                    | "pauseRecord"
+                    | "toggleReplay"
+                    | "saveReplay"
+                    | "screenshot"
+            ) {
+                return Err(bad(
+                    "`action` must be one of startRecord, stopRecord, pauseRecord, toggleReplay, saveReplay, screenshot.",
+                ));
+            }
+            Query::ControlCapture { action }
+        }
         "set_process_priority" => {
             let pid = u32::try_from(args.integer("pid")?.unwrap_or(-1))
-                .map_err(|_| bad("`pid` is a process ID."))?;
+                .ok()
+                .filter(|&p| p >= 5)
+                .ok_or_else(|| bad("`pid` must be a valid user process ID (>= 5)."))?;
             let priority = args.text("priority")?;
+            if let Some(ref p) = priority
+                && !matches!(
+                    p.as_str(),
+                    "idle" | "belowNormal" | "normal" | "aboveNormal" | "high"
+                )
+            {
+                return Err(bad(
+                    "`priority` must be idle, belowNormal, normal, aboveNormal, or high.",
+                ));
+            }
             let efficiency_mode = match args.get("efficiencyMode") {
                 None => None,
                 Some(v) => Some(
@@ -394,7 +481,17 @@ impl Args<'_> {
             None => Ok(None),
             Some(value) => value
                 .as_i64()
-                .or_else(|| value.as_f64().filter(|v| v.fract() == 0.).map(|v| v as i64))
+                .or_else(|| {
+                    value
+                        .as_f64()
+                        .filter(|v| {
+                            v.is_finite()
+                                && v.fract() == 0.0
+                                && *v >= -9_007_199_254_740_992.0
+                                && *v <= 9_007_199_254_740_992.0
+                        })
+                        .map(|v| v as i64)
+                })
                 .map(Some)
                 .ok_or_else(|| bad(format!("`{name}` is a whole number."))),
         }

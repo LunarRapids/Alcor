@@ -609,6 +609,21 @@
     "invalidCount": "{count} 个进程的数字签名未通过验证",
     "unsigned": "未签名",
     "unsignedHint": "程序文件没有数字签名，无法确认发布者",
-    "unsignedCount": "{count} 个进程的程序文件没有数字签名"
+    "unsignedCount": "{count} 个进程的程序文件没有数字签名",
+    "muted": "已静音",
+    "mutedHint": "该程序的音频会话已被静音",
+    "audioPlayingHint": "该程序正在播放音频",
+    "netBlocked": "已禁网",
+    "netBlockedHint": "已由 Alcor 通过 Windows 防火墙禁止联网",
+    "netActiveHint": "该程序当前正在收发网络数据"
+  },
+  "audio": {
+    "mute": "静音此程序",
+    "unmute": "取消静音",
+    "mutedToast": "已将 {name} 静音",
+    "unmutedToast": "已恢复 {name} 声音",
+    "filterMuted": "仅显示已静音进程",
+    "filterBlocked": "仅显示已禁网进程",
+    "failed": "无法修改此程序的音频静音状态"
   }
 }

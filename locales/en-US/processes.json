@@ -648,6 +648,21 @@
     "unsignedCount": {
       "one": "{count} process whose program file has no digital signature",
       "other": "{count} processes whose program files have no digital signature"
-    }
+    },
+    "muted": "Muted",
+    "mutedHint": "Audio session for this program is muted",
+    "audioPlayingHint": "This program is playing audio",
+    "netBlocked": "Blocked",
+    "netBlockedHint": "Network access blocked by Alcor via Windows Firewall",
+    "netActiveHint": "This program has active network traffic"
+  },
+  "audio": {
+    "mute": "Mute application",
+    "unmute": "Unmute application",
+    "mutedToast": "Muted {name}",
+    "unmutedToast": "Unmuted {name}",
+    "filterMuted": "Show muted processes only",
+    "filterBlocked": "Show network-blocked processes only",
+    "failed": "Could not change audio mute state for this application"
   }
 }

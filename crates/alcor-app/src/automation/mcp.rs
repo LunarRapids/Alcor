@@ -39,6 +39,11 @@ pub trait Backend {
     fn offset_at(&self, ms: i64) -> i32;
 }
 
+/// Maximum single JSON-RPC line accepted over MCP stdio (256 KiB).
+const MAX_LINE_BYTES: usize = 256 * 1024;
+/// Maximum number of requests allowed in a single JSON-RPC batch array.
+const MAX_BATCH_LEN: usize = 32;
+
 /// Serves MCP until the client closes standard input. Fails only when the
 /// output can no longer be written.
 pub fn serve(
@@ -50,8 +55,46 @@ pub fn serve(
     let mut line = Vec::new();
     loop {
         line.clear();
-        if input.read_until(b'\n', &mut line)? == 0 {
-            return Ok(());
+        let mut overflow = false;
+        loop {
+            let chunk = input.fill_buf()?;
+            if chunk.is_empty() {
+                if line.is_empty() && !overflow {
+                    return Ok(());
+                }
+                break;
+            }
+            if let Some(pos) = chunk.iter().position(|&b| b == b'\n') {
+                let take = pos + 1;
+                if !overflow {
+                    if line.len().saturating_add(take) <= MAX_LINE_BYTES {
+                        line.extend_from_slice(&chunk[..take]);
+                    } else {
+                        overflow = true;
+                        line.clear();
+                    }
+                }
+                input.consume(take);
+                break;
+            } else {
+                let len = chunk.len();
+                if !overflow {
+                    if line.len().saturating_add(len) <= MAX_LINE_BYTES {
+                        line.extend_from_slice(chunk);
+                    } else {
+                        overflow = true;
+                        line.clear();
+                    }
+                }
+                input.consume(len);
+            }
+        }
+        if overflow {
+            let reply = error(Value::Null, INVALID_REQUEST, "Request line too large");
+            serde_json::to_writer(&mut output, &reply)?;
+            output.write_all(b"\n")?;
+            output.flush()?;
+            continue;
         }
         let text = line.trim_ascii();
         if text.is_empty() {
@@ -83,6 +126,13 @@ impl Session {
             // An empty array is no batch: an invalid request, as any array is
             // in the versions without batches.
             Value::Array(batch) if self.version == Some(BATCHES) && !batch.is_empty() => {
+                if batch.len() > MAX_BATCH_LEN {
+                    return Some(error(
+                        Value::Null,
+                        INVALID_REQUEST,
+                        "Batch size exceeds maximum limit",
+                    ));
+                }
                 let replies: Vec<Value> = batch
                     .iter()
                     .filter_map(|message| self.reply(message, true, backend))

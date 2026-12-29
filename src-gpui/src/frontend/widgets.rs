@@ -1042,11 +1042,18 @@ impl Desktop {
         let thumb = if value { p.on_accent } else { p.muted };
         let anchors = self.nav.anchors.clone();
         let anchor_id = id.clone();
-        div()
+        gpui_kit::base::Button::new(ElementId::Name(id.clone()))
+            .group(group.clone())
+            .role(Role::Switch)
+            .accessibility_label(name.into())
             .flex()
             .items_center()
             .gap(px(8.))
             .flex_shrink_0()
+            // Invisible vertical touch padding (+/-6px) keeps layout height and visual look identical
+            // while expanding the hit target to ~74x32 px (matching Win11 Fluent ToggleSwitch).
+            .py(px(6.))
+            .my(px(-6.))
             .child(
                 div()
                     .min_w(px(26.))
@@ -1060,13 +1067,10 @@ impl Desktop {
                     })),
             )
             .child(
-                gpui_kit::base::Button::new(ElementId::Name(id.clone()))
-                    .group(group.clone())
-                    .role(Role::Switch)
-                    .accessibility_label(name.into())
+                div()
                     .relative()
-                    .when(self.options.test, |button| {
-                        button.child(
+                    .when(self.options.test, |pill| {
+                        pill.child(
                             canvas(
                                 move |bounds, _, _| {
                                     anchors.borrow_mut().insert(anchor_id.clone(), bounds);
@@ -1088,7 +1092,9 @@ impl Desktop {
                     } else {
                         p.background.opacity(0.)
                     })
-                    .when(value, |b| b.hover(move |s| s.bg(brighter(p.accent))))
+                    .when(value, |b| {
+                        b.group_hover(group.clone(), move |s| s.bg(brighter(p.accent)))
+                    })
                     .child(
                         div()
                             .absolute()
@@ -1108,14 +1114,14 @@ impl Desktop {
                                     .group_hover(group.clone(), |s| s.size(px(14.)))
                                     .group_active(group, |s| s.w(px(17.)).h(px(14.))),
                             ),
-                    )
-                    .inert(disabled)
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        on_change(this, !value, window, cx);
-                        cx.notify();
-                    }))
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()),
+                    ),
             )
+            .inert(disabled)
+            .on_click(cx.listener(move |this, _, window, cx| {
+                on_change(this, !value, window, cx);
+                cx.notify();
+            }))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .into_any_element()
     }
 
@@ -1932,6 +1938,7 @@ pub(in crate::frontend) struct ActiveSliderDrag {
     pub bounds: Bounds<Pixels>,
     pub value: f32,
     pub last_preview_at: std::time::Instant,
+    pub is_touch: bool,
     pub on_preview: Rc<dyn Fn(&mut Desktop, f32, &mut Window, &mut Context<Desktop>)>,
     pub on_commit: Rc<dyn Fn(&mut Desktop, f32, &mut Window, &mut Context<Desktop>)>,
 }
@@ -2154,6 +2161,10 @@ impl Desktop {
             rgb(0xc8cbd2).into()
         };
 
+        let touch_owner = cx.entity().downgrade();
+        let touch_id = id.clone();
+        let touch_preview_rc = preview_rc.clone();
+        let touch_commit_rc = commit_rc.clone();
         let track = div()
             .id(SharedString::from(format!("slider-track-{id}")))
             .relative()
@@ -2164,13 +2175,64 @@ impl Desktop {
             .items_center()
             .when(!disabled, |d| d.cursor_pointer())
             .when(disabled, |d| d.opacity(0.55).cursor_default())
-            // Bounds capture for exact click/drag math
+            // Bounds capture for exact click/drag math + touch drag claiming
             .child(
                 canvas(
-                    move |bounds, _, _| {
+                    move |bounds, window, _| {
                         bounds_map.borrow_mut().insert(probe_id, bounds);
+                        if disabled {
+                            None
+                        } else {
+                            // Expand vertical touch hit band slightly (±6px) without changing layout.
+                            let hit = Bounds::new(
+                                point(bounds.origin.x - px(4.), bounds.origin.y - px(6.)),
+                                gpui_kit::size(
+                                    bounds.size.width + px(8.),
+                                    bounds.size.height + px(12.),
+                                ),
+                            );
+                            Some(window.insert_hitbox(hit, gpui_kit::HitboxBehavior::Normal))
+                        }
                     },
-                    |_, _, _, _| {},
+                    move |bounds, hitbox, window, _| {
+                        let Some(hitbox) = hitbox else {
+                            return;
+                        };
+                        let owner = touch_owner.clone();
+                        let slider_id = touch_id.clone();
+                        let preview = touch_preview_rc.clone();
+                        let commit = touch_commit_rc.clone();
+                        window.on_mouse_event(move |ev: &TouchDragEvent, phase, window, cx| {
+                            if phase != DispatchPhase::Bubble
+                                || ev.phase != TouchPhase::Started
+                                || window.default_prevented()
+                                || !hitbox.is_hovered(window)
+                            {
+                                return;
+                            }
+                            window.prevent_default();
+                            cx.stop_propagation();
+                            let _ = owner.update(cx, |this, cx| {
+                                this.overlay.slider_edit = None;
+                                let next =
+                                    snap_slider_value(ev.position.x, bounds, min, max, step);
+                                (preview)(this, next, window, cx);
+                                this.overlay.slider_drag = Some(ActiveSliderDrag {
+                                    id: slider_id.clone(),
+                                    min,
+                                    max,
+                                    step,
+                                    bounds,
+                                    value: next,
+                                    last_preview_at: std::time::Instant::now(),
+                                    is_touch: true,
+                                    on_preview: preview.clone(),
+                                    on_commit: commit.clone(),
+                                });
+                                cx.notify();
+                            });
+                        });
+                    },
                 )
                 .absolute()
                 .inset_0(),
@@ -2232,6 +2294,7 @@ impl Desktop {
                     bounds,
                     value: next,
                     last_preview_at: std::time::Instant::now(),
+                    is_touch: false,
                     on_preview: preview_rc.clone(),
                     on_commit: commit_rc.clone(),
                 });

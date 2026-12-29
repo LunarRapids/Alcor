@@ -36,6 +36,7 @@ pub(in crate::frontend) enum ModalKind {
     Columns,
     Visibility,
     GameRules,
+    BlockedApps,
     Note,
     Update,
     License,
@@ -68,6 +69,7 @@ impl ModalKind {
             "columns" => Some(Self::Columns),
             "visibility" => Some(Self::Visibility),
             "gameRules" => Some(Self::GameRules),
+            "blockedApps" => Some(Self::BlockedApps),
             "note" => Some(Self::Note),
             "update" => Some(Self::Update),
             "license" => Some(Self::License),
@@ -101,6 +103,7 @@ impl ModalKind {
             Self::Columns => "columns",
             Self::Visibility => "visibility",
             Self::GameRules => "gameRules",
+            Self::BlockedApps => "blockedApps",
             Self::Note => "note",
             Self::Update => "update",
             Self::License => "license",
@@ -949,6 +952,10 @@ impl Desktop {
             ModalKind::GameRules => {
                 let dialog = self.surface(dialog, id, 600., 16., window, cx);
                 self.game_rules_dialog(dialog, &modal, window, cx)
+            }
+            ModalKind::BlockedApps => {
+                let dialog = self.surface(dialog, id, 600., 16., window, cx);
+                self.blocked_apps_dialog(dialog, &modal, cx)
             }
             ModalKind::Fonts => {
                 let dialog = self.surface(dialog, id, 640., 16., window, cx);

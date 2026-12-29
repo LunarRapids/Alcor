@@ -192,6 +192,7 @@ pub(super) fn entry_cell(entry: ListEntry<'_>, field: &Field) -> String {
         },
         (ListEntry::Connection(c), CellKind::ConnectionState) => match c.state {
             Some(state) if !state.is_empty() => label(&format!("connections.state.{state}")),
+            _ if c.protocol == "udp" => label("connections.state.bound"),
             _ => String::new(),
         },
         _ => String::new(),

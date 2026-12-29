@@ -79,10 +79,14 @@ pub struct WindowsWindowState {
     pub last_reported_modifiers: Cell<Option<Modifiers>>,
     pub last_reported_capslock: Cell<Option<Capslock>>,
     pub hovered: Cell<bool>,
+    pub tracked_mouse_flags: Cell<u32>,
+    pub pressed_mouse_buttons: Cell<u8>,
     pub last_visibility: Cell<Option<WindowVisibility>>,
     pub direct_manipulation: DirectManipulationHandler,
     pub(crate) touch: RefCell<crate::touch::TouchInput>,
     pub(crate) pending_touches: RefCell<std::collections::VecDeque<TouchEvent>>,
+    pub(crate) flushing_touches: Cell<bool>,
+    pub(crate) touch_flush_scheduled: Cell<bool>,
     pub(crate) touch_keyboard_shown: Cell<bool>,
 
     pub renderer: RefCell<DirectXRenderer>,
@@ -112,7 +116,7 @@ pub struct WindowsWindowState {
     initial_placement: Cell<Option<WindowOpenStatus>>,
     hwnd: HWND,
     pub(crate) a11y: RefCell<Option<A11yState>>,
-    pub mouse_position: Cell<Point<Pixels>>,
+    pub mouse_position: Cell<Option<Point<Pixels>>>,
 }
 
 pub(crate) struct WindowsWindowInner {
@@ -207,6 +211,8 @@ impl WindowsWindowState {
             last_reported_modifiers: Cell::new(last_reported_modifiers),
             last_reported_capslock: Cell::new(last_reported_capslock),
             hovered: Cell::new(hovered),
+            tracked_mouse_flags: Cell::new(0),
+            pressed_mouse_buttons: Cell::new(0),
             last_visibility: Cell::new(None),
             renderer: RefCell::new(renderer),
             chart_display_dirty: Cell::new(false),
@@ -224,9 +230,11 @@ impl WindowsWindowState {
             direct_manipulation,
             touch: RefCell::default(),
             pending_touches: RefCell::default(),
+            flushing_touches: Cell::new(false),
+            touch_flush_scheduled: Cell::new(false),
             touch_keyboard_shown: Cell::new(false),
             a11y: RefCell::new(None),
-            mouse_position: Cell::new(Point::default()),
+            mouse_position: Cell::new(None),
         })
     }
 

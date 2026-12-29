@@ -6,9 +6,8 @@ use windows::Foundation::TypedEventHandler;
 use windows::UI::Notifications::{
     ToastActivatedEventArgs, ToastNotification, ToastNotificationManager,
 };
-use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
 use windows::Win32::System::SystemInformation::GetLocalTime;
-use windows::Win32::System::WinRT::{RoInitialize, RO_INIT_MULTITHREADED};
+use windows::Win32::System::WinRT::{RoInitialize, RoUninitialize, RO_INIT_MULTITHREADED};
 
 pub fn today_local_date_string() -> String {
     unsafe {
@@ -38,10 +37,15 @@ where
     std::thread::Builder::new()
         .name("alcor-toast".to_string())
         .spawn(move || {
-            unsafe {
-                let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-                let _ = RoInitialize(RO_INIT_MULTITHREADED);
+            struct RoGuard(bool);
+            impl Drop for RoGuard {
+                fn drop(&mut self) {
+                    if self.0 {
+                        unsafe { RoUninitialize() };
+                    }
+                }
             }
+            let _ro = RoGuard(unsafe { RoInitialize(RO_INIT_MULTITHREADED) }.is_ok());
             let xml_str = r#"<toast launch="action=open">
   <visual>
     <binding template="ToastGeneric">

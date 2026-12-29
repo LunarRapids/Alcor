@@ -277,33 +277,50 @@ fn run_mic_only_supervisor(
     let stop_handle = HANDLE(stop_event_raw as *mut _);
     let mut cursor_qpc = qpc_now_us();
     while !stop.load(Ordering::Acquire) {
+        let dormant = alcor_core::qos::is_session_locked() || !alcor_core::qos::is_display_on();
+        let wait_ms = if dormant { 200 } else { 20 };
         if stop_event_raw != 0 {
-            if unsafe { WaitForSingleObject(stop_handle, 20) } == WAIT_OBJECT_0 {
+            if unsafe { WaitForSingleObject(stop_handle, wait_ms) } == WAIT_OBJECT_0 {
                 break;
             }
         } else {
-            std::thread::sleep(std::time::Duration::from_millis(20));
+            std::thread::sleep(std::time::Duration::from_millis(wait_ms as u64));
+        }
+        if stop.load(Ordering::Acquire) {
+            break;
         }
         let now = qpc_now_us();
+        if alcor_core::qos::is_session_locked() || !alcor_core::qos::is_display_on() {
+            cursor_qpc = now;
+            mic_ring.lock().clear();
+            continue;
+        }
         let elapsed_us = now.saturating_sub(cursor_qpc);
-        let frames = ((elapsed_us as u128 * TARGET_SAMPLE_RATE as u128) / 1_000_000) as usize;
+        if elapsed_us > 2_000_000 {
+            // Resync cleanly after sleep/lock/stall without huge PCM allocations.
+            cursor_qpc = now;
+            mic_ring.lock().clear();
+            continue;
+        }
+        let step_us = elapsed_us.min(500_000);
+        let frames = ((step_us as u128 * TARGET_SAMPLE_RATE as u128) / 1_000_000) as usize;
         if frames < 240 {
             continue;
         }
         let samples_needed = frames * TARGET_CHANNELS as usize;
-        let mut pcm = vec![0.0f32; samples_needed];
-        let had_mic = {
+        let maybe_pcm = {
             let mut ring = mic_ring.lock();
             if ring.is_empty() {
-                false
+                None
             } else {
+                let mut pcm = vec![0.0f32; samples_needed];
                 let take = ring.len().min(samples_needed);
                 pcm[..take].copy_from_slice(&ring[..take]);
                 ring.drain(..take);
-                true
+                Some(pcm)
             }
         };
-        if had_mic {
+        if let Some(pcm) = maybe_pcm {
             on_chunk(AudioChunk {
                 qpc_us: cursor_qpc,
                 sample_rate: TARGET_SAMPLE_RATE,
@@ -337,6 +354,12 @@ fn emit_silence_gap(
     on_chunk: &Arc<dyn Fn(AudioChunk) + Send + Sync>,
 ) {
     let mut gap_us = to_qpc_us.saturating_sub(*from_qpc_us);
+    // Cap synthetic silence bridging to <= 5s (long sleep/lock pauses resync cleanly
+    // instead of flooding the ring buffer with hours of silence chunks).
+    if gap_us > 5_000_000 {
+        *from_qpc_us = to_qpc_us.saturating_sub(5_000_000);
+        gap_us = 5_000_000;
+    }
     while gap_us >= 10_000 {
         let step_us = gap_us.min(500_000);
         let frames = (((step_us as u128 * TARGET_SAMPLE_RATE as u128) / 1_000_000) as u64)
@@ -477,7 +500,9 @@ fn run_wasapi_session(
                 break;
             }
             if alcor_core::qos::is_session_locked() || !alcor_core::qos::is_display_on() {
-                // Drain queued packets cheaply without copying/resampling PCM so buffer never stalls.
+                // Drain queued packets cheaply without copying/resampling PCM so buffer never stalls,
+                // and keep timeline cursor current so unlock never synthesizes an hours-long silence flood.
+                *last_audio_qpc_us = qpc_now_us();
                 while matches!(cap_client.GetNextPacketSize(), Ok(n) if n > 0) {
                     let mut p = std::ptr::null_mut();
                     let mut nf = 0u32;
@@ -673,9 +698,9 @@ fn run_wasapi_session(
             // Detect default audio output switch (e.g. speakers <-> headphones <-> Bluetooth)
             // and refresh software-volume compensation gain (500ms AC / 1000ms battery DC).
             let dev_check_interval_us = if alcor_core::qos::is_on_ac_power() {
-                150_000
+                500_000
             } else {
-                300_000
+                1_000_000
             };
             if now_qpc.saturating_sub(last_dev_check_us) >= dev_check_interval_us {
                 last_dev_check_us = now_qpc;
@@ -801,6 +826,33 @@ fn run_mic_session(
         let stop_handle = HANDLE(stop_event_raw as *mut _);
         let mut last_mic_check_us = qpc_now_us();
         while !stop.load(Ordering::Acquire) {
+            let dormant =
+                alcor_core::qos::is_session_locked() || !alcor_core::qos::is_display_on();
+            if dormant {
+                if stop_event_raw != 0 {
+                    if WaitForSingleObject(stop_handle, 200) == WAIT_OBJECT_0 {
+                        break;
+                    }
+                } else {
+                    std::thread::sleep(std::time::Duration::from_millis(200));
+                }
+                if stop.load(Ordering::Acquire) {
+                    break;
+                }
+                // Drain mic packets cheaply while screen off/locked without resampling or buffering.
+                while matches!(cap_client.GetNextPacketSize(), Ok(n) if n > 0) {
+                    let mut p = std::ptr::null_mut();
+                    let mut nf = 0u32;
+                    let mut fl = 0u32;
+                    if cap_client.GetBuffer(&mut p, &mut nf, &mut fl, None, None).is_ok() {
+                        let _ = cap_client.ReleaseBuffer(nf);
+                    } else {
+                        break;
+                    }
+                }
+                ring.lock().clear();
+                continue;
+            }
             if let Some(m_ev) = mic_event {
                 if stop_event_raw != 0 {
                     let handles = [stop_handle, m_ev];

@@ -86,9 +86,7 @@ impl Desktop {
     ) -> gpui_kit::component::dialog::Dialog {
         let p = self.nav.palette;
         let settings = &self.held.settings;
-        let hotkey = settings.hotkey.as_str();
-        let global =
-            settings.hotkey_enabled && !hotkey.is_empty() && settings.hotkey_error.is_none();
+        let alcor = &settings.alcor;
         let open = self
             .overlay
             .modal
@@ -96,371 +94,479 @@ impl Desktop {
             .filter(|m| m.id == id)
             .map(|m| m.args["open"].clone())
             .unwrap_or_default();
-        let card =
-            |glyph: &str, title: String, keys: AnyElement, body: String, badge: Option<String>| {
+
+        let section_head = |title: String, right: Option<AnyElement>| {
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(12.))
+                .mb(px(10.))
+                .child(
+                    div()
+                        .text_size(theme::font(13.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(p.ink)
+                        .child(title),
+                )
+                .children(right)
+        };
+
+        let unbound_badge = || {
+            div()
+                .h(px(23.))
+                .px(px(8.))
+                .rounded(px(4.))
+                .border_1()
+                .border_dashed()
+                .border_color(p.stroke_strong)
+                .flex()
+                .items_center()
+                .text_size(theme::font(11.))
+                .text_color(p.faint)
+                .child(label("settings.shortcuts.disabled"))
+                .into_any_element()
+        };
+
+        let chord_or_unbound = |raw: &str, enabled: bool| -> AnyElement {
+            let trimmed = raw.trim();
+            if !enabled || trimmed.is_empty() {
+                unbound_badge()
+            } else {
+                let parts = recorder::shortcut_keys(trimmed);
+                if parts.is_empty() {
+                    self.shortcut_keys(trimmed)
+                } else {
+                    self.shortcut_keys(&parts.join("+"))
+                }
+            }
+        };
+
+        // ---- Section 1 (Top): Main window everyday actions + 3x3 page grid ----
+        let action_card = |glyph: &str, title: String, keys: &str, desc: String| {
+            div()
+                .flex_1()
+                .min_w_0()
+                .px(px(14.))
+                .py(px(11.))
+                .border_1()
+                .border_color(p.stroke)
+                .rounded(px(8.))
+                .bg(p.layer)
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(7.))
+                                .min_w_0()
+                                .child(icon(glyph, p.accent).size(px(15.)).flex_shrink_0())
+                                .child(
+                                    div()
+                                        .font_weight(theme::LABEL_WEIGHT)
+                                        .text_size(theme::font(13.))
+                                        .truncate()
+                                        .child(title),
+                                ),
+                        )
+                        .child(self.shortcut_keys(keys)),
+                )
+                .child(
+                    div()
+                        .text_size(theme::font(11.5))
+                        .line_height(relative(1.45))
+                        .text_color(p.muted)
+                        .child(desc),
+                )
+        };
+
+        let main_cards = div()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .child(
                 div()
-                    .flex_1()
-                    .min_w_0()
-                    .px(px(16.))
-                    .py(px(14.))
-                    .border_1()
-                    .border_color(p.stroke)
+                    .flex()
+                    .gap(px(8.))
+                    .child(action_card(
+                        "SearchIcon",
+                        label("settings.shortcuts.searchTitle"),
+                        "Ctrl+F",
+                        label("settings.shortcuts.search"),
+                    ))
+                    .child(action_card(
+                        "RunTaskIcon",
+                        label("tasks.title"),
+                        "Ctrl+N",
+                        label("settings.shortcuts.runTask"),
+                    )),
+            )
+            .child(
+                div()
+                    .flex()
+                    .gap(px(8.))
+                    .child(action_card(
+                        "PauseIcon",
+                        label("settings.shortcuts.pauseTitle"),
+                        "Ctrl",
+                        label("settings.shortcuts.pause"),
+                    ))
+                    .child(action_card(
+                        "EndIcon",
+                        label("common.endProcess"),
+                        "Alt+E",
+                        label("settings.shortcuts.end"),
+                    )),
+            );
+
+        // 3x3 grid for 9 pages (Ctrl+1..9)
+        let mut pages_grid = div().flex().flex_col().gap(px(6.));
+        for chunk in PAGES.chunks(3).enumerate() {
+            let (row_idx, slice) = chunk;
+            let mut row = div().flex().gap(px(8.));
+            for (col_idx, (page, glyph)) in slice.iter().enumerate() {
+                let idx = row_idx * 3 + col_idx;
+                row = row.child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .px(px(10.))
+                        .py(px(7.))
+                        .rounded(px(6.))
+                        .border_1()
+                        .border_color(p.stroke)
+                        .bg(p.layer)
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(7.))
+                                .min_w_0()
+                                .child(icon(glyph, p.muted).size(px(14.)).flex_shrink_0())
+                                .child(
+                                    div()
+                                        .text_size(theme::font(12.5))
+                                        .truncate()
+                                        .child(label(&format!("shell.page.{page}"))),
+                                ),
+                        )
+                        .child(self.shortcut_keys(&format!("Ctrl+{}", idx + 1))),
+                );
+            }
+            pages_grid = pages_grid.child(row);
+        }
+
+        // ---- Section 2 (Middle): Collapsible List & Table operations ----
+        let table_expanded = boolean(&open, "table");
+        let table_items: [(&str, &str); 15] = [
+            ("↑ / ↓", "settings.shortcuts.select"),
+            ("PageUp / PageDown", "settings.shortcuts.page"),
+            ("Home / End", "settings.shortcuts.ends"),
+            ("Shift+↑ / Shift+↓", "settings.shortcuts.selectRange"),
+            ("Ctrl+A", "settings.shortcuts.selectAll"),
+            ("settings.shortcuts.mouse.ctrlClick", "settings.shortcuts.pickRow"),
+            ("settings.shortcuts.mouse.shiftClick", "settings.shortcuts.pickRange"),
+            ("← / →", "settings.shortcuts.expand"),
+            ("Enter", "settings.shortcuts.details"),
+            ("Ctrl+C", "settings.shortcuts.copyName"),
+            ("Ctrl+Shift+C", "settings.shortcuts.copyDetails"),
+            ("Delete", "settings.shortcuts.endTable"),
+            ("Shift+Delete", "settings.shortcuts.endDirect"),
+            ("Esc", "settings.shortcuts.clear"),
+            ("settings.shortcuts.mouse.shiftWheel", "settings.shortcuts.scrollSideways"),
+        ];
+        let table_section = div()
+            .border_1()
+            .border_color(p.stroke)
+            .rounded(px(8.))
+            .bg(p.layer)
+            .child(
+                gpui_kit::base::Button::new("shortcut-group-table")
+                    .w_full()
+                    .line_height(theme::line_height())
+                    .h(px(40.))
+                    .px(px(14.))
+                    .gap(px(8.))
+                    .justify_start()
                     .rounded(px(8.))
-                    .bg(p.layer)
+                    .hover(move |s| s.bg(p.hover))
+                    .child(icon("ProcessesIcon", p.accent).size(px(15.)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .font_weight(theme::LABEL_WEIGHT)
+                            .child(label("settings.shortcuts.sectionTable")),
+                    )
+                    .child(
+                        div()
+                            .text_size(theme::font(11.5))
+                            .text_color(p.muted)
+                            .child(label(if table_expanded {
+                                "settings.shortcuts.tableToggleHide"
+                            } else {
+                                "settings.shortcuts.tableToggleShow"
+                            })),
+                    )
+                    .child(
+                        icon(
+                            if table_expanded { "ChevronUp" } else { "ChevronDown" },
+                            p.muted,
+                        )
+                        .size(px(14.)),
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        if let Some(modal) = &mut this.overlay.modal
+                            && modal.id == id
+                        {
+                            let now = !boolean(&modal.args["open"], "table");
+                            if !modal.args["open"].is_object() {
+                                modal.args["open"] = json!({});
+                            }
+                            modal.args["open"]["table"] = json!(now);
+                        }
+                        window.refresh();
+                        cx.notify();
+                    })),
+            )
+            .when(table_expanded, |d| {
+                d.child(
+                    div()
+                        .px(px(14.))
+                        .pb(px(12.))
+                        .pt(px(4.))
+                        .border_t_1()
+                        .border_color(p.stroke)
+                        .flex()
+                        .flex_col()
+                        .gap(px(7.))
+                        .children(table_items.iter().map(|(keys, text_key)| {
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(16.))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .text_size(theme::font(12.))
+                                        .text_color(p.muted)
+                                        .child(label(text_key)),
+                                )
+                                .child(if keys.starts_with("settings.") {
+                                    self.shortcut_gesture(&label(keys))
+                                } else {
+                                    self.shortcut_keys(keys)
+                                })
+                        })),
+                )
+            });
+
+        // ---- Section 3 (Bottom): Live-synced Global Hotkeys ----
+        let tm_replaced = self
+            .held
+            .taskmgr
+            .get()
+            .is_some_and(|st| st.state == alcor_service::taskmgr::TaskmgrState::Enabled);
+        let main_global_on =
+            settings.hotkey_enabled && !settings.hotkey.trim().is_empty() && settings.hotkey_error.is_none();
+        let global_rows: Vec<(&str, String, AnyElement, Option<String>)> = vec![
+            (
+                "KeyboardIcon",
+                label("settings.hotkey.title"),
+                chord_or_unbound(&settings.hotkey, main_global_on),
+                None,
+            ),
+            (
+                "ShieldIcon",
+                "Ctrl+Shift+Esc".to_owned(),
+                self.shortcut_keys("Ctrl+Shift+Esc"),
+                Some(label(if tm_replaced {
+                    "settings.shortcuts.taskManagerActive"
+                } else {
+                    "settings.shortcuts.taskManagerInactive"
+                })),
+            ),
+            (
+                "ComputerIcon",
+                label("settings.shortcuts.globalDeskToggle"),
+                chord_or_unbound(&alcor.gamebar_hotkey, true),
+                None,
+            ),
+            (
+                "DashboardIcon",
+                label("settings.shortcuts.globalDeskPreset"),
+                chord_or_unbound(&alcor.desktop_preset_hotkey, true),
+                None,
+            ),
+            (
+                "DashboardIcon",
+                label("settings.shortcuts.globalDeskStyle"),
+                chord_or_unbound(&alcor.desktop_style_cycle_hotkey, true),
+                None,
+            ),
+            (
+                "ChartLineIcon",
+                label("settings.shortcuts.globalRecordToggle"),
+                chord_or_unbound(&alcor.replay.record_hotkey_toggle, true),
+                None,
+            ),
+            (
+                "PauseIcon",
+                label("settings.shortcuts.globalRecordPause"),
+                chord_or_unbound(&alcor.replay.record_hotkey_pause, true),
+                None,
+            ),
+            (
+                "PlayIcon",
+                label("settings.shortcuts.globalReplayToggle"),
+                chord_or_unbound(&alcor.replay.hotkey_toggle, true),
+                None,
+            ),
+            (
+                "SaveIcon",
+                label("settings.shortcuts.globalReplaySave"),
+                chord_or_unbound(&alcor.replay.hotkey_save, true),
+                None,
+            ),
+            (
+                "SquareDashedIcon",
+                label("settings.shortcuts.globalScreenshot"),
+                chord_or_unbound(&alcor.screenshot.hotkey, alcor.screenshot.enabled),
+                None,
+            ),
+            (
+                "PulseIcon",
+                label("system.stutter.hkMarkTitle"),
+                chord_or_unbound(
+                    &alcor.stutter_trace.mark_stutter_hotkey,
+                    alcor.stutter_trace.enabled,
+                ),
+                None,
+            ),
+            (
+                "TimerIcon",
+                label("system.stutter.hkEnterTitle"),
+                chord_or_unbound(
+                    &alcor.stutter_trace.mark_game_start_hotkey,
+                    alcor.stutter_trace.enabled,
+                ),
+                None,
+            ),
+        ];
+
+        let global_list = div()
+            .border_1()
+            .border_color(p.stroke)
+            .rounded(px(8.))
+            .bg(p.layer)
+            .flex()
+            .flex_col()
+            .children(global_rows.into_iter().enumerate().map(|(i, (glyph, title, keys_el, sub))| {
+                div()
+                    .px(px(14.))
+                    .py(px(9.))
+                    .when(i > 0, |d| d.border_t_1().border_color(p.stroke))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(12.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(9.))
+                            .min_w_0()
+                            .flex_1()
+                            .child(icon(glyph, p.muted).size(px(14.)).flex_shrink_0())
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .min_w_0()
+                                    .child(
+                                        div()
+                                            .text_size(theme::font(12.5))
+                                            .text_color(p.ink)
+                                            .truncate()
+                                            .child(if sub.is_some() {
+                                                sub.clone().unwrap()
+                                            } else {
+                                                title
+                                            }),
+                                    ),
+                            ),
+                    )
+                    .child(keys_el)
+            }));
+
+        let body = div()
+            .flex()
+            .flex_col()
+            .pt(px(18.))
+            .px(px(24.))
+            .pb(px(18.))
+            // 1. Main window actions + 3x3 pages
+            .child(section_head(label("settings.shortcuts.sectionMain"), None))
+            .child(main_cards)
+            .child(
+                div()
+                    .mt(px(14.))
+                    .mb(px(8.))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_size(theme::font(12.))
+                            .font_weight(theme::LABEL_WEIGHT)
+                            .text_color(p.muted)
+                            .child(label("settings.shortcuts.navigation")),
+                    )
                     .child(
                         div()
                             .flex()
                             .items_center()
                             .gap(px(8.))
-                            .mb(px(10.))
-                            .font_weight(theme::LABEL_WEIGHT)
-                            .child(icon(glyph, p.accent))
-                            .child(title)
-                            .when_some(badge, |d, badge| {
-                                d.child(
-                                    div()
-                                        .ml_auto()
-                                        .text_size(theme::font(10.))
-                                        .font_weight(FontWeight::NORMAL)
-                                        .text_color(p.faint)
-                                        .child(badge),
-                                )
-                            }),
-                    )
-                    .child(keys)
-                    .child(
-                        div()
-                            .mt(px(9.))
-                            .text_size(theme::font(12.))
-                            .line_height(relative(1.6))
+                            .text_size(theme::font(11.5))
                             .text_color(p.muted)
-                            .child(body),
-                    )
-            };
-        let common = [
-            (
-                "PauseIcon",
-                "settings.shortcuts.pauseTitle",
-                "settings.shortcuts.pause",
-                "Ctrl",
-            ),
-            (
-                "EndIcon",
-                "common.endProcess",
-                "settings.shortcuts.end",
-                "Alt+E",
-            ),
-            (
-                "SearchIcon",
-                "settings.shortcuts.searchTitle",
-                "settings.shortcuts.search",
-                "Ctrl+F",
-            ),
-            (
-                "RunTaskIcon",
-                "tasks.title",
-                "settings.shortcuts.runTask",
-                "Ctrl+N",
-            ),
-        ];
-        let mut cards = common
-            .into_iter()
-            .map(|(glyph, title, body, keys)| {
-                card(
-                    glyph,
-                    label(title),
-                    self.shortcut_keys(keys),
-                    label(body),
-                    None,
-                )
-            })
-            .collect::<Vec<_>>();
-        cards.push(card(
-            "KeyboardIcon",
-            label("settings.hotkey.title"),
-            if hotkey.is_empty() {
-                div()
-                    .text_size(theme::font(12.))
-                    .text_color(p.faint)
-                    .child(label("settings.shortcuts.disabled"))
-                    .into_any_element()
-            } else {
-                self.shortcut_keys(&recorder::shortcut_keys(hotkey).join("+"))
-            },
-            label(if global {
-                "settings.shortcuts.globalHint"
-            } else {
-                "settings.shortcuts.disabled"
-            }),
-            Some(label("settings.shortcuts.global")),
-        ));
-        let mut rows = div().flex().flex_col().gap(px(10.));
-        let mut iter = cards.into_iter();
-        while let Some(first) = iter.next() {
-            let mut row = div().flex().gap(px(10.)).child(first);
-            if let Some(second) = iter.next() {
-                row = row.child(second);
-            }
-            rows = rows.child(row);
-        }
-        let pages = div()
-            .flex()
-            .flex_wrap()
-            .gap_y(px(8.))
-            .children(PAGES.iter().enumerate().map(|(index, (page, glyph))| {
-                div()
-                    .w(relative(0.25))
-                    .pr(px(14.))
-                    .flex()
-                    .items_center()
-                    .gap(px(7.))
-                    .min_w_0()
-                    .child(icon(glyph, p.muted).size(px(15.)))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .child(label(&format!("shell.page.{page}"))),
-                    )
-                    .child(self.shortcut_keys(&format!("Ctrl+{}", index + 1)))
-            }));
-        type Group<'a> = (&'a str, &'a str, &'a str, &'a [(&'a str, &'a str)]);
-        let groups: [Group; 3] = [
-            (
-                "table",
-                "ProcessesIcon",
-                "settings.shortcuts.table",
-                &[
-                    ("↑ / ↓", "settings.shortcuts.select"),
-                    ("PageUp / PageDown", "settings.shortcuts.page"),
-                    ("Home / End", "settings.shortcuts.ends"),
-                    ("Shift+↑ / Shift+↓", "settings.shortcuts.selectRange"),
-                    ("Ctrl+A", "settings.shortcuts.selectAll"),
-                    // Gestures, named in words.
-                    (
-                        "settings.shortcuts.mouse.ctrlClick",
-                        "settings.shortcuts.pickRow",
+                            .child(self.shortcut_keys("Ctrl+Tab / Ctrl+Shift+Tab"))
+                            .child(label("settings.shortcuts.cyclePages")),
                     ),
-                    (
-                        "settings.shortcuts.mouse.shiftClick",
-                        "settings.shortcuts.pickRange",
-                    ),
-                    ("← / →", "settings.shortcuts.expand"),
-                    ("Enter", "settings.shortcuts.details"),
-                    ("Ctrl+C", "settings.shortcuts.copyName"),
-                    ("Ctrl+Shift+C", "settings.shortcuts.copyDetails"),
-                    ("Delete", "settings.shortcuts.endTable"),
-                    ("Shift+Delete", "settings.shortcuts.endDirect"),
-                    ("Esc", "settings.shortcuts.clear"),
-                    // A gesture, named in words.
-                    (
-                        "settings.shortcuts.mouse.shiftWheel",
-                        "settings.shortcuts.scrollSideways",
-                    ),
-                ],
-            ),
-            (
-                "history",
-                "HistoryIcon",
-                "settings.shortcuts.history",
-                &[
-                    ("← / →", "settings.shortcuts.time"),
-                    ("Shift+← / Shift+→", "settings.shortcuts.timeJump"),
-                    ("PageUp / PageDown", "settings.shortcuts.timeJump"),
-                    ("Home", "settings.shortcuts.timeFirst"),
-                    ("End", "settings.shortcuts.latest"),
-                    ("+ / −", "settings.shortcuts.zoom"),
-                    ("0", "settings.shortcuts.zoomReset"),
-                    ("Esc", "settings.shortcuts.clearCursor"),
-                ],
-            ),
-            // Gestures, named in words rather than drawn as keys.
-            (
-                "historyMouse",
-                "PointerIcon",
-                "settings.shortcuts.historyMouse",
-                &[
-                    (
-                        "settings.shortcuts.mouse.hover",
-                        "settings.shortcuts.mouse.hoverText",
-                    ),
-                    (
-                        "settings.shortcuts.mouse.click",
-                        "settings.shortcuts.mouse.clickText",
-                    ),
-                    (
-                        "settings.shortcuts.mouse.drag",
-                        "settings.shortcuts.mouse.dragText",
-                    ),
-                    (
-                        "settings.shortcuts.mouse.right",
-                        "settings.shortcuts.mouse.rightText",
-                    ),
-                    (
-                        "settings.shortcuts.mouse.pin",
-                        "settings.shortcuts.mouse.pinText",
-                    ),
-                    (
-                        "settings.shortcuts.mouse.wheel",
-                        "settings.shortcuts.mouse.wheelText",
-                    ),
-                    (
-                        "settings.shortcuts.mouse.shiftWheel",
-                        "settings.shortcuts.mouse.shiftWheelText",
-                    ),
-                    (
-                        "settings.shortcuts.mouse.double",
-                        "settings.shortcuts.mouse.doubleText",
-                    ),
-                    (
-                        "settings.shortcuts.mouse.navigator",
-                        "settings.shortcuts.mouse.navigatorText",
-                    ),
-                    (
-                        "settings.shortcuts.mouse.divider",
-                        "settings.shortcuts.mouse.dividerText",
-                    ),
-                    (
-                        "settings.shortcuts.mouse.grip",
-                        "settings.shortcuts.mouse.gripText",
-                    ),
-                    (
-                        "settings.shortcuts.mouse.reading",
-                        "settings.shortcuts.mouse.readingText",
-                    ),
-                ],
-            ),
-        ];
-        let mut body = div()
-            .flex()
-            .flex_col()
-            .pt(px(20.))
-            .px(px(24.))
-            .pb(px(20.))
-            .child(rows)
-            .child(
-                div()
-                    .flex()
-                    .justify_between()
-                    .items_center()
-                    .mt(px(20.))
-                    .mb(px(10.))
-                    .child(
-                        div()
-                            .font_weight(theme::LABEL_WEIGHT)
-                            .child(label("settings.shortcuts.navigation")),
-                    )
-                    .child(self.shortcut_keys(&format!("Ctrl+1–{}", PAGES.len()))),
             )
-            .child(div().mb(px(12.)).child(pages))
+            .child(pages_grid)
+            // 2. Collapsible table actions
+            .child(div().mt(px(16.)).child(table_section))
+            // 3. Global hotkeys (live synced)
             .child(
-                div()
-                    .mb(px(20.))
-                    .flex()
-                    .items_center()
-                    .gap(px(10.))
-                    .text_size(theme::font(12.))
-                    .text_color(p.muted)
-                    .child(self.shortcut_keys("Ctrl+Tab / Ctrl+Shift+Tab"))
-                    .child(label("settings.shortcuts.cyclePages")),
-            );
-        for (key, glyph, title, items) in groups {
-            let expanded = boolean(&open, key);
-            body = body.child(
-                div()
-                    .mb(px(8.))
-                    .border_1()
-                    .border_color(p.stroke)
-                    .rounded(px(8.))
-                    .bg(p.layer)
-                    .child(
-                        gpui_kit::base::Button::new(SharedString::from(format!(
-                            "shortcut-group-{key}"
-                        )))
-                        .w_full()
-                        .line_height(theme::line_height())
-                        .h(px(40.))
-                        .px(px(14.))
-                        .gap(px(8.))
-                        .justify_start()
-                        .rounded(px(8.))
-                        .hover(move |s| s.bg(p.hover))
-                        .child(icon(glyph, p.accent))
-                        .child(
-                            div()
-                                .flex_1()
-                                .font_weight(theme::LABEL_WEIGHT)
-                                .child(label(title)),
-                        )
-                        .child(
-                            icon(if expanded { "ChevronUp" } else { "ChevronDown" }, p.muted)
-                                .size(px(14.)),
-                        )
-                        .on_click(cx.listener(
-                            move |this, _, window, cx| {
-                                if let Some(modal) = &mut this.overlay.modal
-                                    && modal.id == id
-                                {
-                                    let now = !boolean(&modal.args["open"], key);
-                                    if !modal.args["open"].is_object() {
-                                        modal.args["open"] = json!({});
-                                    }
-                                    modal.args["open"][key] = json!(now);
-                                }
-                                window.refresh();
-                                cx.notify();
-                            },
-                        )),
-                    )
-                    .when(expanded, |d| {
-                        d.child(
-                            div()
-                                .px(px(14.))
-                                .pb(px(12.))
-                                .flex()
-                                .flex_col()
-                                .gap(px(8.))
-                                .children(items.iter().map(|(keys, text_key)| {
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .justify_between()
-                                        .gap(px(16.))
-                                        .child(
-                                            div()
-                                                .flex_1()
-                                                .min_w_0()
-                                                .text_size(theme::font(12.))
-                                                .text_color(p.muted)
-                                                .child(label(text_key)),
-                                        )
-                                        .child(if keys.starts_with("settings.") {
-                                            self.shortcut_gesture(&label(keys))
-                                        } else {
-                                            self.shortcut_keys(keys)
-                                        })
-                                })),
-                        )
-                    }),
-            );
-        }
-        body = body
+                div().mt(px(18.)).child(section_head(
+                    label("settings.shortcuts.sectionGlobal"),
+                    Some(
+                        div()
+                            .text_size(theme::font(11.5))
+                            .text_color(p.faint)
+                            .child(label("settings.shortcuts.globalSyncedHint"))
+                            .into_any_element(),
+                    ),
+                )),
+            )
+            .child(global_list)
             .child(
                 div()
                     .mt(px(12.))
-                    .flex()
-                    .items_center()
-                    .gap(px(10.))
-                    .text_size(theme::font(12.))
-                    .text_color(p.muted)
-                    .child(self.shortcut_keys("Ctrl+Shift+Esc"))
-                    .child(label("settings.shortcuts.taskManager")),
-            )
-            .child(
-                div()
-                    .mt(px(12.))
-                    .text_size(theme::font(12.))
+                    .text_size(theme::font(11.5))
                     .text_color(p.faint)
                     .child(label("settings.shortcuts.inputHint")),
             );
@@ -468,30 +574,30 @@ impl Desktop {
             .flex()
             .items_center()
             .gap(px(14.))
-            .pt(px(22.))
+            .pt(px(20.))
             .px(px(24.))
-            .pb(px(18.))
+            .pb(px(16.))
             .border_b_1()
             .border_color(p.stroke)
             .child(
                 div()
-                    .size(px(44.))
+                    .size(px(40.))
                     .flex_shrink_0()
                     .flex()
                     .items_center()
                     .justify_center()
                     .border_1()
                     .border_color(p.accent.opacity(0.24))
-                    .rounded(px(12.))
+                    .rounded(px(10.))
                     .bg(p.accent.opacity(0.1))
-                    .child(icon("KeyboardIcon", p.accent).size(px(24.))),
+                    .child(icon("KeyboardIcon", p.accent).size(px(22.))),
             )
             .child(
                 div()
                     .flex_1()
                     .flex()
                     .flex_col()
-                    .gap(px(4.))
+                    .gap(px(3.))
                     .child(self.dialog_title(label("settings.shortcuts.title")))
                     .child(
                         div()
@@ -510,7 +616,6 @@ impl Desktop {
                 .accessibility_label(label("common.close"))
                 .on_click(cx.listener(|this, _, window, cx| this.close_overlay(window, cx))),
             );
-        // As tall as its content: `surface` grows it downward, keeping its top.
         dialog
             .child(
                 self.dialog_body(id)
@@ -519,7 +624,6 @@ impl Desktop {
             .footer(
                 self.measure(id, 1).child(
                     self.dialog_footer()
-                        // `.shortcut-dialog .dialog-footer`: 12 px above and below.
                         .py(px(12.))
                         .justify_between()
                         .child(

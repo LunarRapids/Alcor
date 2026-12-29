@@ -369,9 +369,18 @@ impl ReplayController {
         if self.is_active() {
             return;
         }
+        // Close Stop/Start TOCTOU: if an old worker is draining (`stop_signal == true`),
+        // join it first so we never attach a new ring buffer to a dying pipeline.
+        if self.stop_signal.load(Ordering::Acquire)
+            && let Some(h) = self.worker.take()
+        {
+            let _ = h.join();
+        }
         // Single-encoder fan-out: if Manual Recording is already running, attach the ring buffer
         // directly to the live encoder stream without restarting capture or duplicating GPU load.
-        if self.pipeline_running.load(Ordering::Acquire) {
+        if self.pipeline_running.load(Ordering::Acquire)
+            && !self.stop_signal.load(Ordering::Acquire)
+        {
             let eff_bitrate = self
                 .active_meta
                 .lock()
@@ -424,6 +433,13 @@ impl ReplayController {
         self.record_elapsed_ms.store(0, Ordering::Release);
         self.record_bytes.store(0, Ordering::Release);
         self.record_paused.store(false, Ordering::Release);
+
+        // Close Stop/StartRecording TOCTOU: join any draining worker before starting a new pipeline.
+        if self.stop_signal.load(Ordering::Acquire)
+            && let Some(h) = self.worker.take()
+        {
+            let _ = h.join();
+        }
 
         if self.pipeline_running.load(Ordering::Acquire)
             && !self.stop_signal.load(Ordering::Acquire)
@@ -900,7 +916,8 @@ impl ReplayController {
                 };
 
                 // Returns true when the worker should stop completely (manual recording stopped
-                // per Scheme B on display mode change and Instant Replay is not active).
+                // per Scheme B on display mode change and Instant Replay is not active, OR encoder
+                // rebuild failed and cannot continue).
                 let rebuild_on_reconnect = |duplicator: &DxgiDuplicator,
                                             encoder: &mut HardwareVideoEncoder,
                                             eff_bitrate: &mut u32,
@@ -948,7 +965,7 @@ impl ReplayController {
                     }
 
                     *eff_bitrate = next_br;
-                    if let Ok(new_enc) = HardwareVideoEncoder::new(
+                    match HardwareVideoEncoder::new(
                         &duplicator.device,
                         vendor,
                         chosen_codec,
@@ -958,27 +975,35 @@ impl ReplayController {
                         next_br,
                         is_10bit,
                     ) {
-                        let hdr = new_enc.sequence_header();
-                        *seq_header_captured = hdr.is_some();
-                        *last_keyframe_qpc = 0;
-                        *encoder = new_enc;
-                        *meta_arc.lock() = Some(ActiveStreamMeta {
-                            codec: chosen_codec,
-                            width: duplicator.out_width,
-                            height: duplicator.out_height,
-                            fps: cfg.fps,
-                            bitrate_mbps: next_br,
-                            is_10bit_hdr: is_10bit,
-                            with_audio,
-                            sequence_header: hdr,
-                        });
-                        if let Some(ref mut r) = *ring_arc.lock() {
-                            r.clear_all();
+                        Ok(new_enc) => {
+                            let hdr = new_enc.sequence_header();
+                            *seq_header_captured = hdr.is_some();
+                            *last_keyframe_qpc = 0;
+                            *encoder = new_enc;
+                            *meta_arc.lock() = Some(ActiveStreamMeta {
+                                codec: chosen_codec,
+                                width: duplicator.out_width,
+                                height: duplicator.out_height,
+                                fps: cfg.fps,
+                                bitrate_mbps: next_br,
+                                is_10bit_hdr: is_10bit,
+                                with_audio,
+                                sequence_header: hdr,
+                            });
+                            if let Some(ref mut r) = *ring_arc.lock() {
+                                r.clear_all();
+                            }
+                            false
+                        }
+                        Err(e) => {
+                            log::warn!("HardwareVideoEncoder rebuild after mode change failed: {e}");
+                            notice_cb(ReplayNotice::Error("encode_failed".into()));
+                            true
                         }
                     }
-                    false
                 };
 
+                let mut consecutive_encode_errors: u32 = 0;
                 let pace_timer = PaceTimer::new();
                 while !stop_flag.load(Ordering::Acquire) {
                     // Close any startup TOCTOU window if start_recording queued a pending_record
@@ -1016,9 +1041,9 @@ impl ReplayController {
                         }
                     }
 
-                    // Pause cleanly during Windows Lock Screen (Win+L) without 10 Hz DXGI spin
-                    // or audio/video PTS desync on unlock.
-                    if alcor_core::qos::is_session_locked() {
+                    // Pause cleanly during Windows Lock Screen (Win+L) or display-off without
+                    // 10 Hz DXGI spin or audio/video PTS desync on unlock/wake.
+                    if alcor_core::qos::is_session_locked() || !alcor_core::qos::is_display_on() {
                         if !lock_paused_recorder {
                             lock_paused_recorder = true;
                             if let Some(ref rec) = *recorder_arc.lock()
@@ -1136,18 +1161,36 @@ impl ReplayController {
                                     encoder.force_keyframe();
                                 }
                                 last_encoded_qpc = now;
-                                if let Ok(pkts) =
-                                    encoder.encode_texture(&texture, now, frame_interval_us)
-                                {
-                                    push_packets(
-                                        &ring_arc,
-                                        &recorder_arc,
-                                        &meta_arc,
-                                        &encoder,
-                                        &mut seq_header_captured,
-                                        &mut last_keyframe_qpc,
-                                        pkts,
-                                    );
+                                match encoder.encode_texture(&texture, now, frame_interval_us) {
+                                    Ok(pkts) => {
+                                        consecutive_encode_errors = 0;
+                                        push_packets(
+                                            &ring_arc,
+                                            &recorder_arc,
+                                            &meta_arc,
+                                            &encoder,
+                                            &mut seq_header_captured,
+                                            &mut last_keyframe_qpc,
+                                            pkts,
+                                        );
+                                    }
+                                    Err(e) => {
+                                        consecutive_encode_errors =
+                                            consecutive_encode_errors.saturating_add(1);
+                                        let dev_lost = unsafe {
+                                            duplicator.device.GetDeviceRemovedReason().is_err()
+                                        };
+                                        if dev_lost || consecutive_encode_errors >= 5 {
+                                            log::warn!("Hardware encode fatal error (device_lost={dev_lost}): {e}");
+                                            if active_flag.load(Ordering::Acquire) {
+                                                notice_cb(ReplayNotice::Error("encode_failed".into()));
+                                            }
+                                            if record_flag.load(Ordering::Acquire) {
+                                                notice_cb(ReplayNotice::RecordError("encode_failed".into()));
+                                            }
+                                            break;
+                                        }
+                                    }
                                 }
                             }
                             Ok(CaptureStep::StaticIdle) => {
@@ -1212,6 +1255,16 @@ impl ReplayController {
                                     log::warn!(
                                         "Idle capture error (#{consecutive_capture_errors}): {e}"
                                     );
+                                }
+                                if unsafe { duplicator.device.GetDeviceRemovedReason().is_err() } {
+                                    log::warn!("DXGI device removed during idle capture; stopping session cleanly");
+                                    if active_flag.load(Ordering::Acquire) {
+                                        notice_cb(ReplayNotice::Error("capture_failed".into()));
+                                    }
+                                    if record_flag.load(Ordering::Acquire) {
+                                        notice_cb(ReplayNotice::RecordError("capture_failed".into()));
+                                    }
+                                    break;
                                 }
                                 let backoff_ms = match consecutive_capture_errors {
                                     1..=2 => 100,
@@ -1279,16 +1332,36 @@ impl ReplayController {
                             idle_slots = 0;
                             consecutive_active_frames = consecutive_active_frames.saturating_add(1);
                             cadence_frame_idx = cadence_frame_idx.saturating_add(1);
-                            if let Ok(pkts) = encoder.encode_texture(&texture, frame_qpc, dur) {
-                                push_packets(
-                                    &ring_arc,
-                                    &recorder_arc,
-                                    &meta_arc,
-                                    &encoder,
-                                    &mut seq_header_captured,
-                                    &mut last_keyframe_qpc,
-                                    pkts,
-                                );
+                            match encoder.encode_texture(&texture, frame_qpc, dur) {
+                                Ok(pkts) => {
+                                    consecutive_encode_errors = 0;
+                                    push_packets(
+                                        &ring_arc,
+                                        &recorder_arc,
+                                        &meta_arc,
+                                        &encoder,
+                                        &mut seq_header_captured,
+                                        &mut last_keyframe_qpc,
+                                        pkts,
+                                    );
+                                }
+                                Err(e) => {
+                                    consecutive_encode_errors =
+                                        consecutive_encode_errors.saturating_add(1);
+                                    let dev_lost = unsafe {
+                                        duplicator.device.GetDeviceRemovedReason().is_err()
+                                    };
+                                    if dev_lost || consecutive_encode_errors >= 5 {
+                                        log::warn!("Hardware encode fatal error (device_lost={dev_lost}): {e}");
+                                        if active_flag.load(Ordering::Acquire) {
+                                            notice_cb(ReplayNotice::Error("encode_failed".into()));
+                                        }
+                                        if record_flag.load(Ordering::Acquire) {
+                                            notice_cb(ReplayNotice::RecordError("encode_failed".into()));
+                                        }
+                                        break;
+                                    }
+                                }
                             }
                         }
                         Ok(CaptureStep::StaticIdle) => {
@@ -1345,6 +1418,16 @@ impl ReplayController {
                                 || consecutive_capture_errors % 20 == 0
                             {
                                 log::warn!("Capture error (#{consecutive_capture_errors}): {e}");
+                            }
+                            if unsafe { duplicator.device.GetDeviceRemovedReason().is_err() } {
+                                log::warn!("DXGI device removed during active capture; stopping session cleanly");
+                                if active_flag.load(Ordering::Acquire) {
+                                    notice_cb(ReplayNotice::Error("capture_failed".into()));
+                                }
+                                if record_flag.load(Ordering::Acquire) {
+                                    notice_cb(ReplayNotice::RecordError("capture_failed".into()));
+                                }
+                                break;
                             }
                             let backoff_ms = match consecutive_capture_errors {
                                 1..=2 => 100,
@@ -1428,14 +1511,23 @@ impl ReplayController {
         }
     }
 
-    /// Stops both Replay and Manual Recording cleanly (used on shutdown/lid-close).
+    /// Stops both Replay and Manual Recording cleanly (used on shutdown/lid-close),
+    /// synchronously finalizing any open manual recording so the MP4 is never left truncated.
     pub fn shutdown_all(&mut self) {
-        if self.is_recording() {
-            self.stop_recording(RecordStopReason::Manual);
-        }
+        let was_rec = self.record_active.swap(false, Ordering::AcqRel);
+        self.record_paused.store(false, Ordering::Release);
+        let _ = self.pending_record.lock().take();
+        let rec_opt = self.recorder.lock().take();
         self.stop_silent();
         if let Some(h) = self.worker.take() {
             let _ = h.join();
+        }
+        // Finalize any recorder that was open (or taken above) synchronously before process exit.
+        let rec_to_finish = rec_opt.or_else(|| self.recorder.lock().take());
+        if let Some(rec) = rec_to_finish {
+            let _ = rec.finish();
+        } else {
+            let _ = was_rec;
         }
     }
 
@@ -1519,10 +1611,20 @@ impl ReplayController {
                 }
                 let _guard = ExportGuard(exporting_flag);
                 alcor_core::qos::apply_background_eco_qos();
-                let segments: Vec<_> = sources
-                    .into_iter()
-                    .filter_map(crate::ring_buffer::ExportSource::materialize)
-                    .collect();
+                let mut segments = Vec::with_capacity(sources.len());
+                let mut missing_segment = false;
+                for src in sources {
+                    if let Some(seg) = src.materialize() {
+                        segments.push(seg);
+                    } else {
+                        missing_segment = true;
+                    }
+                }
+                if missing_segment || segments.is_empty() {
+                    log::warn!("Export replay aborted: missing or unreadable disk segment");
+                    notice_cb(ReplayNotice::SaveError("write_failed".to_string()));
+                    return;
+                }
                 match export_segments_to_mp4(
                     &out_path,
                     &segments,

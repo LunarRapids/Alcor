@@ -308,6 +308,9 @@ pub struct AlcorMediaSettings {
     /// whenever both are on the same display).
     #[serde(default = "default_media_place")]
     pub place: TaskbarPlace,
+    /// Per-side horizontal offset from the tray or taskbar start edge (logical px).
+    #[serde(default)]
+    pub offsets: TaskbarOffsets,
     /// Target monitor GDI device name (`""` = primary display).
     #[serde(default)]
     pub display: String,
@@ -336,6 +339,7 @@ impl Default for AlcorMediaSettings {
         Self {
             enabled: false,
             place: default_media_place(),
+            offsets: TaskbarOffsets::default(),
             display: String::new(),
             show_artwork: true,
             show_title: true,
@@ -589,6 +593,8 @@ pub struct AlcorPowerSettings {
     pub drain_alert_sensitivity: DrainAlertSensitivity,
     pub drain_alert_position: PopupPosition,
     pub drain_alert_duration_ms: u32,
+    /// Hide DC high-drain alert completely while a fullscreen game/app is active (default true).
+    pub drain_alert_suppress_in_fullscreen: bool,
     /// Optional game-triggered Windows power plan auto-switch (default OFF).
     pub game_power_plan_enabled: bool,
     /// Target Windows power scheme GUID to activate while a recognized game runs.
@@ -609,6 +615,7 @@ impl Default for AlcorPowerSettings {
             drain_alert_sensitivity: DrainAlertSensitivity::Standard,
             drain_alert_position: PopupPosition::TopCenter,
             drain_alert_duration_ms: 2000,
+            drain_alert_suppress_in_fullscreen: true,
             game_power_plan_enabled: false,
             game_power_plan_guid: String::new(),
             game_power_plan_ac_only: true,
@@ -667,6 +674,8 @@ pub struct AlcorScreenshotSettings {
     pub toast_click_mode: ToastClickMode,
     pub toast_position: PopupPosition,
     pub toast_duration_ms: u32,
+    /// Hide screenshot status toasts while a fullscreen game/app is active (default false = pure click-through).
+    pub suppress_in_fullscreen: bool,
 }
 
 /// Resolves the current user's Windows Pictures known folder (`FOLDERID_Pictures`),
@@ -715,6 +724,7 @@ impl Default for AlcorScreenshotSettings {
             toast_click_mode: ToastClickMode::Off,
             toast_position: PopupPosition::TopCenter,
             toast_duration_ms: 2000,
+            suppress_in_fullscreen: false,
         }
     }
 }
@@ -762,6 +772,8 @@ pub struct AlcorReplaySettings {
     pub toast_click_mode: ToastClickMode,
     pub toast_position: PopupPosition,
     pub toast_duration_ms: u32,
+    /// Hide recording/replay status toasts while a fullscreen game/app is active (default false = pure click-through).
+    pub suppress_in_fullscreen: bool,
     pub dc_toast_suppressed_date: Option<String>,
     /// Automatically start Instant Replay when entering a recognized game and stop when leaving
     /// (always subordinated to DC power policy and manual user overrides).
@@ -987,11 +999,13 @@ pub fn ensure_portable_replay_dir(configured: &str, fallback: PathBuf) -> String
         // `create_dir_all` under another user's profile would fail or create a bogus folder;
         // detect mismatched `%USERPROFILE%` root cleanly and remap to this PC's Videos folder.
         let mismatched_user_root = std::env::var("USERPROFILE").ok().is_some_and(|cur_profile| {
-            let cur_lower = cur_profile.to_ascii_lowercase();
-            let p_lower = trimmed.to_ascii_lowercase();
+            let cur_lower = cur_profile.replace('/', "\\").trim_end_matches('\\').to_ascii_lowercase();
+            let p_lower = trimmed.replace('/', "\\").to_ascii_lowercase();
             if let Some(users_idx) = cur_lower.find("\\users\\") {
                 let users_prefix = &cur_lower[..users_idx + 7]; // e.g. "c:\users\"
-                p_lower.starts_with(users_prefix) && !p_lower.starts_with(&cur_lower)
+                let same_user = p_lower == cur_lower
+                    || p_lower.starts_with(&format!("{cur_lower}\\"));
+                p_lower.starts_with(users_prefix) && !same_user
             } else {
                 false
             }
@@ -1045,6 +1059,7 @@ impl Default for AlcorReplaySettings {
             toast_click_mode: ToastClickMode::Off,
             toast_position: PopupPosition::TopCenter,
             toast_duration_ms: 2000,
+            suppress_in_fullscreen: false,
             dc_toast_suppressed_date: None,
             auto_with_game: false,
         }
@@ -1235,10 +1250,10 @@ fn metric_category(m: alcor_core::monitors::Metric) -> &'static str {
         | Metric::GpuPower
         | Metric::GpuFan => "gpu",
         Metric::Disk | Metric::DiskActive | Metric::DiskTemperature => "disk",
-        Metric::Network => "network",
+        Metric::Network | Metric::NetworkPing => "network",
         Metric::BoardFan => "board",
         Metric::Battery | Metric::BatteryPower | Metric::BatteryRemaining => "battery",
-        Metric::Uptime => "other",
+        Metric::Uptime | Metric::Clock => "other",
         Metric::Frametime => "fps",
     }
 }
@@ -1261,7 +1276,7 @@ fn synthesize_v101_desk_modules(settings: &Settings) -> Option<Vec<DeskModule>> 
             cats.push(cat);
         }
     }
-    for cat in ["cpu", "gpu", "memory", "disk", "network", "system"] {
+    for cat in ["cpu", "gpu", "memory", "disk", "network", "board", "battery", "other", "fps"] {
         if has_cat(cat) && !cats.contains(&cat) {
             cats.push(cat);
         }
@@ -1462,9 +1477,14 @@ pub fn sanitize_desk_modules(modules: &mut Vec<DeskModule>) {
     }
 
     modules.truncate(DESK_MAX_MODULES);
+    let mut seen_ids = std::collections::HashSet::with_capacity(modules.len());
     for (idx, m) in modules.iter_mut().enumerate() {
-        if m.id.trim().is_empty() {
-            m.id = format!("m{}", idx + 1);
+        if m.id.trim().is_empty() || !seen_ids.insert(m.id.clone()) {
+            let mut n = idx + 1;
+            while !seen_ids.insert(format!("m{n}")) {
+                n += 1;
+            }
+            m.id = format!("m{n}");
         }
         let (min_w, min_h) = match &mut m.kind {
             DeskModuleKind::Group { cols, .. } => {
@@ -1750,6 +1770,74 @@ impl Default for StutterTraceSettings {
     }
 }
 
+/// Proactive hardware overheat & high-RAM popup alerts (independent thresholds).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AlcorHardwareAlertSettings {
+    pub cpu_temp_enabled: bool,
+    pub cpu_temp_c: u16,
+    pub gpu_temp_enabled: bool,
+    pub gpu_temp_c: u16,
+    pub ram_enabled: bool,
+    pub ram_pct: u8,
+    pub toast_position: PopupPosition,
+    pub toast_duration_ms: u32,
+    /// Hide hardware alert toasts in fullscreen (default false = pure click-through).
+    pub suppress_in_fullscreen: bool,
+}
+
+impl Default for AlcorHardwareAlertSettings {
+    fn default() -> Self {
+        Self {
+            cpu_temp_enabled: false,
+            cpu_temp_c: 90,
+            gpu_temp_enabled: false,
+            gpu_temp_c: 85,
+            ram_enabled: false,
+            ram_pct: 90,
+            toast_position: PopupPosition::TopCenter,
+            toast_duration_ms: 2000,
+            suppress_in_fullscreen: false,
+        }
+    }
+}
+
+/// Real-time ICMP network latency (Ping) probe configuration.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AlcorPingSettings {
+    /// `"gateway"` (default router gateway) | `"223.5.5.5"` | `"1.1.1.1"` | `"8.8.8.8"` | `"custom"`
+    pub mode: String,
+    /// Custom IPv4 or hostname used when `mode == "custom"`.
+    pub custom_host: String,
+}
+
+impl Default for AlcorPingSettings {
+    fn default() -> Self {
+        Self {
+            mode: "gateway".into(),
+            custom_host: String::new(),
+        }
+    }
+}
+
+impl AlcorPingSettings {
+    pub fn to_target_mode(&self) -> alcor_core::hardware::PingTargetMode {
+        match self.mode.trim() {
+            "" | "gateway" => alcor_core::hardware::PingTargetMode::Gateway,
+            "custom" => {
+                let host = self.custom_host.trim();
+                if host.is_empty() {
+                    alcor_core::hardware::PingTargetMode::Gateway
+                } else {
+                    alcor_core::hardware::PingTargetMode::Host(host.to_owned())
+                }
+            }
+            preset => alcor_core::hardware::PingTargetMode::Host(preset.to_owned()),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct AlcorSettings {
@@ -1759,6 +1847,10 @@ pub struct AlcorSettings {
     pub power: AlcorPowerSettings,
     pub rtss: AlcorRtssSettings,
     pub screenshot: AlcorScreenshotSettings,
+    /// Proactive CPU/GPU overheat & high RAM popup alert settings.
+    pub hardware_alert: AlcorHardwareAlertSettings,
+    /// Real-time Ping probe target configuration.
+    pub ping: AlcorPingSettings,
     /// Unified game recognition rules (FPS mode, custom game whitelist & blacklist).
     pub game_rules: GameRules,
     /// Unlimited user-defined Desktop Monitor presets (always contains at least 1 preset).
@@ -1773,6 +1865,10 @@ pub struct AlcorSettings {
     pub desktop_idle_preset_id: String,
     /// Optional global hotkey to cycle through saved Desktop Monitor presets (empty = disabled).
     pub desktop_preset_hotkey: String,
+    /// Optional global hotkey to cycle Desktop Monitor styles (Standard -> Minimal Grid -> Minimal Strip, empty = disabled).
+    pub desktop_style_cycle_hotkey: String,
+    /// Show seconds (`HH:MM:SS` vs `HH:MM`) in Desktop Monitor's real-time Clock module.
+    pub desktop_clock_show_seconds: bool,
     /// Behavior of FPS-only Desktop Monitor modules when no active game/FPS is detected.
     pub desktop_fps_idle_mode: FpsIdleMode,
     /// Optional read-only local shared memory telemetry API (`Local\AlcorTelemetryV1`, default OFF).
@@ -1811,9 +1907,10 @@ pub struct AlcorSettings {
     pub desktop_custom_height: Option<f32>,
     /// Font / UI scale inside Desktop Monitor (65..=180).
     pub desktop_font_scale_pct: u8,
-    /// Status toast position & stay duration when toggling Desktop Monitor.
+    /// Status toast position, stay duration & fullscreen behavior when toggling Desktop Monitor.
     pub desktop_toast_position: PopupPosition,
     pub desktop_toast_duration_ms: u32,
+    pub desktop_toast_suppress_in_fullscreen: bool,
     pub gamebar_hotkey: String,
     /// Disable hovering the Taskbar Monitor to pop up the floating detail panel
     /// (hover highlight visual effect on the widget itself is preserved).
@@ -1888,6 +1985,8 @@ impl Default for AlcorSettings {
             power: AlcorPowerSettings::default(),
             rtss: AlcorRtssSettings::default(),
             screenshot: AlcorScreenshotSettings::default(),
+            hardware_alert: AlcorHardwareAlertSettings::default(),
+            ping: AlcorPingSettings::default(),
             game_rules: GameRules::default(),
             desktop_presets: vec![DeskPreset::default()],
             desktop_active_preset_id: DEFAULT_DESK_PRESET_ID.into(),
@@ -1895,6 +1994,8 @@ impl Default for AlcorSettings {
             desktop_game_preset_id: String::new(),
             desktop_idle_preset_id: String::new(),
             desktop_preset_hotkey: String::new(),
+            desktop_style_cycle_hotkey: String::new(),
+            desktop_clock_show_seconds: false,
             desktop_fps_idle_mode: FpsIdleMode::AlwaysShow,
             telemetry_shm_enabled: false,
             default_page: "processes".into(),
@@ -1916,6 +2017,7 @@ impl Default for AlcorSettings {
             desktop_font_scale_pct: 100,
             desktop_toast_position: PopupPosition::TopCenter,
             desktop_toast_duration_ms: 2000,
+            desktop_toast_suppress_in_fullscreen: false,
             gamebar_hotkey: "Ctrl+KeyI".into(),
             taskbar_disable_hover_panel: false,
             taskbar_disable_left_click: false,
@@ -2247,7 +2349,46 @@ impl Settings {
         {
             self.alcor.media.place = opposite_taskbar_place(self.taskbar_monitor.place);
         }
-        // Sanitize Minimal Mode fields, Fault Trace, and Stutter Trace ranges.
+        // Sanitize Desktop custom dimensions, theme, Replay/Toast bounds, Minimal Mode, Fault & Stutter Trace.
+        self.alcor.desktop_custom_width = self
+            .alcor
+            .desktop_custom_width
+            .filter(|v| v.is_finite())
+            .map(|v| v.clamp(120.0, 7680.0));
+        self.alcor.desktop_custom_height = self
+            .alcor
+            .desktop_custom_height
+            .filter(|v| v.is_finite())
+            .map(|v| v.clamp(60.0, 4320.0));
+        if !matches!(
+            self.alcor.desktop_bg_theme.as_str(),
+            "system" | "dark" | "light"
+        ) {
+            self.alcor.desktop_bg_theme = "dark".into();
+        }
+        self.alcor.replay.fps = self.alcor.replay.fps.clamp(15, 240);
+        self.alcor.replay.duration_secs = self.alcor.replay.duration_secs.clamp(10, 1800);
+        self.alcor.replay.disk_segment_secs = self.alcor.replay.disk_segment_secs.clamp(2, 60);
+        self.alcor.replay.memory_budget_mb = self.alcor.replay.memory_budget_mb.clamp(128, 16384);
+        if self.alcor.replay.bitrate_mbps != 0 {
+            self.alcor.replay.bitrate_mbps = self.alcor.replay.bitrate_mbps.clamp(2, 200);
+        }
+        self.alcor.desktop_toast_duration_ms = self.alcor.desktop_toast_duration_ms.clamp(500, 10000);
+        self.alcor.lock_keys.duration_ms = self.alcor.lock_keys.duration_ms.clamp(500, 10000);
+        self.alcor.replay.toast_duration_ms = self.alcor.replay.toast_duration_ms.clamp(500, 10000);
+        self.alcor.screenshot.toast_duration_ms =
+            self.alcor.screenshot.toast_duration_ms.clamp(500, 10000);
+        self.alcor.hardware_alert.toast_duration_ms =
+            self.alcor.hardware_alert.toast_duration_ms.clamp(500, 10000);
+        self.alcor.hardware_alert.cpu_temp_c = self.alcor.hardware_alert.cpu_temp_c.clamp(50, 120);
+        self.alcor.hardware_alert.gpu_temp_c = self.alcor.hardware_alert.gpu_temp_c.clamp(50, 120);
+        self.alcor.hardware_alert.ram_pct = self.alcor.hardware_alert.ram_pct.clamp(50, 99);
+        self.alcor.media.offsets = TaskbarOffsets {
+            tray: self.alcor.media.offsets.tray.min(MAX_TASKBAR_OFFSET),
+            start: self.alcor.media.offsets.start.min(MAX_TASKBAR_OFFSET),
+        };
+        self.alcor.power.drain_alert_duration_ms =
+            self.alcor.power.drain_alert_duration_ms.clamp(500, 10000);
         self.alcor.desktop_minimal_font_scale_pct =
             self.alcor.desktop_minimal_font_scale_pct.clamp(65, 180);
         self.alcor.desktop_minimal_section_gap = self.alcor.desktop_minimal_section_gap.min(24);
@@ -2571,8 +2712,11 @@ impl Settings {
             for (idx, preset) in self.alcor.desktop_minimal_presets.iter_mut().enumerate() {
                 preset.sanitized();
                 if !seen.insert(preset.id.clone()) {
-                    preset.id = format!("min-preset-{}", idx + 1);
-                    seen.insert(preset.id.clone());
+                    let mut n = idx + 1;
+                    while !seen.insert(format!("min-preset-{n}")) {
+                        n += 1;
+                    }
+                    preset.id = format!("min-preset-{n}");
                 }
             }
         }

@@ -119,10 +119,10 @@ pub(in crate::frontend) fn metric_color(metric: Metric, p: Palette) -> Hsla {
         | Metric::GpuPower
         | Metric::GpuFan => p.gpu,
         Metric::Disk | Metric::DiskActive | Metric::DiskTemperature => p.io,
-        Metric::Network => p.network,
+        Metric::Network | Metric::NetworkPing => p.network,
         Metric::Battery | Metric::BatteryPower | Metric::BatteryRemaining => p.battery,
         Metric::Frametime => hsla(350. / 360., 0.85, 0.58, 1.0),
-        Metric::BoardFan | Metric::Uptime => p.muted,
+        Metric::BoardFan | Metric::Uptime | Metric::Clock => p.muted,
     }
 }
 
@@ -877,6 +877,14 @@ impl Desktop {
             self.bits(),
             &self.held.settings.thresholds,
         );
+        let show_sec = self.held.settings.alcor.desktop_clock_show_seconds;
+        for gauge in &mut out {
+            if gauge.reading.metric == Metric::Clock
+                && let Some(part) = gauge.parts.first_mut()
+            {
+                part.text = alcor_core::monitors::local_clock_text(show_sec);
+            }
+        }
         if !self.held.settings.alcor.thresholds_enabled {
             for gauge in &mut out {
                 gauge.level = Level::Normal;
@@ -917,48 +925,84 @@ impl Desktop {
     /// Fault/Stutter Trace or Telemetry SHM 100% live in the tray.
     fn sync_monitor_hardware_mask(&self) {
         use alcor_core::qos::{
-            BG_DRAIN_ALERT, BG_FAULT_TRACE, BG_STUTTER_TRACE, BG_TELEMETRY_SHM, HW_ALL,
-            HW_BATTERIES, HW_CPU_COUNTERS, HW_DISKS, HW_GPUS, HW_KERNEL_SENSORS, HW_NICS,
+            BG_DRAIN_ALERT, BG_FAULT_TRACE, BG_HW_ALERT, BG_STUTTER_TRACE, BG_TELEMETRY_SHM,
+            HW_ALL, HW_BATTERIES, HW_CPU_COUNTERS, HW_DISKS, HW_GPUS, HW_KERNEL_SENSORS, HW_NICS,
         };
         let mut mask = 0u8;
-        let mut add = |metric: Metric| match metric {
-            Metric::Cpu
-            | Metric::Memory
-            | Metric::MemoryUsed
-            | Metric::Uptime
-            | Metric::Frametime => {}
-            Metric::CpuTemperature | Metric::MemoryTemperature | Metric::BoardFan => {
-                mask |= HW_KERNEL_SENSORS
-            }
-            Metric::CpuClock | Metric::CpuPower => mask |= HW_CPU_COUNTERS | HW_KERNEL_SENSORS,
-            Metric::Gpu | Metric::GpuMemory => mask |= HW_GPUS,
-            Metric::GpuTemperature
-            | Metric::GpuHotspot
-            | Metric::GpuMemoryTemperature
-            | Metric::GpuClock
-            | Metric::GpuPower
-            | Metric::GpuFan => {
-                mask |= HW_GPUS | HW_KERNEL_SENSORS
-            }
-            Metric::Disk | Metric::DiskActive | Metric::DiskTemperature => mask |= HW_DISKS,
-            Metric::Network => mask |= HW_NICS,
-            Metric::Battery | Metric::BatteryPower | Metric::BatteryRemaining => {
-                mask |= HW_BATTERIES
-            }
-        };
+        let mut ping_needed = false;
         let desk = &self.held.settings.desktop_monitor;
-        if desk.enabled {
-            for reading in self.desk_effective_readings(&desk.metrics) {
-                add(reading.metric);
-            }
-        }
         let tb = &self.held.settings.taskbar_monitor;
         let tb_active = tb.enabled && !tb.metrics.is_empty();
-        if tb_active {
-            for reading in &tb.metrics {
-                add(reading.metric);
+        {
+            let mut add = |metric: Metric| match metric {
+                Metric::Cpu
+                | Metric::Memory
+                | Metric::MemoryUsed
+                | Metric::Uptime
+                | Metric::Clock
+                | Metric::Frametime => {}
+                Metric::NetworkPing => {
+                    ping_needed = true;
+                }
+                Metric::CpuTemperature | Metric::MemoryTemperature | Metric::BoardFan => {
+                    mask |= HW_KERNEL_SENSORS
+                }
+                Metric::CpuClock | Metric::CpuPower => mask |= HW_CPU_COUNTERS | HW_KERNEL_SENSORS,
+                Metric::Gpu | Metric::GpuMemory => mask |= HW_GPUS,
+                Metric::GpuTemperature
+                | Metric::GpuHotspot
+                | Metric::GpuMemoryTemperature
+                | Metric::GpuClock
+                | Metric::GpuPower
+                | Metric::GpuFan => {
+                    mask |= HW_GPUS | HW_KERNEL_SENSORS
+                }
+                Metric::Disk | Metric::DiskActive | Metric::DiskTemperature => mask |= HW_DISKS,
+                Metric::Network => mask |= HW_NICS,
+                Metric::Battery | Metric::BatteryPower | Metric::BatteryRemaining => {
+                    mask |= HW_BATTERIES
+                }
+            };
+            if desk.enabled {
+                for reading in self.desk_effective_readings(&desk.metrics) {
+                    add(reading.metric);
+                }
+            }
+            if tb_active {
+                for reading in &tb.metrics {
+                    add(reading.metric);
+                }
             }
         }
+        if desk.enabled {
+            let alcor_cfg = &self.held.settings.alcor;
+            if alcor_cfg.desktop_minimal_mode {
+                let min_ov = crate::shell::alcor_runtime::runtime_desk_preset_override()
+                    .and_then(|id| {
+                        alcor_cfg
+                            .desktop_minimal_presets
+                            .iter()
+                            .find(|p| p.id == id)
+                    });
+                let eff_form = min_ov
+                    .map(|p| p.form)
+                    .unwrap_or(alcor_cfg.desktop_minimal_form);
+                let eff_strip = min_ov
+                    .map(|p| p.strip_groups.as_slice())
+                    .unwrap_or(alcor_cfg.desktop_minimal_strip_groups.as_slice());
+                if eff_form == crate::settings::MinimalLayoutForm::Strip
+                    && eff_strip
+                        .iter()
+                        .any(|g| g.metrics.iter().any(|m| m == "networkPing"))
+                {
+                    ping_needed = true;
+                }
+            }
+        }
+        alcor_core::hardware::ping::configure_ping_service(
+            ping_needed,
+            self.held.settings.alcor.ping.to_target_mode(),
+        );
         alcor_core::qos::set_taskbar_monitor_active(tb_active);
 
         let alcor = &self.held.settings.alcor;
@@ -977,8 +1021,23 @@ impl Desktop {
         if alcor.power.drain_alert_enabled {
             bg_flags |= BG_DRAIN_ALERT;
         }
+        let hwa = &alcor.hardware_alert;
+        if hwa.cpu_temp_enabled || hwa.gpu_temp_enabled || hwa.ram_enabled {
+            bg_flags |= BG_HW_ALERT;
+            if hwa.cpu_temp_enabled {
+                mask |= HW_KERNEL_SENSORS;
+            }
+            if hwa.gpu_temp_enabled {
+                mask |= HW_GPUS | HW_KERNEL_SENSORS;
+            }
+        }
+        let prev_bg = alcor_core::qos::background_telemetry_flags();
+        let prev_mask = alcor_core::qos::monitor_hardware_mask();
         alcor_core::qos::set_background_telemetry_flags(bg_flags);
         alcor_core::qos::set_monitor_hardware_mask(mask);
+        if (prev_bg == 0 && bg_flags != 0) || (prev_mask == 0 && mask != 0) {
+            self.host.app().sampler.send(crate::sampler::Control::Refresh);
+        }
     }
 
     /// Shows, rearranges or closes the monitors as the settings now say.
@@ -1004,8 +1063,23 @@ impl Desktop {
         desktop.layout = DeskLayout::Panel;
         let alcor_pre = &self.held.settings.alcor;
         let is_minimal = alcor_pre.desktop_minimal_mode;
+        let min_ov = if is_minimal {
+            crate::shell::alcor_runtime::runtime_desk_preset_override()
+                .and_then(|id| alcor_pre.desktop_minimal_presets.iter().find(|p| p.id == id))
+        } else {
+            None
+        };
+        let eff_min_form = min_ov
+            .map(|p| p.form)
+            .unwrap_or(alcor_pre.desktop_minimal_form);
+        let eff_min_modules = min_ov
+            .map(|p| p.modules.as_slice())
+            .unwrap_or(alcor_pre.desktop_minimal_modules.as_slice());
+        let eff_min_strip = min_ov
+            .map(|p| p.strip_groups.as_slice())
+            .unwrap_or(alcor_pre.desktop_minimal_strip_groups.as_slice());
         if is_minimal {
-            match alcor_pre.desktop_minimal_form {
+            match eff_min_form {
                 crate::settings::MinimalLayoutForm::Grid => {
                     desktop.position = alcor_pre.desktop_minimal_grid_position;
                     desktop.anchor = alcor_pre.desktop_minimal_grid_anchor;
@@ -1023,15 +1097,13 @@ impl Desktop {
                 || alcor_pre.rtss.show_api);
         let designer_open = self.monitors.desk_designer.is_some();
         let has_content = if is_minimal {
-            match alcor_pre.desktop_minimal_form {
+            match eff_min_form {
                 crate::settings::MinimalLayoutForm::Grid => {
-                    !alcor_pre.desktop_minimal_modules.is_empty()
+                    !eff_min_modules.is_empty()
                         || !desktop.metrics.is_empty()
                         || alcor_pre.gamebar_show_fps
                 }
-                crate::settings::MinimalLayoutForm::Strip => {
-                    !alcor_pre.desktop_minimal_strip_groups.is_empty()
-                }
+                crate::settings::MinimalLayoutForm::Strip => !eff_min_strip.is_empty(),
             }
         } else {
             !desktop.metrics.is_empty()
@@ -1062,13 +1134,11 @@ impl Desktop {
         }
         let alcor_cfg = &self.held.settings.alcor;
         let modules_need_fps = if alcor_cfg.desktop_minimal_mode {
-            match alcor_cfg.desktop_minimal_form {
-                crate::settings::MinimalLayoutForm::Grid => alcor_cfg
-                    .desktop_minimal_modules
-                    .iter()
-                    .any(desk::is_fps_only_module),
-                crate::settings::MinimalLayoutForm::Strip => alcor_cfg
-                    .desktop_minimal_strip_groups
+            match eff_min_form {
+                crate::settings::MinimalLayoutForm::Grid => {
+                    eff_min_modules.iter().any(desk::is_fps_only_module)
+                }
+                crate::settings::MinimalLayoutForm::Strip => eff_min_strip
                     .iter()
                     .any(|g| g.cat.eq_ignore_ascii_case("fps") && !g.metrics.is_empty()),
             }
@@ -1158,10 +1228,22 @@ impl Desktop {
                 }
             }
         };
+        let min_ov = if alcor.desktop_minimal_mode {
+            crate::shell::alcor_runtime::runtime_desk_preset_override()
+                .and_then(|id| alcor.desktop_minimal_presets.iter().find(|p| p.id == id))
+        } else {
+            None
+        };
+        let eff_min_form = min_ov
+            .map(|p| p.form)
+            .unwrap_or(alcor.desktop_minimal_form);
         if alcor.desktop_minimal_mode
-            && alcor.desktop_minimal_form == crate::settings::MinimalLayoutForm::Strip
+            && eff_min_form == crate::settings::MinimalLayoutForm::Strip
         {
-            for grp in &alcor.desktop_minimal_strip_groups {
+            let eff_strip = min_ov
+                .map(|p| p.strip_groups.as_slice())
+                .unwrap_or(alcor.desktop_minimal_strip_groups.as_slice());
+            for grp in eff_strip {
                 let gpu_idx = grp
                     .cat
                     .strip_prefix("gpu:")
@@ -1179,7 +1261,9 @@ impl Desktop {
             return out;
         }
         let mods = if alcor.desktop_minimal_mode {
-            alcor.desktop_minimal_modules.as_slice()
+            min_ov
+                .map(|p| p.modules.as_slice())
+                .unwrap_or(alcor.desktop_minimal_modules.as_slice())
         } else {
             crate::shell::alcor_runtime::runtime_desk_preset_override()
                 .and_then(|id| alcor.desktop_presets.iter().find(|p| p.id == id))
@@ -1344,7 +1428,11 @@ impl Desktop {
                         alcor_core::tr!("components.alcor.desk.peakVal", val = fmt_rate(bps))
                     })
                     .unwrap_or_default(),
-                Metric::BatteryRemaining | Metric::Uptime | Metric::Frametime => String::new(),
+                Metric::BatteryRemaining
+                | Metric::Uptime
+                | Metric::Clock
+                | Metric::NetworkPing
+                | Metric::Frametime => String::new(),
             };
             curves.push(curve);
             labels.push(lbl);
@@ -1355,14 +1443,25 @@ impl Desktop {
     fn build_xbox_extras(&self, poll_live_fps: bool) -> XboxExtras {
         let alcor_cfg = &self.held.settings.alcor;
         let rtss_cfg = &alcor_cfg.rtss;
+        let min_ov_top = if alcor_cfg.desktop_minimal_mode {
+            crate::shell::alcor_runtime::runtime_desk_preset_override()
+                .and_then(|id| alcor_cfg.desktop_minimal_presets.iter().find(|p| p.id == id))
+        } else {
+            None
+        };
         let modules_need_fps = if alcor_cfg.desktop_minimal_mode {
-            match alcor_cfg.desktop_minimal_form {
-                crate::settings::MinimalLayoutForm::Grid => alcor_cfg
-                    .desktop_minimal_modules
+            let eff_form = min_ov_top
+                .map(|p| p.form)
+                .unwrap_or(alcor_cfg.desktop_minimal_form);
+            match eff_form {
+                crate::settings::MinimalLayoutForm::Grid => min_ov_top
+                    .map(|p| p.modules.as_slice())
+                    .unwrap_or(alcor_cfg.desktop_minimal_modules.as_slice())
                     .iter()
                     .any(desk::is_fps_only_module),
-                crate::settings::MinimalLayoutForm::Strip => alcor_cfg
-                    .desktop_minimal_strip_groups
+                crate::settings::MinimalLayoutForm::Strip => min_ov_top
+                    .map(|p| p.strip_groups.as_slice())
+                    .unwrap_or(alcor_cfg.desktop_minimal_strip_groups.as_slice())
                     .iter()
                     .any(|g| g.cat.eq_ignore_ascii_case("fps") && !g.metrics.is_empty()),
             }
@@ -1733,6 +1832,12 @@ impl Desktop {
 
         let alcor = &self.held.settings.alcor;
         let is_minimal = alcor.desktop_minimal_mode;
+        let min_override = if is_minimal {
+            crate::shell::alcor_runtime::runtime_desk_preset_override()
+                .and_then(|id| alcor.desktop_minimal_presets.iter().find(|p| p.id == id))
+        } else {
+            None
+        };
         let runtime_override = if is_minimal {
             None
         } else {
@@ -1740,49 +1845,63 @@ impl Desktop {
                 .and_then(|id| alcor.desktop_presets.iter().find(|p| p.id == id))
         };
         let active_raw_modules: &[crate::settings::DeskModule] = if is_minimal {
-            alcor.desktop_minimal_modules.as_slice()
+            min_override
+                .map(|p| p.modules.as_slice())
+                .unwrap_or(alcor.desktop_minimal_modules.as_slice())
         } else {
             runtime_override
                 .map(|p| p.modules.as_slice())
                 .unwrap_or(alcor.desktop_modules.as_slice())
         };
         let active_font_scale_pct = if is_minimal {
-            alcor.desktop_minimal_font_scale_pct
+            min_override
+                .map(|p| p.font_scale_pct)
+                .unwrap_or(alcor.desktop_minimal_font_scale_pct)
         } else {
             runtime_override
                 .map(|p| p.font_scale_pct)
                 .unwrap_or(alcor.desktop_font_scale_pct)
         };
         let active_section_gap = if is_minimal {
-            alcor.desktop_minimal_section_gap
+            min_override
+                .map(|p| p.section_gap)
+                .unwrap_or(alcor.desktop_minimal_section_gap)
         } else {
             runtime_override
                 .map(|p| p.section_gap)
                 .unwrap_or(alcor.desktop_section_gap)
         };
         let active_transparent = if is_minimal {
-            alcor.desktop_minimal_transparent
+            min_override
+                .map(|p| p.transparent)
+                .unwrap_or(alcor.desktop_minimal_transparent)
         } else {
             runtime_override
                 .map(|p| p.transparent)
                 .unwrap_or(alcor.desktop_transparent)
         };
         let active_text_shadow = if is_minimal {
-            alcor.desktop_minimal_text_shadow
+            min_override
+                .map(|p| p.text_shadow)
+                .unwrap_or(alcor.desktop_minimal_text_shadow)
         } else {
             runtime_override
                 .map(|p| p.text_shadow)
                 .unwrap_or(alcor.desktop_text_shadow)
         };
         let active_bg_theme = if is_minimal {
-            alcor.desktop_minimal_bg_theme.clone()
+            min_override
+                .map(|p| p.bg_theme.clone())
+                .unwrap_or_else(|| alcor.desktop_minimal_bg_theme.clone())
         } else {
             runtime_override
                 .map(|p| p.bg_theme.clone())
                 .unwrap_or_else(|| alcor.desktop_bg_theme.clone())
         };
         let active_opacity = if is_minimal {
-            alcor.desktop_minimal_opacity
+            min_override
+                .map(|p| p.opacity)
+                .unwrap_or(alcor.desktop_minimal_opacity)
         } else {
             runtime_override
                 .map(|p| p.opacity)
@@ -1905,12 +2024,12 @@ impl Desktop {
                                     Metric::Disk | Metric::DiskActive | Metric::DiskTemperature => {
                                         "disk"
                                     }
-                                    Metric::Network => "network",
+                                    Metric::Network | Metric::NetworkPing => "network",
                                     Metric::BoardFan => "board",
                                     Metric::Battery
                                     | Metric::BatteryPower
                                     | Metric::BatteryRemaining => "battery",
-                                    Metric::Uptime => "other",
+                                    Metric::Uptime | Metric::Clock => "other",
                                     Metric::Frametime => "fps",
                                 };
                                 if c == cat {
@@ -2009,9 +2128,16 @@ impl Desktop {
                 None
             },
             minimal_mode: is_minimal,
-            minimal_form: alcor.desktop_minimal_form,
-            minimal_strip_groups: alcor.desktop_minimal_strip_groups.clone(),
-            minimal_strip_separator: alcor.desktop_minimal_strip_separator,
+            minimal_form: min_override
+                .map(|p| p.form)
+                .unwrap_or(alcor.desktop_minimal_form),
+            minimal_strip_groups: min_override
+                .map(|p| p.strip_groups.clone())
+                .unwrap_or_else(|| alcor.desktop_minimal_strip_groups.clone()),
+            minimal_strip_separator: min_override
+                .map(|p| p.strip_separator)
+                .unwrap_or(alcor.desktop_minimal_strip_separator),
+            clock_show_seconds: alcor.desktop_clock_show_seconds,
             gpu_vram_used_gb,
         }
     }
@@ -2304,7 +2430,8 @@ impl Desktop {
                 let on_dc_active = !alcor_core::qos::is_on_ac_power()
                     && alcor_core::qos::is_display_on()
                     && !alcor_core::qos::is_session_locked()
-                    && !alcor_core::qos::is_fullscreen_active();
+                    && (!power.drain_alert_suppress_in_fullscreen
+                        || !alcor_core::qos::is_fullscreen_active());
                 let game_pid = if on_dc_active {
                     alcor_core::game_detect::active_foreground_game().map(|(pid, _)| pid)
                 } else {
@@ -2314,11 +2441,13 @@ impl Desktop {
                     snap,
                     true,
                     power.drain_alert_sensitivity,
+                    power.drain_alert_suppress_in_fullscreen,
                     game_pid,
                 ) {
                     crate::shell::alcor_runtime::show_drain_alert_toast(&self.host, ev);
                 }
             }
+            crate::shell::alcor_runtime::evaluate_hardware_alerts(&self.host, snap);
             if self.held.settings.alcor.fault_trace.enabled
                 || self.held.settings.alcor.stutter_trace.enabled
             {
@@ -2338,8 +2467,8 @@ impl Desktop {
             extras.y_max_labels = y_max_labels;
             view.update(cx, |view, cx| view.set_gauges(gauges, curves, extras, cx));
         }
-        // While a fullscreen game/video covers the taskbar, skip hidden taskbar monitor GDI redraws.
-        if !alcor_core::qos::is_fullscreen_active() {
+        // While a fullscreen game/video covers the taskbar's own monitor, skip hidden GDI redraws.
+        if !alcor_core::qos::is_fullscreen_on_monitor(crate::shell::taskbar_monitor_hmon()) {
             self.refresh_taskbar_monitor();
         }
         self.monitors.heat.sweep(std::time::Instant::now());

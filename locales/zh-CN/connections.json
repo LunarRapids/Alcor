@@ -4,11 +4,38 @@
       "label": "全部"
     },
     "listen": {
-      "label": "监听"
+      "label": "仅监听"
+    },
+    "external": {
+      "label": "对外开放"
     },
     "established": {
       "label": "已连接"
     }
+  },
+  "exposure": {
+    "loopback": "仅本机",
+    "loopbackTip": "仅绑定在本机回环地址（127.0.0.1 / ::1），局域网与外部设备无法连接此端口",
+    "external": "对外开放",
+    "externalTip": "绑定在所有网卡或局域网地址，防火墙放行时可被局域网或外部设备访问"
+  },
+  "firewall": {
+    "manageBtn": "已禁网程序",
+    "manageBtnCount": "已禁网程序 ({count})",
+    "filterBlocked": "仅显示已禁网程序的连接",
+    "dialogTitle": "已禁止联网的程序",
+    "dialogDesc": "以下程序由 Alcor 通过 Windows 防火墙同时阻止出站与入站连接；恢复联网后立即生效。",
+    "disabledBanner": "Windows 防火墙当前已关闭，以下禁网规则暂不生效。",
+    "empty": "当前没有被 Alcor 禁止联网的程序。",
+    "unblock": "恢复联网",
+    "blockAction": "禁止此程序联网",
+    "unblockAction": "恢复此程序联网",
+    "blockedToast": "已通过 Windows 防火墙禁止 {name} 联网（出站 + 入站）",
+    "unblockedToast": "已恢复 {name} 联网权限",
+    "needAdmin": "修改 Windows 防火墙规则需要管理员权限，请以管理员身份运行 Alcor。",
+    "protected": "系统核心进程与 Alcor 自身不允许禁止联网。",
+    "disabled": "Windows 防火墙当前已关闭，禁止联网不会生效，请先在系统设置中开启防火墙。",
+    "failed": "防火墙操作失败：{error}"
   },
   "protocolFilter": {
     "tcp": "TCP",
@@ -18,6 +45,7 @@
   },
   "state": {
     "listen": "监听",
+    "bound": "已绑定",
     "established": "已连接",
     "synSent": "正在连接",
     "synReceived": "正在接受",

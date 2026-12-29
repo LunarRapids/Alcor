@@ -280,6 +280,28 @@ pub(in crate::frontend) enum FrontendAction {
     /// A process dialog for what is selected: the rows picked together, else
     /// the selected row (`open_selected_action`).
     SelectedDialog(&'static str),
+    /// Toggles the "muted processes only" quick filter on the Processes page.
+    ToggleProcessFilterMuted,
+    /// Toggles the "network-blocked processes only" quick filter on the Processes page.
+    ToggleProcessFilterBlocked,
+    /// Toggles the "network-blocked apps only" quick filter on the Connections page.
+    ToggleConnectionFilterBlocked,
+    /// Toggles WASAPI per-application mute for a process or process group.
+    ToggleProcessMute {
+        pids: Vec<u32>,
+        exe_path: Option<String>,
+        name: String,
+    },
+    /// Blocks an application's outbound & inbound traffic via Windows Firewall.
+    BlockProcessNetwork {
+        exe_path: String,
+        name: String,
+    },
+    /// Removes Alcor's Windows Firewall block rules for an application.
+    UnblockProcessNetwork {
+        exe_path: String,
+        name: String,
+    },
     ExportTableCsv,
     CloseOverlay,
     Confirm,
@@ -649,6 +671,16 @@ impl Desktop {
                 picking_window: false,
                 pending_window_pick: None,
                 picked_window_hwnd: None,
+                filter_muted: false,
+                filter_blocked: false,
+                audio_summary: Default::default(),
+                audio_summary_at: None,
+                audio_summary_pending: false,
+                blocked_apps: Vec::new(),
+                blocked_exe_keys: HashSet::new(),
+                blocked_loaded: false,
+                blocked_apps_pending: false,
+                firewall_enabled: true,
             },
             net_lists: state::NetworkListState {
                 services: None,
@@ -660,6 +692,7 @@ impl Desktop {
                 owners_sequence: None,
                 connection_view,
                 connection_folds,
+                connection_filter_blocked: false,
                 connection_rows: None,
                 connection_build: 0,
                 connection_building: None,
@@ -881,8 +914,21 @@ impl Desktop {
                         w.is_visible().unwrap_or(false) && !w.is_minimized().unwrap_or(false)
                     });
                     if visible {
-                        this.tick_ui(window, cx);
                         this.hidden_since = None;
+                        let occluded = this.options.fixture.is_none()
+                            && !window.is_window_active()
+                            && this
+                                .host
+                                .hwnd()
+                                .is_some_and(crate::activation::is_main_fully_occluded);
+                        if occluded {
+                            if !this.overlay.toasts.is_empty() {
+                                this.tick_ui(window, cx);
+                                return Duration::from_millis(250);
+                            }
+                            return Duration::from_millis(1000);
+                        }
+                        this.tick_ui(window, cx);
                         if this.last_poll.elapsed() >= this.poll_interval() {
                             this.last_poll = Instant::now();
                             this.poll_page(window, cx);
@@ -945,7 +991,11 @@ impl Desktop {
                 }
             });
         }
-        this.poll_page(window, cx);
+        if !options.hidden {
+            this.poll_page(window, cx);
+        } else {
+            this.last_poll = Instant::now() - this.poll_interval();
+        }
         this.apply_motion(cx);
         this
     }

@@ -337,12 +337,45 @@ impl Desktop {
                     let pressed = event.pressed_button == Some(MouseButton::Left);
                     desktop.update(cx, |this, cx| this.spin_track(over, pressed, window, cx));
                 });
+                let touch_owner = owner.clone();
                 window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
                     if phase != DispatchPhase::Capture || event.button != MouseButton::Left {
                         return;
                     }
                     if let Some(desktop) = held(&owner, cx) {
                         desktop.update(cx, |this, cx| this.spin_release(window, cx));
+                    }
+                });
+                window.on_mouse_event(move |event: &TouchDragEvent, phase, window, cx| {
+                    match event.phase {
+                        TouchPhase::Started if phase == DispatchPhase::Bubble => {
+                            if !bounds.contains(&event.start_position) {
+                                return;
+                            }
+                            window.prevent_default();
+                            let up = event.start_position.y < bounds.center().y;
+                            let _ = touch_owner.update(cx, |this, cx| {
+                                this.spin_press(setting, up, window, cx);
+                            });
+                        }
+                        TouchPhase::Moved if phase == DispatchPhase::Capture => {
+                            if let Some(desktop) = held(&touch_owner, cx) {
+                                let over = bounds
+                                    .contains(&event.position)
+                                    .then(|| event.position.y < bounds.center().y);
+                                desktop.update(cx, |this, cx| {
+                                    this.spin_track(over, true, window, cx);
+                                });
+                            }
+                        }
+                        TouchPhase::Ended | TouchPhase::Cancelled
+                            if phase == DispatchPhase::Capture =>
+                        {
+                            if let Some(desktop) = held(&touch_owner, cx) {
+                                desktop.update(cx, |this, cx| this.spin_release(window, cx));
+                            }
+                        }
+                        _ => {}
                     }
                 });
             },

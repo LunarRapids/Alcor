@@ -19,6 +19,7 @@ use windows::Win32::Graphics::Gdi::{
     MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint, MonitorFromRect, MonitorFromWindow,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
+use windows::Win32::UI::Input::Pointer::{GetPointerInfo, GetPointerType, POINTER_INFO};
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -223,6 +224,38 @@ pub(crate) fn install(window: &gpui_kit::gpui::Window) -> super::WindowHandle {
     super::WindowHandle(hwnd)
 }
 
+#[derive(Clone, Copy)]
+struct TouchPress {
+    pointer_id: u32,
+    pointer: POINT,
+    origin: POINT,
+    moved: bool,
+}
+
+static TOUCH_PRESS: Mutex<Option<TouchPress>> = Mutex::new(None);
+
+fn touch_screen_point(w: WPARAM, l: LPARAM) -> Option<(u32, POINT)> {
+    let pid = (w.0 & 0xFFFF) as u32;
+    let mut kind = POINTER_INPUT_TYPE::default();
+    if unsafe { GetPointerType(pid, &mut kind) }.is_err() || kind != PT_TOUCH {
+        return None;
+    }
+    let mut info = POINTER_INFO::default();
+    let pt = if unsafe { GetPointerInfo(pid, &mut info) }.is_ok() {
+        if info.ptPixelLocationRaw.x != 0 || info.ptPixelLocationRaw.y != 0 {
+            info.ptPixelLocationRaw
+        } else {
+            info.ptPixelLocation
+        }
+    } else {
+        POINT {
+            x: (l.0 & 0xFFFF) as i16 as i32,
+            y: ((l.0 >> 16) & 0xFFFF) as i16 as i32,
+        }
+    };
+    Some((pid, pt))
+}
+
 unsafe extern "system" fn procedure(
     hwnd: HWND,
     message: u32,
@@ -242,8 +275,92 @@ unsafe extern "system" fn procedure(
         WM_SETCURSOR if CLICK_THROUGH.load(Ordering::Relaxed) => {
             return LRESULT(0);
         }
-        // Clicks leave the active window active.
+        // Clicks and touches leave the active window active.
         WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
+        WM_POINTERACTIVATE => return LRESULT(PA_NOACTIVATE as isize),
+        WM_POINTERDOWN
+            if !LOCKED.load(Ordering::Relaxed) && !CLICK_THROUGH.load(Ordering::Relaxed) =>
+        {
+            if let Some((pid, pt)) = touch_screen_point(w, l) {
+                let mut guard = TOUCH_PRESS.lock().unwrap_or_else(|e| e.into_inner());
+                if guard.is_some() {
+                    // Ignore secondary finger while primary drag/tap is active.
+                    return LRESULT(0);
+                }
+                hover::pressed();
+                let origin = client_origin(hwnd);
+                *guard = Some(TouchPress {
+                    pointer_id: pid,
+                    pointer: pt,
+                    origin,
+                    moved: false,
+                });
+                return LRESULT(0);
+            }
+        }
+        WM_POINTERUPDATE
+            if !LOCKED.load(Ordering::Relaxed) && !CLICK_THROUGH.load(Ordering::Relaxed) =>
+        {
+            if let Some((pid, now)) = touch_screen_point(w, l) {
+                let mut guard = TOUCH_PRESS.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(press) = guard.as_mut()
+                    && press.pointer_id == pid
+                {
+                    let (dx, dy) = (now.x - press.pointer.x, now.y - press.pointer.y);
+                    let (tx, ty) = drag_threshold();
+                    if press.moved || dx.abs() >= tx.max(6) || dy.abs() >= ty.max(6) {
+                        press.moved = true;
+                        let origin = press.origin;
+                        drop(guard);
+                        let mut client = RECT::default();
+                        let _ = unsafe { GetClientRect(hwnd, &mut client) };
+                        let (x, y) = inside(
+                            origin.x + dx,
+                            origin.y + dy,
+                            client.right,
+                            client.bottom,
+                            work_area(now.x, now.y),
+                        );
+                        move_client(hwnd, x, y);
+                    }
+                    return LRESULT(0);
+                }
+            }
+        }
+        WM_POINTERUP | WM_POINTERCAPTURECHANGED => {
+            let pid = (w.0 & 0xFFFF) as u32;
+            let cancelled = message == WM_POINTERCAPTURECHANGED || ((w.0 >> 16) & 0x8000) != 0;
+            let taken = {
+                let mut guard = TOUCH_PRESS.lock().unwrap_or_else(|e| e.into_inner());
+                if guard.is_some_and(|p| p.pointer_id == pid) {
+                    guard.take()
+                } else {
+                    None
+                }
+            };
+            if let Some(press) = taken {
+                if press.moved {
+                    emit_moved_with_anchor(hwnd);
+                } else if !cancelled {
+                    // Replay non-drag tap as a click so interactive Desk Monitor controls receive it.
+                    let mut client_pt = press.pointer;
+                    let _ = unsafe {
+                        windows::Win32::Graphics::Gdi::ScreenToClient(hwnd, &mut client_pt)
+                    };
+                    let l_client = LPARAM(
+                        ((client_pt.x as i16 as u16) as isize)
+                            | (((client_pt.y as i16 as u16) as isize) << 16),
+                    );
+                    REPLAYING_CLICK.store(true, Ordering::Release);
+                    unsafe {
+                        let _ = DefSubclassProc(hwnd, WM_LBUTTONDOWN, WPARAM(1), l_client);
+                        let _ = DefSubclassProc(hwnd, WM_LBUTTONUP, WPARAM(0), l_client);
+                    }
+                    REPLAYING_CLICK.store(false, Ordering::Release);
+                }
+                return LRESULT(0);
+            }
+        }
         WM_LBUTTONDOWN => {
             if REPLAYING_CLICK.load(Ordering::Acquire) {
                 return unsafe { DefSubclassProc(hwnd, message, w, l) };
@@ -298,8 +415,10 @@ unsafe extern "system" fn procedure(
                 return unsafe { DefSubclassProc(hwnd, message, w, l) };
             }
             let press = PRESS.lock().unwrap_or_else(|e| e.into_inner()).take();
-            unsafe {
-                let _ = ReleaseCapture();
+            if press.is_some() {
+                unsafe {
+                    let _ = ReleaseCapture();
+                }
             }
             match press {
                 Some(press) if press.moved => {
@@ -351,16 +470,21 @@ unsafe extern "system" fn procedure(
                 let mut client = RECT::default();
                 let _ = unsafe { GetClientRect(hwnd, &mut client) };
                 if client.right > 0 && client.bottom > 0 {
-                    let work = work_area(origin.x + client.right / 2, origin.y);
+                    let work = work_area(origin.x + client.right / 2, origin.y + client.bottom / 2);
                     let (x, y) = inside(origin.x, origin.y, client.right, client.bottom, work);
                     if (x, y) != (origin.x, origin.y) {
                         move_client(hwnd, x, y);
+                        // Avoid overwriting saved desktop position during temporary fullscreen resolution changes.
+                        if !alcor_core::qos::is_fullscreen_active() {
+                            emit_moved_with_anchor(hwnd);
+                        }
                     }
                 }
             }
         }
         WM_NCDESTROY => {
             *PRESS.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            *TOUCH_PRESS.lock().unwrap_or_else(|e| e.into_inner()) = None;
             let _ = DESK_HWND.compare_exchange(
                 hwnd.0 as isize,
                 0,
@@ -490,6 +614,8 @@ pub fn place_anchored(
             let mon = unsafe { MonitorFromRect(&rect, MONITOR_DEFAULTTONULL) };
             if !mon.is_invalid() {
                 monitor_work(mon)
+            } else if let Some((cx, cy, cw, ch)) = current {
+                work_area(cx + cw / 2, cy + ch / 2)
             } else {
                 monitor_work(unsafe { MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY) })
             }
@@ -900,10 +1026,11 @@ unsafe fn find_overlapping_blocker_above(hwnd: HWND) -> Option<HWND> {
                 if overlaps {
                     let mut cls = [0u16; 64];
                     let n = unsafe { GetClassNameW(prev, &mut cls) } as usize;
-                    let exempt_transient = utf16_matches_any(
-                        &cls[..n],
-                        &[
-                            b"AlcorDCompPopupClass",
+                    let exempt_transient = super::flyout::is_active_flyout(prev.0 as isize)
+                        || utf16_matches_any(
+                            &cls[..n],
+                            &[
+                                b"AlcorDCompPopupClass",
                             b"AlcorMediaFlyoutPopup",
                             b"AlcorMediaTaskbarWidget",
                             b"AlcorTaskbarMonitor",

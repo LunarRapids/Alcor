@@ -90,6 +90,8 @@ impl Desktop {
         } else if self.nav.page == Page::Processes {
             if let Some(snapshot) = self.snapshot.as_ref() {
                 let users = self.user_groups();
+                let filtering = self.process.filter_muted || self.process.filter_blocked;
+                let empty_folds = HashSet::new();
                 model::process_rows(
                     snapshot,
                     model::ProcessOptions {
@@ -99,12 +101,20 @@ impl Desktop {
                         descending: self.process.sorts.processes.1,
                         expanded: &self.process.expanded,
                         tree_expanded: &self.process.tree_expanded,
-                        sections: &self.process.sections,
+                        sections: if filtering {
+                            &empty_folds
+                        } else {
+                            &self.process.sections
+                        },
                         hosted: &self.hosted_services(),
                         visibility: self.visibility_rules(Page::Processes).as_ref(),
                         users: users.as_ref(),
-                        user_folds: &self.process.user_folds,
-                        open: false,
+                        user_folds: if filtering {
+                            &empty_folds
+                        } else {
+                            &self.process.user_folds
+                        },
+                        open: filtering && self.process.view == ProcessView::Tree,
                     },
                 )
             } else {
@@ -151,6 +161,39 @@ impl Desktop {
         };
         // The other lists come with their marks, pinned rows first.
         if self.nav.page == Page::Processes {
+            if self.process.filter_muted || self.process.filter_blocked {
+                let want_muted = self.process.filter_muted;
+                let want_blocked = self.process.filter_blocked;
+                let mut filtered = Vec::with_capacity(rows.len());
+                let mut pending_user: Option<Row> = None;
+                let mut pending_section: Option<Row> = None;
+                for mut row in rows {
+                    if row.user.is_some() {
+                        pending_user = Some(row);
+                        pending_section = None;
+                        continue;
+                    }
+                    if row.section.is_some() {
+                        pending_section = Some(row);
+                        continue;
+                    }
+                    let matches_muted = !want_muted || self.row_is_muted(&row);
+                    let matches_blocked = !want_blocked || self.row_is_net_blocked(&row);
+                    if matches_muted && matches_blocked {
+                        if let Some(u) = pending_user.take() {
+                            filtered.push(u);
+                        }
+                        if let Some(sec) = pending_section.take() {
+                            filtered.push(sec);
+                        }
+                        if self.process.view == ProcessView::Tree {
+                            row.depth = 0;
+                        }
+                        filtered.push(row);
+                    }
+                }
+                rows = filtered;
+            }
             self.mark_rows(&mut rows);
             // A search, a fold or another order leaves the measured list as
             // it is; another view or grouping builds it again.

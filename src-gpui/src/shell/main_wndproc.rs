@@ -2,12 +2,25 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 static TEMP_MAIN_TOPMOST: AtomicBool = AtomicBool::new(false);
+static USER_ALWAYS_ON_TOP: AtomicBool = AtomicBool::new(false);
 static DESK_DESIGNER_DIRTY: AtomicBool = AtomicBool::new(false);
+
+/// Records whether the user explicitly pinned Alcor's main window via the titlebar
+/// keep-on-top button so `WM_KILLFOCUS` never strips an intentional user pin.
+pub(crate) fn set_user_always_on_top(on: bool) {
+    USER_ALWAYS_ON_TOP.store(on, Ordering::Release);
+    if on {
+        TEMP_MAIN_TOPMOST.store(false, Ordering::Release);
+    }
+}
 
 /// Temporarily lifts Alcor's main window into the topmost band when the user pins an external
 /// window, recording `TEMP_MAIN_TOPMOST` so `WM_KILLFOCUS` reliably restores `HWND_NOTOPMOST`
 /// instead of trapping Alcor permanently topmost.
 pub(crate) fn lift_main_temporarily_topmost(hwnd: HWND) {
+    if USER_ALWAYS_ON_TOP.load(Ordering::Acquire) {
+        return;
+    }
     let ex = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) } as u32;
     if (ex & WS_EX_TOPMOST.0) == 0 {
         TEMP_MAIN_TOPMOST.store(true, Ordering::Release);
@@ -34,6 +47,33 @@ pub(crate) fn set_desk_designer_dirty(dirty: bool) {
 /// window should pause and ask the user about unsaved layout changes.
 pub(crate) fn desk_designer_is_dirty() -> bool {
     DESK_DESIGNER_DIRTY.load(Ordering::Acquire)
+}
+
+const WTS_REMOTE_CONNECT: u32 = 0x3;
+const WTS_REMOTE_DISCONNECT: u32 = 0x4;
+
+/// Filters `WM_SETTINGCHANGE` broadcasts so unrelated system broadcasts ("Environment",
+/// "intl", "Policy") never trigger WinRT accent lookups or media-widget redraws.
+fn is_theme_setting_change(lparam: LPARAM) -> bool {
+    if lparam.0 == 0 {
+        return true;
+    }
+    let ptr = lparam.0 as *const u16;
+    let mut len = 0usize;
+    unsafe {
+        while len < 64 && *ptr.add(len) != 0 {
+            len += 1;
+        }
+        let slice = std::slice::from_raw_parts(ptr, len);
+        let eq = |ascii: &[u8]| {
+            slice.len() == ascii.len()
+                && slice
+                    .iter()
+                    .zip(ascii.iter())
+                    .all(|(&w, &b)| w == u16::from(b))
+        };
+        eq(b"ImmersiveColorSet") || eq(b"WindowsThemeElement")
+    }
 }
 
 use alcor_core::tr;
@@ -645,39 +685,45 @@ pub(super) unsafe extern "system" fn procedure(
                 }
             }
         }
+        if message == WM_ACTIVATE && (w.0 & 0xffff) == WA_INACTIVE as usize {
+            if TEMP_MAIN_TOPMOST.swap(false, Ordering::AcqRel)
+                && !USER_ALWAYS_ON_TOP.load(Ordering::Acquire)
+            {
+                crate::activation::lower_behind_foreground(hwnd, HWND(l.0 as _));
+            }
+        }
         if message == WM_KILLFOCUS {
             app.emit(HostEvent::Blur);
-            if TEMP_MAIN_TOPMOST.swap(false, Ordering::AcqRel) {
-                let _ = unsafe {
-                    SetWindowPos(
-                        hwnd,
-                        Some(HWND_NOTOPMOST),
-                        0,
-                        0,
-                        0,
-                        0,
-                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-                    )
-                };
+            if TEMP_MAIN_TOPMOST.swap(false, Ordering::AcqRel)
+                && !USER_ALWAYS_ON_TOP.load(Ordering::Acquire)
+            {
+                crate::activation::lower_behind_foreground(hwnd, HWND::default());
             }
         }
         if message == WM_WTSSESSION_CHANGE {
             match w.0 as u32 {
                 WTS_SESSION_LOCK => {
-                    super::alcor_runtime::cancel_record_countdown(None);
+                    super::alcor_runtime::cancel_record_countdown(Some(app));
                 }
                 WTS_SESSION_UNLOCK => {
-                    // Wake sampler (from 600s lock-screen sleep) and game automation immediately.
+                    // Wake sampler (from 600s lock-screen sleep), game automation, and media widget immediately.
                     app.app().sampler.send(Control::Refresh);
-                    super::alcor_runtime::notify_game_auto();
+                    super::alcor_runtime::on_session_unlock();
                     if let Some(monitor) = RUNTIME.taskbar.lock().unwrap().as_ref() {
                         monitor.power_changed();
                     }
                 }
+                WTS_REMOTE_CONNECT => {
+                    super::alcor_runtime::on_remote_session_change(app, true);
+                }
+                WTS_REMOTE_DISCONNECT => {
+                    super::alcor_runtime::on_remote_session_change(app, false);
+                }
                 _ => {}
             }
         }
-        if message == WM_SETTINGCHANGE || message == 0x0320
+        if message == 0x0320
+            || (message == WM_SETTINGCHANGE && is_theme_setting_change(l))
         /* WM_DWMCOLORIZATIONCOLORCHANGED */
         {
             sync_system_theme(app);
@@ -692,6 +738,13 @@ pub(super) unsafe extern "system" fn procedure(
         }
         if message == WM_POWERBROADCAST {
             super::alcor_runtime::handle_power_broadcast_event(app, w.0 as u32, l.0);
+            if matches!(
+                w.0 as u32,
+                PBT_POWERSETTINGCHANGE | PBT_APMRESUMEAUTOMATIC | PBT_APMRESUMESUSPEND
+            ) && let Some(monitor) = RUNTIME.taskbar.lock().unwrap().as_ref()
+            {
+                monitor.power_changed();
+            }
         }
         // Cleanly release DXGI/WASAPI & temp replay segments and mark clean shutdown on logoff/shutdown
         // without clearing the persisted `alcor.replay.enabled` state.

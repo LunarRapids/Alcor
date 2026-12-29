@@ -11,16 +11,25 @@ pub fn sanitize_user_paths(input: &str) -> String {
     if let Ok(profile) = std::env::var("USERPROFILE") {
         let p = profile.trim();
         if p.len() >= 6 {
-            out = replace_case_insensitive(&out, p, "%USERPROFILE%");
+            // Match JSON double-escaped (`\\\\`), JSON single-escaped (`\\`), raw (`\`), and `/` forms.
+            let esc4 = p.replace('\\', "\\\\\\\\");
+            let esc2 = p.replace('\\', "\\\\");
             let fwd = p.replace('\\', "/");
+            out = replace_case_insensitive(&out, &esc4, "%USERPROFILE%");
+            out = replace_case_insensitive(&out, &esc2, "%USERPROFILE%");
+            out = replace_case_insensitive(&out, p, "%USERPROFILE%");
             out = replace_case_insensitive(&out, &fwd, "%USERPROFILE%");
         }
     }
     if let Ok(user) = std::env::var("USERNAME") {
         let u = user.trim();
         if u.len() >= 2 {
+            let pat_bs4 = format!("\\\\\\\\Users\\\\\\\\{u}\\\\\\\\");
+            let pat_bs2 = format!("\\\\Users\\\\{u}\\\\");
             let pat_bs = format!("\\Users\\{u}\\");
             let pat_fs = format!("/Users/{u}/");
+            out = replace_case_insensitive(&out, &pat_bs4, "\\\\\\\\Users\\\\\\\\%USERNAME%\\\\\\\\");
+            out = replace_case_insensitive(&out, &pat_bs2, "\\\\Users\\\\%USERNAME%\\\\");
             out = replace_case_insensitive(&out, &pat_bs, "\\Users\\%USERNAME%\\");
             out = replace_case_insensitive(&out, &pat_fs, "/Users/%USERNAME%/");
         }
@@ -183,9 +192,31 @@ impl ZipBuilder {
             let _ = std::fs::create_dir_all(parent);
         }
         let bytes = self.finish();
-        let mut f = std::fs::File::create(path)?;
-        f.write_all(&bytes)?;
-        f.flush()?;
+        let pid = std::process::id();
+        let ts = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let mut tmp_name = path
+            .file_name()
+            .map(|n| n.to_os_string())
+            .unwrap_or_else(|| std::ffi::OsString::from("export.zip"));
+        tmp_name.push(format!(".{pid}.{ts}.tmp"));
+        let tmp = path.with_file_name(tmp_name);
+        let write_res = (|| -> std::io::Result<()> {
+            let mut f = std::fs::File::create(&tmp)?;
+            f.write_all(&bytes)?;
+            f.sync_all()?;
+            Ok(())
+        })();
+        if let Err(err) = write_res {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(err);
+        }
+        if let Err(err) = std::fs::rename(&tmp, path) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(err);
+        }
         Ok(bytes.len())
     }
 }

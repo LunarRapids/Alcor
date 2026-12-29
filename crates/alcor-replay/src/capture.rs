@@ -93,6 +93,12 @@ float4 ps_main(float4 sv_pos : SV_Position) : SV_Target {
             float3 w = sdr_to_target(float3(1.0, 1.0, 1.0));
             return float4(w, 1.0);
         } else {
+            // In HDR10 PQ mode, cap monochrome XOR inversion at PQ SDR white (~0.58) so an
+            // inverted I-beam cursor over black never flashes at 10,000-nit peak luminance.
+            if (is_hdr10 != 0u) {
+                float3 lim = sdr_to_target(float3(1.0, 1.0, 1.0));
+                return float4(abs(lim - saturate(bg.rgb)), 1.0);
+            }
             return float4(1.0 - saturate(bg.rgb), 1.0);
         }
     }
@@ -1068,24 +1074,14 @@ impl DxgiDuplicator {
         &mut self,
         fresh_src: Option<&ID3D11Texture2D>,
     ) -> anyhow::Result<(u32, u32)> {
-        let vp_dev = self
-            .vp_device
-            .as_ref()
-            .ok_or_else(|| anyhow::anyhow!("vp_dev missing"))?
-            .clone();
-        let vp_enum = self
-            .vp_enum
-            .as_ref()
-            .ok_or_else(|| anyhow::anyhow!("vp_enum missing"))?
-            .clone();
-
         unsafe {
             let (raw_w, raw_h, frame_fmt, rot_now) = if let Some(src) = fresh_src {
                 let mut sdesc = D3D11_TEXTURE2D_DESC::default();
                 src.GetDesc(&mut sdesc);
-                let r = if (self.rotation == 1 || self.rotation == 3)
-                    && sdesc.Width == self.width
-                    && sdesc.Height == self.height
+                let r = if self.cursor_gpu.is_none()
+                    || ((self.rotation == 1 || self.rotation == 3)
+                        && sdesc.Width == self.width
+                        && sdesc.Height == self.height)
                 {
                     0
                 } else {
@@ -1103,6 +1099,27 @@ impl DxgiDuplicator {
             } else {
                 (raw_w, raw_h)
             };
+
+            // If actual acquired frame dimensions differ from VideoProcessor input dimensions,
+            // rebuild the VideoProcessor & output surfaces before creating the input view.
+            if frame_w != self.width || frame_h != self.height {
+                self.width = frame_w;
+                self.height = frame_h;
+                let (ow, oh) = compute_scaled_dimensions(self.width, self.height, self.max_height);
+                self.out_width = ow;
+                self.out_height = oh;
+                self.setup_video_processor()?;
+            }
+            let vp_dev = self
+                .vp_device
+                .as_ref()
+                .ok_or_else(|| anyhow::anyhow!("vp_dev missing"))?
+                .clone();
+            let vp_enum = self
+                .vp_enum
+                .as_ref()
+                .ok_or_else(|| anyhow::anyhow!("vp_enum missing"))?
+                .clone();
 
             if rot_now != 0 {
                 let need_raw = match &self.raw_tex {
@@ -1212,6 +1229,22 @@ impl DxgiDuplicator {
                     Some((frame_w, frame_h, frame_fmt, desk_tex, desk_srv, desk_rtv));
                 self.src_copy_tex =
                     Some((frame_w, frame_h, frame_fmt, copy_tex, copy_rtv, in_view));
+                // Match VideoProcessor input color space to the ACTUAL acquired DXGI texture format
+                // (e.g. if DuplicateOutput1 fell back to BGRA8 on an HDR display, do not tag input as PQ2020).
+                if let (Some(vp_ctx), Some(vp)) = (&self.vp_context, &self.vp)
+                    && let Ok(vp_ctx1) = vp_ctx.cast::<ID3D11VideoContext1>()
+                {
+                    let in_cs = if frame_fmt == DXGI_FORMAT_R10G10B10A2_UNORM {
+                        DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020
+                    } else if frame_fmt
+                        == windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R16G16B16A16_FLOAT
+                    {
+                        windows::Win32::Graphics::Dxgi::Common::DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709
+                    } else {
+                        DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709
+                    };
+                    vp_ctx1.VideoProcessorSetStreamColorSpace1(vp, 0, in_cs);
+                }
             }
 
             let (desk_tex, desk_rtv) = {
@@ -1229,7 +1262,9 @@ impl DxgiDuplicator {
                 (c.3.clone(), c.4.clone())
             };
 
-            let draw_cursor = self.capture_cursor && self.pointer.visible && self.pointer.has_shape;
+            // Keep `desk_tex` populated whenever cursor capture is enabled so a cursor that
+            // appears later over a static desktop never composites onto stale/empty `desk_tex`.
+            let keep_clean_desk = self.capture_cursor;
             if let Some(src) = fresh_src {
                 self.prev_cursor_rect = None;
                 if rot_now != 0
@@ -1237,7 +1272,7 @@ impl DxgiDuplicator {
                         (&self.raw_tex, &self.cursor_gpu)
                 {
                     self.context.CopyResource(rtex, src);
-                    if draw_cursor {
+                    if keep_clean_desk {
                         gpu.rotate_into(
                             &self.context,
                             rsrv,
@@ -1263,12 +1298,12 @@ impl DxgiDuplicator {
                         );
                         self.has_desktop_frame = false;
                     }
-                } else if draw_cursor {
+                } else if keep_clean_desk {
                     self.context.CopyResource(&desk_tex, src);
                     self.has_desktop_frame = true;
                     self.context.CopyResource(&copy_tex, &desk_tex);
                 } else {
-                    // Fast path for landscape 3D/FPS games with hidden cursor: single GPU CopyResource.
+                    // Fast path for landscape 3D/FPS games with cursor capture off: single GPU CopyResource.
                     self.context.CopyResource(&copy_tex, src);
                     self.has_desktop_frame = false;
                 }

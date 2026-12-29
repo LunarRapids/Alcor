@@ -8,10 +8,10 @@ mod pressure_tests;
 use windows::{
     Win32::{
         Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM},
-        Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute},
+        Graphics::Dwm::{DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute},
         System::{
             StationsAndDesktops::{EnumDesktopWindows, GetThreadDesktop},
-            Threading::GetCurrentThreadId,
+            Threading::{GetCurrentProcessId, GetCurrentThreadId},
         },
         UI::{
             Input::KeyboardAndMouse::SetFocus,
@@ -91,11 +91,134 @@ pub(crate) fn covered(hwnd: HWND) -> bool {
     covered_by(hwnd, false)
 }
 
+static OCCLUSION_CACHE: std::sync::Mutex<Option<(isize, std::time::Instant, bool)>> =
+    std::sync::Mutex::new(None);
+
+/// Invalidates the cached occlusion state so window activation or uncover resumes immediately.
+pub(crate) fn invalidate_occlusion_cache() {
+    if let Ok(mut guard) = OCCLUSION_CACHE.lock() {
+        *guard = None;
+    }
+}
+
+fn visible_window_bounds(hwnd: HWND) -> Option<RECT> {
+    let mut rect = RECT::default();
+    let got_dwm = unsafe {
+        DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_EXTENDED_FRAME_BOUNDS,
+            (&mut rect as *mut RECT).cast(),
+            std::mem::size_of::<RECT>() as u32,
+        )
+    }
+    .is_ok();
+    if got_dwm {
+        return Some(rect);
+    }
+    unsafe { GetWindowRect(hwnd, &mut rect) }.ok().map(|_| rect)
+}
+
+/// Returns `true` only when `hwnd` is 100% covered by at least one opaque,
+/// non-layered, visible window above it in z-order. Cached for 350 ms so
+/// calling from high-frequency animation schedulers costs near-zero CPU.
+pub(crate) fn is_main_fully_occluded(hwnd: HWND) -> bool {
+    use std::time::{Duration, Instant};
+
+    let raw = hwnd.0 as isize;
+    if raw == 0 {
+        return false;
+    }
+    let now = Instant::now();
+    if let Ok(guard) = OCCLUSION_CACHE.lock()
+        && let Some((cached_raw, at, val)) = *guard
+        && cached_raw == raw
+        && now.duration_since(at) < Duration::from_millis(350)
+    {
+        return val;
+    }
+
+    let Some(target) = visible_window_bounds(hwnd) else {
+        return false;
+    };
+    let width = i64::from(target.right) - i64::from(target.left);
+    let height = i64::from(target.bottom) - i64::from(target.top);
+    if width <= 0 || height <= 0 {
+        return false;
+    }
+
+    struct FullCover {
+        target: HWND,
+        bounds: RECT,
+        occluded: bool,
+    }
+    unsafe extern "system" fn visit_full(candidate: HWND, context: LPARAM) -> BOOL {
+        let state = unsafe { &mut *(context.0 as *mut FullCover) };
+        if candidate == state.target {
+            return false.into();
+        }
+        unsafe {
+            if !IsWindowVisible(candidate).as_bool() || IsIconic(candidate).as_bool() {
+                return true.into();
+            }
+            let style = GetWindowLongPtrW(candidate, GWL_EXSTYLE) as u32;
+            // Ignore tool windows, layered/translucent overlays, click-through HUDs, and
+            // DirectComposition-only windows that may contain transparent margins.
+            if style
+                & (WS_EX_TOOLWINDOW.0
+                    | WS_EX_LAYERED.0
+                    | WS_EX_TRANSPARENT.0
+                    | WS_EX_NOREDIRECTIONBITMAP.0)
+                != 0
+            {
+                return true.into();
+            }
+            if GetAncestor(candidate, GA_ROOTOWNER) == state.target {
+                return true.into();
+            }
+            let mut cloak = 0u32;
+            let _ =
+                DwmGetWindowAttribute(candidate, DWMWA_CLOAKED, (&mut cloak as *mut u32).cast(), 4);
+            if cloak != 0 {
+                return true.into();
+            }
+            if let Some(bounds) = visible_window_bounds(candidate)
+                && bounds.left <= state.bounds.left
+                && bounds.top <= state.bounds.top
+                && bounds.right >= state.bounds.right
+                && bounds.bottom >= state.bounds.bottom
+            {
+                state.occluded = true;
+                return false.into();
+            }
+        }
+        true.into()
+    }
+
+    let mut search = FullCover {
+        target: hwnd,
+        bounds: target,
+        occluded: false,
+    };
+    unsafe {
+        let desktop = GetThreadDesktop(GetCurrentThreadId()).ok();
+        let _ = EnumDesktopWindows(
+            desktop,
+            Some(visit_full),
+            LPARAM(&mut search as *mut FullCover as isize),
+        );
+    }
+    if let Ok(mut guard) = OCCLUSION_CACHE.lock() {
+        *guard = Some((raw, now, search.occluded));
+    }
+    search.occluded
+}
+
 /// Whether a window above `hwnd` covers it: a topmost one (`topmost`),
 /// or an application's ordinary one.
 fn covered_by(hwnd: HWND, topmost: bool) -> bool {
     struct Search {
         target: HWND,
+        self_pid: u32,
         bounds: RECT,
         topmost: bool,
         found: bool,
@@ -119,6 +242,15 @@ fn covered_by(hwnd: HWND, topmost: bool) -> bool {
             {
                 return true.into();
             }
+            // Never treat Alcor's own topmost overlays (Desktop Monitor, popups, media flyout)
+            // as an obstructing external window that should elevate the main window to HWND_TOPMOST.
+            if search.topmost {
+                let mut cand_pid = 0u32;
+                GetWindowThreadProcessId(candidate, Some(&mut cand_pid));
+                if cand_pid == search.self_pid {
+                    return true.into();
+                }
+            }
             let mut cloak = 0u32;
             let _ =
                 DwmGetWindowAttribute(candidate, DWMWA_CLOAKED, (&mut cloak as *mut u32).cast(), 4);
@@ -135,6 +267,7 @@ fn covered_by(hwnd: HWND, topmost: bool) -> bool {
     }
     let mut search = Search {
         target: hwnd,
+        self_pid: unsafe { GetCurrentProcessId() },
         bounds: RECT::default(),
         topmost,
         found: false,
@@ -191,6 +324,25 @@ pub(crate) fn clear_temporary(hwnd: HWND) {
     if let Some(state) = state(hwnd) {
         unsafe { (*state).raised.set(false) };
     }
+}
+
+/// Drops `WS_EX_TOPMOST` and places `hwnd` behind the currently active normal
+/// foreground window (so clicking a window underneath Alcor immediately covers Alcor
+/// instead of leaving Alcor at the top of the non-topmost z-order).
+pub(crate) fn lower_behind_foreground(hwnd: HWND, next: HWND) {
+    clear_temporary(hwnd);
+    let insert_after = restore_after(hwnd, next);
+    let _ = unsafe {
+        SetWindowPos(
+            hwnd,
+            Some(insert_after),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+        )
+    };
 }
 
 /// Re-applies temporary topmost elevation if `hwnd` is the foreground window
@@ -264,6 +416,9 @@ unsafe extern "system" fn procedure(
     if message == REQUEST {
         focus(hwnd);
         return LRESULT(0);
+    }
+    if message == WM_ACTIVATE {
+        invalidate_occlusion_cache();
     }
     if message == WM_ACTIVATE && w.0 & 0xffff != WA_INACTIVE as usize {
         raise_if_obstructed(hwnd);

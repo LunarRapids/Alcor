@@ -70,6 +70,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEINPUT, SendInput,
     TME_HOVER, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
 };
+use windows::Win32::UI::Input::Pointer::{GetPointerInfo, GetPointerType, POINTER_INFO};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{PCWSTR, w};
 
@@ -87,6 +88,53 @@ const POWER_CHANGED: u32 = WM_APP + 5;
 /// How often the taskbar's geometry and the shell's window are checked.
 const CHECK: Duration = Duration::from_millis(500);
 const TIMER: usize = 1;
+const TIMER_TOUCH_LONGPRESS: usize = 92;
+const TOUCH_LONGPRESS_MS: u32 = 500;
+const TOUCH_SLOP_PX: i32 = 14;
+
+/// True when the taskbar monitor detail card was opened via a touch tap (Option A),
+/// so `watch_monitor_card` keeps it open until re-tap or tap outside rather than
+/// closing immediately on mouse cursor position.
+static TOUCH_CARD_OPENED: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn touch_card_opened() -> bool {
+    TOUCH_CARD_OPENED.load(Ordering::Acquire)
+}
+
+pub(crate) fn clear_touch_card_opened() {
+    TOUCH_CARD_OPENED.store(false, Ordering::Release);
+}
+
+#[derive(Clone, Copy)]
+struct TouchState {
+    pointer_id: u32,
+    screen_down: POINT,
+    client_down: [i32; 2],
+    moved: bool,
+    long_pressed: bool,
+}
+
+fn taskbar_touch_point(w: WPARAM, l: LPARAM) -> Option<(u32, POINT)> {
+    let pid = (w.0 & 0xFFFF) as u32;
+    let mut kind = POINTER_INPUT_TYPE::default();
+    if unsafe { GetPointerType(pid, &mut kind) }.is_err() || kind != PT_TOUCH {
+        return None;
+    }
+    let mut info = POINTER_INFO::default();
+    let pt = if unsafe { GetPointerInfo(pid, &mut info) }.is_ok() {
+        if info.ptPixelLocationRaw.x != 0 || info.ptPixelLocationRaw.y != 0 {
+            info.ptPixelLocationRaw
+        } else {
+            info.ptPixelLocation
+        }
+    } else {
+        POINT {
+            x: (l.0 & 0xFFFF) as i16 as i32,
+            y: ((l.0 >> 16) & 0xFFFF) as i16 as i32,
+        }
+    };
+    Some((pid, pt))
+}
 
 /// What a pointer on the monitor asks of the main window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -499,6 +547,7 @@ struct Worker {
     settle_until: Option<Instant>,
     sought: Sought,
     z_guard: super::desk::TopmostGuard,
+    touch: Option<TouchState>,
     failed: bool,
 }
 
@@ -749,15 +798,18 @@ unsafe extern "system" fn control_procedure(
                             as isize;
                         alcor_core::qos::is_fullscreen_on_monitor(hmon)
                     });
-                    if blocked_by_fs {
-                        return;
+                    if !blocked_by_fs {
+                        if !worker.test && worker.window.is_none() {
+                            worker.sought.last = None;
+                        }
+                        worker.refresh(Wake::Timer);
                     }
-                    if !worker.test && worker.window.is_none() {
-                        worker.sought.last = None;
-                    }
-                    worker.refresh(Wake::Timer);
                     sync_timer_cadence(hwnd, worker);
                 });
+            } else {
+                // Immediately kill TIMER while display is off or session is locked so the thread
+                // stops waking on stale 6s/15s/150ms ticks.
+                with_worker(|worker| sync_timer_cadence(hwnd, worker));
             }
             LRESULT(0)
         }
@@ -807,9 +859,129 @@ unsafe extern "system" fn window_procedure(
         return super::ignored_pointer(message);
     }
     match message {
-        // A click leaves the active window active, as on the tray icon.
+        // A click or touch leaves the active window active, as on the tray icon.
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+        WM_POINTERACTIVATE => LRESULT(PA_NOACTIVATE as isize),
+        WM_POINTERDOWN => {
+            if let Some((pid, screen_pt)) = taskbar_touch_point(w, l) {
+                let mut client_pt = screen_pt;
+                let _ = unsafe { ScreenToClient(hwnd, &mut client_pt) };
+                let mut started = false;
+                with_worker(|worker| {
+                    if worker.touch.is_none() {
+                        worker.touch = Some(TouchState {
+                            pointer_id: pid,
+                            screen_down: screen_pt,
+                            client_down: [client_pt.x, client_pt.y],
+                            moved: false,
+                            long_pressed: false,
+                        });
+                        started = true;
+                    }
+                });
+                if started {
+                    unsafe {
+                        let _ = SetTimer(Some(hwnd), TIMER_TOUCH_LONGPRESS, TOUCH_LONGPRESS_MS, None);
+                    }
+                }
+                return LRESULT(0);
+            }
+            unsafe { DefWindowProcW(hwnd, message, w, l) }
+        }
+        WM_POINTERUPDATE => {
+            if let Some((pid, screen_pt)) = taskbar_touch_point(w, l) {
+                let mut cancel_timer = false;
+                with_worker(|worker| {
+                    if let Some(ts) = worker.touch.as_mut()
+                        && ts.pointer_id == pid
+                    {
+                        if (screen_pt.x - ts.screen_down.x).abs() > TOUCH_SLOP_PX
+                            || (screen_pt.y - ts.screen_down.y).abs() > TOUCH_SLOP_PX
+                        {
+                            ts.moved = true;
+                            cancel_timer = true;
+                        }
+                    }
+                });
+                if cancel_timer {
+                    unsafe {
+                        let _ = KillTimer(Some(hwnd), TIMER_TOUCH_LONGPRESS);
+                    }
+                }
+                return LRESULT(0);
+            }
+            unsafe { DefWindowProcW(hwnd, message, w, l) }
+        }
+        WM_POINTERUP => {
+            if let Some((pid, _)) = taskbar_touch_point(w, l) {
+                let cancelled = ((w.0 >> 16) & 0x8000) != 0;
+                let mut kill_timer = false;
+                with_worker(|worker| {
+                    if worker.touch.is_some_and(|t| t.pointer_id == pid) {
+                        kill_timer = true;
+                        if let Some(ts) = worker.touch.take()
+                            && !cancelled
+                            && !ts.moved
+                            && !ts.long_pressed
+                        {
+                            if !DISABLE_HOVER_PANEL.load(Ordering::Acquire) {
+                                if TOUCH_CARD_OPENED.load(Ordering::Acquire) {
+                                    TOUCH_CARD_OPENED.store(false, Ordering::Release);
+                                    worker.ask(Action::Leave);
+                                } else {
+                                    TOUCH_CARD_OPENED.store(true, Ordering::Release);
+                                    worker.rested(hwnd, ts.client_down);
+                                }
+                            } else if !DISABLE_LEFT_CLICK.load(Ordering::Acquire) {
+                                worker.ask(Action::Toggle);
+                            }
+                        }
+                    }
+                });
+                if kill_timer {
+                    unsafe {
+                        let _ = KillTimer(Some(hwnd), TIMER_TOUCH_LONGPRESS);
+                    }
+                }
+                return LRESULT(0);
+            }
+            unsafe { DefWindowProcW(hwnd, message, w, l) }
+        }
+        WM_POINTERCAPTURECHANGED => {
+            let pid = (w.0 & 0xFFFF) as u32;
+            let mut kill_timer = false;
+            with_worker(|worker| {
+                if worker.touch.is_some_and(|t| t.pointer_id == pid) {
+                    worker.touch = None;
+                    kill_timer = true;
+                }
+            });
+            if kill_timer {
+                unsafe {
+                    let _ = KillTimer(Some(hwnd), TIMER_TOUCH_LONGPRESS);
+                }
+            }
+            LRESULT(0)
+        }
+        WM_TIMER if w.0 == TIMER_TOUCH_LONGPRESS => {
+            unsafe {
+                let _ = KillTimer(Some(hwnd), TIMER_TOUCH_LONGPRESS);
+            }
+            with_worker(|worker| {
+                if let Some(ts) = worker.touch.as_mut()
+                    && !ts.moved
+                {
+                    ts.long_pressed = true;
+                    TOUCH_CARD_OPENED.store(false, Ordering::Release);
+                    if !DISABLE_RIGHT_CLICK.load(Ordering::Acquire) {
+                        worker.ask(Action::Context);
+                    }
+                }
+            });
+            LRESULT(0)
+        }
         WM_MOUSEMOVE => {
+            TOUCH_CARD_OPENED.store(false, Ordering::Release);
             with_worker(|worker| worker.pointer_moved(hwnd, point(l)));
             LRESULT(0)
         }
@@ -917,6 +1089,15 @@ unsafe extern "system" fn window_procedure(
                     worker.image.clear();
                     worker.applied_revision = None;
                     worker.last_geometry = None;
+                    worker.touch = None;
+                    worker.hover = false;
+                    worker.tracking = false;
+                    worker.resting = false;
+                    worker.under = None;
+                    TOUCH_CARD_OPENED.store(false, Ordering::Release);
+                    *HOVERED.lock().unwrap() = None;
+                    *LIT.lock().unwrap() = None;
+                    SPOTS.lock().unwrap().clear();
                     worker.shown(None);
                 }
             });
@@ -1048,6 +1229,7 @@ impl Worker {
             settle_until: None,
             sought: Sought::default(),
             z_guard: super::desk::TopmostGuard::new(),
+            touch: None,
             failed: false,
         }
     }
@@ -1277,7 +1459,7 @@ impl Worker {
                 // After the displays changed, a taskbar found for the display
                 // chosen is kept only while it is still that display's.
                 let settled = host.changes == changes
-                    || (!host.fallback && still_serves(host.primary, wanted));
+                    || (!host.fallback && still_serves(host.window, host.primary, wanted));
                 if settled {
                     host.changes = changes;
                 }
@@ -1407,10 +1589,12 @@ impl Worker {
         self.reserve_dirty_until = None;
         self.last_layout_at = None;
         self.last_geometry = None;
+        self.touch = None;
         self.hover = false;
         self.tracking = false;
         self.resting = false;
         self.under = None;
+        TOUCH_CARD_OPENED.store(false, Ordering::Release);
         *HOVERED.lock().unwrap() = None;
         *LIT.lock().unwrap() = None;
         SPOTS.lock().unwrap().clear();
@@ -2418,12 +2602,24 @@ pub(crate) fn rooms(geometry: &Geometry, place: TaskbarPlace) -> Vec<Room> {
 /// whichever display is primary: a display that became primary, or stopped
 /// being primary (as Win+P can leave the one chosen alone, then extend the
 /// desktop again), has another taskbar now, and one away has none.
-fn still_serves(primary: bool, wanted: &str) -> bool {
+fn still_serves(host_window: HWND, primary: bool, wanted: &str) -> bool {
     wanted.is_empty()
         || super::displays::displays()
             .iter()
             .find(|display| display.key == wanted)
-            .is_some_and(|display| display.primary == primary)
+            .is_some_and(|display| {
+                if display.primary != primary {
+                    return false;
+                }
+                if !primary {
+                    let host_mon =
+                        unsafe { MonitorFromWindow(host_window, MONITOR_DEFAULTTONULL) }.0 as isize;
+                    if host_mon != 0 && host_mon != display.monitor {
+                        return false;
+                    }
+                }
+                true
+            })
 }
 
 /// The shell's taskbar on the display `wanted` names (the primary

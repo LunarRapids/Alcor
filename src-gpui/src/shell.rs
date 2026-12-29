@@ -1,6 +1,7 @@
 //! Native window lifecycle, backdrop, tray, the taskbar monitor and
 //! visibility-driven sampling.
 pub(crate) mod alcor_audio_ctrl;
+pub(crate) mod alcor_hw_alert;
 pub(crate) mod alcor_drain_alert;
 pub(crate) mod alcor_media_widget;
 pub(crate) mod alcor_popups;
@@ -424,7 +425,12 @@ pub fn build_tray(app: &Host) -> anyhow::Result<()> {
     let _ = RUNTIME.tray_id.set(guid);
     let mut native = NativeTray::new(hwnd, guid);
     let settings = app.settings().get();
-    alcor_core::qos::set_tray_live_readings(settings.tray_icon != crate::settings::TrayIcon::Hidden);
+    let tray_needs_live = match settings.tray_icon {
+        crate::settings::TrayIcon::Hidden => false,
+        crate::settings::TrayIcon::Logo => !settings.tray_card,
+        _ => true,
+    };
+    alcor_core::qos::set_tray_live_readings(tray_needs_live);
     apply_thresholds(&settings.thresholds);
     apply_thresholds_enabled(settings.alcor.thresholds_enabled);
     let initial = tray::Update {
@@ -581,6 +587,34 @@ pub fn taskbar_monitor_anchor() -> Option<Anchor> {
 /// right, bottom), while it shows.
 pub fn taskbar_monitor_rect() -> Option<[i32; 4]> {
     taskbar::shown_rect()
+}
+
+/// Returns the `HMONITOR` hosting the taskbar monitor (`0` when hidden or unavailable).
+pub fn taskbar_monitor_hmon() -> isize {
+    let Some([l, t, r, b]) = taskbar::shown_rect() else {
+        return 0;
+    };
+    let pt = windows::Win32::Foundation::POINT {
+        x: (l + r) / 2,
+        y: (t + b) / 2,
+    };
+    unsafe {
+        windows::Win32::Graphics::Gdi::MonitorFromPoint(
+            pt,
+            windows::Win32::Graphics::Gdi::MONITOR_DEFAULTTONEAREST,
+        )
+    }
+    .0 as isize
+}
+
+/// True when the taskbar monitor detail card was opened by a touch tap.
+pub fn taskbar_card_touch_opened() -> bool {
+    taskbar::touch_card_opened()
+}
+
+/// Clears the touch-opened state on the taskbar monitor detail card.
+pub fn clear_taskbar_card_touch_opened() {
+    taskbar::clear_touch_card_opened();
 }
 
 /// What the pointer rests on in the taskbar monitor (a block of readings
@@ -817,7 +851,19 @@ pub fn set_tray_reading(cpu: f64, memory: f64) {
 
 /// The tray icon's look, its hover card and what a right click opens.
 pub fn apply_tray(settings: &Settings) {
-    alcor_core::qos::set_tray_live_readings(settings.tray_icon != crate::settings::TrayIcon::Hidden);
+    let tray_needs_live = match settings.tray_icon {
+        crate::settings::TrayIcon::Hidden => false,
+        crate::settings::TrayIcon::Logo => !settings.tray_card,
+        _ => true,
+    };
+    let prev = alcor_core::qos::tray_live_readings();
+    alcor_core::qos::set_tray_live_readings(tray_needs_live);
+    if !prev
+        && tray_needs_live
+        && let Some(app) = RUNTIME.host.get()
+    {
+        app.app().sampler.send(crate::sampler::Control::Refresh);
+    }
     if let Some(worker) = RUNTIME.tray.lock().unwrap().clone() {
         worker.style(settings.tray_icon, !settings.tray_card);
     }

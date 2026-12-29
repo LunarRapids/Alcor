@@ -2,7 +2,7 @@
 //! the toolbar button, lowers the main window behind other windows once a drag
 //! begins, highlights the window under the crosshair with a click-through
 //! layered frame, and reports the picked process instance on release.
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::sync::OnceLock;
 
 use alcor_core::app_windows::{PickedWindow, pick_at};
@@ -17,18 +17,22 @@ use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, GetCapture, SetCapture, VK_ESCAPE, VK_LBUTTON, VK_RBUTTON,
 };
+use windows::Win32::UI::Input::Pointer::{
+    GetPointerInfo, GetPointerType, POINTER_INFO,
+};
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GWL_EXSTYLE, GetCursorPos, GetForegroundWindow,
     GetSystemMetrics, GetWindowLongPtrW, HTTRANSPARENT, HWND_BOTTOM, HWND_TOP, HWND_TOPMOST,
-    IDC_ARROW, IDC_CROSS, IsWindow, LoadCursorW, MA_NOACTIVATE, PostMessageW, RegisterClassExW,
-    SM_CXDRAG, SM_CXVIRTUALSCREEN, SM_CYDRAG, SM_CYVIRTUALSCREEN, SM_SWAPBUTTON, SM_XVIRTUALSCREEN,
-    SM_YVIRTUALSCREEN, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    SetCursor, SetWindowPos, ShowWindow, ULW_ALPHA, UpdateLayeredWindow, WM_APP, WM_CAPTURECHANGED,
-    WM_ERASEBKGND, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_MOUSEACTIVATE,
-    WM_MOUSEMOVE, WM_NCDESTROY, WM_NCHITTEST, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR,
-    WM_SYSKEYDOWN, WNDCLASSEXW, WS_DISABLED, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    IDC_ARROW, IDC_CROSS, IsWindow, LoadCursorW, MA_NOACTIVATE, PA_NOACTIVATE, PT_TOUCH,
+    PostMessageW, RegisterClassExW, SM_CXDRAG, SM_CXVIRTUALSCREEN, SM_CYDRAG, SM_CYVIRTUALSCREEN,
+    SM_SWAPBUTTON, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_HIDE, SW_SHOWNOACTIVATE,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetCursor, SetWindowPos, ShowWindow, ULW_ALPHA,
+    UpdateLayeredWindow, WM_APP, WM_CAPTURECHANGED, WM_ERASEBKGND, WM_KEYDOWN, WM_KILLFOCUS,
+    WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_NCDESTROY, WM_NCHITTEST,
+    WM_POINTERACTIVATE, WM_POINTERCAPTURECHANGED, WM_POINTERDOWN, WM_POINTERUP, WM_POINTERUPDATE,
+    WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SYSKEYDOWN, WNDCLASSEXW, WS_DISABLED,
+    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 use windows::core::w;
 
@@ -37,6 +41,7 @@ use crate::native_runtime::{Host, HostEvent, WindowPickOutcome};
 const SUBCLASS: usize = 0x4152_5750;
 const WM_PICKER_START: u32 = WM_APP + 0x4D;
 const WM_PICKER_CANCEL: u32 = WM_APP + 0x4E;
+const WM_PICKER_START_TOUCH: u32 = WM_APP + 0x4F;
 const OUT_OF_BOUNDS_LPARAM: LPARAM =
     LPARAM(((-1i16 as u16 as isize) & 0xffff) | (((-1i16 as u16 as isize) & 0xffff) << 16));
 
@@ -54,10 +59,23 @@ const INNER_TINT: u32 = premul_bgra(56, 189, 248, 24);
 struct PickerState {
     host: Host,
     session: RefCell<Option<Session>>,
+    /// Most recent active touch contact (`pointer_id`, screen origin) observed on
+    /// `WM_POINTERDOWN`, cleared on `WM_POINTERUP` / `WM_POINTERCAPTURECHANGED`.
+    active_touch: Cell<Option<(u32, POINT)>>,
+    /// Set when a re-entrant cancellation arrives while `session` is temporarily taken during
+    /// `WM_MOUSEMOVE` or `WM_POINTERUPDATE` so we cleanly run `finish_session` instead of wedging.
+    aborted_during_update: Cell<bool>,
+    /// Tracks an in-flight `WM_MOUSEMOVE` (`Some(None)`) or `WM_POINTERUPDATE` (`Some(Some(pid))`)
+    /// while `session` is temporarily taken so re-entrant `WM_SETCURSOR`/`WM_KILLFOCUS`/
+    /// `WM_PICKER_CANCEL`/`WM_CAPTURECHANGED`/`WM_POINTERCAPTURECHANGED` handle it accurately.
+    in_update: Cell<Option<Option<u32>>>,
 }
 
 struct Session {
     origin: POINT,
+    /// When `Some`, this targeting session tracks the given Windows touch `pointer_id`
+    /// via `WM_POINTERUPDATE` / `WM_POINTERUP` instead of mouse capture.
+    touch_pointer: Option<u32>,
     keep_topmost: bool,
     lowered: bool,
     dragged: bool,
@@ -84,6 +102,9 @@ pub(crate) fn install(host: &Host, hwnd: HWND) {
     let data = Box::into_raw(Box::new(PickerState {
         host: host.clone(),
         session: RefCell::new(None),
+        active_touch: Cell::new(None),
+        aborted_during_update: Cell::new(false),
+        in_update: Cell::new(None),
     }));
     if !unsafe { SetWindowSubclass(hwnd, Some(procedure), SUBCLASS, data as usize) }.as_bool() {
         unsafe {
@@ -110,6 +131,45 @@ pub(crate) fn start(host: &Host) {
             let _ = PostMessageW(Some(hwnd), WM_PICKER_START, WPARAM(0), LPARAM(0));
         }
     }
+}
+
+/// Starts a crosshair targeting session from a touch press-and-drag on the
+/// toolbar button (unified press-hold-drag-release flow, identical to mouse).
+pub(crate) fn start_touch(host: &Host) {
+    if gpui_kit::gpui::windows_system_pointer_ignored() {
+        return;
+    }
+    if let Some(hwnd) = host.get_window("main").and_then(|w| w.hwnd().ok())
+        && state(hwnd).is_some()
+    {
+        unsafe {
+            let _ = PostMessageW(Some(hwnd), WM_PICKER_START_TOUCH, WPARAM(0), LPARAM(0));
+        }
+    }
+}
+
+fn pointer_id(w: WPARAM) -> u32 {
+    (w.0 & 0xFFFF) as u32
+}
+
+fn touch_screen_point(pid: u32, l: LPARAM) -> Option<POINT> {
+    let mut kind = windows::Win32::UI::WindowsAndMessaging::POINTER_INPUT_TYPE::default();
+    if unsafe { GetPointerType(pid, &mut kind) }.is_err() || kind != PT_TOUCH {
+        return None;
+    }
+    let mut info = POINTER_INFO::default();
+    if unsafe { GetPointerInfo(pid, &mut info) }.is_ok() {
+        let pt = if info.ptPixelLocationRaw.x != 0 || info.ptPixelLocationRaw.y != 0 {
+            info.ptPixelLocationRaw
+        } else {
+            info.ptPixelLocation
+        };
+        return Some(pt);
+    }
+    Some(POINT {
+        x: (l.0 & 0xFFFF) as i16 as i32,
+        y: ((l.0 >> 16) & 0xFFFF) as i16 as i32,
+    })
 }
 
 /// Cancels an active targeting session, if one is running.
@@ -207,7 +267,7 @@ fn finish_session(
     session.overlay.destroy();
     restore_z_order(hwnd, &session, raise_normal);
     restore_arrow_cursor();
-    if release_via_gpui && unsafe { GetCapture() } == hwnd {
+    if release_via_gpui && session.touch_pointer.is_none() && unsafe { GetCapture() } == hwnd {
         // Forwarding an out-of-bounds WM_LBUTTONUP lets GPUI release capture once
         // without logging an error and clears the pressed state on the button.
         unsafe {
@@ -231,6 +291,12 @@ unsafe extern "system" fn procedure(
     let picker = unsafe { &*(data as *const PickerState) };
 
     match message {
+        WM_POINTERDOWN => {
+            let pid = pointer_id(w);
+            if let Some(pt) = touch_screen_point(pid, l) {
+                picker.active_touch.set(Some((pid, pt)));
+            }
+        }
         WM_PICKER_START => {
             if picker.session.borrow().is_some() {
                 return LRESULT(0);
@@ -250,6 +316,7 @@ unsafe extern "system" fn procedure(
             set_crosshair_cursor();
             picker.session.replace(Some(Session {
                 origin: cursor(),
+                touch_pointer: None,
                 keep_topmost,
                 lowered: false,
                 dragged: false,
@@ -258,7 +325,184 @@ unsafe extern "system" fn procedure(
             }));
             return LRESULT(0);
         }
+        WM_PICKER_START_TOUCH => {
+            if picker.session.borrow().is_some() {
+                return LRESULT(0);
+            }
+            let Some((pid, origin)) = picker.active_touch.get() else {
+                picker
+                    .host
+                    .emit(HostEvent::WindowPicked(WindowPickOutcome::Clicked));
+                return LRESULT(0);
+            };
+            let mut pinfo = windows::Win32::UI::Input::Pointer::POINTER_INFO::default();
+            let in_contact = unsafe {
+                windows::Win32::UI::Input::Pointer::GetPointerInfo(pid, &mut pinfo)
+            }
+            .is_ok()
+                && (pinfo.pointerFlags.0 & 0x0000_0004) != 0;
+            if !in_contact {
+                picker.active_touch.set(None);
+                picker
+                    .host
+                    .emit(HostEvent::WindowPicked(WindowPickOutcome::Clicked));
+                return LRESULT(0);
+            }
+            // Cancel GPUI's TouchInput contact cleanly before taking ownership so GPUI never leaks a stuck finger.
+            unsafe {
+                let _ = DefSubclassProc(hwnd, WM_POINTERCAPTURECHANGED, WPARAM(pid as usize), LPARAM(0));
+            }
+            let keep_topmost =
+                (unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) } as u32 & WS_EX_TOPMOST.0 != 0)
+                    && !crate::activation::temporarily_raised(hwnd);
+            set_crosshair_cursor();
+            picker.session.replace(Some(Session {
+                origin,
+                touch_pointer: Some(pid),
+                keep_topmost,
+                lowered: false,
+                dragged: false,
+                target: None,
+                overlay: Overlay::default(),
+            }));
+            return LRESULT(0);
+        }
+        WM_POINTERUPDATE
+            if picker
+                .session
+                .borrow()
+                .as_ref()
+                .is_some_and(|s| s.touch_pointer == Some(pointer_id(w))) =>
+        {
+            let pid = pointer_id(w);
+            let now = touch_screen_point(pid, l).unwrap_or_else(cursor);
+            let Some(mut session) = picker.session.take() else {
+                return LRESULT(0);
+            };
+            picker.aborted_during_update.set(false);
+            picker.in_update.set(Some(Some(pid)));
+            if !session.dragged {
+                let (tx, ty) = drag_threshold();
+                let thresh_x = tx.max(8);
+                let thresh_y = ty.max(8);
+                if (now.x - session.origin.x).abs() >= thresh_x
+                    || (now.y - session.origin.y).abs() >= thresh_y
+                {
+                    session.dragged = true;
+                    crate::activation::clear_temporary(hwnd);
+                    if unsafe {
+                        SetWindowPos(
+                            hwnd,
+                            Some(HWND_BOTTOM),
+                            0,
+                            0,
+                            0,
+                            0,
+                            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                        )
+                    }
+                    .is_ok()
+                    {
+                        session.lowered = true;
+                    }
+                }
+            }
+            if session.dragged {
+                let picked = pick_at(now.x, now.y, Some(std::process::id()));
+                session.target = picked;
+                match picked {
+                    Some(target) => session.overlay.show(target.bounds),
+                    None => session.overlay.hide(),
+                }
+            }
+            picker.in_update.set(None);
+            if picker.aborted_during_update.take() || picker.session.borrow().is_some() {
+                let active = unsafe { GetForegroundWindow() } == hwnd;
+                finish_session(
+                    hwnd,
+                    picker,
+                    session,
+                    WindowPickOutcome::Cancelled,
+                    false,
+                    active,
+                );
+            } else {
+                picker.session.replace(Some(session));
+            }
+            return LRESULT(0);
+        }
+        WM_POINTERUP => {
+            let pid = pointer_id(w);
+            if picker
+                .active_touch
+                .get()
+                .is_some_and(|(active, _)| active == pid)
+            {
+                picker.active_touch.set(None);
+            }
+            let matches_session = picker
+                .session
+                .borrow()
+                .as_ref()
+                .is_some_and(|s| s.touch_pointer == Some(pid));
+            if matches_session {
+                let Some(mut session) = picker.session.take() else {
+                    return LRESULT(0);
+                };
+                let outcome = if !session.dragged {
+                    WindowPickOutcome::Clicked
+                } else {
+                    let now = touch_screen_point(pid, l).unwrap_or_else(cursor);
+                    let picked =
+                        pick_at(now.x, now.y, Some(std::process::id())).or(session.target.take());
+                    match picked {
+                        Some(target) => WindowPickOutcome::Picked {
+                            pid: u64::from(target.pid),
+                            create_time: target.create_time.map(Into::into),
+                            hwnd: (target.hwnd != 0).then_some(target.hwnd),
+                        },
+                        None => WindowPickOutcome::Cancelled,
+                    }
+                };
+                finish_session(hwnd, picker, session, outcome, false, true);
+                return LRESULT(0);
+            }
+        }
+        WM_POINTERCAPTURECHANGED => {
+            let pid = pointer_id(w);
+            if picker
+                .active_touch
+                .get()
+                .is_some_and(|(active, _)| active == pid)
+            {
+                picker.active_touch.set(None);
+            }
+            let matches_session = picker
+                .session
+                .borrow()
+                .as_ref()
+                .is_some_and(|s| s.touch_pointer == Some(pid));
+            if matches_session {
+                with_taken_session(&picker.session, |session| {
+                    let active = unsafe { GetForegroundWindow() } == hwnd;
+                    finish_session(
+                        hwnd,
+                        picker,
+                        session,
+                        WindowPickOutcome::Cancelled,
+                        false,
+                        active,
+                    );
+                });
+                return LRESULT(0);
+            } else if picker.in_update.get() == Some(Some(pid)) {
+                picker.aborted_during_update.set(true);
+            }
+        }
         WM_PICKER_CANCEL => {
+            if picker.in_update.get().is_some() {
+                picker.aborted_during_update.set(true);
+            }
             with_taken_session(&picker.session, |session| {
                 let active = unsafe { GetForegroundWindow() } == hwnd;
                 finish_session(
@@ -272,14 +516,25 @@ unsafe extern "system" fn procedure(
             });
             return LRESULT(0);
         }
-        WM_SETCURSOR if picker.session.borrow().is_some() => {
+        WM_SETCURSOR
+            if picker.session.borrow().is_some()
+                || matches!(picker.in_update.get(), Some(None)) =>
+        {
             set_crosshair_cursor();
             return LRESULT(1);
         }
-        WM_MOUSEMOVE if picker.session.borrow().is_some() => {
+        WM_MOUSEMOVE
+            if picker
+                .session
+                .borrow()
+                .as_ref()
+                .is_some_and(|s| s.touch_pointer.is_none()) =>
+        {
             let Some(mut session) = picker.session.take() else {
                 return LRESULT(0);
             };
+            picker.aborted_during_update.set(false);
+            picker.in_update.set(Some(None));
             set_crosshair_cursor();
             let now = cursor();
             if !session.dragged {
@@ -313,14 +568,32 @@ unsafe extern "system" fn procedure(
                     None => session.overlay.hide(),
                 }
             }
-            if unsafe { GetCapture() } == hwnd && picker.session.borrow().is_none() {
+            picker.in_update.set(None);
+            if !picker.aborted_during_update.take()
+                && unsafe { GetCapture() } == hwnd
+                && picker.session.borrow().is_none()
+            {
                 picker.session.replace(Some(session));
             } else {
-                session.overlay.destroy();
+                let active = unsafe { GetForegroundWindow() } == hwnd;
+                finish_session(
+                    hwnd,
+                    picker,
+                    session,
+                    WindowPickOutcome::Cancelled,
+                    true,
+                    active,
+                );
             }
             return LRESULT(0);
         }
-        WM_LBUTTONUP if picker.session.borrow().is_some() => {
+        WM_LBUTTONUP
+            if picker
+                .session
+                .borrow()
+                .as_ref()
+                .is_some_and(|s| s.touch_pointer.is_none()) =>
+        {
             let Some(mut session) = picker.session.take() else {
                 return LRESULT(0);
             };
@@ -342,7 +615,13 @@ unsafe extern "system" fn procedure(
             finish_session(hwnd, picker, session, outcome, true, true);
             return LRESULT(0);
         }
-        WM_RBUTTONDOWN | WM_RBUTTONUP | WM_LBUTTONDBLCLK if picker.session.borrow().is_some() => {
+        WM_RBUTTONDOWN | WM_RBUTTONUP | WM_LBUTTONDBLCLK
+            if picker
+                .session
+                .borrow()
+                .as_ref()
+                .is_some_and(|s| s.touch_pointer.is_none()) =>
+        {
             if message == WM_RBUTTONDOWN {
                 with_taken_session(&picker.session, |session| {
                     finish_session(
@@ -372,18 +651,45 @@ unsafe extern "system" fn procedure(
             });
             return LRESULT(0);
         }
-        WM_CAPTURECHANGED | WM_KILLFOCUS if picker.session.borrow().is_some() => {
-            with_taken_session(&picker.session, |session| {
-                let active = unsafe { GetForegroundWindow() } == hwnd;
-                finish_session(
-                    hwnd,
-                    picker,
-                    session,
-                    WindowPickOutcome::Cancelled,
-                    message == WM_KILLFOCUS,
-                    active,
-                );
-            });
+        WM_CAPTURECHANGED => {
+            if matches!(picker.in_update.get(), Some(None)) {
+                picker.aborted_during_update.set(true);
+            } else if picker
+                .session
+                .borrow()
+                .as_ref()
+                .is_some_and(|s| s.touch_pointer.is_none())
+            {
+                with_taken_session(&picker.session, |session| {
+                    let active = unsafe { GetForegroundWindow() } == hwnd;
+                    finish_session(
+                        hwnd,
+                        picker,
+                        session,
+                        WindowPickOutcome::Cancelled,
+                        false,
+                        active,
+                    );
+                });
+            }
+        }
+        WM_KILLFOCUS => {
+            if picker.in_update.get().is_some() {
+                picker.aborted_during_update.set(true);
+            } else if picker.session.borrow().is_some() {
+                with_taken_session(&picker.session, |session| {
+                    let active = unsafe { GetForegroundWindow() } == hwnd;
+                    let release_cap = session.touch_pointer.is_none();
+                    finish_session(
+                        hwnd,
+                        picker,
+                        session,
+                        WindowPickOutcome::Cancelled,
+                        release_cap,
+                        active,
+                    );
+                });
+            }
         }
         WM_NCDESTROY => unsafe {
             with_taken_session(&picker.session, |mut session| {
@@ -527,6 +833,7 @@ unsafe extern "system" fn overlay_proc(hwnd: HWND, message: u32, w: WPARAM, l: L
     match message {
         WM_NCHITTEST => LRESULT(HTTRANSPARENT as isize),
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+        WM_POINTERACTIVATE => LRESULT(PA_NOACTIVATE as isize),
         WM_ERASEBKGND => LRESULT(1),
         _ => unsafe { DefWindowProcW(hwnd, message, w, l) },
     }
@@ -713,6 +1020,7 @@ mod tests {
     fn finishing_picker_allows_synchronous_capture_change() {
         let slot = RefCell::new(Some(Session {
             origin: Default::default(),
+            touch_pointer: None,
             keep_topmost: false,
             lowered: false,
             dragged: true,

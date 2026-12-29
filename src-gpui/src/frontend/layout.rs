@@ -177,7 +177,7 @@ impl Desktop {
             .nav
             .drag
             .as_ref()
-            .is_some_and(|(kind, _, _)| kind == "nav");
+            .is_some_and(|(kind, _, _, _)| kind == "nav");
         let shown = dragging || focus.is_focused(window);
         let grip = div()
             .absolute()
@@ -196,6 +196,7 @@ impl Desktop {
                 grip.opacity(0.)
                     .group_hover("nav-splitter", |style| style.opacity(1.))
             });
+        let nav_touch_owner = cx.entity().downgrade();
         div()
             .id("nav-splitter")
             .group("nav-splitter")
@@ -208,6 +209,42 @@ impl Desktop {
             .track_focus(&focus)
             .role(Role::Splitter)
             .aria_label(label("shell.nav.resize"))
+            .child(
+                canvas(
+                    |bounds, window, _| {
+                        let hit = Bounds::new(
+                            point(bounds.origin.x - px(8.), bounds.origin.y),
+                            gpui_kit::size(bounds.size.width + px(16.), bounds.size.height),
+                        );
+                        window.insert_hitbox(hit, gpui_kit::HitboxBehavior::Normal)
+                    },
+                    move |_, hitbox, window, _| {
+                        let owner = nav_touch_owner.clone();
+                        window.on_mouse_event(move |ev: &TouchDragEvent, phase, window, cx| {
+                            if phase != DispatchPhase::Bubble
+                                || ev.phase != TouchPhase::Started
+                                || window.default_prevented()
+                                || !hitbox.is_hovered(window)
+                            {
+                                return;
+                            }
+                            window.prevent_default();
+                            cx.stop_propagation();
+                            let _ = owner.update(cx, |this, cx| {
+                                this.nav.drag = Some((
+                                    "nav".into(),
+                                    ev.start_position,
+                                    this.nav.nav_width,
+                                    true,
+                                ));
+                                cx.notify();
+                            });
+                        });
+                    },
+                )
+                .absolute()
+                .inset_0(),
+            )
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, event: &MouseDownEvent, _, cx| {
@@ -216,7 +253,8 @@ impl Desktop {
                         this.nav.nav_width = NAV_WIDTH;
                         this.prefs.set("navWidth", this.nav.nav_width);
                     } else {
-                        this.nav.drag = Some(("nav".into(), event.position, this.nav.nav_width));
+                        this.nav.drag =
+                            Some(("nav".into(), event.position, this.nav.nav_width, false));
                     }
                     cx.stop_propagation();
                     cx.notify();
@@ -1156,6 +1194,8 @@ impl Desktop {
                 row.children(before)
                     .child(self.segments("process-view", views, cx))
                     .child(self.visibility_controls(cx))
+                    .child(self.muted_filter_button(cx))
+                    .child(self.blocked_filter_button(cx))
                     .child(self.vitals_button(cx))
                     .child(self.details_button(cx))
                     .children(after)
@@ -1181,6 +1221,7 @@ impl Desktop {
                     .collect();
                 row.child(self.segments("connection-view", views, cx))
                     .child(self.visibility_controls(cx))
+                    .child(self.connection_blocked_filter_button(cx))
             }
             _ => row.child(self.page_controls(compact, window, cx)),
         };
@@ -1205,6 +1246,54 @@ impl Desktop {
             .whitespace_nowrap()
             .child(label(&format!("shell.page.{}", self.nav.page)));
         self.page_bar(title.into_any_element(), window, cx)
+    }
+    /// Toggles showing only processes with muted WASAPI audio sessions.
+    fn muted_filter_button(&self, cx: &mut Context<Self>) -> AnyElement {
+        let enabled = self.process.filter_muted;
+        let tip = label("processes.audio.filterMuted");
+        self.tool_button(
+            "filter-muted",
+            String::new(),
+            Some("VolumeXIcon"),
+            FrontendAction::ToggleProcessFilterMuted,
+            enabled,
+            cx,
+        )
+        .accessibility_label(label("processes.audio.filterMuted"))
+        .tooltip(move |window, cx| widgets::tooltip(tip.clone(), window, cx))
+        .into_any_element()
+    }
+    /// Toggles showing only processes blocked by Alcor's Windows Firewall rules.
+    fn blocked_filter_button(&self, cx: &mut Context<Self>) -> AnyElement {
+        let enabled = self.process.filter_blocked;
+        let tip = label("processes.audio.filterBlocked");
+        self.tool_button(
+            "filter-blocked",
+            String::new(),
+            Some("WifiOffIcon"),
+            FrontendAction::ToggleProcessFilterBlocked,
+            enabled,
+            cx,
+        )
+        .accessibility_label(label("processes.audio.filterBlocked"))
+        .tooltip(move |window, cx| widgets::tooltip(tip.clone(), window, cx))
+        .into_any_element()
+    }
+    /// Toggles showing only connections belonging to Alcor firewall-blocked applications.
+    fn connection_blocked_filter_button(&self, cx: &mut Context<Self>) -> AnyElement {
+        let enabled = self.net_lists.connection_filter_blocked;
+        let tip = label("connections.firewall.filterBlocked");
+        self.tool_button(
+            "connection-filter-blocked",
+            String::new(),
+            Some("WifiOffIcon"),
+            FrontendAction::ToggleConnectionFilterBlocked,
+            enabled,
+            cx,
+        )
+        .accessibility_label(label("connections.firewall.filterBlocked"))
+        .tooltip(move |window, cx| widgets::tooltip(tip.clone(), window, cx))
+        .into_any_element()
     }
     /// Toggles the Process page performance overview strip (`vitalsMode`, default off).
     fn vitals_button(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -1272,6 +1361,7 @@ impl Desktop {
         let active = self.process.picking_window;
         let title = label("shell.pickWindow.label");
         let tip = format!("{title}\n{}", label("shell.pickWindow.hint"));
+        let picker_touch_owner = cx.entity().downgrade();
         div()
             .relative()
             .flex_shrink_0()
@@ -1280,6 +1370,32 @@ impl Desktop {
                     this.begin_window_pick(cx);
                 }
             }))
+            .child(
+                canvas(
+                    |bounds, window, _| {
+                        window.insert_hitbox(bounds, gpui_kit::HitboxBehavior::Normal)
+                    },
+                    move |_, hitbox, window, _| {
+                        let owner = picker_touch_owner.clone();
+                        window.on_mouse_event(move |ev: &TouchDragEvent, phase, window, cx| {
+                            if phase != DispatchPhase::Bubble
+                                || ev.phase != TouchPhase::Started
+                                || window.default_prevented()
+                                || !hitbox.is_hovered(window)
+                            {
+                                return;
+                            }
+                            window.prevent_default();
+                            cx.stop_propagation();
+                            let _ = owner.update(cx, |this, cx| {
+                                this.begin_window_pick_touch(cx);
+                            });
+                        });
+                    },
+                )
+                .absolute()
+                .inset_0(),
+            )
             .child(
                 self.tool_face(PICK_WINDOW, "", Some("CrosshairIcon"), active)
                     .when(active, |b| b.border_color(p.accent.opacity(0.55)))
@@ -1442,6 +1558,18 @@ impl Desktop {
                 )
                 .icon("DownloadIcon")
                 .disabled(self.exportable_table(cx).is_none()),
+            );
+        }
+        if matches!(self.nav.page, Page::Processes | Page::Network) {
+            let count = self.process.blocked_apps.len();
+            let text = if count > 0 {
+                tr!("connections.firewall.manageBtnCount", count = count)
+            } else {
+                label("connections.firewall.manageBtn")
+            };
+            items.push(
+                MenuItem::new(text, FrontendAction::Dialog("blockedApps".into(), json!({})))
+                    .icon("ShieldBanIcon"),
             );
         }
         if self.nav.page == Page::Services {
@@ -2185,14 +2313,69 @@ impl Desktop {
                 window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
                     if phase == DispatchPhase::Capture && event.button == MouseButton::Left {
                         let _ = ending.update(cx, |this, cx| {
+                            if this
+                                .overlay
+                                .slider_drag
+                                .as_ref()
+                                .is_some_and(|d| !d.is_touch)
+                            {
+                                this.handle_slider_mouse_up(event.position.x, window, cx);
+                            }
+                            if this.nav.drag.as_ref().is_some_and(|d| !d.3) {
+                                this.end_drag(cx);
+                            }
+                        });
+                    }
+                });
+                let touch_drag = desktop.clone();
+                window.on_mouse_event(move |event: &TouchDragEvent, phase, window, cx| {
+                    if phase != DispatchPhase::Capture {
+                        return;
+                    }
+                    let _ = touch_drag.update(cx, |this, cx| match event.phase {
+                        TouchPhase::Moved => {
+                            if this.overlay.slider_drag.is_some() {
+                                this.handle_slider_mouse_move(event.position.x, window, cx);
+                                return;
+                            }
+                            if let Some((kind, origin, start, _)) = &this.nav.drag {
+                                if kind == "details" {
+                                    this.process.details_width = Self::clamp_details_width(
+                                        *start - f32::from(event.position.x - origin.x),
+                                        window,
+                                    );
+                                    cx.notify();
+                                } else if kind == "perf-sidebar" {
+                                    this.perf.sidebar_width =
+                                        (*start + f32::from(event.position.x - origin.x))
+                                            .clamp(200., 440.);
+                                    cx.notify();
+                                } else if kind == "nav" {
+                                    this.nav.nav_width = Self::clamp_nav_width(
+                                        *start + f32::from(event.position.x - origin.x),
+                                    );
+                                    cx.notify();
+                                }
+                            }
+                        }
+                        TouchPhase::Ended => {
                             if this.overlay.slider_drag.is_some() {
                                 this.handle_slider_mouse_up(event.position.x, window, cx);
                             }
                             if this.nav.drag.is_some() {
                                 this.end_drag(cx);
                             }
-                        });
-                    }
+                        }
+                        TouchPhase::Cancelled => {
+                            if this.overlay.slider_drag.is_some() {
+                                this.handle_slider_release_outside(window, cx);
+                            }
+                            if this.nav.drag.is_some() {
+                                this.end_drag(cx);
+                            }
+                        }
+                        TouchPhase::Started => {}
+                    });
                 });
             },
         )
@@ -2201,7 +2384,7 @@ impl Desktop {
     }
     /// Ends a splitter drag and keeps the width it left.
     fn end_drag(&mut self, cx: &mut Context<Self>) {
-        if let Some((kind, _, _)) = self.nav.drag.take() {
+        if let Some((kind, _, _, _)) = self.nav.drag.take() {
             if kind == "details" {
                 self.prefs.set("detailsWidth", self.process.details_width);
             } else if kind == "perf-sidebar" {
@@ -2220,7 +2403,11 @@ impl Desktop {
     ) {
         // A release can come before the listeners above are painted (a click
         // within one frame); a move without the button means it came.
-        if self.overlay.slider_drag.is_some() {
+        // Ignore mouse moves while an active touch drag owns the slider or splitter.
+        if let Some(drag) = self.overlay.slider_drag.as_ref() {
+            if drag.is_touch {
+                return;
+            }
             if event.pressed_button != Some(MouseButton::Left) {
                 self.handle_slider_release_outside(window, cx);
             } else {
@@ -2228,11 +2415,14 @@ impl Desktop {
             }
             return;
         }
+        if self.nav.drag.as_ref().is_some_and(|d| d.3) {
+            return;
+        }
         if self.nav.drag.is_some() && event.pressed_button != Some(MouseButton::Left) {
             self.end_drag(cx);
             return;
         }
-        if let Some((kind, origin, start)) = &self.nav.drag {
+        if let Some((kind, origin, start, _)) = &self.nav.drag {
             if kind == "details" {
                 self.process.details_width = Self::clamp_details_width(
                     *start - f32::from(event.position.x - origin.x),
@@ -2381,20 +2571,7 @@ impl Render for Desktop {
                 )
             })
             .child(body)
-            .children(overlays)
-            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, cx| {
-                if this.overlay.slider_drag.is_some() {
-                    this.handle_slider_mouse_move(ev.position.x, window, cx);
-                }
-            }))
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|this, ev: &MouseUpEvent, window, cx| {
-                    if this.overlay.slider_drag.is_some() {
-                        this.handle_slider_mouse_up(ev.position.x, window, cx);
-                    }
-                }),
-            );
+            .children(overlays);
         if let Some(render_started) = render_started {
             println!(
                 "{}",

@@ -137,11 +137,13 @@ pub fn metric_key(metric: Metric) -> &'static str {
         Metric::DiskActive => "diskActive",
         Metric::DiskTemperature => "diskTemperature",
         Metric::Network => "network",
+        Metric::NetworkPing => "networkPing",
         Metric::BoardFan => "boardFan",
         Metric::Battery => "battery",
         Metric::BatteryPower => "batteryPower",
         Metric::BatteryRemaining => "batteryRemaining",
         Metric::Uptime => "uptime",
+        Metric::Clock => "clock",
         Metric::Frametime => "frametime",
     }
 }
@@ -516,7 +518,7 @@ pub const KINDS: [(&str, &[Metric]); 8] = [
         "disk",
         &[Metric::Disk, Metric::DiskActive, Metric::DiskTemperature],
     ),
-    ("network", &[Metric::Network]),
+    ("network", &[Metric::Network, Metric::NetworkPing]),
     ("board", &[Metric::BoardFan]),
     (
         "battery",
@@ -649,7 +651,18 @@ pub fn arrange(
             .position(|kind| kind.key == KINDS[kind_of(metric)].0)
     };
     let metrics = order_of(&kinds);
-    let metric_rank = |metric: Metric| metrics.iter().position(|of| *of == metric);
+    let metric_rank = |metric: Metric| {
+        order
+            .iter()
+            .position(|of| *of == metric)
+            .or_else(|| {
+                metrics
+                    .iter()
+                    .position(|of| *of == metric)
+                    .map(|p| order.len() + p)
+            })
+            .unwrap_or(usize::MAX)
+    };
     readings.sort_by_key(|reading| {
         (
             kind_rank(reading.metric),
@@ -1243,6 +1256,34 @@ pub fn gauges(
                 Metric::Frametime => {
                     single(None, "33.3 ms".to_owned(), None, false, None, None)
                 }
+                Metric::NetworkPing => {
+                    let rtt = alcor_core::hardware::ping::latest_ping()
+                        .and_then(|p| p.rtt_ms)
+                        .map(f64::from);
+                    let text = rtt.map(|ms| {
+                        if ms < 10.0 {
+                            format!("{ms:.1} ms")
+                        } else {
+                            format!("{} ms", ms.round() as u32)
+                        }
+                    });
+                    single(
+                        text,
+                        "999 ms".to_owned(),
+                        rtt.map(|ms| (ms / 200.0).clamp(0.0, 1.0)),
+                        false,
+                        rtt,
+                        Some(crate::heat::PING_HIGH),
+                    )
+                }
+                Metric::Clock => single(
+                    Some(alcor_core::monitors::local_clock_text(false)),
+                    "23:59:59".to_owned(),
+                    None,
+                    false,
+                    None,
+                    None,
+                ),
                 Metric::Uptime => single(
                     system
                         .map(|s| s.uptime_ms as f64)
@@ -1399,7 +1440,11 @@ pub fn gauges(
                         (!keys.is_empty())
                             .then(|| Trend::new(keys, Combine::AbsSum, Scale::Peak(1000.0)))
                     }
-                    Metric::BatteryRemaining | Metric::Uptime | Metric::Frametime => None,
+                    Metric::BatteryRemaining
+                    | Metric::Uptime
+                    | Metric::Clock
+                    | Metric::Frametime
+                    | Metric::NetworkPing => None,
                 };
             let pair = match metric {
                 Metric::Disk => Some([
@@ -1738,9 +1783,9 @@ pub fn tone(metric: Metric) -> TaskbarTone {
         | Metric::GpuPower
         | Metric::GpuFan => TaskbarTone::Gpu,
         Metric::Disk | Metric::DiskActive | Metric::DiskTemperature => TaskbarTone::Disk,
-        Metric::Network => TaskbarTone::Network,
+        Metric::Network | Metric::NetworkPing => TaskbarTone::Network,
         Metric::Battery | Metric::BatteryPower | Metric::BatteryRemaining => TaskbarTone::Battery,
-        Metric::BoardFan | Metric::Uptime | Metric::Frametime => TaskbarTone::Plain,
+        Metric::BoardFan | Metric::Uptime | Metric::Clock | Metric::Frametime => TaskbarTone::Plain,
     }
 }
 
@@ -1905,7 +1950,7 @@ fn family(metric: Metric) -> u8 {
         Metric::Cpu | Metric::CpuTemperature | Metric::CpuClock | Metric::CpuPower => 0,
         Metric::Memory | Metric::MemoryUsed | Metric::MemoryTemperature => 1,
         Metric::Battery | Metric::BatteryPower | Metric::BatteryRemaining => 5,
-        Metric::Uptime | Metric::Frametime => 6,
+        Metric::Uptime | Metric::Clock | Metric::Frametime => 6,
         metric => match device_kind(metric) {
             Some("gpu") => 2,
             Some("disk") => 3,
@@ -2661,11 +2706,13 @@ mod tests {
                         info: nic_info("", "WLAN", "Intel Wi-Fi 6E AX211"),
                         rx: 4096,
                         tx: 1024,
+                        wifi: None,
                     },
                     NicStats {
                         info: nic_info("", "vEthernet (WSL)", "Hyper-V Virtual Ethernet Adapter"),
                         rx: 2048,
                         tx: 0,
+                        wifi: None,
                     },
                 ],
                 ..Default::default()
@@ -2881,6 +2928,7 @@ mod tests {
                     info: nic_info("1", "WLAN", ""),
                     rx,
                     tx,
+                    wifi: None,
                 }],
                 ..Default::default()
             },

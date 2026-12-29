@@ -761,6 +761,9 @@ impl Desktop {
             .push(cx.observe_window_activation(window, |this, window, cx| {
                 if !window.is_window_active() {
                     this.close_menu(window, cx);
+                } else {
+                    crate::activation::invalidate_occlusion_cache();
+                    this.schedule_chart_tick(window, cx);
                 }
             }));
         self.subscriptions
@@ -1418,6 +1421,12 @@ impl Desktop {
                     && !(name_cell.is_some() && *key == first)
             })
             .and_then(|key| self.cell_copy(&row, key, cx));
+        if self.nav.page == Page::Processes {
+            self.ensure_blocked_apps_loaded();
+            self.refresh_audio_summary(true);
+        } else if self.nav.page == Page::Network {
+            self.ensure_blocked_apps_loaded();
+        }
         let mut items = self.row_menu(&row);
         let column_item = |(name, value): (String, String)| {
             let nothing = value.is_empty() || value == label("format.missing");
@@ -1737,6 +1746,56 @@ impl Desktop {
             items.push(window_menu);
         }
         let path = primary.path.as_deref().filter(|p| !p.is_empty());
+        if self.row_has_audio(row) {
+            let muted = self.row_is_muted(row);
+            let pids: Vec<u32> = members.iter().map(|m| m.pid).collect();
+            items.push(
+                MenuItem::new(
+                    label(if muted {
+                        "processes.audio.unmute"
+                    } else {
+                        "processes.audio.mute"
+                    }),
+                    FrontendAction::ToggleProcessMute {
+                        pids,
+                        exe_path: path.map(str::to_owned),
+                        name: row.title.clone(),
+                    },
+                )
+                .icon(if muted { "Volume2Icon" } else { "VolumeXIcon" })
+                .checked(muted),
+            );
+        }
+        if let Some(exe_path) = path {
+            let blocked = self.row_is_net_blocked(row);
+            if blocked {
+                items.push(
+                    MenuItem::new(
+                        label("connections.firewall.unblockAction"),
+                        FrontendAction::UnblockProcessNetwork {
+                            exe_path: exe_path.to_owned(),
+                            name: row.title.clone(),
+                        },
+                    )
+                    .icon("WifiOffIcon")
+                    .checked(true),
+                );
+            } else if !alcor_core::firewall::is_protected_process(exe_path)
+                && self.row_has_network(row)
+            {
+                items.push(
+                    MenuItem::new(
+                        label("connections.firewall.blockAction"),
+                        FrontendAction::BlockProcessNetwork {
+                            exe_path: exe_path.to_owned(),
+                            name: row.title.clone(),
+                        },
+                    )
+                    .icon("WifiOffIcon")
+                    .danger(),
+                );
+            }
+        }
         items.push(
             MenuItem::new(
                 label("common.openFileLocation"),
@@ -2113,10 +2172,31 @@ impl Desktop {
     }
     fn connection_menu(&self, row: &Row) -> Vec<MenuItem> {
         let pid = row.pid().unwrap_or(0);
-        let process = (pid != 0).then(|| self.process(pid)).flatten();
+        let process = (pid != 0)
+            .then(|| self.process(pid))
+            .flatten()
+            .or_else(|| {
+                if !row.expandable {
+                    return None;
+                }
+                let app_key = row.key.strip_prefix("c:")?;
+                self.snapshot.as_deref()?.processes.iter().find(|p| {
+                    let key = match p.path.as_deref().filter(|s| !s.is_empty()) {
+                        Some(path) => model::normalized_image_path(path),
+                        None => p.name.to_lowercase(),
+                    };
+                    key == app_key
+                })
+            });
         let name = process
             .map(|p| p.name.to_string())
-            .unwrap_or_else(|| format!("PID {pid}"));
+            .unwrap_or_else(|| {
+                if row.expandable && !row.title.is_empty() {
+                    row.title.clone()
+                } else {
+                    format!("PID {pid}")
+                }
+            });
         let reveal = MenuItem::new(
             label("common.goToProcess"),
             FrontendAction::RevealProcess(json!({"pid": pid})),
@@ -2133,9 +2213,43 @@ impl Desktop {
         .icon("EndIcon")
         .danger()
         .disabled(pid <= 4 || process.is_none());
+        let firewall_item = process
+            .and_then(|p| p.path.as_deref())
+            .filter(|p| !p.is_empty())
+            .and_then(|exe_path| {
+                let key = alcor_core::firewall::exe_path_key(exe_path);
+                let blocked = self.process.blocked_exe_keys.contains(&key);
+                if blocked {
+                    Some(
+                        MenuItem::new(
+                            label("connections.firewall.unblockAction"),
+                            FrontendAction::UnblockProcessNetwork {
+                                exe_path: exe_path.to_owned(),
+                                name: name.clone(),
+                            },
+                        )
+                        .icon("WifiOffIcon")
+                        .checked(true),
+                    )
+                } else if !alcor_core::firewall::is_protected_process(exe_path) {
+                    Some(
+                        MenuItem::new(
+                            label("connections.firewall.blockAction"),
+                            FrontendAction::BlockProcessNetwork {
+                                exe_path: exe_path.to_owned(),
+                                name: name.clone(),
+                            },
+                        )
+                        .icon("WifiOffIcon")
+                        .danger(),
+                    )
+                } else {
+                    None
+                }
+            });
         // A program's heading: its PID is there when one process owns them all.
         if row.expandable {
-            return vec![
+            let mut items = vec![
                 MenuItem::new(
                     label(if row.expanded {
                         "common.collapse"
@@ -2150,6 +2264,10 @@ impl Desktop {
                 reveal,
                 end,
             ];
+            if let Some(fw) = firewall_item {
+                items.push(fw);
+            }
+            return items;
         }
         let Some(conn) = row.connection_info() else {
             return Vec::new();
@@ -2162,7 +2280,7 @@ impl Desktop {
         };
         let closable = conn.protocol == "tcp" && !v6 && conn.state == Some("established");
         let remote = conn.remote_address.as_deref();
-        vec![
+        let mut items = vec![
             reveal,
             end,
             MenuItem::new(
@@ -2176,6 +2294,11 @@ impl Desktop {
             )
             .icon("DismissIcon")
             .disabled(!closable),
+        ];
+        if let Some(fw) = firewall_item {
+            items.push(fw);
+        }
+        items.extend([
             MenuItem::separator(),
             MenuItem::new(
                 label("connections.column.localAddress"),
@@ -2196,7 +2319,8 @@ impl Desktop {
             )
             .disabled(remote.is_none()),
             MenuItem::separator(),
-        ]
+        ]);
+        items
     }
     /// Pin and note items, kept under the row's mark key.
     fn mark_menu(&self, row: &Row) -> Vec<MenuItem> {
@@ -2330,7 +2454,6 @@ fn window_submenu(
         .then(|| crate::shell::alcor_window_ctrl::query_window_state(shown.handle))
         .flatten();
     let is_topmost = win_state.as_ref().is_some_and(|w| w.topmost);
-    let cur_opacity = win_state.as_ref().map_or(100, |w| w.opacity_pct);
     let can_ctrl = win_state.as_ref().is_some_and(|w| w.controllable);
     let mut sub = vec![
         MenuItem::new(
@@ -2365,18 +2488,6 @@ fn window_submenu(
             )
             .checked(is_topmost),
         );
-        for pct in [100u8, 85, 70, 50, 30] {
-            sub.push(
-                MenuItem::new(
-                    tr!("processes.window.opacityPreset", pct = pct),
-                    FrontendAction::Dialog(
-                        "winOpacity".into(),
-                        json!({ "hwnd": shown.handle, "pct": pct }),
-                    ),
-                )
-                .checked(cur_opacity.abs_diff(pct) <= 3),
-            );
-        }
     }
     sub.push(MenuItem::separator());
     sub.push(MenuItem::new(

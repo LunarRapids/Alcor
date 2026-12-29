@@ -71,19 +71,15 @@ impl DrainTracker {
         sensitivity: DrainAlertSensitivity,
         on_ac: bool,
         fullscreen: bool,
+        suppress_in_fullscreen: bool,
         display_on: bool,
         active_game_pid: Option<u32>,
         now: Instant,
     ) -> Option<DrainAlertEvent> {
-        if !enabled || on_ac || !display_on {
+        if !enabled || on_ac || !display_on || (fullscreen && suppress_in_fullscreen) {
             if !self.streaks.is_empty() {
                 self.streaks.clear();
             }
-            return None;
-        }
-        // Fullscreen protection (e.g. fullscreen video/game): silently pause alerting without
-        // firing popups over fullscreen content.
-        if fullscreen {
             return None;
         }
 
@@ -92,9 +88,9 @@ impl DrainTracker {
         let mut winner: Option<DrainAlertEvent> = None;
 
         for p in &snapshot.processes {
-            // Fast-path: >99% of processes sit below cpu_min; reject with a single float compare
+            // Fast-path: >99% of processes sit below cpu_min; reject non-finite/low values
             // before touching HashMap/Mutex/game-whitelist lookups.
-            if f64::from(p.cpu) < cpu_min {
+            if !p.cpu.is_finite() || f64::from(p.cpu) < cpu_min {
                 if !self.streaks.is_empty() {
                     self.streaks.remove(&(p.pid, p.create_time.raw()));
                 }
@@ -139,8 +135,11 @@ impl DrainTracker {
             }
         }
 
-        // Prune exited processes only when at least one tracking set is non-empty (0 allocs when idle).
-        if !self.streaks.is_empty() || !self.cooldowns.is_empty() || !self.ignored.is_empty() {
+        // Prune exited processes only when snapshot actually contains process rows
+        // (process-skipped tray snapshots must never wipe user "Ignore this session" state).
+        if !snapshot.processes.is_empty()
+            && (!self.streaks.is_empty() || !self.cooldowns.is_empty() || !self.ignored.is_empty())
+        {
             let live_keys: HashSet<(u32, i64)> = snapshot
                 .processes
                 .iter()
@@ -175,6 +174,7 @@ pub fn evaluate_live(
     snapshot: &Snapshot,
     enabled: bool,
     sensitivity: DrainAlertSensitivity,
+    suppress_in_fullscreen: bool,
     active_game_pid: Option<u32>,
 ) -> Option<DrainAlertEvent> {
     if !enabled {
@@ -195,6 +195,7 @@ pub fn evaluate_live(
             sensitivity,
             on_ac,
             fullscreen,
+            suppress_in_fullscreen,
             display_on,
             active_game_pid,
             Instant::now(),
@@ -228,7 +229,7 @@ mod tests {
 
         // AC power: never alerts.
         assert!(t
-            .evaluate(&s, true, DrainAlertSensitivity::Standard, true, false, true, None, base)
+            .evaluate(&s, true, DrainAlertSensitivity::Standard, true, false, true, true, None, base)
             .is_none());
         assert!(t
             .evaluate(
@@ -238,14 +239,15 @@ mod tests {
                 true,
                 false,
                 true,
+                true,
                 None,
                 base + Duration::from_secs(40),
             )
             .is_none());
 
-        // Fullscreen on DC: silent.
+        // Fullscreen on DC with suppress_in_fullscreen = true: silent.
         assert!(t
-            .evaluate(&s, true, DrainAlertSensitivity::Standard, false, true, true, None, base)
+            .evaluate(&s, true, DrainAlertSensitivity::Standard, false, true, true, true, None, base)
             .is_none());
 
         // Active game PID on DC: excluded.
@@ -256,6 +258,7 @@ mod tests {
                 DrainAlertSensitivity::Standard,
                 false,
                 false,
+                true,
                 true,
                 Some(4242),
                 base,
@@ -268,6 +271,7 @@ mod tests {
                 DrainAlertSensitivity::Standard,
                 false,
                 false,
+                true,
                 true,
                 Some(4242),
                 base + Duration::from_secs(45),
@@ -283,7 +287,7 @@ mod tests {
 
         // First 29s: no alert yet (Standard requires 30s).
         assert!(t
-            .evaluate(&s, true, DrainAlertSensitivity::Standard, false, false, true, None, base)
+            .evaluate(&s, true, DrainAlertSensitivity::Standard, false, false, true, true, None, base)
             .is_none());
         for sec in 1..30 {
             assert!(t
@@ -293,6 +297,7 @@ mod tests {
                     DrainAlertSensitivity::Standard,
                     false,
                     false,
+                    true,
                     true,
                     None,
                     base + Duration::from_secs(sec),
@@ -307,6 +312,7 @@ mod tests {
                 DrainAlertSensitivity::Standard,
                 false,
                 false,
+                true,
                 true,
                 None,
                 base + Duration::from_secs(30),
@@ -325,6 +331,7 @@ mod tests {
                     false,
                     false,
                     true,
+                    true,
                     None,
                     base + Duration::from_secs(sec),
                 )
@@ -342,6 +349,7 @@ mod tests {
                     DrainAlertSensitivity::Sensitive,
                     false,
                     false,
+                    true,
                     true,
                     None,
                     base + Duration::from_secs(sec),

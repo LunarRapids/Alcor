@@ -58,13 +58,63 @@ pub fn decode_ddr4_tsod(be_register: u16) -> Option<Ddr4Thermal> {
 /// bits `11..=4` = integer °C, bits `3..=2` = `0.25 °C` fraction; bits `1..=0`
 /// are reserved).
 pub fn decode_ddr5_spd5118_temp(lsb: u8, msb: u8) -> Option<f32> {
-    if lsb == 0xFF && msb == 0xFF {
+    // Per JESD300-5, MR50 bits 7..=5 and MR49 bits 1..=0 are reserved 0; nonzero bits
+    // indicate unpopulated SMBus reads or bus noise.
+    if (msb & 0xE0) != 0 || (lsb & 0x03) != 0 {
         return None;
     }
     let word = u16::from_le_bytes([lsb, msb]);
     let signed_quarters = (((word as i16) << 3) >> 5) as f32;
     let celsius = signed_quarters * 0.25;
     (-40.0..=150.0).contains(&celsius).then_some(celsius)
+}
+
+/// Decodes a DDR4 SPD DRAM manufacturer ID from bytes 350 (`lsb`, continuation count with parity)
+/// and 351 (`msb`, manufacturer code) per JEDEC JESD21-C / JEP106.
+pub fn decode_ddr4_spd_dram_vendor(byte_350: u8, byte_351: u8) -> Option<&'static str> {
+    if (byte_350 == 0 && byte_351 == 0) || (byte_350 == 0xFF && byte_351 == 0xFF) {
+        return None;
+    }
+    alcor_core::hardware::decode_jedec_vendor(byte_350 & 0x7F, byte_351)
+}
+
+/// Decodes a DDR5 SPD DRAM manufacturer ID from bytes 552 (`lsb`, continuation count)
+/// and 553 (`msb`, manufacturer code) per JEDEC JESD400-5.
+pub fn decode_ddr5_spd_dram_vendor(byte_552: u8, byte_553: u8) -> Option<&'static str> {
+    if (byte_552 == 0 && byte_553 == 0) || (byte_552 == 0xFF && byte_553 == 0xFF) {
+        return None;
+    }
+    alcor_core::hardware::decode_jedec_vendor(byte_552 & 0x7F, byte_553)
+}
+
+/// Detects Intel XMP 2.0 / 3.0 or AMD EXPO magic header signatures inside a raw SPD profile block.
+///
+/// DDR5 XMP 3.0 stores the version nibble (`0x30`) at byte offset `2`, whereas DDR4 XMP 2.0 stores
+/// organization flags at offset `2` and the version nibble (`0x20`) at byte offset `3`.
+pub fn detect_xmp_expo_signature(header: &[u8], is_ddr5: bool) -> Option<&'static str> {
+    // DDR5 / DDR4 Intel XMP header magic: 0x0C 0x4A
+    if header.len() >= 3 && header[0] == 0x0C && header[1] == 0x4A {
+        if is_ddr5 {
+            return match header[2] >> 4 {
+                3 => Some("XMP 3.0"),
+                2 => Some("XMP 2.0"),
+                _ => Some("XMP"),
+            };
+        } else if header.len() >= 4 {
+            return match header[3] >> 4 {
+                2 => Some("XMP 2.0"),
+                3 => Some("XMP 3.0"),
+                _ => Some("XMP"),
+            };
+        } else {
+            return Some("XMP");
+        }
+    }
+    // DDR5 AMD EXPO header magic: ASCII "EXPO" (0x45 0x58 0x50 0x4F)
+    if header.len() >= 4 && &header[..4] == b"EXPO" {
+        return Some("EXPO");
+    }
+    None
 }
 
 #[cfg(test)]
@@ -99,5 +149,16 @@ mod tests {
         assert!((cold - (-5.5)).abs() < 1e-6);
 
         assert_eq!(decode_ddr5_spd5118_temp(0xFF, 0xFF), None);
+        assert_eq!(decode_ddr5_spd5118_temp(0xFE, 0xFF), None);
+        assert_eq!(decode_ddr5_spd5118_temp(0x01, 0x02), None);
+    }
+
+    #[test]
+    fn xmp_and_expo_signatures_respect_ddr4_vs_ddr5_version_offsets() {
+        // DDR4 XMP 2.0: byte 2 = org flags (0x33), byte 3 = version 2.0 (0x20).
+        assert_eq!(detect_xmp_expo_signature(&[0x0C, 0x4A, 0x33, 0x20], false), Some("XMP 2.0"));
+        // DDR5 XMP 3.0: byte 2 = version 3.0 (0x30).
+        assert_eq!(detect_xmp_expo_signature(&[0x0C, 0x4A, 0x30, 0x00], true), Some("XMP 3.0"));
+        assert_eq!(detect_xmp_expo_signature(b"EXPO", true), Some("EXPO"));
     }
 }

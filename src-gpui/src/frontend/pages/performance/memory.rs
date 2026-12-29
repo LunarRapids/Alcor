@@ -361,6 +361,15 @@ impl Desktop {
                 plain(memory.kind.clone().unwrap_or_else(missing)),
             ),
         ];
+        if let Some(ch) = memory.inferred_channels() {
+            let ch_label = match ch {
+                1 => label("performance.memory.channelSingle"),
+                2 => label("performance.memory.channelDual"),
+                4 => label("performance.memory.channelQuad"),
+                n => tr!("performance.memory.channelMulti", count = n),
+            };
+            rows.push((label("performance.memory.channelMode"), plain(ch_label)));
+        }
         if reserved > 0. {
             rows.push((
                 label("performance.memory.reserved"),

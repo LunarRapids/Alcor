@@ -736,20 +736,32 @@ impl Sources for HostSources {
                     let clean = raw.trim();
                     if clean.is_empty()
                         || clean.len() > 128
-                        || clean.contains(['\\', '/', '\0', '\r', '\n'])
+                        || clean.contains(['\\', '/', '\0', '\r', '\n', ',', ';', '"', ':'])
                     {
                         return Err((
                             Refusal::Invalid,
                             format!("Invalid executable name '{raw}'."),
                         ));
                     }
-                    if check_protected && protocol::is_mcp_protected_process(u32::MAX, clean) {
+                    let normalized = alcor_core::game_detect::normalize_exe_list(&[clean.to_string()]);
+                    if normalized.is_empty() {
+                        return Err((
+                            Refusal::Invalid,
+                            format!("Invalid executable name '{raw}'."),
+                        ));
+                    }
+                    if check_protected
+                        && (protocol::is_mcp_protected_process(u32::MAX, clean)
+                            || normalized
+                                .iter()
+                                .any(|item| protocol::is_mcp_protected_process(u32::MAX, item)))
+                    {
                         return Err((
                             Refusal::Invalid,
                             format!("Blocked by Alcor safety policy: '{clean}' is a protected Windows core or Alcor process."),
                         ));
                     }
-                    Ok(clean.to_string())
+                    Ok(normalized.into_iter().next().unwrap_or_else(|| clean.to_string()))
                 };
                 let add_wl = add_whitelist
                     .as_deref()

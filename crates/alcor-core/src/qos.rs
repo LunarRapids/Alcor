@@ -56,6 +56,7 @@ pub const BG_FAULT_TRACE: u8 = 1 << 0;
 pub const BG_STUTTER_TRACE: u8 = 1 << 1;
 pub const BG_TELEMETRY_SHM: u8 = 1 << 2;
 pub const BG_DRAIN_ALERT: u8 = 1 << 3;
+pub const BG_HW_ALERT: u8 = 1 << 4;
 
 pub const POWER_POLICY_AUTO: u8 = 0;
 pub const POWER_POLICY_ALWAYS_AC: u8 = 1;
@@ -106,7 +107,10 @@ pub fn is_main_window_visible() -> bool {
 }
 
 pub fn set_display_on(on: bool) {
-    DISPLAY_ON.store(on, Ordering::Release);
+    let prev = DISPLAY_ON.swap(on, Ordering::AcqRel);
+    if prev != on {
+        crate::hardware::ping::notify_power_state_changed();
+    }
 }
 
 pub fn is_display_on() -> bool {
@@ -224,8 +228,9 @@ pub fn detect_cpu_vendor() -> CpuVendor {
 #[cfg(windows)]
 fn detect_topology_inner() -> CpuTopology {
     use windows::Win32::System::SystemInformation::{
-        GetLogicalProcessorInformationEx, GetSystemCpuSetInformation, RelationAll, RelationCache,
-        RelationProcessorCore, SYSTEM_CPU_SET_INFORMATION, SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX,
+        CpuSetInformation, GetLogicalProcessorInformationEx, GetSystemCpuSetInformation,
+        RelationAll, RelationCache, RelationProcessorCore, SYSTEM_CPU_SET_INFORMATION,
+        SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX,
     };
 
     struct CoreInfo {
@@ -379,28 +384,39 @@ fn detect_topology_inner() -> CpuTopology {
         let mut req_len: u32 = 0;
         let _ = GetSystemCpuSetInformation(None, 0, &mut req_len, None, Some(0));
         if req_len > 0 {
-            let mut buf = vec![0u8; req_len as usize];
+            // Allocate u64-aligned storage so SYSTEM_CPU_SET_INFORMATION (8-byte aligned) is never UB.
+            let words = (req_len as usize).div_ceil(size_of::<u64>());
+            let mut buf = vec![0u64; words];
+            let cap_bytes = buf.len() * size_of::<u64>();
             if GetSystemCpuSetInformation(
                 Some(buf.as_mut_ptr().cast::<SYSTEM_CPU_SET_INFORMATION>()),
-                req_len,
+                cap_bytes as u32,
                 &mut req_len,
                 None,
                 Some(0),
             )
             .as_bool()
             {
+                let limit = (req_len as usize).min(cap_bytes);
+                let base = buf.as_ptr().cast::<u8>();
+                let min_size = size_of::<SYSTEM_CPU_SET_INFORMATION>();
                 let mut offset = 0usize;
-                while offset < req_len as usize {
-                    let item = &*(buf.as_ptr().add(offset) as *const SYSTEM_CPU_SET_INFORMATION);
-                    if item.Size == 0 {
+                while offset + min_size <= limit {
+                    let item = std::ptr::read_unaligned(
+                        base.add(offset).cast::<SYSTEM_CPU_SET_INFORMATION>(),
+                    );
+                    let rec_size = item.Size as usize;
+                    if rec_size < min_size || rec_size > limit - offset {
                         break;
                     }
-                    let cs = item.Anonymous.CpuSet;
-                    logical_count += 1;
-                    if target_lps.contains(&(cs.Group, cs.LogicalProcessorIndex)) {
-                        preferred_cpu_set_ids.push(cs.Id);
+                    if item.Type == CpuSetInformation {
+                        let cs = item.Anonymous.CpuSet;
+                        logical_count += 1;
+                        if target_lps.contains(&(cs.Group, cs.LogicalProcessorIndex)) {
+                            preferred_cpu_set_ids.push(cs.Id);
+                        }
                     }
-                    offset += item.Size as usize;
+                    offset += rec_size;
                 }
             }
         }
@@ -520,7 +536,8 @@ pub fn is_fullscreen_active() -> bool {
         SHQueryUserNotificationState,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetClassNameW, GetForegroundWindow, GetWindowRect, IsWindowVisible,
+        GWL_STYLE, GetClassNameW, GetForegroundWindow, GetWindowLongW, GetWindowRect,
+        IsWindowVisible, IsZoomed, WS_CAPTION, WS_THICKFRAME,
     };
 
     // Packed `(tick_ms << 1) | result_bit`.
@@ -567,8 +584,12 @@ pub fn is_fullscreen_active() -> bool {
         } else if fg.0.is_null() || !IsWindowVisible(fg).as_bool() {
             false
         } else {
+            let style = GetWindowLongW(fg, GWL_STYLE) as u32;
+            let is_normal_maximized = IsZoomed(fg).as_bool()
+                && (style & WS_CAPTION.0) == WS_CAPTION.0
+                && (style & WS_THICKFRAME.0) != 0;
             let mut win_rect = RECT::default();
-            if GetWindowRect(fg, &mut win_rect).is_err() {
+            if is_normal_maximized || GetWindowRect(fg, &mut win_rect).is_err() {
                 false
             } else {
                 let hmon = MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST);
@@ -597,7 +618,10 @@ static SESSION_LOCKED: AtomicBool = AtomicBool::new(false);
 
 /// Updates whether the Windows desktop session is currently locked (`Win+L` / `WTS_SESSION_LOCK`).
 pub fn set_session_locked(locked: bool) {
-    SESSION_LOCKED.store(locked, Ordering::Release);
+    let prev = SESSION_LOCKED.swap(locked, Ordering::AcqRel);
+    if prev != locked {
+        crate::hardware::ping::notify_power_state_changed();
+    }
 }
 
 /// Returns `true` when the Windows interactive session is locked (`Win+L`).

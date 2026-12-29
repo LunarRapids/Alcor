@@ -1,20 +1,31 @@
 //! Native window behaviour for the tray's flyouts: rounded corners,
 //! alpha fades, passive activation handling, topmost placement and visibility.
 
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
     GWL_EXSTYLE, GetClientRect, GetWindowLongPtrW, GetWindowRect, HWND_TOPMOST, LWA_ALPHA,
-    MA_NOACTIVATE, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
-    SWP_SHOWWINDOW, SetForegroundWindow, SetLayeredWindowAttributes, SetWindowLongPtrW,
-    SetWindowPos, WM_MOUSEACTIVATE, WM_NCDESTROY, WS_EX_LAYERED,
+    MA_NOACTIVATE, PA_NOACTIVATE, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SWP_NOZORDER, SWP_SHOWWINDOW, SetForegroundWindow, SetLayeredWindowAttributes,
+    SetWindowLongPtrW, SetWindowPos, WM_MOUSEACTIVATE, WM_NCDESTROY, WM_POINTERACTIVATE,
+    WS_EX_LAYERED,
 };
 
 /// The flyout shows without taking activation: a click in it leaves the
 /// active window active (`flyout_procedure`).
 static PASSIVE: AtomicBool = AtomicBool::new(false);
+/// Active GPUI tray/hover flyout HWNDs, exempted from Desktop Monitor's topmost promotion.
+static ACTIVE_FLYOUTS: Mutex<Vec<isize>> = Mutex::new(Vec::new());
+
+pub(crate) fn is_active_flyout(hwnd_raw: isize) -> bool {
+    hwnd_raw != 0
+        && ACTIVE_FLYOUTS
+            .lock()
+            .is_ok_and(|list| list.contains(&hwnd_raw))
+}
 
 /// The flyout window's own handling before GPUI's: GPUI activates a window
 /// on any click, which would close the hidden icons flyout a passive panel
@@ -33,7 +44,13 @@ unsafe extern "system" fn flyout_procedure(
     if message == WM_MOUSEACTIVATE && PASSIVE.load(Ordering::Relaxed) {
         return LRESULT(MA_NOACTIVATE as isize);
     }
+    if message == WM_POINTERACTIVATE && PASSIVE.load(Ordering::Relaxed) {
+        return LRESULT(PA_NOACTIVATE as isize);
+    }
     if message == WM_NCDESTROY {
+        if let Ok(mut list) = ACTIVE_FLYOUTS.lock() {
+            list.retain(|&h| h != hwnd.0 as isize);
+        }
         super::foreground::dismiss_if_matching(hwnd.0 as isize);
         unsafe {
             let _ = RemoveWindowSubclass(hwnd, Some(flyout_procedure), 0x464C59);
@@ -49,6 +66,12 @@ unsafe extern "system" fn flyout_procedure(
 /// subclass hook to `window`.
 pub(crate) fn install(window: &gpui_kit::gpui::Window) -> super::WindowHandle {
     let hwnd = super::hwnd_of(window);
+    if !hwnd.0.is_null()
+        && let Ok(mut list) = ACTIVE_FLYOUTS.lock()
+        && !list.contains(&(hwnd.0 as isize))
+    {
+        list.push(hwnd.0 as isize);
+    }
     super::round_corners(hwnd);
     set_alpha_raw(hwnd, Some(0));
     unsafe {
@@ -167,6 +190,10 @@ pub(crate) fn visible(window: super::WindowHandle) -> bool {
 
 /// The flyout's client area on screen, physical pixels (left, top, right,
 /// bottom): what shows of it, without its invisible frame.
+pub(crate) fn is_foreground(window: super::WindowHandle) -> bool {
+    unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() == window.0 }
+}
+
 pub(crate) fn rect(window: super::WindowHandle) -> [i32; 4] {
     let (mut client, mut origin) = (RECT::default(), POINT::default());
     unsafe {

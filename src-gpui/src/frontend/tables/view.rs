@@ -737,8 +737,11 @@ impl Desktop {
     /// What an empty table says, and the label of the button that clears its filter.
     pub(in crate::frontend) fn empty_message(&self) -> (String, Option<String>) {
         let query = self.process.query.trim();
-        if matches!(self.nav.page, Page::Processes | Page::Network)
-            && self.prefs.get(visibility::preference(self.nav.page), false)
+        if (matches!(self.nav.page, Page::Processes | Page::Network)
+            && self.prefs.get(visibility::preference(self.nav.page), false))
+            || (self.nav.page == Page::Processes
+                && query.is_empty()
+                && (self.process.filter_muted || self.process.filter_blocked))
         {
             return (
                 label("processes.visibility.empty"),

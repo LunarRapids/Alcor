@@ -59,8 +59,18 @@ pub fn level(estimate: f64) -> usize {
 /// A process's estimate from its share of the machine's CPU and of its
 /// busiest GPU engine (both percent) and the disk bytes it moves a second.
 pub fn estimate(cpu: f32, logical_cpus: u32, gpu: f32, disk_bytes: u64) -> f64 {
-    let cpu = f64::from(cpu.clamp(0.0, 100.0)) / 100.0 * f64::from(logical_cpus.max(1));
-    let gpu = f64::from(gpu.clamp(0.0, 100.0)) / 100.0 * GPU_WEIGHT;
+    let cpu_clean = if cpu.is_finite() {
+        cpu.clamp(0.0, 100.0)
+    } else {
+        0.0
+    };
+    let gpu_clean = if gpu.is_finite() {
+        gpu.clamp(0.0, 100.0)
+    } else {
+        0.0
+    };
+    let cpu = f64::from(cpu_clean) / 100.0 * f64::from(logical_cpus.max(1));
+    let gpu = f64::from(gpu_clean) / 100.0 * GPU_WEIGHT;
     cpu + gpu + (disk_bytes as f64 / DISK_RATE).min(DISK_LIMIT)
 }
 
@@ -136,7 +146,10 @@ impl PowerTracker {
             if p.counters_pending {
                 continue;
             }
-            let disk = p.disk_read.unwrap_or(0) + p.disk_write.unwrap_or(0);
+            let disk = p
+                .disk_read
+                .unwrap_or(0)
+                .saturating_add(p.disk_write.unwrap_or(0));
             let estimate = estimate(p.cpu, logical_cpus, p.gpu, disk);
             p.power = Some(estimate as f32);
             let trend = match self.trends.entry((p.pid, p.create_time)) {
@@ -300,14 +313,26 @@ pub struct PowerPlan {
 fn parse_guid_parts(text: &str) -> Option<(u32, u16, u16, [u8; 8])> {
     let s = text.trim().trim_start_matches('{').trim_end_matches('}');
     let mut parts = s.split('-');
-    let d1 = u32::from_str_radix(parts.next()?, 16).ok()?;
-    let d2 = u16::from_str_radix(parts.next()?, 16).ok()?;
-    let d3 = u16::from_str_radix(parts.next()?, 16).ok()?;
+    let p1 = parts.next()?;
+    let p2 = parts.next()?;
+    let p3 = parts.next()?;
     let p4 = parts.next()?;
     let p5 = parts.next()?;
-    if parts.next().is_some() || p4.len() != 4 || p5.len() != 12 {
+    if parts.next().is_some()
+        || p1.len() != 8
+        || p2.len() != 4
+        || p3.len() != 4
+        || p4.len() != 4
+        || p5.len() != 12
+        || ![p1, p2, p3, p4, p5]
+            .iter()
+            .all(|part| part.bytes().all(|b| b.is_ascii_hexdigit()))
+    {
         return None;
     }
+    let d1 = u32::from_str_radix(p1, 16).ok()?;
+    let d2 = u16::from_str_radix(p2, 16).ok()?;
+    let d3 = u16::from_str_radix(p3, 16).ok()?;
     let mut d4 = [0u8; 8];
     d4[0] = u8::from_str_radix(&p4[0..2], 16).ok()?;
     d4[1] = u8::from_str_radix(&p4[2..4], 16).ok()?;
@@ -433,6 +458,187 @@ pub fn active_power_plan_guid() -> Option<String> {
 #[cfg(not(windows))]
 pub fn active_power_plan_guid() -> Option<String> {
     None
+}
+
+/// Which Windows power control mechanism is currently in use for game-triggered switching.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PowerModeBackend {
+    /// Traditional Control Panel power schemes (`PowerSetActiveScheme`).
+    ControlPanel,
+    /// Windows 11 Modern Standby overlay power modes (`PowerSetActiveOverlayScheme`).
+    Win11Overlay,
+}
+
+/// Canonical Windows 11 overlay power mode GUIDs (Best Power Efficiency / Balanced / Best Performance).
+pub const OVERLAY_BEST_POWER_EFFICIENCY: &str = "961cc777-2547-4f9d-8174-7d86181b8a7a";
+pub const OVERLAY_BALANCED: &str = "00000000-0000-0000-0000-000000000000";
+pub const OVERLAY_BEST_PERFORMANCE: &str = "ded574b5-45a0-4f42-8737-46345c09c238";
+
+#[cfg(windows)]
+mod overlay_api {
+    use super::{from_win_guid, to_win_guid};
+    use std::sync::OnceLock;
+    use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+    use windows::core::{GUID, PCSTR, w};
+
+    type GetActualOverlayFn = unsafe extern "system" fn(*mut GUID) -> u32;
+    type SetActiveOverlayFn = unsafe extern "system" fn(*const GUID) -> u32;
+
+    struct Procs {
+        get: Option<GetActualOverlayFn>,
+        set: Option<SetActiveOverlayFn>,
+    }
+
+    fn procs() -> &'static Procs {
+        static PROCS: OnceLock<Procs> = OnceLock::new();
+        PROCS.get_or_init(|| unsafe {
+            let Ok(hmod) = LoadLibraryW(w!("powrprof.dll")) else {
+                return Procs {
+                    get: None,
+                    set: None,
+                };
+            };
+            let get = GetProcAddress(
+                hmod,
+                PCSTR(c"PowerGetActualOverlayScheme".as_ptr().cast()),
+            )
+            .map(|f| std::mem::transmute::<_, GetActualOverlayFn>(f));
+            let set = GetProcAddress(
+                hmod,
+                PCSTR(c"PowerSetActiveOverlayScheme".as_ptr().cast()),
+            )
+            .map(|f| std::mem::transmute::<_, SetActiveOverlayFn>(f));
+            Procs { get, set }
+        })
+    }
+
+    pub fn supported() -> bool {
+        let p = procs();
+        if p.get.is_none() || p.set.is_none() {
+            return false;
+        }
+        // Verify the OS actually answers a live query (Win10 1709+ / Win11).
+        active().is_some()
+    }
+
+    pub fn active() -> Option<String> {
+        let get = procs().get?;
+        let mut guid = GUID::zeroed();
+        let status = unsafe { get(&mut guid) };
+        if status != 0 {
+            return None;
+        }
+        let s = from_win_guid(guid);
+        // Normalize Windows' alternate Balanced overlay GUID to canonical zero GUID.
+        if s.eq_ignore_ascii_case("381b4222-f694-41f0-9685-ff5bb260df2e") {
+            Some(super::OVERLAY_BALANCED.to_owned())
+        } else {
+            Some(s)
+        }
+    }
+
+    pub fn set_active(guid: &str) -> Result<(), u32> {
+        let Some(set) = procs().set else {
+            return Err(50); // ERROR_NOT_SUPPORTED
+        };
+        let Some(g) = to_win_guid(guid) else {
+            return Err(87); // ERROR_INVALID_PARAMETER
+        };
+        let status = unsafe { set(&g) };
+        if status == 0 {
+            Ok(())
+        } else {
+            Err(status)
+        }
+    }
+}
+
+/// Whether Windows 11 overlay power modes (Best Power Efficiency / Balanced / Best Performance)
+/// are supported on this machine.
+pub fn overlay_power_modes_supported() -> bool {
+    #[cfg(windows)]
+    {
+        overlay_api::supported()
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+/// Returns the 3 standard Windows 11 overlay power modes.
+/// `name` holds a stable key (`efficiency` | `balanced` | `performance`) so the UI can localize it.
+pub fn list_overlay_power_modes() -> Vec<PowerPlan> {
+    vec![
+        PowerPlan {
+            guid: OVERLAY_BEST_POWER_EFFICIENCY.to_owned(),
+            name: "efficiency".to_owned(),
+        },
+        PowerPlan {
+            guid: OVERLAY_BALANCED.to_owned(),
+            name: "balanced".to_owned(),
+        },
+        PowerPlan {
+            guid: OVERLAY_BEST_PERFORMANCE.to_owned(),
+            name: "performance".to_owned(),
+        },
+    ]
+}
+
+/// Returns the active Windows 11 overlay power mode GUID string, if supported.
+pub fn active_overlay_power_mode_guid() -> Option<String> {
+    #[cfg(windows)]
+    {
+        overlay_api::active()
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
+/// Activates a Windows 11 overlay power mode by GUID (standard user rights).
+pub fn set_active_overlay_power_mode(guid: &str) -> Result<(), u32> {
+    #[cfg(windows)]
+    {
+        overlay_api::set_active(guid)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = guid;
+        Ok(())
+    }
+}
+
+/// Returns the effective power mode backend and available choices:
+/// - If Control Panel has `>= 2` power schemes, uses Control Panel schemes.
+/// - Otherwise (e.g. Modern Standby Win11 laptops exposing only "Balanced"), automatically falls
+///   back to Windows 11's 3-tier overlay power modes when supported by the OS.
+pub fn list_effective_power_modes() -> (PowerModeBackend, Vec<PowerPlan>) {
+    let plans = list_power_plans();
+    if plans.len() >= 2 {
+        (PowerModeBackend::ControlPanel, plans)
+    } else if overlay_power_modes_supported() {
+        (PowerModeBackend::Win11Overlay, list_overlay_power_modes())
+    } else {
+        (PowerModeBackend::ControlPanel, plans)
+    }
+}
+
+/// Queries the currently active GUID for the given backend.
+pub fn active_effective_power_mode(backend: PowerModeBackend) -> Option<String> {
+    match backend {
+        PowerModeBackend::ControlPanel => active_power_plan_guid(),
+        PowerModeBackend::Win11Overlay => active_overlay_power_mode_guid(),
+    }
+}
+
+/// Activates `guid` using the selected backend (standard user rights).
+pub fn set_effective_power_mode(backend: PowerModeBackend, guid: &str) -> Result<(), u32> {
+    match backend {
+        PowerModeBackend::ControlPanel => set_active_power_plan(guid),
+        PowerModeBackend::Win11Overlay => set_active_overlay_power_mode(guid),
+    }
 }
 
 /// Activates the Windows power scheme identified by `guid` (standard user rights).

@@ -21,16 +21,14 @@ static INVENTORY_CACHE: Mutex<Option<HardwareInventory>> = Mutex::new(None);
 
 fn cached_inventory(force_refresh: bool) -> HardwareInventory {
     if !force_refresh {
-        if let Ok(g) = INVENTORY_CACHE.lock() {
-            if let Some(ref inv) = *g {
-                return inv.clone();
-            }
+        let g = INVENTORY_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(ref inv) = *g {
+            return inv.clone();
         }
     }
     let fresh = collect_hardware_inventory();
-    if let Ok(mut g) = INVENTORY_CACHE.lock() {
-        *g = Some(fresh.clone());
-    }
+    let mut g = INVENTORY_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    *g = Some(fresh.clone());
     fresh
 }
 
@@ -205,23 +203,98 @@ impl Desktop {
 
         let board_lines = vec![join_board(&inv.board_manufacturer, &inv.board_product)];
 
-        let mem_lines = if !inv.memory_modules.is_empty() {
-            inv.memory_modules.clone()
-        } else if let Some(h) = hw {
-            let gb = h.memory.installed / (1024 * 1024 * 1024);
-            let mut s = if gb > 0 {
-                format!("{gb} GB")
+        let mem_lines = if let Some(h) = hw {
+            let mem = &h.memory;
+            if !mem.slots.is_empty() {
+                let mut lines = Vec::with_capacity(mem.slots.len() + 1);
+                let mut summary_parts = Vec::new();
+                let gb = mem.installed / (1024 * 1024 * 1024);
+                if gb > 0 {
+                    summary_parts.push(format!("{gb} GB"));
+                }
+                if let Some(ref k) = mem.kind {
+                    summary_parts.push(k.clone());
+                }
+                if let Some(spd) = mem.speed {
+                    summary_parts.push(format!("{spd} MT/s"));
+                }
+                if let Some(ch) = mem.inferred_channels() {
+                    summary_parts.push(match ch {
+                        1 => label("performance.memory.channelSingle"),
+                        2 => label("performance.memory.channelDual"),
+                        4 => label("performance.memory.channelQuad"),
+                        n => tr!("performance.memory.channelMulti", count = n),
+                    });
+                }
+                if !summary_parts.is_empty() {
+                    lines.push(summary_parts.join(" · "));
+                }
+                for slot in &mem.slots {
+                    if !slot.populated {
+                        continue;
+                    }
+                    let mut parts = Vec::new();
+                    if let Some(ref mfr) = slot.manufacturer {
+                        parts.push(mfr.clone());
+                    }
+                    if let Some(ref pn) = slot.part_number {
+                        parts.push(pn.clone());
+                    }
+                    if let Some(cap) = slot.capacity
+                        && cap > 0
+                    {
+                        let sgb = cap / (1024 * 1024 * 1024);
+                        if sgb > 0 {
+                            parts.push(format!("{sgb} GB"));
+                        }
+                    }
+                    if let Some(spd) = slot.configured_speed.or(slot.speed) {
+                        parts.push(format!("{spd} MT/s"));
+                    }
+                    if let Some(mv) = slot.configured_mv {
+                        parts.push(format!("{:.2} V", f64::from(mv) / 1000.0));
+                    }
+                    if let Some(ref die) = slot.dram_manufacturer {
+                        parts.push(die.clone());
+                    }
+                    if let Some(ref prof) = slot.xmp_expo {
+                        parts.push(prof.clone());
+                    }
+                    if !parts.is_empty() {
+                        let prefix = match slot.locator.as_deref().filter(|s| !s.is_empty()) {
+                            Some(loc) => format!("{loc}: "),
+                            None => String::new(),
+                        };
+                        lines.push(format!("{prefix}{}", parts.join(" · ")));
+                    }
+                }
+                if lines.is_empty() && !inv.memory_modules.is_empty() {
+                    inv.memory_modules.clone()
+                } else if lines.is_empty() {
+                    vec!["—".into()]
+                } else {
+                    lines
+                }
+            } else if !inv.memory_modules.is_empty() {
+                inv.memory_modules.clone()
             } else {
-                "—".to_string()
-            };
-            if let Some(ref k) = h.memory.kind {
-                s.push(' ');
-                s.push_str(k);
+                let gb = mem.installed / (1024 * 1024 * 1024);
+                let mut s = if gb > 0 {
+                    format!("{gb} GB")
+                } else {
+                    "—".to_string()
+                };
+                if let Some(ref k) = mem.kind {
+                    s.push(' ');
+                    s.push_str(k);
+                }
+                if let Some(spd) = mem.speed {
+                    s.push_str(&format!(" {spd} MT/s"));
+                }
+                vec![s]
             }
-            if let Some(spd) = h.memory.speed {
-                s.push_str(&format!(" {spd} MHz"));
-            }
-            vec![s]
+        } else if !inv.memory_modules.is_empty() {
+            inv.memory_modules.clone()
         } else {
             vec!["—".into()]
         };
@@ -666,7 +739,13 @@ impl Desktop {
                             Tone::Plain,
                         )
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            cx.write_to_clipboard(ClipboardItem::new_string(all_copy_text.clone()));
+                            if this.options.fixture.is_some() {
+                                this.trace.last_copy = Some(all_copy_text.clone());
+                            } else {
+                                cx.write_to_clipboard(ClipboardItem::new_string(
+                                    all_copy_text.clone(),
+                                ));
+                            }
                             this.notify_toast(ToastKind::Success, label("system.copiedAll"));
                             cx.notify();
                         })),
@@ -804,7 +883,11 @@ impl Desktop {
                 })
                 .hover(move |s| s.bg(p.hover))
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    cx.write_to_clipboard(ClipboardItem::new_string(copy_line.clone()));
+                    if this.options.fixture.is_some() {
+                        this.trace.last_copy = Some(copy_line.clone());
+                    } else {
+                        cx.write_to_clipboard(ClipboardItem::new_string(copy_line.clone()));
+                    }
                     this.notify_toast(ToastKind::Success, copied_toast.clone());
                     cx.notify();
                 }))
@@ -1301,6 +1384,7 @@ impl Desktop {
                         include_ai_prompt: true,
                         include_self_diag: true,
                     },
+                    cached_estimate: RefCell::new(None),
                 });
                 cx.notify();
             }))
@@ -1411,6 +1495,7 @@ impl Desktop {
                                                 include_ai_prompt: true,
                                                 include_self_diag: true,
                                             },
+                                            cached_estimate: RefCell::new(None),
                                         });
                                         cx.notify();
                                     })),
@@ -1638,6 +1723,17 @@ impl Desktop {
             .into_any_element();
 
         // Card 1: Master switch + capture threshold & optional hotkeys
+        let stutter_hk_err = if cfg.enabled {
+            self.alcor_hotkey_conflict(AlcorHotkeySlot::StutterMark, &cfg.mark_stutter_hotkey)
+                .or_else(|| {
+                    self.alcor_hotkey_conflict(
+                        AlcorHotkeySlot::GameEntered,
+                        &cfg.mark_game_start_hotkey,
+                    )
+                })
+        } else {
+            None
+        };
         let mut stutter_controls = Vec::new();
         if let Some(pill) = status_pill {
             stutter_controls.push(pill);
@@ -1649,7 +1745,7 @@ impl Desktop {
             self.glyph("PulseIcon"),
             label("system.stutter.title"),
             Some(label("system.stutter.desc").into_any_element()),
-            None,
+            stutter_hk_err,
             stutter_controls,
             Some(capture_body),
         );
@@ -1672,6 +1768,7 @@ impl Desktop {
                         include_ai_prompt: true,
                         include_self_diag: true,
                     },
+                    cached_estimate: RefCell::new(None),
                 });
                 cx.notify();
             }))
@@ -2041,10 +2138,29 @@ impl Desktop {
         let modal = self.overlay.diag_export_modal.as_ref()?;
         let p = self.nav.palette;
         let is_fault = modal.kind == "fault";
-        let est = if is_fault {
-            fault_trace::estimate_export_sizes(modal.options, modal.incident_id.as_deref())
-        } else {
-            stutter_trace::estimate_export_sizes(modal.options)
+        let opt_key = (
+            modal.options.include_telemetry,
+            modal.options.include_config,
+            modal.options.include_events,
+            modal.options.include_minidump,
+            modal.options.include_ai_prompt,
+            modal.options.include_self_diag,
+        );
+        let est = {
+            let mut slot = modal.cached_estimate.borrow_mut();
+            if let Some((k, cached)) = slot.as_ref()
+                && *k == opt_key
+            {
+                cached.clone()
+            } else {
+                let computed = if is_fault {
+                    fault_trace::estimate_export_sizes(modal.options, modal.incident_id.as_deref())
+                } else {
+                    stutter_trace::estimate_export_sizes(modal.options)
+                };
+                *slot = Some((opt_key, computed.clone()));
+                computed
+            }
         };
         let fmt_kb = |bytes: u64| -> String {
             if bytes >= 1024 * 1024 {

@@ -350,8 +350,17 @@ impl LiveAudioScheduler {
         let tolerance_frames = (self.sr as u64 * 20) / 1000;
 
         if target_frame > self.written_frames.saturating_add(tolerance_frames) {
-            let gap = (target_frame - self.written_frames).min(self.sr as u64 * 5);
-            push_silence_ops(&mut ops, self.sr, &mut self.written_frames, gap);
+            let raw_gap = target_frame - self.written_frames;
+            let max_bridge = self.sr as u64 * 5;
+            if raw_gap <= max_bridge {
+                push_silence_ops(&mut ops, self.sr, &mut self.written_frames, raw_gap);
+            } else {
+                // Gap exceeds 5s (e.g. long pause/sleep): bridge up to 5s then snap cursor
+                // directly to `target_frame` so subsequent 20ms chunks do NOT each trigger
+                // another 5s silence block.
+                push_silence_ops(&mut ops, self.sr, &mut self.written_frames, max_bridge);
+                self.written_frames = target_frame;
+            }
         } else if self.written_frames > target_frame.saturating_add(tolerance_frames) {
             let overlap = (self.written_frames - target_frame) as usize;
             if start_frame + overlap >= total_frames {
@@ -446,10 +455,9 @@ pub fn export_segments_to_mp4(
         all_video.extend(seg.video_packets.iter());
         all_audio.extend(seg.audio_chunks.iter());
     }
-    let first_kf_idx = all_video.iter().position(|p| p.is_keyframe).unwrap_or(0);
-    if first_kf_idx >= all_video.len() {
+    let Some(first_kf_idx) = all_video.iter().position(|p| p.is_keyframe) else {
         return Err(anyhow::anyhow!("No keyframe available in replay buffer"));
-    }
+    };
     let slice_v = &all_video[first_kf_idx..];
     let origin_qpc_us = slice_v[0].qpc_us;
     all_audio.sort_by_key(|c| c.qpc_us);
@@ -493,7 +501,12 @@ pub fn export_segments_to_mp4(
     if let Some(parent) = output_path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let wide_url: Vec<u16> = output_path
+    let stem = output_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("Replay");
+    let part_path = output_path.with_file_name(format!(".{stem}.{}.part.mp4", std::process::id()));
+    let wide_url: Vec<u16> = part_path
         .as_os_str()
         .to_string_lossy()
         .encode_utf16()
@@ -638,9 +651,13 @@ pub fn export_segments_to_mp4(
         })();
         let _ = MFShutdown();
         if write_res.is_err() {
-            let _ = std::fs::remove_file(output_path);
+            let _ = std::fs::remove_file(&part_path);
         }
         write_res?;
+    }
+    if let Err(e) = std::fs::rename(&part_path, output_path) {
+        let _ = std::fs::remove_file(&part_path);
+        return Err(anyhow::anyhow!("rename exported mp4 failed: {e}"));
     }
 
     Ok(())
@@ -683,7 +700,7 @@ enum LiveRecMsg {
 /// thread. Writes directly to `.<stem>.part.mp4` and atomically renames to `<stem>.mp4` on
 /// clean finalization, keeping RAM flat even for multi-hour 4K60 recordings.
 pub struct LiveMp4Recorder {
-    tx: Option<mpsc::Sender<LiveRecMsg>>,
+    tx: Option<mpsc::SyncSender<LiveRecMsg>>,
     handle: Option<std::thread::JoinHandle<()>>,
     pub final_path: PathBuf,
     pub recorded_ms: Arc<AtomicU64>,
@@ -719,7 +736,8 @@ impl LiveMp4Recorder {
             .unwrap_or("Record");
         let part_path = final_path.with_file_name(format!(".{stem}.part.mp4"));
 
-        let (tx, rx) = mpsc::channel::<LiveRecMsg>();
+        // Bounded queue caps RAM growth if disk I/O stalls temporarily.
+        let (tx, rx) = mpsc::sync_channel::<LiveRecMsg>(512);
         let (init_tx, init_rx) = mpsc::channel::<anyhow::Result<()>>();
         let recorded_ms = Arc::new(AtomicU64::new(0));
         let bytes_written = Arc::new(AtomicU64::new(0));
@@ -1047,10 +1065,26 @@ impl LiveMp4Recorder {
                         let _ = MFShutdown();
                         match fin {
                             Ok(()) => {
-                                if let Err(e) = std::fs::rename(&part_c, &final_c) {
+                                let mut target = final_c.clone();
+                                if target.exists() {
+                                    let stem = final_c
+                                        .file_stem()
+                                        .and_then(|s| s.to_str())
+                                        .unwrap_or("Record");
+                                    for suffix in 2..=99u32 {
+                                        let cand = final_c
+                                            .with_file_name(format!("{stem} ({suffix}).mp4"));
+                                        if !cand.exists() {
+                                            target = cand;
+                                            break;
+                                        }
+                                    }
+                                }
+                                if let Err(e) = std::fs::rename(&part_c, &target) {
+                                    let _ = std::fs::remove_file(&part_c);
                                     Err(anyhow::anyhow!("rename failed: {e}"))
                                 } else {
-                                    Ok(final_c.clone())
+                                    Ok(target)
                                 }
                             }
                             Err(e) => {
@@ -1094,13 +1128,13 @@ impl LiveMp4Recorder {
 
     pub fn push_video(&self, pkt: EncodedVideoPacket) {
         if let Some(ref tx) = self.tx {
-            let _ = tx.send(LiveRecMsg::Video(pkt));
+            let _ = tx.try_send(LiveRecMsg::Video(pkt));
         }
     }
 
     pub fn push_audio(&self, chunk: AudioChunk) {
         if let Some(ref tx) = self.tx {
-            let _ = tx.send(LiveRecMsg::Audio(chunk));
+            let _ = tx.try_send(LiveRecMsg::Audio(chunk));
         }
     }
 

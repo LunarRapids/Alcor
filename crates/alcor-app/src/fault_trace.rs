@@ -177,6 +177,7 @@ pub struct DiagnosticSizeEstimate {
 
 struct RuntimeState {
     initialized: bool,
+    disk_loaded: bool,
     last_write_ms: u64,
     sample_count: u64,
     last_error: Option<String>,
@@ -189,6 +190,7 @@ impl Default for RuntimeState {
     fn default() -> Self {
         Self {
             initialized: false,
+            disk_loaded: false,
             last_write_ms: 0,
             sample_count: 0,
             last_error: None,
@@ -200,6 +202,9 @@ impl Default for RuntimeState {
 }
 
 static FAULT_STATE: Mutex<Option<RuntimeState>> = Mutex::new(None);
+static HEARTBEAT_IO_LOCK: Mutex<()> = Mutex::new(());
+static SHUTTING_DOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static ATOMIC_TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 fn now_unix_ms() -> u64 {
     SystemTime::now()
@@ -247,12 +252,24 @@ fn write_file_atomic(path: &Path, bytes: &[u8]) {
     if let Some(parent) = path.parent() {
         let _ = fs::create_dir_all(parent);
     }
-    let tmp = path.with_extension("tmp");
-    if fs::write(&tmp, bytes).is_ok() {
+    let seq = ATOMIC_TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let pid = std::process::id();
+    let mut tmp_name = path
+        .file_name()
+        .map(|n| n.to_os_string())
+        .unwrap_or_else(|| std::ffi::OsString::from("fault"));
+    tmp_name.push(format!(".{pid}.{seq}.tmp"));
+    let tmp = path.with_file_name(tmp_name);
+    let written = fs::File::create(&tmp).and_then(|mut f| {
+        f.write_all(bytes)?;
+        f.sync_all()
+    });
+    if written.is_ok() {
         if fs::rename(&tmp, path).is_err() {
-            let _ = fs::write(path, bytes);
             let _ = fs::remove_file(&tmp);
         }
+    } else {
+        let _ = fs::remove_file(&tmp);
     }
 }
 
@@ -452,7 +469,15 @@ pub fn init_startup(settings: &FaultTraceSettings, snapshot: Option<&Snapshot>) 
                     ring_excerpt_path: stored_excerpt,
                 },
             );
-            incidents.truncate(MAX_LOCKED_INCIDENTS);
+            if incidents.len() > MAX_LOCKED_INCIDENTS {
+                for evicted in incidents.drain(MAX_LOCKED_INCIDENTS..) {
+                    if let Some(ex_path) = evicted.ring_excerpt_path {
+                        let _ = fs::remove_file(ex_path);
+                    } else if is_safe_incident_id(&evicted.id) {
+                        let _ = fs::remove_file(incidents_dir(&root).join(format!("{}.jsonl", evicted.id)));
+                    }
+                }
+            }
             save_incidents(&root, &incidents);
         }
     }
@@ -475,31 +500,31 @@ pub fn init_startup(settings: &FaultTraceSettings, snapshot: Option<&Snapshot>) 
             config_diff = diff_config_snapshots(&snapshots[1], &snapshots[0]);
         }
 
-        write_heartbeat(
-            &root,
-            &FaultHeartbeat {
-                boot_id_ms: boot_id,
-                last_tick_ms: now,
-                clean_shutdown: false,
-                interval_secs: settings.interval_secs,
-                sample_count: 0,
-                last_error: None,
-            },
-        );
+        let _hb = HEARTBEAT_IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        if !SHUTTING_DOWN.load(std::sync::atomic::Ordering::Acquire) {
+            write_heartbeat(
+                &root,
+                &FaultHeartbeat {
+                    boot_id_ms: boot_id,
+                    last_tick_ms: now,
+                    clean_shutdown: false,
+                    interval_secs: settings.interval_secs,
+                    sample_count: 0,
+                    last_error: None,
+                },
+            );
+        }
     } else if snapshots.len() >= 2 {
         config_diff = diff_config_snapshots(&snapshots[1], &snapshots[0]);
     }
 
     if let Ok(mut guard) = FAULT_STATE.lock() {
-        *guard = Some(RuntimeState {
-            initialized: true,
-            last_write_ms: 0,
-            sample_count: 0,
-            last_error: None,
-            incidents,
-            snapshots,
-            config_diff,
-        });
+        let st = guard.get_or_insert_with(RuntimeState::default);
+        st.initialized = true;
+        st.disk_loaded = true;
+        st.incidents = incidents;
+        st.snapshots = snapshots;
+        st.config_diff = config_diff;
     }
 }
 
@@ -664,6 +689,9 @@ pub fn maybe_record_sample(
         top_procs,
     };
 
+    if SHUTTING_DOWN.load(std::sync::atomic::Ordering::Acquire) {
+        return;
+    }
     let root = fault_trace_dir();
     let _ = fs::create_dir_all(&root);
     let max_half_bytes = (u64::from(settings.max_size_mb.clamp(32, 512)) * 1024 * 1024) / 2;
@@ -671,7 +699,14 @@ pub fn maybe_record_sample(
     if let Ok(md) = fs::metadata(&rp)
         && md.len() >= max_half_bytes
     {
-        let _ = fs::rename(&rp, ring_prev_path(&root));
+        let prev = ring_prev_path(&root);
+        if fs::rename(&rp, &prev).is_err() {
+            let _ = fs::remove_file(&prev);
+            if fs::rename(&rp, &prev).is_err() {
+                // Enforce disk quota even if ring.prev.jsonl is momentarily locked.
+                let _ = fs::File::create(&rp);
+            }
+        }
     }
 
     if let Ok(line) = serde_json::to_string(&sample) {
@@ -690,19 +725,22 @@ pub fn maybe_record_sample(
                 } else {
                     return;
                 };
-                if sample_count % 5 == 0 {
+                if sample_count == 1 || sample_count % 5 == 0 {
                     let _ = f.flush();
-                    write_heartbeat(
-                        &root,
-                        &FaultHeartbeat {
-                            boot_id_ms: current_boot_id_ms(),
-                            last_tick_ms: now,
-                            clean_shutdown: false,
-                            interval_secs: settings.interval_secs,
-                            sample_count,
-                            last_error: last_err,
-                        },
-                    );
+                    let _hb = HEARTBEAT_IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+                    if !SHUTTING_DOWN.load(std::sync::atomic::Ordering::Acquire) {
+                        write_heartbeat(
+                            &root,
+                            &FaultHeartbeat {
+                                boot_id_ms: current_boot_id_ms(),
+                                last_tick_ms: now,
+                                clean_shutdown: false,
+                                interval_secs: settings.interval_secs,
+                                sample_count,
+                                last_error: last_err,
+                            },
+                        );
+                    }
                 }
             }
             Err(e) => {
@@ -717,6 +755,7 @@ pub fn maybe_record_sample(
 
 /// Marks a clean application or OS shutdown so the next boot does not false-flag a hard freeze.
 pub fn mark_clean_shutdown(settings: &FaultTraceSettings) {
+    SHUTTING_DOWN.store(true, std::sync::atomic::Ordering::Release);
     let root = fault_trace_dir();
     if !root.exists() {
         return;
@@ -726,6 +765,7 @@ pub fn mark_clean_shutdown(settings: &FaultTraceSettings) {
         .ok()
         .and_then(|g| g.as_ref().map(|s| s.sample_count))
         .unwrap_or(0);
+    let _hb = HEARTBEAT_IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     write_heartbeat(
         &root,
         &FaultHeartbeat {
@@ -805,13 +845,13 @@ pub fn overview(enabled: bool) -> FaultTraceOverview {
             .unwrap_or(0);
     if let Ok(mut guard) = FAULT_STATE.lock() {
         let st = guard.get_or_insert_with(RuntimeState::default);
-        if !st.initialized {
+        if !st.disk_loaded && !st.initialized {
             st.incidents = load_incidents(&root);
             st.snapshots = load_snapshots(&root);
             if st.snapshots.len() >= 2 {
                 st.config_diff = diff_config_snapshots(&st.snapshots[1], &st.snapshots[0]);
             }
-            st.initialized = true;
+            st.disk_loaded = true;
         }
         FaultTraceOverview {
             enabled,
@@ -830,20 +870,27 @@ pub fn overview(enabled: bool) -> FaultTraceOverview {
 }
 
 fn collect_recent_ring_lines(root: &Path, max_lines: usize) -> String {
-    let mut lines: Vec<String> = Vec::new();
+    use std::io::BufRead;
+    if max_lines == 0 {
+        return String::new();
+    }
+    let mut ring: std::collections::VecDeque<String> =
+        std::collections::VecDeque::with_capacity(max_lines.min(4096));
     for path in [ring_prev_path(root), ring_path(root)] {
-        if let Ok(content) = fs::read_to_string(path) {
-            for line in content.lines() {
+        if let Ok(file) = fs::File::open(path) {
+            let reader = std::io::BufReader::with_capacity(32 * 1024, file);
+            for line in reader.lines().map_while(Result::ok) {
                 if !line.trim().is_empty() {
-                    lines.push(line.to_string());
+                    if ring.len() >= max_lines {
+                        ring.pop_front();
+                    }
+                    ring.push_back(line);
                 }
             }
         }
     }
-    if lines.len() > max_lines {
-        lines.drain(0..(lines.len() - max_lines));
-    }
-    lines.join("\n")
+    let out: Vec<String> = ring.into_iter().collect();
+    out.join("\n")
 }
 
 pub fn estimate_export_sizes(
@@ -1122,57 +1169,59 @@ pub fn scan_recent_minidumps(since_ms: u64) -> Vec<MinidumpMeta> {
     out
 }
 
+#[cfg(windows)]
+struct WevtApi {
+    evt_query: unsafe extern "system" fn(isize, windows::core::PCWSTR, windows::core::PCWSTR, u32) -> isize,
+    evt_next: unsafe extern "system" fn(isize, u32, *mut isize, u32, u32, *mut u32) -> i32,
+    evt_render: unsafe extern "system" fn(
+        isize,
+        isize,
+        u32,
+        u32,
+        *mut std::ffi::c_void,
+        *mut u32,
+        *mut u32,
+    ) -> i32,
+    evt_close: unsafe extern "system" fn(isize) -> i32,
+}
+
+#[cfg(windows)]
+fn load_wevtapi() -> Option<&'static WevtApi> {
+    use std::sync::OnceLock;
+    use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+    use windows::core::{PCSTR, w};
+
+    static WEVT_API: OnceLock<Option<WevtApi>> = OnceLock::new();
+    WEVT_API
+        .get_or_init(|| unsafe {
+            // Loaded once for process lifetime — prevents leaking DLL refcounts on repeated queries.
+            let hmod = LoadLibraryW(w!("wevtapi.dll")).ok()?;
+            let p_query = GetProcAddress(hmod, PCSTR(c"EvtQuery".as_ptr().cast()))?;
+            let p_next = GetProcAddress(hmod, PCSTR(c"EvtNext".as_ptr().cast()))?;
+            let p_render = GetProcAddress(hmod, PCSTR(c"EvtRender".as_ptr().cast()))?;
+            let p_close = GetProcAddress(hmod, PCSTR(c"EvtClose".as_ptr().cast()))?;
+            Some(WevtApi {
+                evt_query: std::mem::transmute(p_query),
+                evt_next: std::mem::transmute(p_next),
+                evt_render: std::mem::transmute(p_render),
+                evt_close: std::mem::transmute(p_close),
+            })
+        })
+        .as_ref()
+}
+
 /// Queries recent critical/error Windows System events (Kernel-Power 41, EventLog 6008,
 /// BugCheck 1001, Display 4101 TDR, WHEA-Logger, disk/stornvme) via dynamic `wevtapi.dll`.
 #[cfg(windows)]
 pub fn query_recent_windows_fault_events(since_ms: u64) -> Vec<WindowsFaultEvent> {
-    use std::ffi::c_void;
-    use std::sync::OnceLock;
-    use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
-    use windows::core::{PCSTR, PCWSTR, w};
-
-    type EvtHandle = isize;
-    type FnEvtQuery = unsafe extern "system" fn(EvtHandle, PCWSTR, PCWSTR, u32) -> EvtHandle;
-    type FnEvtNext =
-        unsafe extern "system" fn(EvtHandle, u32, *mut EvtHandle, u32, u32, *mut u32) -> i32;
-    type FnEvtRender = unsafe extern "system" fn(
-        EvtHandle,
-        EvtHandle,
-        u32,
-        u32,
-        *mut c_void,
-        *mut u32,
-        *mut u32,
-    ) -> i32;
-    type FnEvtClose = unsafe extern "system" fn(EvtHandle) -> i32;
-
-    struct WevtApi {
-        evt_query: FnEvtQuery,
-        evt_next: FnEvtNext,
-        evt_render: FnEvtRender,
-        evt_close: FnEvtClose,
-    }
-    static WEVT_API: OnceLock<Option<WevtApi>> = OnceLock::new();
+    use windows::core::PCWSTR;
 
     const EVT_QUERY_CHANNEL_PATH: u32 = 0x1;
     const EVT_QUERY_REVERSE_DIRECTION: u32 = 0x200;
     const EVT_RENDER_EVENT_XML: u32 = 1;
 
     let mut out = Vec::new();
-    let Some(api) = WEVT_API.get_or_init(|| unsafe {
-        // Loaded once for process lifetime — prevents leaking DLL refcounts on repeated queries.
-        let hmod = LoadLibraryW(w!("wevtapi.dll")).ok()?;
-        let p_query = GetProcAddress(hmod, PCSTR(c"EvtQuery".as_ptr().cast()))?;
-        let p_next = GetProcAddress(hmod, PCSTR(c"EvtNext".as_ptr().cast()))?;
-        let p_render = GetProcAddress(hmod, PCSTR(c"EvtRender".as_ptr().cast()))?;
-        let p_close = GetProcAddress(hmod, PCSTR(c"EvtClose".as_ptr().cast()))?;
-        Some(WevtApi {
-            evt_query: std::mem::transmute(p_query),
-            evt_next: std::mem::transmute(p_next),
-            evt_render: std::mem::transmute(p_render),
-            evt_close: std::mem::transmute(p_close),
-        })
-    }) else {
+    let Some(api) = load_wevtapi() else {
         return out;
     };
 
@@ -1192,11 +1241,12 @@ pub fn query_recent_windows_fault_events(since_ms: u64) -> Vec<WindowsFaultEvent
         }
 
         let mut handles = [0isize; 24];
+        let mut xml_buf = vec![0u16; 4096];
+        let max_results = 24usize;
         let mut returned = 0u32;
         if (api.evt_next)(hq, handles.len() as u32, handles.as_mut_ptr(), 2000, 0, &mut returned)
             != 0
         {
-            let mut xml_buf = vec![0u16; 4096];
             for &eh in &handles[..(returned as usize).min(handles.len())] {
                 if eh == 0 {
                     continue;
@@ -1219,6 +1269,95 @@ pub fn query_recent_windows_fault_events(since_ms: u64) -> Vec<WindowsFaultEvent
                     if let Some(ev) = parse_event_xml(&xml, "System") {
                         if since_ms == 0 || ev.ts_ms == 0 || ev.ts_ms >= since_ms {
                             out.push(ev);
+                            if out.len() >= max_results {
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let _ = (api.evt_close)(hq);
+    }
+    out
+}
+
+/// Queries up to `limit` Windows System fault events newer than `since_ms` (loops `EvtNext`
+/// in batches so MCP `get_recent_system_events(days, limit)` respects the full requested window).
+#[cfg(windows)]
+pub fn query_recent_windows_fault_events_limited(
+    since_ms: i64,
+    limit: usize,
+) -> Vec<WindowsFaultEvent> {
+    let mut out = Vec::new();
+    let cap = limit.clamp(1, 100);
+    let since = u64::try_from(since_ms).unwrap_or(0);
+    let Some(api) = load_wevtapi() else {
+        return out;
+    };
+    const EVT_QUERY_CHANNEL_PATH: u32 = 0x1;
+    const EVT_QUERY_REVERSE_DIRECTION: u32 = 0x200;
+    const EVT_RENDER_EVENT_XML: u32 = 1;
+    let channel = "System";
+    let query = "*[System[(EventID=41 or EventID=1001 or EventID=6008 or EventID=4101 or EventID=129 or EventID=153 or EventID=17 or EventID=18 or EventID=19 or EventID=20)]]";
+    let ch_w: Vec<u16> = channel.encode_utf16().chain(std::iter::once(0)).collect();
+    let q_w: Vec<u16> = query.encode_utf16().chain(std::iter::once(0)).collect();
+
+    use windows::core::PCWSTR;
+    unsafe {
+        let hq = (api.evt_query)(
+            0,
+            PCWSTR(ch_w.as_ptr()),
+            PCWSTR(q_w.as_ptr()),
+            EVT_QUERY_CHANNEL_PATH | EVT_QUERY_REVERSE_DIRECTION,
+        );
+        if hq == 0 {
+            return out;
+        }
+        let mut handles = [0isize; 24];
+        let mut xml_buf = vec![0u16; 4096];
+        let mut older_reached = false;
+        for _batch in 0..8 {
+            if out.len() >= cap || older_reached {
+                break;
+            }
+            let mut returned = 0u32;
+            if (api.evt_next)(
+                hq,
+                handles.len() as u32,
+                handles.as_mut_ptr(),
+                2000,
+                0,
+                &mut returned,
+            ) == 0
+                || returned == 0
+            {
+                break;
+            }
+            for &eh in &handles[..(returned as usize).min(handles.len())] {
+                if eh == 0 {
+                    continue;
+                }
+                let mut used = 0u32;
+                let mut props = 0u32;
+                let ok = (api.evt_render)(
+                    0,
+                    eh,
+                    EVT_RENDER_EVENT_XML,
+                    (xml_buf.len() * 2) as u32,
+                    xml_buf.as_mut_ptr().cast(),
+                    &mut used,
+                    &mut props,
+                );
+                let _ = (api.evt_close)(eh);
+                if ok != 0 && used >= 4 && out.len() < cap && !older_reached {
+                    let words = (used as usize / 2).min(xml_buf.len());
+                    let xml = String::from_utf16_lossy(&xml_buf[..words]);
+                    if let Some(ev) = parse_event_xml(&xml, "System") {
+                        if since > 0 && ev.ts_ms > 0 && ev.ts_ms < since {
+                            older_reached = true;
+                        } else {
+                            out.push(ev);
                         }
                     }
                 }
@@ -1231,6 +1370,14 @@ pub fn query_recent_windows_fault_events(since_ms: u64) -> Vec<WindowsFaultEvent
 
 #[cfg(not(windows))]
 pub fn query_recent_windows_fault_events(_since_ms: u64) -> Vec<WindowsFaultEvent> {
+    Vec::new()
+}
+
+#[cfg(not(windows))]
+pub fn query_recent_windows_fault_events_limited(
+    _since_ms: i64,
+    _limit: usize,
+) -> Vec<WindowsFaultEvent> {
     Vec::new()
 }
 

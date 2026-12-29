@@ -147,6 +147,13 @@ pub fn answer(query: &Query, sources: &dyn Sources) -> Result<Value, Refused> {
         Query::StutterTraceSummary => Ok(sources.stutter_trace_summary()),
         Query::HealthAudit => Ok(sources.health_audit()),
         Query::MonitorLayout => Ok(sources.monitor_layout()),
+        Query::Connections { exposure, limit } => {
+            connections_answer(sources, exposure.as_deref(), *limit)
+        }
+        Query::NetworkStatus => network_status_answer(sources),
+        Query::RecentSystemEvents { days, limit } => {
+            Ok(recent_system_events_answer(sources, *days, *limit))
+        }
         Query::ConfigureDesktopMonitor { .. }
         | Query::ConfigureTaskbarMonitor { .. }
         | Query::ControlCapture { .. }
@@ -397,6 +404,20 @@ fn hardware_telemetry(sources: &dyn Sources) -> Result<Value, Refused> {
             "packageCelsius": round_opt(sensors.and_then(|s| s.package_celsius)),
             "packageWatts": round_opt(hardware.power.package.or(sensors.and_then(|s| s.package_watts))),
             "thermalThrottling": sensors.and_then(|s| s.thermal_throttling),
+            "limits": sensors.map(|s| {
+                let mut active = Vec::new();
+                for core in &s.cores {
+                    for lim in &core.limits {
+                        if lim.active {
+                            let label = lim.reason.as_str();
+                            if !active.contains(&label) {
+                                active.push(label);
+                            }
+                        }
+                    }
+                }
+                active
+            }),
             "sensorState": sensors.map(|s| s.state.as_str()),
         },
         "memory": {
@@ -469,6 +490,49 @@ fn system_specs(sources: &dyn Sources) -> Result<Value, Refused> {
             })
         })
         .collect();
+    let mem = &hardware.memory;
+    let mem_slots: Vec<_> = mem
+        .slots
+        .iter()
+        .filter(|s| s.populated)
+        .map(|s| {
+            let mut obj = serde_json::Map::new();
+            if let Some(loc) = &s.locator {
+                obj.insert("locator".into(), json!(loc));
+            }
+            if let Some(bank) = &s.bank_locator {
+                obj.insert("bankLocator".into(), json!(bank));
+            }
+            if let Some(mfr) = &s.manufacturer {
+                obj.insert("manufacturer".into(), json!(mfr));
+            }
+            if let Some(part) = &s.part_number {
+                obj.insert("partNumber".into(), json!(part));
+            }
+            if let Some(die) = &s.dram_manufacturer {
+                obj.insert("dramManufacturer".into(), json!(die));
+            }
+            if let Some(profile) = &s.xmp_expo {
+                obj.insert("xmpExpo".into(), json!(profile));
+            }
+            if let Some(cap) = s.capacity {
+                obj.insert("capacityMiB".into(), json!(mib(cap)));
+            }
+            if let Some(spd) = s.speed {
+                obj.insert("speedMTs".into(), json!(spd));
+            }
+            if let Some(cspd) = s.configured_speed {
+                obj.insert("configuredSpeedMTs".into(), json!(cspd));
+            }
+            if let Some(ranks) = s.ranks {
+                obj.insert("ranks".into(), json!(ranks));
+            }
+            if let Some(mv) = s.configured_mv {
+                obj.insert("configuredMv".into(), json!(mv));
+            }
+            Value::Object(obj)
+        })
+        .collect();
     Ok(json!({
         "cpu": {
             "name": hardware.cpu.name,
@@ -476,6 +540,16 @@ fn system_specs(sources: &dyn Sources) -> Result<Value, Refused> {
             "logicalProcessors": snapshot.system.logical_cpus,
         },
         "memoryTotalMiB": mib(snapshot.system.mem_total),
+        "memory": {
+            "installedMiB": mib(mem.installed),
+            "kind": mem.kind,
+            "formFactor": mem.form_factor,
+            "speedMTs": mem.speed,
+            "slotsUsed": mem.slots_used,
+            "slotsTotal": mem.slots_total,
+            "channels": mem.inferred_channels(),
+            "slots": mem_slots,
+        },
         "gpus": gpus,
         "disks": disks,
         "batteries": batteries,
@@ -752,10 +826,15 @@ fn services(
 }
 
 fn startup(sources: &dyn Sources) -> Value {
+    const MAX_STARTUP_ITEMS: usize = 300;
     let folders = sources.folders();
     let items = sources.startup();
+    let total = items.len();
+    let truncated = total > MAX_STARTUP_ITEMS;
     json!({
-        "items": items.iter().map(|i| json!({
+        "total": total,
+        "truncated": truncated,
+        "items": items.iter().take(MAX_STARTUP_ITEMS).map(|i| json!({
             "name": i.name,
             "publisher": i.publisher,
             "enabled": i.enabled,
@@ -766,6 +845,139 @@ fn startup(sources: &dyn Sources) -> Value {
             "program": i.path.as_deref().map(|p| path(p, folders)),
         })).collect::<Vec<_>>(),
     })
+}
+
+fn connections_answer(
+    sources: &dyn Sources,
+    exposure_filter: Option<&str>,
+    limit: usize,
+) -> Result<Value, Refused> {
+    let snapshot = latest(sources)?;
+    let time = Times(sources);
+    let pid_map: std::collections::HashMap<u32, (&str, Option<&str>)> = snapshot
+        .processes
+        .iter()
+        .map(|p| (p.pid, (&*p.name, p.path.as_deref())))
+        .collect();
+    let blocked_keys: std::collections::HashSet<String> =
+        alcor_core::firewall::list_blocked_apps()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|b| alcor_core::firewall::exe_path_key(&b.path))
+            .collect();
+
+    let all = alcor_core::connections::list();
+    let mut rows = Vec::new();
+    for c in &all {
+        let exp = c.exposure();
+        match exposure_filter {
+            Some("listen") if exp.is_none() => continue,
+            Some("external") if exp != Some(alcor_core::connections::PortExposure::External) => {
+                continue;
+            }
+            _ => {}
+        }
+        let (proc_name, proc_path) = pid_map.get(&c.pid).copied().unwrap_or(("", None));
+        let blocked = proc_path
+            .is_some_and(|p| blocked_keys.contains(&alcor_core::firewall::exe_path_key(p)));
+        rows.push(json!({
+            "protocol": c.protocol,
+            "ipv6": c.ipv6,
+            "localPort": c.local_port,
+            "remotePort": c.remote_port,
+            "state": c.state,
+            "exposure": exp,
+            "pid": c.pid,
+            "processName": if proc_name.is_empty() { Value::Null } else { json!(proc_name) },
+            "blocked": blocked,
+        }));
+        if rows.len() >= limit {
+            break;
+        }
+    }
+    Ok(json!({
+        "now": time.at(sources.now()),
+        "totalCount": all.len(),
+        "blockedAppCount": blocked_keys.len(),
+        "returnedCount": rows.len(),
+        "connections": rows,
+    }))
+}
+
+fn network_status_answer(sources: &dyn Sources) -> Result<Value, Refused> {
+    let snapshot = latest(sources)?;
+    let time = Times(sources);
+    let adapters: Vec<_> = snapshot
+        .hardware
+        .nics
+        .iter()
+        .map(|n| {
+            json!({
+                "name": n.info.name,
+                "description": n.info.description,
+                "kind": n.info.kind,
+                "linkMbps": n.info.link_speed / 1_000_000,
+                "receiveKiBps": kibps(n.rx as f64),
+                "sendKiBps": kibps(n.tx as f64),
+                "wifi": n.wifi,
+            })
+        })
+        .collect();
+    let ping = alcor_core::hardware::ping::latest_ping().unwrap_or_else(|| {
+        alcor_core::hardware::ping::probe_once(&alcor_core::hardware::PingTargetMode::Gateway)
+    });
+    Ok(json!({
+        "now": time.at(sources.now()),
+        "adapters": adapters,
+        "ping": {
+            "rttMs": ping.rtt_ms.map(|v| round1(f64::from(v))),
+            "isGateway": ping.is_gateway,
+            "timeout": ping.timeout,
+        },
+    }))
+}
+
+fn recent_system_events_answer(sources: &dyn Sources, days: u32, limit: usize) -> Value {
+    let time = Times(sources);
+    let cutoff_ms = sources
+        .now()
+        .saturating_sub(i64::from(days).saturating_mul(86_400_000));
+    let mut summary = sources.fault_trace_summary();
+    if let Some(obj) = summary.as_object_mut() {
+        obj.insert("now".into(), json!(time.at(sources.now())));
+        obj.insert("windowDays".into(), json!(days));
+        let fresh_events = crate::fault_trace::query_recent_windows_fault_events_limited(
+            cutoff_ms,
+            limit,
+        );
+        if !fresh_events.is_empty() {
+            obj.insert("recentWindowsFaultEvents".into(), json!(fresh_events));
+        } else {
+            let key = if obj.contains_key("recentWindowsFaultEvents") {
+                Some("recentWindowsFaultEvents")
+            } else if obj.contains_key("recentEvents") {
+                Some("recentEvents")
+            } else {
+                None
+            };
+            if let Some(arr) = key
+                .and_then(|k| obj.get_mut(k))
+                .and_then(Value::as_array_mut)
+            {
+                arr.retain(|entry| {
+                    let ts = entry
+                        .get("tsMs")
+                        .or_else(|| entry.get("timestampMs"))
+                        .or_else(|| entry.get("timestamp_ms"))
+                        .or_else(|| entry.get("timeMs"))
+                        .and_then(Value::as_i64);
+                    ts.is_none_or(|t| t >= cutoff_ms)
+                });
+                arr.truncate(limit);
+            }
+        }
+    }
+    summary
 }
 
 #[cfg(test)]

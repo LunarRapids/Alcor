@@ -1977,16 +1977,50 @@ impl Desktop {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let active = matches!(self.nav.page, Page::Processes | Page::Performance)
+        let base_active = matches!(self.nav.page, Page::Processes | Page::Performance)
             && self.overlay.modal.is_none()
             && (self.options.fixture.is_none() || self.fixture_samples)
+            && alcor_core::qos::is_display_on()
+            && !alcor_core::qos::is_session_locked()
             && self.host.get_window("main").is_some_and(|w| {
                 w.is_visible().unwrap_or(false) && !w.is_minimized().unwrap_or(false)
             });
-        if !active || !self.charts.clock.borrow().moving() || self.charts.active.borrow().is_empty()
+        if !base_active || !self.charts.clock.borrow().moving() || self.charts.active.borrow().is_empty()
         {
             if let Some(layer) = &self.charts.layer {
                 layer.update(cx, |layer, _| layer.pixel_timer = None);
+            }
+            return;
+        }
+        let occluded = self.options.fixture.is_none()
+            && !window.is_window_active()
+            && self
+                .host
+                .hwnd()
+                .is_some_and(crate::activation::is_main_fully_occluded);
+        if occluded {
+            // While fully covered behind another opaque window, skip high-FPS vblank ticks
+            // and recheck at a slow 500 ms cadence so uncovering without focusing resumes smoothly.
+            if let Some(layer) = self.charts.layer.clone() {
+                let now_instant = Instant::now();
+                let due = now_instant + Duration::from_millis(500);
+                if layer
+                    .read(cx)
+                    .pixel_timer
+                    .as_ref()
+                    .is_none_or(|(existing, _)| *existing > due + Duration::from_millis(20))
+                {
+                    let task = cx.spawn_in(window, async move |this, cx| {
+                        cx.background_executor().timer(Duration::from_millis(500)).await;
+                        let _ = this.update_in(cx, |this, window, cx| {
+                            if let Some(layer) = &this.charts.layer {
+                                layer.update(cx, |layer, _| layer.pixel_timer = None);
+                            }
+                            this.schedule_chart_tick(window, cx);
+                        });
+                    });
+                    layer.update(cx, |layer, _| layer.pixel_timer = Some((due, task)));
+                }
             }
             return;
         }

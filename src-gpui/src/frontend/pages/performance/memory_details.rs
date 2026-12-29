@@ -31,12 +31,16 @@ fn rate(value: Option<u32>) -> String {
         .map(|v| format!("{v} MT/s"))
         .unwrap_or_else(missing)
 }
-fn values(slot: &MemorySlot) -> [String; 6] {
+fn values(slot: &MemorySlot) -> [String; 10] {
     let width = |v: Option<u16>| v.map(|n| n.to_string()).unwrap_or_else(missing);
     [
         slot.capacity
             .map(|n| ByteUnit::current().memory(n as f64))
             .unwrap_or_else(missing),
+        slot.manufacturer.clone().unwrap_or_else(missing),
+        slot.part_number.clone().unwrap_or_else(missing),
+        slot.dram_manufacturer.clone().unwrap_or_else(missing),
+        slot.xmp_expo.clone().unwrap_or_else(missing),
         rate(slot.configured_speed),
         rate(slot.speed),
         slot.ranks.map(|v| v.to_string()).unwrap_or_else(missing),
@@ -94,6 +98,10 @@ impl Desktop {
         let columns = (((width / scale - 158.) / 137.).floor() as usize).clamp(1, 8);
         let names = [
             "performance.disk.capacity",
+            "performance.memory.manufacturer",
+            "performance.memory.partNumber",
+            "performance.memory.dramDie",
+            "performance.memory.overclockProfile",
             "performance.memory.configured",
             "performance.memory.maximum",
             "performance.memory.ranks",

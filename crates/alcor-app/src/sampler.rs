@@ -274,7 +274,7 @@ impl Sampler {
                             if !enabled {
                                 sensors.disable();
                             }
-                            true
+                            enabled
                         }
                         Ok(Control::SetExtraCounters { rows, fill }) => {
                             let added = fill && rows.adds_to(&extra_counters);
@@ -376,17 +376,22 @@ impl Sampler {
                     // - Totally idle (no monitors, no rules, no flyout, hidden tray icon, no active background telemetry): sleep 120s
                     // - Fullscreen active without Desktop Monitor or active background telemetry: back off to 3-5s check
                     let flyout_open = alcor_core::qos::is_flyout_open();
+                    let screen_awake = alcor_core::qos::is_display_on()
+                        && !alcor_core::qos::is_session_locked();
                     let bg_flags = alcor_core::qos::background_telemetry_flags();
                     let fault_trace_on = (bg_flags & alcor_core::qos::BG_FAULT_TRACE) != 0;
                     let stutter_trace_on = (bg_flags & alcor_core::qos::BG_STUTTER_TRACE) != 0;
                     let telemetry_shm_on = (bg_flags & alcor_core::qos::BG_TELEMETRY_SHM) != 0;
                     let drain_alert_on = (bg_flags & alcor_core::qos::BG_DRAIN_ALERT) != 0
                         && !alcor_core::qos::is_on_ac_power();
+                    let hw_alert_on = (bg_flags & alcor_core::qos::BG_HW_ALERT) != 0;
                     let game_running_for_stutter = stutter_trace_on
+                        && screen_awake
                         && alcor_core::game_detect::active_foreground_game().is_some();
                     let bg_telemetry_active = fault_trace_on
                         || telemetry_shm_on
                         || drain_alert_on
+                        || hw_alert_on
                         || game_running_for_stutter;
                     let mut hw_mask = if main_visible || flyout_open {
                         alcor_core::qos::HW_ALL
@@ -398,17 +403,16 @@ impl Sampler {
                             | alcor_core::qos::HW_DISKS
                             | alcor_core::qos::HW_NICS;
                     }
-                    if !main_visible && !forced {
-                        if (!alcor_core::qos::is_display_on()
-                            || alcor_core::qos::is_session_locked())
-                            && !fault_trace_on
-                            && !telemetry_shm_on
-                        {
-                            sensors.disable();
-                            // Woken instantaneously by WM_POWERBROADCAST / WM_WTSSESSION_CHANGE on wake/unlock.
-                            schedule.tick(now, Duration::from_secs(600));
-                            continue;
-                        }
+                    let pending_refresh = forced || owed.is_some();
+                    // Display off / session lock deep-sleep gate applies even when the main
+                    // window was left open before locking Windows (Win+L).
+                    if !screen_awake && !fault_trace_on && !telemetry_shm_on {
+                        sensors.disable();
+                        // Woken instantaneously by WM_POWERBROADCAST / WM_WTSSESSION_CHANGE on wake/unlock.
+                        schedule.tick(now, Duration::from_secs(600));
+                        continue;
+                    }
+                    if !main_visible && !pending_refresh {
                         if !flyout_open
                             && !rules.has_active_rules()
                             && hw_mask == 0
@@ -418,8 +422,15 @@ impl Sampler {
                             && !bg_telemetry_active
                         {
                             sensors.disable();
-                            // Woken instantaneously by Control::Refresh / SetWindowState.
-                            schedule.tick(now, Duration::from_secs(600));
+                            // If Stutter Trace is enabled in tray-only mode, check every 4s for
+                            // foreground game launch so traces don't wait 10 minutes; otherwise
+                            // park for 600s (woken instantaneously by Control::Refresh).
+                            let idle_sleep = if stutter_trace_on {
+                                Duration::from_secs(4)
+                            } else {
+                                Duration::from_secs(600)
+                            };
+                            schedule.tick(now, idle_sleep);
                             continue;
                         }
                         if alcor_core::qos::is_fullscreen_active()
@@ -508,8 +519,12 @@ impl Sampler {
                         alcor_core::services::sweep_caches();
                     }
                     // A paused view stays as it is, except right after an action.
-                    let send =
-                        publish_refresh(&mut owed, collector.process_sample_started()) || !paused;
+                    let completed_at = if skip_procs {
+                        Some(now)
+                    } else {
+                        collector.process_sample_started()
+                    };
+                    let send = publish_refresh(&mut owed, completed_at) || !paused;
                     if let Some(ch) = &subscriber
                         && send
                         && ch.send(snapshot).is_err()

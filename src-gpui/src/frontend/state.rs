@@ -70,6 +70,21 @@ pub(in crate::frontend) struct ProcessPageState {
     pub pending_window_pick: Option<(u64, Option<i64>)>,
     /// Exact window handle locked by the crosshair picker `(pid, hwnd)` for embedded Window Control.
     pub picked_window_hwnd: Option<(u64, isize)>,
+    /// Toolbar toggle: show only processes with muted audio sessions.
+    pub filter_muted: bool,
+    /// Toolbar toggle: show only processes blocked by Alcor's Windows Firewall rules.
+    pub filter_blocked: bool,
+    /// Cached per-process WASAPI audio session summary (refreshed lazily only on Processes page / menu).
+    pub audio_summary: crate::shell::alcor_audio_ctrl::ProcessAudioSummary,
+    pub audio_summary_at: Option<Instant>,
+    pub audio_summary_pending: bool,
+    /// Cached Windows Firewall `Alcor Block:` rules (refreshed on visit or after block/unblock).
+    pub blocked_apps: Vec<alcor_core::firewall::BlockedApp>,
+    pub blocked_exe_keys: HashSet<String>,
+    pub blocked_loaded: bool,
+    pub blocked_apps_pending: bool,
+    /// Cached Windows Firewall active-profile enabled state.
+    pub firewall_enabled: bool,
 }
 
 /// Secondary list pages state: services, startup entries, and network connections.
@@ -89,6 +104,8 @@ pub(in crate::frontend) struct NetworkListState {
     /// gathered under their programs, of which `connection_folds` are opened.
     pub connection_view: ConnectionView,
     pub connection_folds: HashSet<String>,
+    /// Toolbar toggle on Connections page: show only connections of firewall-blocked apps.
+    pub connection_filter_blocked: bool,
     /// Network page rows as last built, shown or not.
     pub connection_rows: Option<lists::ConnectionRows>,
     /// Latest connection build; stale builds are dropped.
@@ -225,7 +242,7 @@ pub(in crate::frontend) struct NavigationChromeState {
     pub about_scroll: ScrollHandle,
     pub focus: FocusHandle,
     pub widget_focus: RefCell<HashMap<SharedString, FocusHandle>>,
-    pub drag: Option<(String, Point<Pixels>, f32)>,
+    pub drag: Option<(String, Point<Pixels>, f32, bool)>,
     pub anchors: Rc<RefCell<HashMap<SharedString, Bounds<Pixels>>>>,
     pub icon_motions: icon_motion::IconMotions,
     /// Segmented controls: where each selection was and is `(x, width)`.
@@ -252,6 +269,7 @@ pub(in crate::frontend) struct NavigationChromeState {
 pub(in crate::frontend) enum AlcorHotkeySlot {
     DesktopToggle,
     DeskPresetCycle,
+    DeskStyleCycle,
     RecordToggle,
     RecordPause,
     ReplayToggle,
@@ -262,12 +280,28 @@ pub(in crate::frontend) enum AlcorHotkeySlot {
 }
 
 #[derive(Clone, Debug)]
+pub(in crate::frontend) struct InspectorWindowCache {
+    pub picked: Option<(u64, isize)>,
+    pub member_pids: Vec<u32>,
+    pub resolved: Option<(isize, crate::shell::alcor_window_ctrl::ExternalWindowState)>,
+    pub checked_at: Instant,
+}
+
+#[derive(Clone, Debug)]
 pub(in crate::frontend) struct SystemDiagExportModal {
     /// `"fault"` or `"stutter"`.
     pub kind: String,
     pub incident_id: Option<String>,
     pub game_filter: Option<String>,
     pub options: alcor_app::fault_trace::DiagnosticExportOptions,
+    /// Cached size estimate keyed by `(include_telemetry, include_config, include_events,
+    /// include_minidump, include_ai_prompt, include_self_diag)` so hover frames skip disk scans.
+    pub cached_estimate: RefCell<
+        Option<(
+            (bool, bool, bool, bool, bool, bool),
+            alcor_app::fault_trace::DiagnosticSizeEstimate,
+        )>,
+    >,
 }
 
 /// Overlay, menu, dialog, toast, form, busy/error card, and workflow draft state.
@@ -365,6 +399,10 @@ pub(in crate::frontend) struct OverlayModalState {
     pub data_storage_report: Option<alcor_app::data_storage::DataStorageReport>,
     /// Live local preview value while dragging external window opacity in Process Inspector `(hwnd, pct)`.
     pub inspector_win_opacity_preview: Option<(isize, u8)>,
+    /// Optimistic topmost toggle preview `(hwnd, topmost, set_at)` while async SetWindowPos completes.
+    pub inspector_win_topmost_preview: Option<(isize, bool, Instant)>,
+    /// Short-TTL cache for `details_window_control` so GPUI frames never run EnumWindows/OpenProcessToken at 60-165 Hz.
+    pub inspector_win_cache: RefCell<Option<InspectorWindowCache>>,
     /// Whether the active Explorer restart was triggered from file-lock detection.
     pub explorer_locker: bool,
     /// Pending "restarting Explorer" toast ID while the operation runs.

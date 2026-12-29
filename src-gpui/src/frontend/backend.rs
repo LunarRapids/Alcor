@@ -558,6 +558,7 @@ impl Desktop {
                             self.visibility_rules(Page::Processes),
                             self.user_grouping(),
                             self.process.user_folds.clone(),
+                            self.process.filter_muted || self.process.filter_blocked,
                         )
                     });
                     let leak_filter = self.leak_filter();
@@ -570,6 +571,8 @@ impl Desktop {
                         let start = Instant::now();
                         let rows = options.map(|options| {
                             let users = model::UserGroups::grouping(&snapshot.sessions, options.9);
+                            let empty_folds = HashSet::new();
+                            let filtering = options.11;
                             model::process_rows(
                                 &snapshot,
                                 model::ProcessOptions {
@@ -579,12 +582,20 @@ impl Desktop {
                                     descending: options.3,
                                     expanded: &options.4,
                                     tree_expanded: &options.5,
-                                    sections: &options.6,
+                                    sections: if filtering {
+                                        &empty_folds
+                                    } else {
+                                        &options.6
+                                    },
                                     hosted: &options.7,
                                     visibility: options.8.as_ref(),
                                     users: users.as_ref(),
-                                    user_folds: &options.10,
-                                    open: false,
+                                    user_folds: if filtering {
+                                        &empty_folds
+                                    } else {
+                                        &options.10
+                                    },
+                                    open: filtering && options.0 == ProcessView::Tree,
                                 },
                             )
                         });
@@ -939,6 +950,8 @@ impl Desktop {
     pub(in crate::frontend) fn poll_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.nav.page {
             Page::Processes => {
+                self.ensure_blocked_apps_loaded_async(cx);
+                self.refresh_audio_summary_async(cx);
                 self.request(
                     AppCommand::DesktopShell,
                     Some(Answer::DesktopShell),
@@ -976,13 +989,16 @@ impl Desktop {
                 window,
                 cx,
             ),
-            Page::Network => self.request(
-                AppCommand::ListConnections,
-                Some(Answer::Connections),
-                RequestMeta::default(),
-                window,
-                cx,
-            ),
+            Page::Network => {
+                self.ensure_blocked_apps_loaded_async(cx);
+                self.request(
+                    AppCommand::ListConnections,
+                    Some(Answer::Connections),
+                    RequestMeta::default(),
+                    window,
+                    cx,
+                );
+            }
             Page::Settings => self.poll_settings(window, cx),
             Page::System => self.poll_system(window, cx),
             #[cfg(not(feature = "offline"))]
@@ -1616,6 +1632,140 @@ impl Desktop {
             },
             FrontendAction::CopyPicked(details) => self.copy_picked(details, window, cx),
             FrontendAction::SelectedDialog(kind) => self.open_selected_action(kind, window, cx),
+            FrontendAction::ToggleProcessFilterMuted => {
+                self.process.filter_muted = !self.process.filter_muted;
+                if self.process.filter_muted {
+                    self.refresh_audio_summary(true);
+                }
+                self.rebuild_rows(false, cx);
+            }
+            FrontendAction::ToggleProcessFilterBlocked => {
+                self.process.filter_blocked = !self.process.filter_blocked;
+                if self.process.filter_blocked {
+                    self.refresh_blocked_apps();
+                }
+                self.rebuild_rows(false, cx);
+            }
+            FrontendAction::ToggleConnectionFilterBlocked => {
+                self.net_lists.connection_filter_blocked =
+                    !self.net_lists.connection_filter_blocked;
+                if self.net_lists.connection_filter_blocked {
+                    self.refresh_blocked_apps();
+                }
+                self.rebuild_rows(false, cx);
+            }
+            FrontendAction::ToggleProcessMute {
+                pids,
+                exe_path,
+                name,
+            } => {
+                if self.options.fixture.is_none() {
+                    match crate::shell::alcor_audio_ctrl::toggle_processes_mute(
+                        &pids,
+                        exe_path.as_deref(),
+                    ) {
+                        Some(muted) => {
+                            self.refresh_audio_summary(true);
+                            let msg = if muted {
+                                tr!("processes.audio.mutedToast", name = name)
+                            } else {
+                                tr!("processes.audio.unmutedToast", name = name)
+                            };
+                            self.notify_toast(widgets::ToastKind::Info, msg);
+                            if self.process.filter_muted {
+                                self.rebuild_rows(false, cx);
+                            } else if let Some(table) = &self.table_chrome.table {
+                                table.update(cx, |_, cx| cx.notify());
+                            }
+                        }
+                        None => {
+                            self.notify_toast(
+                                widgets::ToastKind::Error,
+                                label("processes.audio.failed"),
+                            );
+                        }
+                    }
+                }
+            }
+            FrontendAction::BlockProcessNetwork { exe_path, name } => {
+                if self.options.fixture.is_none() {
+                    match alcor_core::firewall::block_app(&exe_path) {
+                        Ok(()) => {
+                            self.refresh_blocked_apps();
+                            self.notify_toast(
+                                widgets::ToastKind::Info,
+                                tr!("connections.firewall.blockedToast", name = name),
+                            );
+                            if (self.nav.page == Page::Processes && self.process.filter_blocked)
+                                || (self.nav.page == Page::Network
+                                    && self.net_lists.connection_filter_blocked)
+                            {
+                                self.rebuild_rows(false, cx);
+                            } else if let Some(table) = &self.table_chrome.table {
+                                table.update(cx, |_, cx| cx.notify());
+                            }
+                        }
+                        Err(alcor_core::firewall::FirewallError::FirewallDisabled) => {
+                            self.process.firewall_enabled = false;
+                            self.notify_toast(
+                                widgets::ToastKind::Error,
+                                label("connections.firewall.disabled"),
+                            );
+                        }
+                        Err(alcor_core::firewall::FirewallError::RequiresAdmin) => {
+                            self.notify_toast(
+                                widgets::ToastKind::Error,
+                                label("connections.firewall.needAdmin"),
+                            );
+                        }
+                        Err(alcor_core::firewall::FirewallError::ProtectedProcess) => {
+                            self.notify_toast(
+                                widgets::ToastKind::Error,
+                                label("connections.firewall.protected"),
+                            );
+                        }
+                        Err(err) => {
+                            self.notify_toast(
+                                widgets::ToastKind::Error,
+                                tr!("connections.firewall.failed", error = err),
+                            );
+                        }
+                    }
+                }
+            }
+            FrontendAction::UnblockProcessNetwork { exe_path, name } => {
+                if self.options.fixture.is_none() {
+                    match alcor_core::firewall::unblock_app(&exe_path) {
+                        Ok(()) => {
+                            self.refresh_blocked_apps();
+                            self.notify_toast(
+                                widgets::ToastKind::Info,
+                                tr!("connections.firewall.unblockedToast", name = name),
+                            );
+                            if (self.nav.page == Page::Processes && self.process.filter_blocked)
+                                || (self.nav.page == Page::Network
+                                    && self.net_lists.connection_filter_blocked)
+                            {
+                                self.rebuild_rows(false, cx);
+                            } else if let Some(table) = &self.table_chrome.table {
+                                table.update(cx, |_, cx| cx.notify());
+                            }
+                        }
+                        Err(alcor_core::firewall::FirewallError::RequiresAdmin) => {
+                            self.notify_toast(
+                                widgets::ToastKind::Error,
+                                label("connections.firewall.needAdmin"),
+                            );
+                        }
+                        Err(err) => {
+                            self.notify_toast(
+                                widgets::ToastKind::Error,
+                                tr!("connections.firewall.failed", error = err),
+                            );
+                        }
+                    }
+                }
+            }
             FrontendAction::ExportTableCsv => self.export_table_csv(window, cx),
             FrontendAction::CloseOverlay => self.close_overlay(window, cx),
             FrontendAction::Confirm => self.confirm_dialog(window, cx),
@@ -1642,6 +1792,276 @@ impl Desktop {
             });
         });
         self.process.deselect_due = Some(task);
+    }
+
+    /// Loads `Alcor Block:` rules from Windows Firewall on demand (no background polling).
+    pub(in crate::frontend) fn refresh_blocked_apps(&mut self) {
+        if self.options.fixture.is_some() {
+            self.process.blocked_loaded = true;
+            self.process.firewall_enabled = true;
+            return;
+        }
+        let fw_enabled = alcor_core::firewall::is_firewall_enabled();
+        let apps = alcor_core::firewall::list_blocked_apps().unwrap_or_default();
+        let keys = apps
+            .iter()
+            .map(|a| alcor_core::firewall::exe_path_key(&a.path))
+            .collect();
+        self.process.firewall_enabled = fw_enabled;
+        self.process.blocked_apps = apps;
+        self.process.blocked_exe_keys = keys;
+        self.process.blocked_loaded = true;
+    }
+
+    pub(in crate::frontend) fn ensure_blocked_apps_loaded(&mut self) {
+        if !self.process.blocked_loaded {
+            self.refresh_blocked_apps();
+        }
+    }
+
+    /// Background variant for periodic `poll_page` so Windows Firewall COM enumeration
+    /// never blocks the GPUI UI thread.
+    pub(in crate::frontend) fn ensure_blocked_apps_loaded_async(&mut self, cx: &mut Context<Self>) {
+        if self.process.blocked_loaded || self.process.blocked_apps_pending {
+            return;
+        }
+        if self.options.fixture.is_some() {
+            self.process.blocked_loaded = true;
+            self.process.firewall_enabled = true;
+            return;
+        }
+        self.process.blocked_apps_pending = true;
+        cx.spawn(async move |this, cx| {
+            let (fw_enabled, apps) = cx
+                .background_executor()
+                .spawn(async move {
+                    (
+                        alcor_core::firewall::is_firewall_enabled(),
+                        alcor_core::firewall::list_blocked_apps().unwrap_or_default(),
+                    )
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.process.blocked_apps_pending = false;
+                let keys: HashSet<String> = apps
+                    .iter()
+                    .map(|a| alcor_core::firewall::exe_path_key(&a.path))
+                    .collect();
+                let changed = keys != this.process.blocked_exe_keys
+                    || fw_enabled != this.process.firewall_enabled
+                    || !this.process.blocked_loaded;
+                this.process.firewall_enabled = fw_enabled;
+                this.process.blocked_apps = apps;
+                this.process.blocked_exe_keys = keys;
+                this.process.blocked_loaded = true;
+                if changed {
+                    if (this.nav.page == Page::Processes && this.process.filter_blocked)
+                        || (this.nav.page == Page::Network
+                            && this.net_lists.connection_filter_blocked)
+                    {
+                        this.rebuild_rows(false, cx);
+                    } else if let Some(table) = &this.table_chrome.table {
+                        table.update(cx, |_, cx| cx.notify());
+                    }
+                    this.refresh_region(regions::RegionKind::Page, cx);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Refreshes per-process WASAPI audio session summary (throttled unless `force` is true).
+    pub(in crate::frontend) fn refresh_audio_summary(&mut self, force: bool) {
+        if self.options.fixture.is_some() {
+            return;
+        }
+        let stale = self
+            .process
+            .audio_summary_at
+            .is_none_or(|at| at.elapsed() >= Duration::from_secs(2));
+        if force || stale {
+            self.process.audio_summary =
+                crate::shell::alcor_audio_ctrl::query_process_audio_summary();
+            self.process.audio_summary_at = Some(Instant::now());
+        }
+    }
+
+    /// Background variant for periodic `poll_page` so WASAPI session enumeration never
+    /// stalls the UI thread.
+    pub(in crate::frontend) fn refresh_audio_summary_async(&mut self, cx: &mut Context<Self>) {
+        if self.options.fixture.is_some() || self.process.audio_summary_pending {
+            return;
+        }
+        let stale = self
+            .process
+            .audio_summary_at
+            .is_none_or(|at| at.elapsed() >= Duration::from_secs(2));
+        if !stale {
+            return;
+        }
+        self.process.audio_summary_pending = true;
+        cx.spawn(async move |this, cx| {
+            let summary = cx
+                .background_executor()
+                .spawn(async move {
+                    crate::shell::alcor_audio_ctrl::query_process_audio_summary()
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.process.audio_summary_pending = false;
+                let audio_changed = summary.muted_pids != this.process.audio_summary.muted_pids
+                    || summary.muted_exes != this.process.audio_summary.muted_exes
+                    || summary.playing_pids != this.process.audio_summary.playing_pids
+                    || summary.playing_exes != this.process.audio_summary.playing_exes;
+                this.process.audio_summary = summary;
+                this.process.audio_summary_at = Some(Instant::now());
+                if audio_changed {
+                    if this.nav.page == Page::Processes && this.process.filter_muted {
+                        this.rebuild_rows(false, cx);
+                    } else if let Some(table) = &this.table_chrome.table {
+                        table.update(cx, |_, cx| cx.notify());
+                    }
+                    this.refresh_region(regions::RegionKind::Page, cx);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(in crate::frontend) fn row_has_audio(&self, row: &Row) -> bool {
+        let s = &self.process.audio_summary;
+        if s.active_pids.is_empty() && s.active_exes.is_empty() {
+            return false;
+        }
+        let check_exes = !s.active_exes.is_empty();
+        let mut last_path: Option<&str> = None;
+        for m in row.members() {
+            if s.active_pids.contains(&m.pid) {
+                return true;
+            }
+            if check_exes
+                && let Some(p) = m.path.as_deref().filter(|p| !p.is_empty())
+            {
+                if last_path == Some(p) {
+                    continue;
+                }
+                last_path = Some(p);
+                if s.active_exes.contains(&alcor_core::firewall::exe_path_key(p)) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    pub(in crate::frontend) fn row_is_playing_audio(&self, row: &Row) -> bool {
+        let s = &self.process.audio_summary;
+        if s.playing_pids.is_empty() && s.playing_exes.is_empty() {
+            return false;
+        }
+        if !s.playing_pids.is_empty() && row.members().any(|m| s.playing_pids.contains(&m.pid)) {
+            return true;
+        }
+        // Only fall back to executable-path matching on grouped app rows so individual
+        // non-audio child subprocesses do not all light up when a sibling plays audio.
+        if row.member_count() > 1 && !s.playing_exes.is_empty() {
+            let mut last_path: Option<&str> = None;
+            for m in row.members() {
+                if let Some(p) = m.path.as_deref().filter(|p| !p.is_empty()) {
+                    if last_path == Some(p) {
+                        continue;
+                    }
+                    last_path = Some(p);
+                    if s.playing_exes
+                        .contains(&alcor_core::firewall::exe_path_key(p))
+                    {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    pub(in crate::frontend) fn row_has_live_network(&self, row: &Row) -> bool {
+        row.members()
+            .any(|m| m.net_received > 0 || m.net_sent > 0)
+    }
+
+    pub(in crate::frontend) fn row_is_muted(&self, row: &Row) -> bool {
+        let s = &self.process.audio_summary;
+        if s.muted_pids.is_empty() && s.muted_exes.is_empty() {
+            return false;
+        }
+        let has_direct_pid =
+            !s.active_pids.is_empty() && row.members().any(|m| s.active_pids.contains(&m.pid));
+        if has_direct_pid {
+            row.members()
+                .filter(|m| s.active_pids.contains(&m.pid))
+                .all(|m| s.muted_pids.contains(&m.pid))
+        } else if !s.muted_exes.is_empty() {
+            let mut last_path: Option<&str> = None;
+            for m in row.members() {
+                if let Some(p) = m.path.as_deref().filter(|p| !p.is_empty()) {
+                    if last_path == Some(p) {
+                        continue;
+                    }
+                    last_path = Some(p);
+                    if s.muted_exes.contains(&alcor_core::firewall::exe_path_key(p)) {
+                        return true;
+                    }
+                }
+            }
+            false
+        } else {
+            false
+        }
+    }
+
+    pub(in crate::frontend) fn row_is_net_blocked(&self, row: &Row) -> bool {
+        if self.process.blocked_exe_keys.is_empty() {
+            return false;
+        }
+        let mut last_path: Option<&str> = None;
+        for m in row.members() {
+            if let Some(p) = m.path.as_deref().filter(|p| !p.is_empty()) {
+                if last_path == Some(p) {
+                    continue;
+                }
+                last_path = Some(p);
+                if self
+                    .process
+                    .blocked_exe_keys
+                    .contains(&alcor_core::firewall::exe_path_key(p))
+                {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    pub(in crate::frontend) fn row_has_network(&self, row: &Row) -> bool {
+        if row
+            .members()
+            .any(|m| m.net_received > 0 || m.net_sent > 0)
+        {
+            return true;
+        }
+        let pids: HashSet<u32> = row.members().map(|m| m.pid).filter(|&p| p != 0).collect();
+        if pids.is_empty() {
+            return false;
+        }
+        if self.options.fixture.is_none() {
+            let live = alcor_core::connections::list();
+            return live.iter().any(|c| pids.contains(&c.pid));
+        }
+        if let Some(conns) = self.net_lists.connections.as_deref() {
+            return conns.iter().any(|c| pids.contains(&c.pid));
+        }
+        false
     }
     pub(in crate::frontend) fn key_down(
         &mut self,
@@ -2138,6 +2558,15 @@ impl Desktop {
         self.process.pending_window_pick = None;
         if self.options.fixture.is_none() {
             crate::platform::start_window_picker(&self.host);
+        }
+        cx.notify();
+    }
+    pub(in crate::frontend) fn begin_window_pick_touch(&mut self, cx: &mut Context<Self>) {
+        self.drop_menu(cx);
+        self.process.picking_window = true;
+        self.process.pending_window_pick = None;
+        if self.options.fixture.is_none() {
+            crate::platform::start_window_picker_touch(&self.host);
         }
         cx.notify();
     }

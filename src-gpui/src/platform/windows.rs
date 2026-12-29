@@ -89,6 +89,7 @@ pub(crate) fn attach_window(host: &Host, options: &Options, window: &mut Window,
 /// Keeps the main window above other windows (`on`), or returns it to the
 /// normal level.
 pub(crate) fn keep_on_top(host: &Host, on: bool) {
+    crate::shell::main_wndproc::set_user_always_on_top(on);
     if let Some(hwnd) = host
         .get_window("main")
         .and_then(|native| native.hwnd().ok())
@@ -117,6 +118,10 @@ pub(crate) fn process_window(pid: u32) -> Option<alcor_core::app_windows::Proces
 /// Starts the crosshair window picker session on the main window.
 pub(crate) fn start_window_picker(host: &Host) {
     crate::window_picker::start(host);
+}
+/// Starts the crosshair window picker session from a touch press-and-drag.
+pub(crate) fn start_window_picker_touch(host: &Host) {
+    crate::window_picker::start_touch(host);
 }
 /// Cancels an active crosshair window picker session.
 pub(crate) fn cancel_window_picker(host: &Host) {

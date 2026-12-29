@@ -19,6 +19,49 @@ pub struct Connection {
     pub pid: u32,
 }
 
+/// Exposure scope of a listening TCP socket or bound UDP socket.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PortExposure {
+    /// Bound strictly to a loopback address (`127.0.0.0/8` or `::1`).
+    Loopback,
+    /// Bound to wildcard (`0.0.0.0`, `::`) or a non-loopback LAN/WAN interface address.
+    External,
+}
+
+impl Connection {
+    /// Returns the exposure classification for listening TCP sockets and fixed-port
+    /// (`local_port < 49152`) UDP sockets, or `None` for non-listening TCP sessions
+    /// (`established`, `timeWait`, etc.) and ephemeral outbound UDP sockets (`>= 49152`).
+    pub fn exposure(&self) -> Option<PortExposure> {
+        let is_tcp_listen = self.state == Some("listen");
+        let is_fixed_udp = self.protocol == "udp" && self.local_port > 0 && self.local_port < 49152;
+        if !is_tcp_listen && !is_fixed_udp {
+            return None;
+        }
+        let addr = self.local_address.trim();
+        if let Ok(v4) = addr.parse::<std::net::Ipv4Addr>() {
+            return Some(if v4.is_loopback() {
+                PortExposure::Loopback
+            } else {
+                PortExposure::External
+            });
+        }
+        if let Ok(v6) = addr.parse::<std::net::Ipv6Addr>() {
+            if v6.is_loopback() {
+                return Some(PortExposure::Loopback);
+            }
+            if let Some(mapped) = v6.to_ipv4_mapped()
+                && mapped.is_loopback()
+            {
+                return Some(PortExposure::Loopback);
+            }
+            return Some(PortExposure::External);
+        }
+        Some(PortExposure::External)
+    }
+}
+
 #[derive(Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 struct ConnectionWire {
@@ -72,10 +115,11 @@ mod native {
 
     pub fn list() -> Vec<Connection> {
         let mut out = Vec::new();
-        tcp4(&mut out);
-        tcp6(&mut out);
-        udp4(&mut out);
-        udp6(&mut out);
+        let mut buf = AlignedBuf::with_capacity(64 * 1024);
+        tcp4(&mut out, &mut buf);
+        tcp6(&mut out, &mut buf);
+        udp4(&mut out, &mut buf);
+        udp6(&mut out, &mut buf);
         out
     }
 
@@ -84,18 +128,24 @@ mod native {
         u16::from_be(raw as u16)
     }
 
-    fn table(fill: impl Fn(Option<*mut core::ffi::c_void>, &mut u32) -> u32) -> Option<AlignedBuf> {
+    fn table(
+        buf: &mut AlignedBuf,
+        fill: impl Fn(Option<*mut core::ffi::c_void>, &mut u32) -> u32,
+    ) -> bool {
         let mut size = 0u32;
-        let mut buf = AlignedBuf::with_capacity(64 * 1024);
         for _ in 0..4 {
             size = size.max(buf.len() as u32);
             match fill(Some(buf.as_mut_ptr()), &mut size) {
-                r if r == NO_ERROR.0 => return Some(buf),
-                r if r == ERROR_INSUFFICIENT_BUFFER.0 => buf.grow_to(size as usize + 4096),
-                _ => return None,
+                r if r == NO_ERROR.0 => return true,
+                r if r == ERROR_INSUFFICIENT_BUFFER.0 => {
+                    if !buf.try_grow_to((size as usize).saturating_add(4096)) {
+                        return false;
+                    }
+                }
+                _ => return false,
             }
         }
-        None
+        false
     }
 
     /// Rows of a `MIB_*TABLE_OWNER_PID`: a u32 count followed by the rows.
@@ -124,13 +174,13 @@ mod native {
         }
     }
 
-    fn tcp4(out: &mut Vec<Connection>) {
-        let Some(buf) = table(|p, size| unsafe {
+    fn tcp4(out: &mut Vec<Connection>, buf: &mut AlignedBuf) {
+        if !table(buf, |p, size| unsafe {
             GetExtendedTcpTable(p, size, false, AF_INET.0 as u32, TCP_TABLE_OWNER_PID_ALL, 0)
-        }) else {
+        }) {
             return;
-        };
-        for r in rows::<MIB_TCPROW_OWNER_PID>(&buf) {
+        }
+        for r in rows::<MIB_TCPROW_OWNER_PID>(buf) {
             let listening = r.dwState == 2;
             out.push(Connection {
                 protocol: "tcp",
@@ -146,8 +196,8 @@ mod native {
         }
     }
 
-    fn tcp6(out: &mut Vec<Connection>) {
-        let Some(buf) = table(|p, size| unsafe {
+    fn tcp6(out: &mut Vec<Connection>, buf: &mut AlignedBuf) {
+        if !table(buf, |p, size| unsafe {
             GetExtendedTcpTable(
                 p,
                 size,
@@ -156,10 +206,10 @@ mod native {
                 TCP_TABLE_OWNER_PID_ALL,
                 0,
             )
-        }) else {
+        }) {
             return;
-        };
-        for r in rows::<MIB_TCP6ROW_OWNER_PID>(&buf) {
+        }
+        for r in rows::<MIB_TCP6ROW_OWNER_PID>(buf) {
             let listening = r.dwState == 2;
             out.push(Connection {
                 protocol: "tcp",
@@ -174,13 +224,13 @@ mod native {
         }
     }
 
-    fn udp4(out: &mut Vec<Connection>) {
-        let Some(buf) = table(|p, size| unsafe {
+    fn udp4(out: &mut Vec<Connection>, buf: &mut AlignedBuf) {
+        if !table(buf, |p, size| unsafe {
             GetExtendedUdpTable(p, size, false, AF_INET.0 as u32, UDP_TABLE_OWNER_PID, 0)
-        }) else {
+        }) {
             return;
-        };
-        for r in rows::<MIB_UDPROW_OWNER_PID>(&buf) {
+        }
+        for r in rows::<MIB_UDPROW_OWNER_PID>(buf) {
             out.push(Connection {
                 protocol: "udp",
                 ipv6: false,
@@ -194,13 +244,13 @@ mod native {
         }
     }
 
-    fn udp6(out: &mut Vec<Connection>) {
-        let Some(buf) = table(|p, size| unsafe {
+    fn udp6(out: &mut Vec<Connection>, buf: &mut AlignedBuf) {
+        if !table(buf, |p, size| unsafe {
             GetExtendedUdpTable(p, size, false, AF_INET6.0 as u32, UDP_TABLE_OWNER_PID, 0)
-        }) else {
+        }) {
             return;
-        };
-        for r in rows::<MIB_UDP6ROW_OWNER_PID>(&buf) {
+        }
+        for r in rows::<MIB_UDP6ROW_OWNER_PID>(buf) {
             out.push(Connection {
                 protocol: "udp",
                 ipv6: true,

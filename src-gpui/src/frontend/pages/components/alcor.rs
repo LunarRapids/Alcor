@@ -85,7 +85,11 @@ fn format_alcor_hotkey_key_down(event: &KeyDownEvent) -> Result<String, Option<S
 impl Desktop {
     /// Checks whether a given Alcor global hotkey conflicts with another bound
     /// shortcut inside Alcor or failed Windows `RegisterHotKey` registration.
-    fn alcor_hotkey_conflict(&self, slot: AlcorHotkeySlot, chord: &str) -> Option<String> {
+    pub(in crate::frontend) fn alcor_hotkey_conflict(
+        &self,
+        slot: AlcorHotkeySlot,
+        chord: &str,
+    ) -> Option<String> {
         let trimmed = chord.trim();
         if trimmed.is_empty() {
             return None;
@@ -93,7 +97,7 @@ impl Desktop {
         let norm = |s: &str| s.trim().to_ascii_lowercase();
         let target = norm(trimmed);
         let a = &self.held.settings.alcor;
-        let peers: [(Option<AlcorHotkeySlot>, &str, String); 10] = [
+        let peers: [(Option<AlcorHotkeySlot>, &str, String); 11] = [
             (
                 Some(AlcorHotkeySlot::DesktopToggle),
                 &a.gamebar_hotkey,
@@ -103,6 +107,11 @@ impl Desktop {
                 Some(AlcorHotkeySlot::DeskPresetCycle),
                 &a.desktop_preset_hotkey,
                 label("components.alcor.presets.cycleHotkeyTitle"),
+            ),
+            (
+                Some(AlcorHotkeySlot::DeskStyleCycle),
+                &a.desktop_style_cycle_hotkey,
+                label("components.alcor.minimal.styleCycleTitle"),
             ),
             (
                 Some(AlcorHotkeySlot::RecordToggle),
@@ -174,6 +183,7 @@ impl Desktop {
             AlcorHotkeySlot::DesktopToggle => 0x4103,
             AlcorHotkeySlot::Screenshot => 0x4104,
             AlcorHotkeySlot::DeskPresetCycle => 0x4105,
+            AlcorHotkeySlot::DeskStyleCycle => 0x410A,
             AlcorHotkeySlot::RecordToggle => 0x4106,
             AlcorHotkeySlot::RecordPause => 0x4107,
             AlcorHotkeySlot::StutterMark => 0x4108,
@@ -199,6 +209,7 @@ impl Desktop {
             |a| match slot {
                 AlcorHotkeySlot::DesktopToggle => a.gamebar_hotkey = chord,
                 AlcorHotkeySlot::DeskPresetCycle => a.desktop_preset_hotkey = chord,
+                AlcorHotkeySlot::DeskStyleCycle => a.desktop_style_cycle_hotkey = chord,
                 AlcorHotkeySlot::RecordToggle => a.replay.record_hotkey_toggle = chord,
                 AlcorHotkeySlot::RecordPause => a.replay.record_hotkey_pause = chord,
                 AlcorHotkeySlot::ReplayToggle => a.replay.hotkey_toggle = chord,
@@ -559,7 +570,7 @@ impl Desktop {
             .into_any_element()
     }
 
-    fn alcor_checkbox_card(
+    pub(super) fn alcor_checkbox_card(
         &self,
         id: &'static str,
         glyph: &'static str,
@@ -655,123 +666,70 @@ impl Desktop {
 
         let is_minimal = alcor.desktop_minimal_mode;
         let min_form = alcor.desktop_minimal_form;
-        // Mode switcher card: Standard vs Minimal (+ animated folding Minimal Grid vs Strip form)
-        let mode_seg = self.segments_disabled(
-            "setting-desk-mode",
-            vec![
-                (
-                    label("components.alcor.minimal.modeStandard"),
-                    None,
-                    FrontendAction::SetAlcorDesktopMinimalMode(false),
-                    !is_minimal,
-                ),
-                (
-                    label("components.alcor.minimal.modeMinimal"),
-                    None,
-                    FrontendAction::SetAlcorDesktopMinimalMode(true),
-                    is_minimal,
-                ),
-            ],
+        // Flat 3-style dropdown: Standard / Minimal Grid / Minimal Strip
+        // (independent positions, opacity & presets preserved; strip separator lives inside Bento Designer)
+        let style_idx = if !is_minimal {
+            0
+        } else if min_form == crate::settings::MinimalLayoutForm::Grid {
+            1
+        } else {
+            2
+        };
+        let style_labels = vec![
+            label("components.alcor.minimal.styleStandard"),
+            label("components.alcor.minimal.styleGrid"),
+            label("components.alcor.minimal.styleStrip"),
+        ];
+        let style_select = self.select(
+            "alcor-desk-style-select",
+            label("components.alcor.minimal.styleTitle"),
+            style_labels.clone(),
+            Some(style_idx),
             desk_off,
-            cx,
-        );
-        let form_seg = self.segments_disabled(
-            "setting-desk-min-form",
-            vec![
-                (
-                    label("components.alcor.minimal.formGrid"),
-                    None,
-                    FrontendAction::SetAlcorDesktopMinimalForm(
-                        crate::settings::MinimalLayoutForm::Grid,
-                    ),
-                    min_form == crate::settings::MinimalLayoutForm::Grid,
-                ),
-                (
-                    label("components.alcor.minimal.formStrip"),
-                    None,
-                    FrontendAction::SetAlcorDesktopMinimalForm(
-                        crate::settings::MinimalLayoutForm::Strip,
-                    ),
-                    min_form == crate::settings::MinimalLayoutForm::Strip,
-                ),
-            ],
-            desk_off,
-            cx,
-        );
-        let sep_toggle = self.toggle(
-            "alcor-min-strip-sep",
-            label("components.alcor.minimal.stripSepTitle"),
-            alcor.desktop_minimal_strip_separator,
-            desk_off,
-            |this, v, window, cx| {
-                this.send_alcor_update(|a| a.desktop_minimal_strip_separator = v, window, cx);
+            |this, idx, window, cx| {
+                this.send_alcor_update(
+                    move |a| match idx {
+                        0 => a.desktop_minimal_mode = false,
+                        1 => {
+                            a.desktop_minimal_mode = true;
+                            a.desktop_minimal_form = crate::settings::MinimalLayoutForm::Grid;
+                        }
+                        _ => {
+                            a.desktop_minimal_mode = true;
+                            a.desktop_minimal_form = crate::settings::MinimalLayoutForm::Strip;
+                        }
+                    },
+                    window,
+                    cx,
+                );
             },
-            window,
             cx,
         );
-        let sep_folded = super::super::section_rail::folding(
-            "desk-min-strip-sep-fold".into(),
-            min_form == crate::settings::MinimalLayoutForm::Strip,
-            0,
-            0.,
-            labeled_row(
-                true,
-                false,
-                label("components.alcor.minimal.stripSepTitle"),
-                label("components.alcor.minimal.stripSepDesc"),
-                sep_toggle,
-            ),
-            window,
-            cx,
-        );
-        let mode_inner = div()
-            .pt(px(10.))
-            .pl(px(crate::frontend::pages::settings::BODY_INDENT))
-            .text_size(theme::font(13.))
-            .text_color(p.ink)
-            .flex()
-            .flex_col()
-            .child(labeled_row(
-                false,
-                false,
-                label("components.alcor.minimal.formTitle"),
-                label("components.alcor.minimal.formDesc"),
-                form_seg,
-            ))
-            .children(sep_folded)
-            .into_any_element();
-        let mode_body = super::super::section_rail::folding(
-            "desk-minimal-form-fold".into(),
-            is_minimal,
-            0,
-            0.,
-            mode_inner,
-            window,
-            cx,
-        );
-        let mode_title = label("components.alcor.minimal.modeTitle");
-        let mode_desc = label("components.alcor.minimal.modeDesc");
+        let mode_title = label("components.alcor.minimal.styleTitle");
+        let mode_desc = label("components.alcor.minimal.styleDesc");
         let mode_card = SectionCard::new(
-            self.setting_frame(
+            self.setting_card(
                 "alcor-desk-mode-card",
                 self.glyph("DashboardIcon"),
                 mode_title.clone(),
                 Some(mode_desc.clone().into_any_element()),
                 None,
-                vec![mode_seg],
-                mode_body,
+                vec![style_select],
+                None,
             ),
             [
                 mode_title,
                 mode_desc,
-                label("components.alcor.minimal.modeMinimal"),
-                label("components.alcor.minimal.formStrip"),
+                label("components.alcor.minimal.styleStandard"),
+                label("components.alcor.minimal.styleGrid"),
+                label("components.alcor.minimal.styleStrip"),
             ],
         )
         .disabled(desk_off);
 
-        // 0. Standalone Desktop Monitor Presets Card (mode-aware: Standard presets vs Minimal presets)
+        // 0. Standalone Desktop Monitor Presets Card (mode-aware with uniform 2-char [标准]/[网格]/[横条] prefixes)
         let default_preset_lbl = label("components.alcor.presets.defaultName");
+        let std_badge = label("components.alcor.minimal.badgeStandard");
         let grid_badge = label("components.alcor.minimal.badgeGrid");
         let strip_badge = label("components.alcor.minimal.badgeStrip");
         let (preset_ids, preset_labels, active_preset_idx, active_preset_id, active_preset_name, can_delete_preset) =
@@ -794,7 +752,7 @@ impl Desktop {
                             crate::settings::MinimalLayoutForm::Grid => &grid_badge,
                             crate::settings::MinimalLayoutForm::Strip => &strip_badge,
                         };
-                        format!("{base} [{form_tag}]")
+                        format!("[{form_tag}] {base}")
                     })
                     .collect();
                 let idx = ids
@@ -826,11 +784,12 @@ impl Desktop {
                 let labels_vec: Vec<String> = presets
                     .iter()
                     .map(|p| {
-                        if p.name.trim().is_empty() {
+                        let base = if p.name.trim().is_empty() {
                             default_preset_lbl.clone()
                         } else {
                             p.name.clone()
-                        }
+                        };
+                        format!("[{std_badge}] {base}")
                     })
                     .collect();
                 let idx = ids
@@ -841,7 +800,14 @@ impl Desktop {
                     .and_then(|i| ids.get(i).cloned())
                     .unwrap_or_else(|| crate::settings::DEFAULT_DESK_PRESET_ID.into());
                 let act_name = idx
-                    .and_then(|i| labels_vec.get(i).cloned())
+                    .and_then(|i| presets.get(i))
+                    .map(|p| {
+                        if p.name.trim().is_empty() {
+                            default_preset_lbl.clone()
+                        } else {
+                            p.name.clone()
+                        }
+                    })
                     .unwrap_or_else(|| default_preset_lbl.clone());
                 let can_del = presets.len() > 1;
                 (ids, labels_vec, idx, act_id, act_name, can_del)
@@ -1396,6 +1362,9 @@ impl Desktop {
                 designer_title,
                 designer_desc,
                 label("components.alcor.designer.openBtn"),
+                label("components.alcor.desk.fontScaleLabel"),
+                label("components.alcor.desk.gapLabel"),
+                label("components.alcor.desk.fpsIdleTitle"),
             ],
         );
 
@@ -1555,30 +1524,40 @@ impl Desktop {
         )
         .disabled(desk_off);
 
-        // 3. Desktop Monitor toggle toast popup (position + stay duration)
+        // 3. Desktop Monitor toggle toast popup (position + stay duration + fullscreen visibility)
         let desk_toast_card = self.alcor_popup_card(
             "alcor-desk-toast",
             alcor.desktop_toast_position,
             alcor.desktop_toast_duration_ms,
+            alcor.desktop_toast_suppress_in_fullscreen,
             None,
             false,
             |a, pos| a.desktop_toast_position = pos,
             |a, ms| a.desktop_toast_duration_ms = ms,
+            |a, fs| a.desktop_toast_suppress_in_fullscreen = fs,
             |_, _| {},
             cx,
         );
 
-        // 4. Hotkeys (toggle monitor + cycle presets, always enabled)
+        // 4. Hotkeys (toggle monitor + cycle presets + cycle style, always enabled)
         let hotkeys_title = label("components.alcor.replay.hotkeys");
         let toggle_hk_lbl = label("components.alcor.desk.toggleHotkey");
         let cycle_hk_lbl = label("components.alcor.presets.cycleHotkeyTitle");
         let cycle_hk_desc = label("components.alcor.presets.cycleHotkeyDesc");
+        let style_hk_lbl = label("components.alcor.minimal.styleCycleTitle");
+        let style_hk_desc = label("components.alcor.minimal.styleCycleDesc");
         let desk_hk_err = self
             .alcor_hotkey_conflict(AlcorHotkeySlot::DesktopToggle, &alcor.gamebar_hotkey)
             .or_else(|| {
                 self.alcor_hotkey_conflict(
                     AlcorHotkeySlot::DeskPresetCycle,
                     &alcor.desktop_preset_hotkey,
+                )
+            })
+            .or_else(|| {
+                self.alcor_hotkey_conflict(
+                    AlcorHotkeySlot::DeskStyleCycle,
+                    &alcor.desktop_style_cycle_hotkey,
                 )
             });
         let toggle_hk_ctrls = self.alcor_hotkey_controls(
@@ -1593,6 +1572,14 @@ impl Desktop {
             "alcor-preset-cycle-hk",
             AlcorHotkeySlot::DeskPresetCycle,
             &alcor.desktop_preset_hotkey,
+            false,
+            window,
+            cx,
+        );
+        let style_hk_ctrls = self.alcor_hotkey_controls(
+            "alcor-style-cycle-hk",
+            AlcorHotkeySlot::DeskStyleCycle,
+            &alcor.desktop_style_cycle_hotkey,
             false,
             window,
             cx,
@@ -1625,6 +1612,18 @@ impl Desktop {
                     .children(cycle_hk_ctrls)
                     .into_any_element(),
             ))
+            .child(labeled_row(
+                true,
+                false,
+                style_hk_lbl.clone(),
+                style_hk_desc,
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .children(style_hk_ctrls)
+                    .into_any_element(),
+            ))
             .into_any_element();
         let hk_card = SectionCard::new(
             self.setting_card(
@@ -1636,18 +1635,148 @@ impl Desktop {
                 Vec::new(),
                 Some(hk_body),
             ),
-            [hotkeys_title, toggle_hk_lbl, cycle_hk_lbl],
+            [hotkeys_title, toggle_hk_lbl, cycle_hk_lbl, style_hk_lbl],
         );
 
-        // Unified order: Mode -> Presets -> Canvas -> Appearance -> Popup -> Hotkeys
+        // 5. Ping probe target & Desktop Clock options (compact single card)
+        let ping_cfg = alcor.ping.clone();
+        let ping_modes = ["gateway", "223.5.5.5", "1.1.1.1", "8.8.8.8", "custom"];
+        let ping_labels = vec![
+            label("components.alcor.ping.targetGateway"),
+            "223.5.5.5 (AliDNS)".to_owned(),
+            "1.1.1.1 (Cloudflare)".to_owned(),
+            "8.8.8.8 (Google)".to_owned(),
+            label("components.alcor.ping.targetCustom"),
+        ];
+        let ping_sel = ping_modes
+            .iter()
+            .position(|m| *m == ping_cfg.mode.as_str())
+            .or(Some(0));
+        let ping_select = self.select(
+            "alcor-ping-target-select",
+            label("components.alcor.ping.targetLabel"),
+            ping_labels,
+            ping_sel,
+            false,
+            move |this, idx, window, cx| {
+                let next = ping_modes[idx].to_owned();
+                this.send_alcor_update(|a| a.ping.mode = next, window, cx);
+            },
+            cx,
+        );
+        let clock_sec_cb = self.alcor_check_item(
+            "alcor-desk-clock-seconds",
+            label("components.alcor.clock.showSeconds"),
+            alcor.desktop_clock_show_seconds,
+            desk_off,
+            |a, v| a.desktop_clock_show_seconds = v,
+            cx,
+        );
+        let ping_title = label("components.alcor.ping.title");
+        let ping_desc = label("components.alcor.ping.desc");
+        let mut ping_row = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(14.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .text_size(theme::font(12.))
+                            .text_color(p.muted)
+                            .child(label("components.alcor.ping.targetLabel")),
+                    )
+                    .child(ping_select),
+            );
+        if ping_cfg.mode == "custom" {
+            let input_ent = self.alcor_ping_host_input(&ping_cfg.custom_host, window, cx);
+            ping_row = ping_row.child(
+                div()
+                    .w(px(200.))
+                    .child(self.text_field(
+                        &input_ent,
+                        widgets::input(&input_ent),
+                        Field::Boxed,
+                        label("components.alcor.ping.customPlaceholder").into(),
+                        true,
+                        window,
+                        cx,
+                    )),
+            );
+        }
+        ping_row = ping_row.child(clock_sec_cb);
+        let ping_clock_card = SectionCard::new(
+            self.setting_card(
+                "alcor-ping-clock-card",
+                self.glyph("NetworkIcon"),
+                ping_title.clone(),
+                Some(ping_desc.clone().into_any_element()),
+                None,
+                Vec::new(),
+                Some(ping_row.into_any_element()),
+            ),
+            [
+                ping_title,
+                ping_desc,
+                "Ping".into(),
+                label("components.alcor.ping.targetGateway"),
+                label("components.alcor.ping.targetCustom"),
+                label("components.metric.clock.name"),
+                label("components.alcor.clock.showSeconds"),
+            ],
+        );
+
+        // Unified order: Style -> Presets -> Canvas -> Appearance -> Ping & Clock -> Popup -> Hotkeys
         vec![
             mode_card,
             presets_card,
             designer_card,
             appearance_card,
+            ping_clock_card,
             desk_toast_card,
             hk_card,
         ]
+    }
+
+    fn alcor_ping_host_input(
+        &mut self,
+        current: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<InputState> {
+        let key = "alcor-ping-custom-host".to_owned();
+        if let Some(existing) = self.overlay.inputs.get(&key).cloned() {
+            let focused = existing.read(cx).focus_handle(cx).is_focused(window);
+            if !focused && existing.read(cx).value().as_ref() != current {
+                let next = current.to_owned();
+                existing.update(cx, |s, cx| s.set_value(next, window, cx));
+            }
+            return existing;
+        }
+        let init = current.to_owned();
+        let ent = cx.new(|cx| InputState::new(window, cx).default_value(init));
+        let weak = ent.downgrade();
+        self.overlay.input_subscriptions.push(cx.subscribe_in(
+            &ent,
+            window,
+            move |this, _, event, window, cx| match event {
+                InputEvent::PressEnter { .. } | InputEvent::Blur => {
+                    if let Some(e) = weak.upgrade() {
+                        let val = e.read(cx).value().trim().to_owned();
+                        if val != this.held.settings.alcor.ping.custom_host {
+                            this.send_alcor_update(|a| a.ping.custom_host = val, window, cx);
+                        }
+                    }
+                }
+                _ => {}
+            },
+        ));
+        self.overlay.inputs.insert(key, ent.clone());
+        ent
     }
 
     /// Live ordering preview strip for Taskbar Monitor readings.
@@ -1801,32 +1930,58 @@ impl Desktop {
         )
     }
 
-    /// Unified floating notification card: position + duration + optional click-to-reveal selector.
+    /// Universal floating notification card: position + duration slider + `Hide in fullscreen`
+    /// + optional click-to-reveal selector (only for file-producing modules: Replay & Screenshot).
     #[allow(clippy::too_many_arguments)]
-    fn alcor_popup_card(
+    pub(in crate::frontend) fn alcor_popup_card(
         &self,
         id: &'static str,
         position: PopupPosition,
         duration_ms: u32,
+        suppress_fullscreen: bool,
         click_mode: Option<ToastClickMode>,
         disabled: bool,
         apply_pos: fn(&mut AlcorSettings, PopupPosition),
         apply_dur: fn(&mut AlcorSettings, u32),
+        apply_fs: fn(&mut AlcorSettings, bool),
         apply_click: fn(&mut AlcorSettings, ToastClickMode),
         cx: &mut Context<Self>,
     ) -> SectionCard {
         let pos_id: &'static str = match id {
             "alcor-desk-toast" => "alcor-desk-toast-pos",
             "alcor-replay-toast" => "alcor-replay-toast-pos",
+            "alcor-lockkeys-toast" => "alcor-lockkeys-toast-pos",
+            "alcor-hwalert-toast" => "alcor-hwalert-toast-pos",
+            "alcor-power-drain-toast" => "alcor-power-drain-toast-pos",
             _ => "alcor-shot-toast-pos",
         };
         let dur_id: &'static str = match id {
             "alcor-desk-toast" => "alcor-desk-toast-dur",
             "alcor-replay-toast" => "alcor-replay-toast-dur",
+            "alcor-lockkeys-toast" => "alcor-lockkeys-toast-dur",
+            "alcor-hwalert-toast" => "alcor-hwalert-toast-dur",
+            "alcor-power-drain-toast" => "alcor-power-drain-toast-dur",
             _ => "alcor-shot-toast-dur",
+        };
+        let fs_id: &'static str = match id {
+            "alcor-desk-toast" => "alcor-desk-toast-fs",
+            "alcor-replay-toast" => "alcor-replay-toast-fs",
+            "alcor-lockkeys-toast" => "alcor-lockkeys-toast-fs",
+            "alcor-hwalert-toast" => "alcor-hwalert-toast-fs",
+            "alcor-power-drain-toast" => "alcor-power-drain-toast-fs",
+            _ => "alcor-shot-toast-fs",
         };
         let pos_ctrl = self.popup_position_select(pos_id, position, disabled, apply_pos, cx);
         let dur_ctrl = self.popup_duration_select(dur_id, duration_ms, disabled, apply_dur, cx);
+        let fs_lbl = label("components.alcor.popup.suppressFullscreen");
+        let fs_ctrl = self.alcor_check_item(
+            fs_id,
+            fs_lbl.clone(),
+            suppress_fullscreen,
+            disabled,
+            apply_fs,
+            cx,
+        );
 
         let title = label("components.alcor.popup.title");
         let desc = if click_mode.is_some() {
@@ -1854,8 +2009,15 @@ impl Desktop {
         let mut rows = vec![
             inline_field(label("components.alcor.popup.posLabel"), pos_ctrl),
             inline_field(label("components.alcor.lockkeys.duration"), dur_ctrl),
+            fs_ctrl,
         ];
-        let mut terms = vec![title.clone(), desc.clone()];
+        let mut terms = vec![
+            title.clone(),
+            desc.clone(),
+            label("components.alcor.popup.posLabel"),
+            label("components.alcor.lockkeys.duration"),
+            fs_lbl,
+        ];
         if let Some(mode) = click_mode {
             let click_opts = [
                 ToastClickMode::Off,
@@ -1873,6 +2035,7 @@ impl Desktop {
             } else {
                 "alcor-shot-toast-click"
             };
+            terms.push(label("components.alcor.toastClick.title"));
             terms.extend(click_labels.clone());
             rows.push(inline_field(
                 label("components.alcor.toastClick.title"),
@@ -2063,17 +2226,160 @@ impl Desktop {
             !m.enabled,
             cx,
         );
+        let reach = m
+            .enabled
+            .then(crate::shell::alcor_media_widget::offset_reach)
+            .flatten();
+        let side = reach.map_or(m.place, |r| r.side);
+        let offset = m.offsets.of(m.place);
+        let most = reach.map_or(600u16.max(offset), |r| r.most.max(offset).max(1));
+        let offset_title = label("components.taskbar.offset.title");
+        let offset_desc = label(match side {
+            TaskbarPlace::Tray => "components.alcor.media.offsetTrayDesc",
+            TaskbarPlace::Start => "components.alcor.media.offsetStartDesc",
+        });
+        let offset_unit = label("components.taskbar.offset.unit");
+        const MEDIA_SLIDER_TRACK_W: f32 = 260.0;
+        let offset_slider = self.slider_ex(
+            "alcor-media-offset",
+            f32::from(offset.min(most)),
+            0.0,
+            f32::from(most),
+            1.0,
+            MEDIA_SLIDER_TRACK_W,
+            68.0,
+            crate::frontend::widgets::SliderInputMode::Standard,
+            format!("{offset} {offset_unit}"),
+            !m.enabled,
+            move |this, val, _window, cx| {
+                let px_off = val
+                    .round()
+                    .clamp(0.0, f32::from(crate::settings::MAX_TASKBAR_OFFSET))
+                    as u16;
+                let s = this.held.settings.alcor.media.place;
+                this.held.settings.settings.alcor.media.offsets =
+                    this.held.settings.settings.alcor.media.offsets.with(s, px_off);
+                alcor_runtime::preview_media_settings(
+                    this.held.settings.settings.alcor.media.clone(),
+                );
+                cx.notify();
+            },
+            move |this, val, window, cx| {
+                let px_off = val
+                    .round()
+                    .clamp(0.0, f32::from(crate::settings::MAX_TASKBAR_OFFSET))
+                    as u16;
+                let s = this.held.settings.alcor.media.place;
+                this.send_alcor_update(
+                    move |a| a.media.offsets = a.media.offsets.with(s, px_off),
+                    window,
+                    cx,
+                );
+            },
+            cx,
+        );
+        let p = self.nav.palette;
+        // Mark the farthest offset where the full (unshrunk) player still fits,
+        // matching Taskbar Monitor's offset tick directly under the slider track.
+        let offset_tick = reach
+            .and_then(|r| r.whole)
+            .filter(|&whole| whole < most)
+            .map(|whole| {
+                let x = (MEDIA_SLIDER_TRACK_W * (f32::from(whole) / f32::from(most)))
+                    .clamp(0.0, MEDIA_SLIDER_TRACK_W);
+                div()
+                    .absolute()
+                    .left(px(x - 1.))
+                    .top(px(21.))
+                    .w(px(2.))
+                    .h(px(5.))
+                    .rounded(px(1.))
+                    .bg(p.faint)
+            });
+        let offset_caption = match reach {
+            None => label("components.alcor.media.offsetUnknown"),
+            Some(r) => match r.whole.filter(|&whole| offset <= whole) {
+                Some(whole) if whole == offset => label("components.alcor.media.offsetFarthest"),
+                Some(whole) => {
+                    let rem = u64::from(whole - offset);
+                    match side {
+                        TaskbarPlace::Tray => tr!("components.alcor.media.offsetRoomLeft", count = rem),
+                        TaskbarPlace::Start => {
+                            tr!("components.alcor.media.offsetRoomRight", count = rem)
+                        }
+                    }
+                }
+                None => label("components.alcor.media.offsetShrunk"),
+            },
+        };
+        let offset_reset = self
+            .btn(
+                "alcor-media-offset-reset",
+                label("components.taskbar.offset.reset"),
+                None,
+                Tone::Plain,
+            )
+            .inert(!m.enabled || offset == 0)
+            .on_click(cx.listener(|this, _, window, cx| {
+                let s = this.held.settings.alcor.media.place;
+                this.send_alcor_update(
+                    move |a| a.media.offsets = a.media.offsets.with(s, 0),
+                    window,
+                    cx,
+                );
+            }));
+        let offset_body = div()
+            .flex()
+            .flex_col()
+            .pt(px(12.))
+            .border_t_1()
+            .border_color(p.stroke)
+            .child(div().text_size(theme::font(14.)).child(offset_title.clone()))
+            .child(
+                div()
+                    .text_size(theme::font(12.))
+                    .text_color(p.muted)
+                    .child(offset_desc.clone()),
+            )
+            .child(
+                div()
+                    .mt(px(10.))
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(12.))
+                    .child(
+                        div()
+                            .relative()
+                            .flex_none()
+                            .child(offset_slider)
+                            .children(offset_tick),
+                    )
+                    .child(offset_reset),
+            )
+            .child(
+                div()
+                    .mt(px(6.))
+                    .text_size(theme::font(12.))
+                    .text_color(p.muted)
+                    .child(offset_caption),
+            )
+            .into_any_element();
         let place_card = SectionCard::new(
-            self.setting(
+            self.setting_card(
                 "alcor-media-place-card",
                 self.glyph("ColumnsIcon"),
                 place_title.clone(),
-                Some(place_desc.into_any_element()),
+                Some(place_desc.clone().into_any_element()),
                 None,
                 vec![place_seg],
+                Some(offset_body),
             ),
             [
                 place_title,
+                place_desc,
+                offset_title,
+                offset_desc,
                 label("components.taskbar.place.start"),
                 label("components.taskbar.place.tray"),
             ],
@@ -2288,46 +2594,13 @@ impl Desktop {
         ]
     }
 
-    /// Streamlined Lock Keys cards (position + 0.5s~3.0s duration + visual options).
+    /// Streamlined Lock Keys cards (unified `提示弹窗` standard; redundant acrylic checkbox removed).
     pub(super) fn alcor_lock_keys_cards(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<SectionCard> {
         let lk = self.held.settings.alcor.lock_keys.clone();
-        let pos_ctrl = self.popup_position_select(
-            "alcor-lockkeys-position",
-            lk.position,
-            !lk.enabled,
-            |a, pos| a.lock_keys.position = pos,
-            cx,
-        );
-        let dur_ctrl = self.popup_duration_select(
-            "alcor-lockkeys-duration",
-            lk.duration_ms,
-            !lk.enabled,
-            |a, ms| a.lock_keys.duration_ms = ms,
-            cx,
-        );
-
-        let p = self.nav.palette;
-        let inline_field = |field_label: String, ctrl: AnyElement| -> AnyElement {
-            div()
-                .flex()
-                .items_center()
-                .gap(px(6.))
-                .child(
-                    div()
-                        .text_size(theme::font(12.))
-                        .text_color(p.muted)
-                        .child(field_label),
-                )
-                .child(ctrl)
-                .into_any_element()
-        };
-        let pos_labeled = inline_field(label("components.alcor.popup.posLabel"), pos_ctrl);
-        let dur_labeled = inline_field(label("components.alcor.lockkeys.duration"), dur_ctrl);
-
         vec![
             self.alcor_toggle_card(
                 "alcor-lockkeys-enabled",
@@ -2340,32 +2613,19 @@ impl Desktop {
                 window,
                 cx,
             ),
-            self.alcor_checkbox_card(
-                "alcor-lockkeys-options",
-                "TimerIcon",
-                label("components.alcor.lockkeys.appearance"),
+            self.alcor_popup_card(
+                "alcor-lockkeys-toast",
+                lk.position,
+                lk.duration_ms,
+                lk.suppress_in_fullscreen,
                 None,
-                vec![pos_labeled, dur_labeled],
-                vec![
-                    self.alcor_check_item(
-                        "alcor-lockkeys-fullscreen",
-                        label("components.alcor.lockkeys.dndFullscreen"),
-                        lk.suppress_in_fullscreen,
-                        !lk.enabled,
-                        |a, v| a.lock_keys.suppress_in_fullscreen = v,
-                        cx,
-                    ),
-                    self.alcor_check_item(
-                        "alcor-lockkeys-acrylic",
-                        label("components.alcor.media.blurBg"),
-                        lk.acrylic_enabled,
-                        !lk.enabled,
-                        |a, v| a.lock_keys.acrylic_enabled = v,
-                        cx,
-                    ),
-                ],
-            )
-            .disabled(!lk.enabled),
+                !lk.enabled,
+                |a, pos| a.lock_keys.position = pos,
+                |a, ms| a.lock_keys.duration_ms = ms,
+                |a, fs| a.lock_keys.suppress_in_fullscreen = fs,
+                |_, _| {},
+                cx,
+            ),
         ]
     }
 
@@ -3319,10 +3579,12 @@ impl Desktop {
             "alcor-replay-toast",
             rep.toast_position,
             rep.toast_duration_ms,
+            rep.suppress_in_fullscreen,
             Some(rep.toast_click_mode),
             replay_off,
             |a, pos| a.replay.toast_position = pos,
             |a, ms| a.replay.toast_duration_ms = ms,
+            |a, fs| a.replay.suppress_in_fullscreen = fs,
             |a, mode| a.replay.toast_click_mode = mode,
             cx,
         );
@@ -3744,10 +4006,12 @@ impl Desktop {
             "alcor-shot-toast",
             shot.toast_position,
             shot.toast_duration_ms,
+            shot.suppress_in_fullscreen,
             Some(shot.toast_click_mode),
             shot_off,
             |a, pos| a.screenshot.toast_position = pos,
             |a, ms| a.screenshot.toast_duration_ms = ms,
+            |a, fs| a.screenshot.suppress_in_fullscreen = fs,
             |a, mode| a.screenshot.toast_click_mode = mode,
             cx,
         );

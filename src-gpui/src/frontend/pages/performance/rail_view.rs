@@ -1336,6 +1336,7 @@ impl Desktop {
         .within_viewport(viewport)
         .into_any_element();
         let anchors = self.nav.anchors.clone();
+        let perf_touch_owner = cx.entity().downgrade();
         let splitter = div()
             .id("perf-sidebar-splitter")
             .group("perf-splitter")
@@ -1347,6 +1348,43 @@ impl Desktop {
             .items_center()
             .justify_center()
             .cursor_col_resize()
+            .child(
+                canvas(
+                    |bounds, window, _| {
+                        let hit = Bounds::new(
+                            point(bounds.origin.x - px(8.), bounds.origin.y),
+                            gpui_kit::size(bounds.size.width + px(16.), bounds.size.height),
+                        );
+                        window.insert_hitbox(hit, gpui_kit::HitboxBehavior::Normal)
+                    },
+                    move |_, hitbox, window, _| {
+                        let owner = perf_touch_owner.clone();
+                        window.on_mouse_event(move |ev: &TouchDragEvent, phase, window, cx| {
+                            if phase != DispatchPhase::Bubble
+                                || ev.phase != TouchPhase::Started
+                                || window.default_prevented()
+                                || !hitbox.is_hovered(window)
+                            {
+                                return;
+                            }
+                            window.prevent_default();
+                            cx.stop_propagation();
+                            let _ = owner.update(cx, |this, cx| {
+                                let page = this.page_width(window);
+                                this.nav.drag = Some((
+                                    "perf-sidebar".into(),
+                                    ev.start_position,
+                                    this.side_width(page),
+                                    true,
+                                ));
+                                cx.notify();
+                            });
+                        });
+                    },
+                )
+                .absolute()
+                .inset_0(),
+            )
             .child(
                 div()
                     .w(px(2.))
@@ -1380,8 +1418,12 @@ impl Desktop {
                         this.nav.drag = None;
                     } else {
                         let page = this.page_width(window);
-                        this.nav.drag =
-                            Some(("perf-sidebar".into(), event.position, this.side_width(page)));
+                        this.nav.drag = Some((
+                            "perf-sidebar".into(),
+                            event.position,
+                            this.side_width(page),
+                            false,
+                        ));
                     }
                     cx.notify();
                 }),

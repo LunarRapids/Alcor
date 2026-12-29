@@ -177,7 +177,14 @@ fn query_session() -> (u8, u8) {
     if SESSION_EVENTS.load(Relaxed) {
         let _ = LOCK.compare_exchange(0, locked, Relaxed, Relaxed);
         let _ = SESSION.compare_exchange(0, session, Relaxed, Relaxed);
-        return (LOCK.load(Relaxed), SESSION.load(Relaxed));
+        let eff_lock = LOCK.load(Relaxed);
+        if eff_lock != 0 {
+            alcor_core::qos::set_session_locked(eff_lock == LOCKED);
+        }
+        return (eff_lock, SESSION.load(Relaxed));
+    }
+    if locked != 0 {
+        alcor_core::qos::set_session_locked(locked == LOCKED);
     }
     (locked, session)
 }
