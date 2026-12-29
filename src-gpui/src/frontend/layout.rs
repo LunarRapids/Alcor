@@ -1560,7 +1560,7 @@ impl Desktop {
                 .disabled(self.exportable_table(cx).is_none()),
             );
         }
-        if matches!(self.nav.page, Page::Processes | Page::Network) {
+        if self.nav.page == Page::Network {
             let count = self.process.blocked_apps.len();
             let text = if count > 0 {
                 tr!("connections.firewall.manageBtnCount", count = count)

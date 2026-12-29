@@ -68,20 +68,20 @@
     "serviceOutdated": "The installed privileged service is an older version. Update it to keep all elevated features working.",
     "highlights": {
       "h1": {
-        "title": "Cursor Flicker Fixes",
-        "summary": "Fixed Windows cursor message handling and cross-process click-through on non-interactive popups, countdowns, and recording badges."
+        "title": "Full Touch Parity & Per-App Controls",
+        "summary": "Added complete Windows touch support across windows, tables, drag controls, and overlays; added per-app mute, Windows Firewall network blocking, and configurable process name badges."
       },
       "h2": {
-        "title": "Reliable Always-on-Top Overlay",
-        "summary": "Desktop Monitor stays on top instantaneously on foreground switches while preventing Z-order ping-pong and keeping single-pipeline frosted acrylic intact."
+        "title": "Unified Monitor Styles & Vertical Strip Designer",
+        "summary": "Unified desktop monitor styles into a single dropdown with a cycling hotkey; redesigned the Single-Row Strip designer with live horizontal preview, vertical live-lift reordering, Light/Dark themes, and a standalone Time group."
       },
       "h3": {
-        "title": "Startup Page & Overlay Polish",
-        "summary": "Added Last opened location and About/Settings to Default startup page, and fixed tray restore routing, taskbar Z-order tug-of-war, and recording badge DWM spam."
+        "title": "Wi-Fi Details, Memory Specs & Independent Alerts",
+        "summary": "Added Wi-Fi signal, band, and link rates, memory die and XMP/EXPO decoding, tiered connection exposure labels, decoupled overheat/RAM alerts, and per-side Taskbar Media Player offsets."
       },
       "h4": {
-        "title": "Lower Idle Power & Better Endurance",
-        "summary": "Paused invisible redraws and audio polling while locked or display-off, and cut background battery IOCTL, SMTC, and cursor-off capture wakeups."
+        "title": "Fullscreen Quiet Mode & Power Efficiency",
+        "summary": "Unified fullscreen hiding across popups and lock-key HUDs, redesigned the live Shortcuts overview, fixed window Z-order and designer stutter, and cut idle audio polling and hot-path allocations."
       }
     }
   }
