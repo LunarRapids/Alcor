@@ -29,11 +29,26 @@ pub const ELEVATED: &str = "nameMarks.elevated";
 /// in the background.
 pub const SIGNATURE: &str = "nameMarks.signature";
 
+/// The preference that marks processes running in efficiency mode (`bool`, on
+/// by default).
+pub const EFFICIENCY: &str = "nameMarks.efficiency";
+
+/// The preference that marks processes playing audio or muted (`bool`, on by
+/// default).
+pub const AUDIO: &str = "nameMarks.audio";
+
+/// The preference that marks processes with live network activity or blocked
+/// by Windows Firewall (`bool`, on by default).
+pub const NETWORK: &str = "nameMarks.network";
+
 /// The marks shown, as the settings choose them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Shown {
     pub hung: bool,
     pub signature: bool,
+    pub efficiency: bool,
+    pub audio: bool,
+    pub network: bool,
     pub x86: bool,
     pub elevated: bool,
 }
@@ -43,6 +58,9 @@ impl Default for Shown {
         Self {
             hung: true,
             signature: true,
+            efficiency: true,
+            audio: true,
+            network: true,
             x86: true,
             elevated: true,
         }
@@ -56,6 +74,9 @@ impl Shown {
         Self {
             hung: prefs.get(HUNG, all.hung),
             signature: prefs.get(SIGNATURE, all.signature),
+            efficiency: prefs.get(EFFICIENCY, all.efficiency),
+            audio: prefs.get(AUDIO, all.audio),
+            network: prefs.get(NETWORK, all.network),
             x86: prefs.get(X86, all.x86),
             elevated: prefs.get(ELEVATED, all.elevated),
         }
@@ -317,6 +338,9 @@ mod tests {
             Shown {
                 hung: true,
                 signature: true,
+                efficiency: true,
+                audio: true,
+                network: true,
                 x86: true,
                 elevated: true
             }

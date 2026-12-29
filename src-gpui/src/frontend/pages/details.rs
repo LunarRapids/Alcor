@@ -320,6 +320,7 @@ impl Desktop {
                 (p.pid, path, p.signature.is_none())
             });
         if let Some((pid, path, unchecked)) = target {
+            self.refresh_audio_summary_async(cx);
             // Past the latest few, only this row's details stay.
             if self.held.details.len() > 8 {
                 self.held.details.retain(|held, _| held == key);

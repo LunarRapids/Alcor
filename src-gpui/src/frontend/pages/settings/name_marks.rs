@@ -8,7 +8,7 @@ use alcor_view_logic::name_marks;
 
 /// Each mark's preference, its title and what it covers, in the order the
 /// marks follow a name.
-const MARKS: [(&str, &str, Option<&str>); 4] = [
+const MARKS: [(&str, &str, Option<&str>); 7] = [
     (
         name_marks::HUNG,
         "settings.nameMarks.hung",
@@ -18,6 +18,21 @@ const MARKS: [(&str, &str, Option<&str>); 4] = [
         name_marks::SIGNATURE,
         "settings.nameMarks.signature",
         Some("settings.nameMarks.signatureDesc"),
+    ),
+    (
+        name_marks::EFFICIENCY,
+        "settings.nameMarks.efficiency",
+        Some("settings.nameMarks.efficiencyDesc"),
+    ),
+    (
+        name_marks::AUDIO,
+        "settings.nameMarks.audio",
+        Some("settings.nameMarks.audioDesc"),
+    ),
+    (
+        name_marks::NETWORK,
+        "settings.nameMarks.network",
+        Some("settings.nameMarks.networkDesc"),
     ),
     (
         name_marks::ELEVATED,
@@ -54,6 +69,9 @@ impl Desktop {
             let on = match key {
                 name_marks::HUNG => shown.hung,
                 name_marks::SIGNATURE => shown.signature,
+                name_marks::EFFICIENCY => shown.efficiency,
+                name_marks::AUDIO => shown.audio,
+                name_marks::NETWORK => shown.network,
                 name_marks::X86 => shown.x86,
                 _ => shown.elevated,
             };

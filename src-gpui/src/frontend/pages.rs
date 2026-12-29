@@ -602,10 +602,20 @@ impl Desktop {
             }
             alcor_view_logic::name_marks::HUNG
             | alcor_view_logic::name_marks::SIGNATURE
+            | alcor_view_logic::name_marks::EFFICIENCY
+            | alcor_view_logic::name_marks::AUDIO
+            | alcor_view_logic::name_marks::NETWORK
             | alcor_view_logic::name_marks::X86
             | alcor_view_logic::name_marks::ELEVATED => {
-                self.prefs.set(key, value.as_bool().unwrap_or(true));
+                let on = value.as_bool().unwrap_or(true);
+                self.prefs.set(key, on);
+                if key == alcor_view_logic::name_marks::AUDIO && on {
+                    self.refresh_audio_summary_async(cx);
+                } else if key == alcor_view_logic::name_marks::NETWORK && on {
+                    self.ensure_blocked_apps_loaded_async(cx);
+                }
                 self.sync_extra_counters(false);
+                self.refresh_width_rows(None, cx);
                 self.rebuild_rows(false, cx);
                 cx.notify();
                 return;

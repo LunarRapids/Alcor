@@ -67,9 +67,45 @@ pub fn normalize_exe_path(path: &str) -> String {
     stripped.replace('/', "\\")
 }
 
+/// Writes the canonical lowercase executable key into a caller-provided buffer
+/// without allocating (once the buffer has capacity).
+pub fn exe_path_key_into(path: &str, out: &mut String) {
+    out.clear();
+    let trimmed = path.trim().trim_matches('"').trim();
+    let rest = if trimmed.len() >= 8 {
+        let head = &trimmed.as_bytes()[..8];
+        if head.eq_ignore_ascii_case(br"\\?\UNC\") || head.eq_ignore_ascii_case(br"\??\UNC\") {
+            out.push_str(r"\\");
+            &trimmed[8..]
+        } else {
+            trimmed
+                .strip_prefix(r"\\?\")
+                .or_else(|| trimmed.strip_prefix(r"\??\"))
+                .or_else(|| trimmed.strip_prefix(r"\\.\"))
+                .unwrap_or(trimmed)
+        }
+    } else {
+        trimmed
+            .strip_prefix(r"\\?\")
+            .or_else(|| trimmed.strip_prefix(r"\??\"))
+            .or_else(|| trimmed.strip_prefix(r"\\.\"))
+            .unwrap_or(trimmed)
+    };
+    out.reserve(rest.len());
+    for ch in rest.chars() {
+        out.push(if ch == '/' {
+            '\\'
+        } else {
+            ch.to_ascii_lowercase()
+        });
+    }
+}
+
 /// Lowercase canonical key used for HashSet/Map comparisons across processes and rules.
 pub fn exe_path_key(path: &str) -> String {
-    normalize_exe_path(path).to_ascii_lowercase()
+    let mut out = String::with_capacity(path.len());
+    exe_path_key_into(path, &mut out);
+    out
 }
 
 /// Extracts the executable filename from a path.
@@ -491,5 +527,24 @@ mod tests {
         assert!(out1.ends_with("(Out)"));
         assert_ne!(out1, out2);
         assert_ne!(in1, in2);
+    }
+
+    #[test]
+    fn exe_path_key_into_matches_exe_path_key_and_reuses_buffer() {
+        let samples = [
+            r#" "C:/Program Files/Contoso/App.EXE" "#,
+            r"\\?\C:\Tools\Demo\Run.Exe",
+            r"\??\D:\Games/Title/Game.exe",
+            r"\\.\E:\Bin\Tool.EXE",
+            r"\\?\UNC\Server\Share/Sub/App.EXE",
+            r"\??\UNC\Files\Apps\Client.exe",
+            "",
+        ];
+        let mut buf = String::with_capacity(128);
+        for s in samples {
+            exe_path_key_into(s, &mut buf);
+            assert_eq!(buf, exe_path_key(s));
+            assert_eq!(buf, normalize_exe_path(s).to_ascii_lowercase());
+        }
     }
 }

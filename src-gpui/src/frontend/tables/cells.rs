@@ -1244,7 +1244,8 @@ impl NativeTable {
     fn name_marks_line(&self, row: &Row, cx: &App) -> Option<String> {
         let group = row.member_count() > 1;
         let mut parts = Vec::new();
-        let marks = name_marks::Counts::of_row(row).shown(self.cell_values.shown_marks);
+        let shown = self.cell_values.shown_marks;
+        let marks = name_marks::Counts::of_row(row).shown(shown);
         if marks.hung > 0 {
             parts.push(hung_hint(row, marks));
         }
@@ -1254,25 +1255,33 @@ impl NativeTable {
         if let Some(kind) = self.cell_values.leaks.row_kind(row) {
             parts.push(crate::frontend::leaks::tag_label(kind));
         }
-        let efficient = row.members().filter(|p| p.efficiency).count();
-        if efficient > 0 {
-            parts.push(if group {
-                tr!("processes.efficiencyCount", count = efficient)
-            } else {
-                label("common.efficiencyMode")
-            });
-        }
-        if let Some(owner) = self.owner.upgrade() {
-            let app = owner.read(cx);
-            if app.row_is_muted(row) {
-                parts.push(label("processes.marks.mutedHint"));
-            } else if app.row_is_playing_audio(row) {
-                parts.push(label("processes.marks.audioPlayingHint"));
+        if shown.efficiency {
+            let efficient = row.members().filter(|p| p.efficiency).count();
+            if efficient > 0 {
+                parts.push(if group {
+                    tr!("processes.efficiencyCount", count = efficient)
+                } else {
+                    label("common.efficiencyMode")
+                });
             }
-            if app.row_is_net_blocked(row) {
-                parts.push(label("processes.marks.netBlockedHint"));
-            } else if app.row_has_live_network(row) {
-                parts.push(label("processes.marks.netActiveHint"));
+        }
+        if (shown.audio || shown.network)
+            && let Some(owner) = self.owner.upgrade()
+        {
+            let app = owner.read(cx);
+            if shown.audio {
+                if app.row_is_muted(row) {
+                    parts.push(label("processes.marks.mutedHint"));
+                } else if app.row_is_playing_audio(row) {
+                    parts.push(label("processes.marks.audioPlayingHint"));
+                }
+            }
+            if shown.network {
+                if app.row_is_net_blocked(row) {
+                    parts.push(label("processes.marks.netBlockedHint"));
+                } else if app.row_has_live_network(row) {
+                    parts.push(label("processes.marks.netActiveHint"));
+                }
             }
         }
         if row.members().all(|p| p.suspended) && row.member_count() > 0 {
@@ -1612,7 +1621,12 @@ impl NativeTable {
                     .flatten();
                 element = element.child(hint(mark, "leak", why));
             }
-            let efficient = facts.efficiency_count;
+            let shown = self.cell_values.shown_marks;
+            let efficient = if shown.efficiency {
+                facts.efficiency_count
+            } else {
+                0
+            };
             if efficient > 0 {
                 let leaf = icon("LeafIcon", p.muted).size(px(12.)).flex_shrink_0();
                 element = if near {
@@ -1629,18 +1643,30 @@ impl NativeTable {
                     element.child(leaf)
                 };
             }
-            let (is_muted, is_playing_audio, is_blocked, is_net_active) = self
-                .owner
-                .upgrade()
-                .map(|o| {
-                    let app = o.read(cx);
-                    let muted = app.row_is_muted(row);
-                    let playing = !muted && app.row_is_playing_audio(row);
-                    let blocked = app.row_is_net_blocked(row);
-                    let net_active = !blocked && app.row_has_live_network(row);
-                    (muted, playing, blocked, net_active)
-                })
-                .unwrap_or((false, false, false, false));
+            let (is_muted, is_playing_audio, is_blocked, is_net_active) =
+                if shown.audio || shown.network {
+                    self.owner
+                        .upgrade()
+                        .map(|o| {
+                            let app = o.read(cx);
+                            let (muted, playing) = if shown.audio {
+                                let m = app.row_is_muted(row);
+                                (m, !m && app.row_is_playing_audio(row))
+                            } else {
+                                (false, false)
+                            };
+                            let (blocked, net_active) = if shown.network {
+                                let b = app.row_is_net_blocked(row);
+                                (b, !b && app.row_has_live_network(row))
+                            } else {
+                                (false, false)
+                            };
+                            (muted, playing, blocked, net_active)
+                        })
+                        .unwrap_or((false, false, false, false))
+                } else {
+                    (false, false, false, false)
+                };
             if is_muted {
                 let vol_x = icon("VolumeXIcon", p.io).size(px(12.)).flex_shrink_0();
                 element = if near {

@@ -201,7 +201,7 @@ impl<'a> Name<'a> {
                 nested: row.nested,
                 depth: row.depth,
                 members: count,
-                efficiency: has_efficiency,
+                efficiency: shown.efficiency && has_efficiency,
                 suspended: count > 0 && all_suspended,
                 leak: leaks.row_kind(row),
                 marks: name_marks::Counts::of_row(row).shown(shown),

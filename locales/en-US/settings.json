@@ -947,6 +947,12 @@
     "elevatedDesc": "Only processes in a user's session that are not system processes.",
     "signature": "Digital signature",
     "signatureDesc": "Marks programs that are unsigned or whose signature is invalid. When this is off, signatures are checked only while the Digital signature column is shown or details are open.",
+    "efficiency": "Efficiency mode",
+    "efficiencyDesc": "Marks processes running in efficiency mode.",
+    "audio": "Audio state",
+    "audioDesc": "Marks programs playing audio or muted. Toolbar filters and the context menu still work when this is off.",
+    "network": "Network state",
+    "networkDesc": "Marks programs with live network traffic or blocked from the network. Toolbar filters and Blocked apps still work when this is off.",
     "summary": "{on} of {total} on"
   }
 }

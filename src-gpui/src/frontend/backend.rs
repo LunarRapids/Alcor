@@ -950,8 +950,16 @@ impl Desktop {
     pub(in crate::frontend) fn poll_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.nav.page {
             Page::Processes => {
-                self.ensure_blocked_apps_loaded_async(cx);
-                self.refresh_audio_summary_async(cx);
+                if alcor_core::qos::is_main_window_visible() {
+                    let marks = alcor_view_logic::name_marks::Shown::load(&self.prefs);
+                    let details_open = self.details_shown();
+                    if marks.network || self.process.filter_blocked || details_open {
+                        self.ensure_blocked_apps_loaded_async(cx);
+                    }
+                    if marks.audio || self.process.filter_muted || details_open {
+                        self.refresh_audio_summary_async(cx);
+                    }
+                }
                 self.request(
                     AppCommand::DesktopShell,
                     Some(Answer::DesktopShell),
@@ -1913,7 +1921,10 @@ impl Desktop {
                 let audio_changed = summary.muted_pids != this.process.audio_summary.muted_pids
                     || summary.muted_exes != this.process.audio_summary.muted_exes
                     || summary.playing_pids != this.process.audio_summary.playing_pids
-                    || summary.playing_exes != this.process.audio_summary.playing_exes;
+                    || summary.playing_exes != this.process.audio_summary.playing_exes
+                    || (this.details_shown()
+                        && (summary.active_pids != this.process.audio_summary.active_pids
+                            || summary.active_exes != this.process.audio_summary.active_exes));
                 this.process.audio_summary = summary;
                 this.process.audio_summary_at = Some(Instant::now());
                 if audio_changed {
@@ -1928,6 +1939,21 @@ impl Desktop {
             });
         })
         .detach();
+    }
+
+    fn contains_exe_path(set: &HashSet<String>, path: &str) -> bool {
+        if set.is_empty() {
+            return false;
+        }
+        thread_local! {
+            static KEY_BUF: std::cell::RefCell<String> =
+                std::cell::RefCell::new(String::with_capacity(128));
+        }
+        KEY_BUF.with(|buf| {
+            let mut key = buf.borrow_mut();
+            alcor_core::firewall::exe_path_key_into(path, &mut key);
+            set.contains(key.as_str())
+        })
     }
 
     pub(in crate::frontend) fn row_has_audio(&self, row: &Row) -> bool {
@@ -1948,7 +1974,7 @@ impl Desktop {
                     continue;
                 }
                 last_path = Some(p);
-                if s.active_exes.contains(&alcor_core::firewall::exe_path_key(p)) {
+                if Self::contains_exe_path(&s.active_exes, p) {
                     return true;
                 }
             }
@@ -1974,9 +2000,7 @@ impl Desktop {
                         continue;
                     }
                     last_path = Some(p);
-                    if s.playing_exes
-                        .contains(&alcor_core::firewall::exe_path_key(p))
-                    {
+                    if Self::contains_exe_path(&s.playing_exes, p) {
                         return true;
                     }
                 }
@@ -2009,7 +2033,7 @@ impl Desktop {
                         continue;
                     }
                     last_path = Some(p);
-                    if s.muted_exes.contains(&alcor_core::firewall::exe_path_key(p)) {
+                    if Self::contains_exe_path(&s.muted_exes, p) {
                         return true;
                     }
                 }
@@ -2031,11 +2055,7 @@ impl Desktop {
                     continue;
                 }
                 last_path = Some(p);
-                if self
-                    .process
-                    .blocked_exe_keys
-                    .contains(&alcor_core::firewall::exe_path_key(p))
-                {
+                if Self::contains_exe_path(&self.process.blocked_exe_keys, p) {
                     return true;
                 }
             }

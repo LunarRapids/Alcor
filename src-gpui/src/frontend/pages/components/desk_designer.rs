@@ -1435,6 +1435,29 @@ impl Desktop {
         let Some(ds) = self.monitors.desk_designer.as_mut() else {
             return;
         };
+        if let Some(dg) = ds.strip_group_drag.take() {
+            if dg.active {
+                ds.strip_groups = dg.snapshot_before.strip_groups;
+                ds.strip_selected_idx = ds
+                    .strip_selected_idx
+                    .min(ds.strip_groups.len().saturating_sub(1));
+                ds.sync_dirty();
+            }
+            cx.notify();
+            return;
+        }
+        if let Some(md) = ds.strip_metric_drag.take() {
+            if md.active {
+                ds.strip_groups = md.snapshot_before.strip_groups;
+                ds.sync_dirty();
+            }
+            cx.notify();
+            return;
+        }
+        if ds.drag.take().is_some() {
+            cx.notify();
+            return;
+        }
         if ds.save_as_open {
             ds.save_as_open = false;
             ds.save_as_input = None;
