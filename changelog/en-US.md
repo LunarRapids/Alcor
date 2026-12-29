@@ -4,12 +4,12 @@
 
 User-visible changes in each Alcor release. Versions follow [Semantic Versioning](https://semver.org/). Alcor is refactored from [Argus](https://github.com/Ray-lea/Argus) (v0.8.0); earlier upstream history is maintained in the upstream repository.
 
-## [1.1.2](https://github.com/LunarRapids/Alcor/compare/v1.1.1...v1.1.2) - 2026-12-30
+## [1.1.3](https://github.com/LunarRapids/Alcor/compare/v1.1.1...v1.1.3) - 2026-12-30
 
 ### Features
 
 - **Full Touchscreen Parity**: Added complete Windows touch input support across the main window, tables, drag controls, taskbar widgets, and overlays so tap, long-press, scrolling, dragging, and window picking match mouse interaction.
-- **Per-App Mute, Firewall Network Blocking & Process Activity Badges**: Added **Mute application** and **Block network access** (paired Windows Firewall outbound + inbound rules with core OS/Alcor protection and active firewall-disabled detection) to the process context menu. Added active audio, live network traffic, muted, and blocked row badges, added **Efficiency mode**, **Audio state**, and **Network state** switches under **Settings → Processes & rules → Marks beside names** (7 toggles total, skipping background audio polling when unneeded), unified icon-only filter buttons on both Processes and Connections toolbars, and added a **Blocked apps** manager in the overflow menu.
+- **Per-App Mute, Firewall Network Blocking & Process Activity Badges**: Added **Mute application** and **Block network access** (paired Windows Firewall outbound + inbound rules with core OS/Alcor protection and active firewall-disabled detection) to the process context menu. Added active audio, live network traffic, muted, and blocked row badges, added **Efficiency mode**, **Audio state**, and **Network state** switches under **Settings → Processes & rules → Marks beside names** (7 toggles total, skipping background audio polling when unneeded), unified icon-only filter buttons on both Processes and Connections toolbars, and added a **Blocked apps** manager in the Connections overflow menu.
 - **Unified Desktop Monitor Styles, Vertical Strip Designer & Standalone Time Group**: Replaced separate standard/minimal toggles with a single dropdown (**Standard Grid / Minimal Grid / Minimal Single-Row Strip**) plus an optional style-cycling hotkey, standardized preset name prefixes, and added a standalone **Time** group with an inline **Show seconds** toggle. Redesigned the Single-Row Strip designer with a theme-matched live horizontal preview bar on top and a vertical group reorder list below (top-to-bottom = left-to-right on the strip), featuring whole-row live-lift drag-and-drop with real-time neighbor auto-shifting for both groups and metrics, full Light/Dark theme adaptation, and an inline divider toggle.
 - **Wi-Fi Link Details, Memory Die Specs & Tiered Connection Exposure**: **Performance → Network** displays Wi-Fi signal strength, band/channel, Wi-Fi generation, and negotiated link rates when on Wi-Fi (auto-hidden on Ethernet); Memory details show die vendor, JEP106 decoding, and XMP/EXPO specs when readable; **Connections** labels TCP listeners (**Exposed / Local only**) and fixed UDP ports with reduced ephemeral-port noise.
 - **Unified Notification Standards, Decoupled Hardware Alerts & Media Player Offset**: Unified popup/lock-key controls with a **Hide in fullscreen** switch; split **Components → Thresholds** into **Monitor reading colors** (with aligned checkboxes on every row, dark active text, and disabled grey-out instead of collapsing) and independent **Hardware overheat & high memory alerts** (CPU temp, GPU temp, RAM); added per-side Taskbar Media Player offset sliders with full-layout tick marks and live room captions; added Windows 11 three-tier power mode fallback; redesigned the Shortcuts overview modal to dynamically reflect active bindings and Task Manager replacement state.
@@ -21,7 +21,7 @@ User-visible changes in each Alcor release. Versions follow [Semantic Versioning
 
 ### Performance
 
-- **Lower Rendering Overhead & Background Power Draw**: Optimized hot-path UI allocations, lock-free atomic taskbar offset syncing, and capture/telemetry caching to reduce background wakeups and everyday power consumption.
+- **Lower Rendering Overhead & Background Power Draw**: Optimized hot-path UI allocations, zero-allocation process badge path lookups, lock-free atomic taskbar offset syncing, and capture/telemetry caching to reduce background wakeups and everyday power consumption.
 
 ## [1.1.1](https://github.com/LunarRapids/Alcor/compare/v1.1.0...v1.1.1) - 2026-12-27
 
