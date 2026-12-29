@@ -1250,10 +1250,11 @@ fn metric_category(m: alcor_core::monitors::Metric) -> &'static str {
         | Metric::GpuPower
         | Metric::GpuFan => "gpu",
         Metric::Disk | Metric::DiskActive | Metric::DiskTemperature => "disk",
-        Metric::Network | Metric::NetworkPing => "network",
+        Metric::Network => "network",
         Metric::BoardFan => "board",
         Metric::Battery | Metric::BatteryPower | Metric::BatteryRemaining => "battery",
-        Metric::Uptime | Metric::Clock => "other",
+        Metric::Clock => "time",
+        Metric::Uptime => "other",
         Metric::Frametime => "fps",
     }
 }
@@ -1276,7 +1277,7 @@ fn synthesize_v101_desk_modules(settings: &Settings) -> Option<Vec<DeskModule>> 
             cats.push(cat);
         }
     }
-    for cat in ["cpu", "gpu", "memory", "disk", "network", "board", "battery", "other", "fps"] {
+    for cat in ["cpu", "gpu", "memory", "disk", "network", "board", "battery", "time", "other", "fps"] {
         if has_cat(cat) && !cats.contains(&cat) {
             cats.push(cat);
         }
@@ -1802,42 +1803,6 @@ impl Default for AlcorHardwareAlertSettings {
     }
 }
 
-/// Real-time ICMP network latency (Ping) probe configuration.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct AlcorPingSettings {
-    /// `"gateway"` (default router gateway) | `"223.5.5.5"` | `"1.1.1.1"` | `"8.8.8.8"` | `"custom"`
-    pub mode: String,
-    /// Custom IPv4 or hostname used when `mode == "custom"`.
-    pub custom_host: String,
-}
-
-impl Default for AlcorPingSettings {
-    fn default() -> Self {
-        Self {
-            mode: "gateway".into(),
-            custom_host: String::new(),
-        }
-    }
-}
-
-impl AlcorPingSettings {
-    pub fn to_target_mode(&self) -> alcor_core::hardware::PingTargetMode {
-        match self.mode.trim() {
-            "" | "gateway" => alcor_core::hardware::PingTargetMode::Gateway,
-            "custom" => {
-                let host = self.custom_host.trim();
-                if host.is_empty() {
-                    alcor_core::hardware::PingTargetMode::Gateway
-                } else {
-                    alcor_core::hardware::PingTargetMode::Host(host.to_owned())
-                }
-            }
-            preset => alcor_core::hardware::PingTargetMode::Host(preset.to_owned()),
-        }
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct AlcorSettings {
@@ -1849,8 +1814,6 @@ pub struct AlcorSettings {
     pub screenshot: AlcorScreenshotSettings,
     /// Proactive CPU/GPU overheat & high RAM popup alert settings.
     pub hardware_alert: AlcorHardwareAlertSettings,
-    /// Real-time Ping probe target configuration.
-    pub ping: AlcorPingSettings,
     /// Unified game recognition rules (FPS mode, custom game whitelist & blacklist).
     pub game_rules: GameRules,
     /// Unlimited user-defined Desktop Monitor presets (always contains at least 1 preset).
@@ -1986,7 +1949,6 @@ impl Default for AlcorSettings {
             rtss: AlcorRtssSettings::default(),
             screenshot: AlcorScreenshotSettings::default(),
             hardware_alert: AlcorHardwareAlertSettings::default(),
-            ping: AlcorPingSettings::default(),
             game_rules: GameRules::default(),
             desktop_presets: vec![DeskPreset::default()],
             desktop_active_preset_id: DEFAULT_DESK_PRESET_ID.into(),
@@ -2028,6 +1990,7 @@ impl Default for AlcorSettings {
                 "memory".into(),
                 "disk".into(),
                 "network".into(),
+                "time".into(),
                 "other".into(),
                 "fps".into(),
             ],

@@ -58,6 +58,7 @@
       "network": "Network",
       "board": "Motherboard",
       "battery": "Battery",
+      "time": "Time",
       "other": "Other"
     },
     "all": {
@@ -189,12 +190,6 @@
     "network": {
       "name": "Network",
       "option": "Receive & send"
-    },
-    "networkPing": {
-      "name": "Network latency",
-      "short": "Ping",
-      "option": "Latency (Ping)",
-      "tag": "Ping"
     },
     "clock": {
       "name": "Current time",
@@ -732,7 +727,6 @@
       "diskActive": "Percentage of time the disk is actively serving I/O.",
       "diskTemperature": "Live SSD or HDD temperature.",
       "network": "Live download and upload bandwidth.",
-      "networkPing": "Live ICMP latency (pings the router gateway by default; sends zero packets when unused).",
       "clock": "Shows the current local clock time on Desktop Monitor.",
       "battery": "Remaining battery charge percentage.",
       "batteryPower": "Live battery charge or discharge power in Watts.",
@@ -765,16 +759,8 @@
       "posBottomRight": "Bottom right",
       "suppressFullscreen": "Hide in fullscreen"
     },
-    "ping": {
-      "title": "Network latency probe",
-      "desc": "Sends lightweight ICMP echoes every 2 s only while Network Latency is placed in an active monitor; zero traffic when unused.",
-      "targetLabel": "Target",
-      "targetGateway": "Default router gateway",
-      "targetCustom": "Custom IP or host",
-      "customPlaceholder": "e.g. 1.1.1.1 or example.com"
-    },
     "clock": {
-      "showSeconds": "Show seconds in current time"
+      "showSeconds": "Show seconds"
     },
     "hwAlert": {
       "title": "Overheat & high memory alerts",
@@ -987,12 +973,14 @@
       "badgeStrip": "Strip",
       "stripSepTitle": "Group vertical dividers",
       "stripPreview": "Single-row strip live preview",
-      "stripSubtitle": "Drag slots in the single-row canvas below to reorder; click a slot to configure or drag-sort its metrics on the right.",
+      "stripSubtitle": "Drag groups vertically below to adjust left-to-right strip order; click a group to pick or reorder metrics on the right.",
       "stripHint": "Press Esc or click Cancel to discard changes.",
       "stripGroupCount": "{count} groups active",
-      "stripGroupsTitle": "Single-row slot canvas (drag to reorder)",
-      "stripAddGroup": "Add hardware group",
-      "stripMetricsFor": "{group} metrics",
+      "stripOrderTitle": "Group order",
+      "stripOrderDirection": "↑ Top to bottom = left to right on strip ↓",
+      "stripDragHint": "Drag rows vertically to reorder",
+      "stripLibraryTitle": "Groups & metrics",
+      "stripInactive": "Not added",
       "stripCount": "{count} items"
     }
   }

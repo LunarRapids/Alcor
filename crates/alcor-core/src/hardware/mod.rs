@@ -16,7 +16,6 @@ mod kernel_sensors;
 mod memory;
 mod net;
 mod npu;
-pub mod ping;
 #[cfg(windows)]
 mod nvml;
 #[cfg(windows)]
@@ -63,7 +62,6 @@ pub use memory::{
 };
 pub use net::{NicInfo, NicStats};
 pub use npu::NpuStats;
-pub use ping::{PingSnapshot, PingTargetMode};
 pub use wifi::WifiInfo;
 pub use sensors::{CpuIdle, CpuPower, MeterPowerOrigin};
 #[cfg(windows)]

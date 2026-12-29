@@ -58,6 +58,7 @@
       "network": "网络",
       "board": "主板",
       "battery": "电池",
+      "time": "时间",
       "other": "其他"
     },
     "all": {
@@ -189,12 +190,6 @@
     "network": {
       "name": "网络",
       "option": "收发速率"
-    },
-    "networkPing": {
-      "name": "网络延迟",
-      "short": "延迟",
-      "option": "网络延迟 (Ping)",
-      "tag": "延迟"
     },
     "clock": {
       "name": "实时时间",
@@ -720,7 +715,6 @@
       "diskActive": "硬盘处于读写忙碌状态的时间比例。",
       "diskTemperature": "固态或机械硬盘实时温度。",
       "network": "网卡实时下载与上传速度。",
-      "networkPing": "实时 ICMP 网络延迟（默认探测路由器网关，未放置时不发包）。",
       "clock": "在桌面监控中显示当前本地时间。",
       "battery": "电池当前剩余电量百分比。",
       "batteryPower": "电池当前充电或放电功率，正值为充电、负值为放电。",
@@ -753,16 +747,8 @@
       "posBottomRight": "右下角",
       "suppressFullscreen": "全屏时隐藏"
     },
-    "ping": {
-      "title": "网络延迟探测",
-      "desc": "仅在桌面监控或任务栏监控启用“网络延迟”指标时按 2 秒周期发送轻量探测，未启用时零发包。",
-      "targetLabel": "探测目标",
-      "targetGateway": "默认路由器网关",
-      "targetCustom": "自定义 IP 或域名",
-      "customPlaceholder": "例如 223.5.5.5 或 example.com"
-    },
     "clock": {
-      "showSeconds": "实时时间显示秒数"
+      "showSeconds": "显示秒数"
     },
     "hwAlert": {
       "title": "硬件超温与高内存预警",
@@ -975,12 +961,14 @@
       "badgeStrip": "横条",
       "stripSepTitle": "分组竖线分隔符",
       "stripPreview": "单行横条实时预览",
-      "stripSubtitle": "在下方单行槽位画布拖动模块槽调整左右顺序，单击选中后在右侧勾选或拖动排序指标。",
+      "stripSubtitle": "在下方上下拖拽分组调整横条左右顺序，单击任意分组可在右侧勾选或拖拽排序指标。",
       "stripHint": "按 Esc 或单击取消可放弃本次修改。",
       "stripGroupCount": "已选 {count} 个分组",
-      "stripGroupsTitle": "单行模块槽画布（拖拽调整顺序）",
-      "stripAddGroup": "添加硬件分组",
-      "stripMetricsFor": "{group} 显示指标",
+      "stripOrderTitle": "分组顺序",
+      "stripOrderDirection": "↑ 从上到下对应横条从左到右 ↓",
+      "stripDragHint": "按住整行上下拖动排序",
+      "stripLibraryTitle": "分组与指标",
+      "stripInactive": "未添加",
       "stripCount": "{count} 项"
     }
   }

@@ -923,17 +923,9 @@ fn network_status_answer(sources: &dyn Sources) -> Result<Value, Refused> {
             })
         })
         .collect();
-    let ping = alcor_core::hardware::ping::latest_ping().unwrap_or_else(|| {
-        alcor_core::hardware::ping::probe_once(&alcor_core::hardware::PingTargetMode::Gateway)
-    });
     Ok(json!({
         "now": time.at(sources.now()),
         "adapters": adapters,
-        "ping": {
-            "rttMs": ping.rtt_ms.map(|v| round1(f64::from(v))),
-            "isGateway": ping.is_gateway,
-            "timeout": ping.timeout,
-        },
     }))
 }
 

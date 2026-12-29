@@ -107,10 +107,7 @@ pub fn is_main_window_visible() -> bool {
 }
 
 pub fn set_display_on(on: bool) {
-    let prev = DISPLAY_ON.swap(on, Ordering::AcqRel);
-    if prev != on {
-        crate::hardware::ping::notify_power_state_changed();
-    }
+    DISPLAY_ON.store(on, Ordering::Release);
 }
 
 pub fn is_display_on() -> bool {
@@ -618,10 +615,7 @@ static SESSION_LOCKED: AtomicBool = AtomicBool::new(false);
 
 /// Updates whether the Windows desktop session is currently locked (`Win+L` / `WTS_SESSION_LOCK`).
 pub fn set_session_locked(locked: bool) {
-    let prev = SESSION_LOCKED.swap(locked, Ordering::AcqRel);
-    if prev != locked {
-        crate::hardware::ping::notify_power_state_changed();
-    }
+    SESSION_LOCKED.store(locked, Ordering::Release);
 }
 
 /// Returns `true` when the Windows interactive session is locked (`Win+L`).

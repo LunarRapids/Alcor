@@ -473,10 +473,11 @@ fn cat_of_metric(m: Metric) -> &'static str {
         | Metric::GpuFan => "gpu",
         Metric::Memory | Metric::MemoryUsed | Metric::MemoryTemperature => "memory",
         Metric::Disk | Metric::DiskActive | Metric::DiskTemperature => "disk",
-        Metric::Network | Metric::NetworkPing => "network",
+        Metric::Network => "network",
         Metric::BoardFan => "board",
         Metric::Battery | Metric::BatteryPower | Metric::BatteryRemaining => "battery",
-        Metric::Uptime | Metric::Clock => "other",
+        Metric::Clock => "time",
+        Metric::Uptime => "other",
         Metric::Frametime => "fps",
     }
 }
@@ -502,6 +503,7 @@ fn cat_title(cat: &str, extras: Option<&XboxExtras>) -> String {
         "fps" => crate::frontend::theme::label("components.alcor.desk.catFps"),
         "board" => crate::frontend::theme::label("components.metrics.group.board"),
         "battery" => crate::frontend::theme::label("components.metrics.group.battery"),
+        "time" => crate::frontend::theme::label("components.metrics.group.time"),
         _ => crate::frontend::theme::label("components.alcor.desk.catSystem"),
     }
 }
@@ -524,7 +526,6 @@ fn clean_metric_label(m: Metric) -> String {
         Metric::Disk => label("components.alcor.desk.rw"),
         Metric::DiskActive => label("components.alcor.desk.activeTime"),
         Metric::Network => label("components.alcor.desk.netIo"),
-        Metric::NetworkPing => label("components.metric.networkPing.short"),
         Metric::Battery => label("components.metric.battery.option"),
         Metric::BatteryPower => label("components.metric.batteryPower.option"),
         Metric::BatteryRemaining => label("components.metric.batteryRemaining.option"),
@@ -1126,7 +1127,7 @@ fn minimal_group_icon(
         "fps" => "GaugeIcon",
         "board" => "GaugeIcon",
         "battery" => "BatteryIcon",
-        "other" => "ClockIcon",
+        "other" | "time" => "ClockIcon",
         _ => "TimerIcon",
     };
     let icon_el = crate::frontend::theme::icon(icon_name, accent).size(px(size_px));
@@ -1211,7 +1212,6 @@ fn minimal_strip_slot_widths(mk: &str, val_fs: f32, unit_fs: f32) -> (f32, f32) 
         "fps_frametime" => ((val_fs * 2.05).round(), (unit_fs * 1.25).round()),
         "fps_api" => ((val_fs * 2.40).round(), 0.0),
         "disk" | "network" => ((val_fs * 2.30).round(), (unit_fs * 2.15).round()),
-        "networkPing" => ((val_fs * 2.10).round(), (unit_fs * 1.35).round()),
         "clock" => ((val_fs * 2.95).round(), 0.0),
         "clock_sec" => ((val_fs * 4.65).round(), 0.0),
         "batteryRemaining" => ((val_fs * 3.15).round(), 0.0),
@@ -1471,35 +1471,6 @@ fn minimal_strip_panel(
                     val_fs,
                     shadow_col,
                     Some(minimal_strip_slot_widths(slot_key, val_fs, unit_fs)),
-                ));
-                continue;
-            }
-            if mk == "networkPing" {
-                let ping = alcor_core::hardware::ping::latest_ping();
-                let txt = ping
-                    .as_ref()
-                    .and_then(|p| p.rtt_ms)
-                    .map(|ms| {
-                        if ms < 10.0 {
-                            format!("{ms:.1} ms")
-                        } else {
-                            format!("{} ms", ms.round() as u32)
-                        }
-                    })
-                    .unwrap_or_else(|| "-- ms".into());
-                let lvl = drawn
-                    .gauges
-                    .iter()
-                    .find(|g| g.reading.metric == Metric::NetworkPing)
-                    .map_or(Level::Normal, |g| g.level);
-                items.push(minimal_value_el_sized(
-                    None,
-                    &txt,
-                    value_color(lvl, ink_hi),
-                    unit_col,
-                    val_fs,
-                    shadow_col,
-                    Some(minimal_strip_slot_widths("networkPing", val_fs, unit_fs)),
                 ));
                 continue;
             }

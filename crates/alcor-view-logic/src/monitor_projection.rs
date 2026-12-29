@@ -137,7 +137,6 @@ pub fn metric_key(metric: Metric) -> &'static str {
         Metric::DiskActive => "diskActive",
         Metric::DiskTemperature => "diskTemperature",
         Metric::Network => "network",
-        Metric::NetworkPing => "networkPing",
         Metric::BoardFan => "boardFan",
         Metric::Battery => "battery",
         Metric::BatteryPower => "batteryPower",
@@ -518,7 +517,7 @@ pub const KINDS: [(&str, &[Metric]); 8] = [
         "disk",
         &[Metric::Disk, Metric::DiskActive, Metric::DiskTemperature],
     ),
-    ("network", &[Metric::Network, Metric::NetworkPing]),
+    ("network", &[Metric::Network]),
     ("board", &[Metric::BoardFan]),
     (
         "battery",
@@ -1256,26 +1255,6 @@ pub fn gauges(
                 Metric::Frametime => {
                     single(None, "33.3 ms".to_owned(), None, false, None, None)
                 }
-                Metric::NetworkPing => {
-                    let rtt = alcor_core::hardware::ping::latest_ping()
-                        .and_then(|p| p.rtt_ms)
-                        .map(f64::from);
-                    let text = rtt.map(|ms| {
-                        if ms < 10.0 {
-                            format!("{ms:.1} ms")
-                        } else {
-                            format!("{} ms", ms.round() as u32)
-                        }
-                    });
-                    single(
-                        text,
-                        "999 ms".to_owned(),
-                        rtt.map(|ms| (ms / 200.0).clamp(0.0, 1.0)),
-                        false,
-                        rtt,
-                        Some(crate::heat::PING_HIGH),
-                    )
-                }
                 Metric::Clock => single(
                     Some(alcor_core::monitors::local_clock_text(false)),
                     "23:59:59".to_owned(),
@@ -1443,8 +1422,7 @@ pub fn gauges(
                     Metric::BatteryRemaining
                     | Metric::Uptime
                     | Metric::Clock
-                    | Metric::Frametime
-                    | Metric::NetworkPing => None,
+                    | Metric::Frametime => None,
                 };
             let pair = match metric {
                 Metric::Disk => Some([
@@ -1783,7 +1761,7 @@ pub fn tone(metric: Metric) -> TaskbarTone {
         | Metric::GpuPower
         | Metric::GpuFan => TaskbarTone::Gpu,
         Metric::Disk | Metric::DiskActive | Metric::DiskTemperature => TaskbarTone::Disk,
-        Metric::Network | Metric::NetworkPing => TaskbarTone::Network,
+        Metric::Network => TaskbarTone::Network,
         Metric::Battery | Metric::BatteryPower | Metric::BatteryRemaining => TaskbarTone::Battery,
         Metric::BoardFan | Metric::Uptime | Metric::Clock | Metric::Frametime => TaskbarTone::Plain,
     }

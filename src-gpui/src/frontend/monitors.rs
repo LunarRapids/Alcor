@@ -119,7 +119,7 @@ pub(in crate::frontend) fn metric_color(metric: Metric, p: Palette) -> Hsla {
         | Metric::GpuPower
         | Metric::GpuFan => p.gpu,
         Metric::Disk | Metric::DiskActive | Metric::DiskTemperature => p.io,
-        Metric::Network | Metric::NetworkPing => p.network,
+        Metric::Network => p.network,
         Metric::Battery | Metric::BatteryPower | Metric::BatteryRemaining => p.battery,
         Metric::Frametime => hsla(350. / 360., 0.85, 0.58, 1.0),
         Metric::BoardFan | Metric::Uptime | Metric::Clock => p.muted,
@@ -929,7 +929,6 @@ impl Desktop {
             HW_ALL, HW_BATTERIES, HW_CPU_COUNTERS, HW_DISKS, HW_GPUS, HW_KERNEL_SENSORS, HW_NICS,
         };
         let mut mask = 0u8;
-        let mut ping_needed = false;
         let desk = &self.held.settings.desktop_monitor;
         let tb = &self.held.settings.taskbar_monitor;
         let tb_active = tb.enabled && !tb.metrics.is_empty();
@@ -941,9 +940,6 @@ impl Desktop {
                 | Metric::Uptime
                 | Metric::Clock
                 | Metric::Frametime => {}
-                Metric::NetworkPing => {
-                    ping_needed = true;
-                }
                 Metric::CpuTemperature | Metric::MemoryTemperature | Metric::BoardFan => {
                     mask |= HW_KERNEL_SENSORS
                 }
@@ -974,35 +970,6 @@ impl Desktop {
                 }
             }
         }
-        if desk.enabled {
-            let alcor_cfg = &self.held.settings.alcor;
-            if alcor_cfg.desktop_minimal_mode {
-                let min_ov = crate::shell::alcor_runtime::runtime_desk_preset_override()
-                    .and_then(|id| {
-                        alcor_cfg
-                            .desktop_minimal_presets
-                            .iter()
-                            .find(|p| p.id == id)
-                    });
-                let eff_form = min_ov
-                    .map(|p| p.form)
-                    .unwrap_or(alcor_cfg.desktop_minimal_form);
-                let eff_strip = min_ov
-                    .map(|p| p.strip_groups.as_slice())
-                    .unwrap_or(alcor_cfg.desktop_minimal_strip_groups.as_slice());
-                if eff_form == crate::settings::MinimalLayoutForm::Strip
-                    && eff_strip
-                        .iter()
-                        .any(|g| g.metrics.iter().any(|m| m == "networkPing"))
-                {
-                    ping_needed = true;
-                }
-            }
-        }
-        alcor_core::hardware::ping::configure_ping_service(
-            ping_needed,
-            self.held.settings.alcor.ping.to_target_mode(),
-        );
         alcor_core::qos::set_taskbar_monitor_active(tb_active);
 
         let alcor = &self.held.settings.alcor;
@@ -1431,7 +1398,6 @@ impl Desktop {
                 Metric::BatteryRemaining
                 | Metric::Uptime
                 | Metric::Clock
-                | Metric::NetworkPing
                 | Metric::Frametime => String::new(),
             };
             curves.push(curve);
@@ -2024,12 +1990,13 @@ impl Desktop {
                                     Metric::Disk | Metric::DiskActive | Metric::DiskTemperature => {
                                         "disk"
                                     }
-                                    Metric::Network | Metric::NetworkPing => "network",
+                                    Metric::Network => "network",
                                     Metric::BoardFan => "board",
                                     Metric::Battery
                                     | Metric::BatteryPower
                                     | Metric::BatteryRemaining => "battery",
-                                    Metric::Uptime | Metric::Clock => "other",
+                                    Metric::Clock => "time",
+                                    Metric::Uptime => "other",
                                     Metric::Frametime => "fps",
                                 };
                                 if c == cat {

@@ -70,7 +70,7 @@ fn reading_names(metric: Metric) -> (String, String) {
         Metric::Disk | Metric::DiskActive | Metric::DiskTemperature => {
             label("components.metrics.group.disk")
         }
-        Metric::Network | Metric::NetworkPing => label("components.metrics.group.network"),
+        Metric::Network => label("components.metrics.group.network"),
         Metric::BoardFan => label("components.metrics.group.board"),
         Metric::Frametime => label("components.metrics.fpsGroup"),
         _ => label("components.metric.battery.name"),
@@ -165,7 +165,7 @@ impl Unit {
             Metric::CpuPower | Metric::GpuPower => Unit::Watts,
             Metric::GpuFan | Metric::BoardFan => Unit::Rpm,
             Metric::Disk | Metric::Network => Unit::Rate,
-            Metric::Frametime | Metric::NetworkPing => Unit::Millis,
+            Metric::Frametime => Unit::Millis,
             _ => Unit::Percent,
         }
     }
@@ -205,7 +205,6 @@ fn box_key(metric: Metric, edge: Edge) -> String {
 fn built_in(metric: Metric) -> Option<f64> {
     match metric {
         Metric::Battery => Some(LOW_BATTERY),
-        Metric::NetworkPing => Some(alcor_view_logic::heat::PING_HIGH),
         Metric::GpuHotspot | Metric::GpuMemoryTemperature => Some(GPU_HOT),
         Metric::DiskTemperature
         | Metric::CpuClock
@@ -224,7 +223,6 @@ fn built_in(metric: Metric) -> Option<f64> {
 fn built_in_critical(metric: Metric) -> Option<f64> {
     match metric {
         Metric::Frametime => Some(FRAMETIME_CRITICAL),
-        Metric::NetworkPing => Some(alcor_view_logic::heat::PING_CRITICAL),
         _ => None,
     }
 }
@@ -615,7 +613,6 @@ impl Desktop {
         let preferred = match metric {
             Metric::Battery => 10.,
             Metric::Frametime => FRAMETIME_CRITICAL,
-            Metric::NetworkPing => alcor_view_logic::heat::PING_CRITICAL,
             Metric::CpuClock => 5.2,
             Metric::GpuClock => 2.6,
             Metric::CpuPower | Metric::GpuPower => self.power_limit(metric).map_or_else(
@@ -643,7 +640,6 @@ impl Desktop {
     fn offered_high(&self, metric: Metric) -> f64 {
         match metric {
             Metric::Frametime => 20.,
-            Metric::NetworkPing => alcor_view_logic::heat::PING_HIGH,
             Metric::CpuClock => 4.5,
             Metric::GpuClock => 2.2,
             Metric::CpuPower => self.power_limit(metric).map_or(65., |w| (w * 0.8).round()),
@@ -1375,8 +1371,6 @@ mod tests {
         assert_eq!(Desktop::shown_box_value(Metric::Cpu, Edge::Critical, def), None);
         assert_eq!(Desktop::shown_box_value(Metric::CpuClock, Edge::High, def), None);
         assert_eq!(Desktop::shown_box_value(Metric::Frametime, Edge::Critical, def), Some(33.));
-        assert_eq!(Desktop::shown_box_value(Metric::NetworkPing, Edge::High, def), Some(80.));
-        assert_eq!(Desktop::shown_box_value(Metric::NetworkPing, Edge::Critical, def), Some(150.));
 
         let off = Limit {
             high_disabled: true,
@@ -1385,7 +1379,6 @@ mod tests {
         };
         assert_eq!(Desktop::shown_box_value(Metric::Cpu, Edge::High, off), None);
         assert_eq!(Desktop::shown_box_value(Metric::Frametime, Edge::Critical, off), None);
-        assert_eq!(Desktop::shown_box_value(Metric::NetworkPing, Edge::High, off), None);
 
         let custom = Limit {
             high: Some(85.),

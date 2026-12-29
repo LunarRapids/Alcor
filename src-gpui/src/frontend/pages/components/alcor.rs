@@ -1638,145 +1638,15 @@ impl Desktop {
             [hotkeys_title, toggle_hk_lbl, cycle_hk_lbl, style_hk_lbl],
         );
 
-        // 5. Ping probe target & Desktop Clock options (compact single card)
-        let ping_cfg = alcor.ping.clone();
-        let ping_modes = ["gateway", "223.5.5.5", "1.1.1.1", "8.8.8.8", "custom"];
-        let ping_labels = vec![
-            label("components.alcor.ping.targetGateway"),
-            "223.5.5.5 (AliDNS)".to_owned(),
-            "1.1.1.1 (Cloudflare)".to_owned(),
-            "8.8.8.8 (Google)".to_owned(),
-            label("components.alcor.ping.targetCustom"),
-        ];
-        let ping_sel = ping_modes
-            .iter()
-            .position(|m| *m == ping_cfg.mode.as_str())
-            .or(Some(0));
-        let ping_select = self.select(
-            "alcor-ping-target-select",
-            label("components.alcor.ping.targetLabel"),
-            ping_labels,
-            ping_sel,
-            false,
-            move |this, idx, window, cx| {
-                let next = ping_modes[idx].to_owned();
-                this.send_alcor_update(|a| a.ping.mode = next, window, cx);
-            },
-            cx,
-        );
-        let clock_sec_cb = self.alcor_check_item(
-            "alcor-desk-clock-seconds",
-            label("components.alcor.clock.showSeconds"),
-            alcor.desktop_clock_show_seconds,
-            desk_off,
-            |a, v| a.desktop_clock_show_seconds = v,
-            cx,
-        );
-        let ping_title = label("components.alcor.ping.title");
-        let ping_desc = label("components.alcor.ping.desc");
-        let mut ping_row = div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap(px(14.))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .child(
-                        div()
-                            .text_size(theme::font(12.))
-                            .text_color(p.muted)
-                            .child(label("components.alcor.ping.targetLabel")),
-                    )
-                    .child(ping_select),
-            );
-        if ping_cfg.mode == "custom" {
-            let input_ent = self.alcor_ping_host_input(&ping_cfg.custom_host, window, cx);
-            ping_row = ping_row.child(
-                div()
-                    .w(px(200.))
-                    .child(self.text_field(
-                        &input_ent,
-                        widgets::input(&input_ent),
-                        Field::Boxed,
-                        label("components.alcor.ping.customPlaceholder").into(),
-                        true,
-                        window,
-                        cx,
-                    )),
-            );
-        }
-        ping_row = ping_row.child(clock_sec_cb);
-        let ping_clock_card = SectionCard::new(
-            self.setting_card(
-                "alcor-ping-clock-card",
-                self.glyph("NetworkIcon"),
-                ping_title.clone(),
-                Some(ping_desc.clone().into_any_element()),
-                None,
-                Vec::new(),
-                Some(ping_row.into_any_element()),
-            ),
-            [
-                ping_title,
-                ping_desc,
-                "Ping".into(),
-                label("components.alcor.ping.targetGateway"),
-                label("components.alcor.ping.targetCustom"),
-                label("components.metric.clock.name"),
-                label("components.alcor.clock.showSeconds"),
-            ],
-        );
-
-        // Unified order: Style -> Presets -> Canvas -> Appearance -> Ping & Clock -> Popup -> Hotkeys
+        // Unified order: Style -> Presets -> Canvas -> Appearance -> Popup -> Hotkeys
         vec![
             mode_card,
             presets_card,
             designer_card,
             appearance_card,
-            ping_clock_card,
             desk_toast_card,
             hk_card,
         ]
-    }
-
-    fn alcor_ping_host_input(
-        &mut self,
-        current: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Entity<InputState> {
-        let key = "alcor-ping-custom-host".to_owned();
-        if let Some(existing) = self.overlay.inputs.get(&key).cloned() {
-            let focused = existing.read(cx).focus_handle(cx).is_focused(window);
-            if !focused && existing.read(cx).value().as_ref() != current {
-                let next = current.to_owned();
-                existing.update(cx, |s, cx| s.set_value(next, window, cx));
-            }
-            return existing;
-        }
-        let init = current.to_owned();
-        let ent = cx.new(|cx| InputState::new(window, cx).default_value(init));
-        let weak = ent.downgrade();
-        self.overlay.input_subscriptions.push(cx.subscribe_in(
-            &ent,
-            window,
-            move |this, _, event, window, cx| match event {
-                InputEvent::PressEnter { .. } | InputEvent::Blur => {
-                    if let Some(e) = weak.upgrade() {
-                        let val = e.read(cx).value().trim().to_owned();
-                        if val != this.held.settings.alcor.ping.custom_host {
-                            this.send_alcor_update(|a| a.ping.custom_host = val, window, cx);
-                        }
-                    }
-                }
-                _ => {}
-            },
-        ));
-        self.overlay.inputs.insert(key, ent.clone());
-        ent
     }
 
     /// Live ordering preview strip for Taskbar Monitor readings.

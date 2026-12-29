@@ -39,8 +39,6 @@ pub enum Metric {
     DiskTemperature,
     /// Receive and send rates of all adapters.
     Network,
-    /// Real-time ICMP network latency (Ping) in milliseconds.
-    NetworkPing,
     /// The fastest motherboard fan's speed.
     BoardFan,
     /// The battery's charge.
@@ -82,7 +80,7 @@ impl Metric {
     /// Every metric, in the order the components page offers them and the
     /// monitors show them: by device. (`Clock` is Desktop-Monitor-only and
     /// intentionally omitted from shared/taskbar `ALL`.)
-    pub const ALL: [Metric; 25] = [
+    pub const ALL: [Metric; 24] = [
         Metric::Cpu,
         Metric::CpuTemperature,
         Metric::CpuClock,
@@ -102,7 +100,6 @@ impl Metric {
         Metric::DiskActive,
         Metric::DiskTemperature,
         Metric::Network,
-        Metric::NetworkPing,
         Metric::BoardFan,
         Metric::Battery,
         Metric::BatteryPower,
@@ -147,7 +144,7 @@ impl Metric {
 
     /// The metrics with limits of their own, in the order the thresholds
     /// list them.
-    pub const LIMITED: [Metric; 22] = [
+    pub const LIMITED: [Metric; 21] = [
         Metric::Cpu,
         Metric::CpuTemperature,
         Metric::CpuClock,
@@ -166,7 +163,6 @@ impl Metric {
         Metric::DiskActive,
         Metric::DiskTemperature,
         Metric::Network,
-        Metric::NetworkPing,
         Metric::BoardFan,
         Metric::Battery,
         Metric::Frametime,
