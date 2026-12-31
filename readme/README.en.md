@@ -4,7 +4,7 @@
 
 # Alcor
 
-![Version](https://img.shields.io/badge/Version-v1.1.3-009498)
+![Version](https://img.shields.io/badge/Version-v1.2.0-009498)
 ![Platform](https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011%20(x64)-0078D4)
 ![Language](https://img.shields.io/badge/Native-Rust%20%2B%20GPUI-dea584)
 ![License](https://img.shields.io/badge/License-AGPL--3.0-A42E2B)
@@ -15,26 +15,26 @@
 
 <br>
 
-Built upon the open-source [Argus](https://github.com/Ray-lea/Argus) project, Alcor brings everyday Windows desktop and system utilities together in one lightweight native app: customizable desktop and taskbar hardware monitors, taskbar media playback and per-app audio control, on-demand hardware screen recording, Instant Replay, and HDR screenshots, lock-key indicators, window pinning and opacity control, process rules and core affinity, diagnostic recording for unexpected reboots or game stutters, and optional local AI assistant integration.
+Built upon the open-source [Argus](https://github.com/Ray-lea/Argus) project, Alcor brings everyday Windows system management, hardware telemetry, media controls, and diagnostics together in one lightweight native app: customizable desktop and taskbar hardware monitors with dedicated visual editors, taskbar media playback and per-app audio switching, hardware screen recording and Instant Replay with a full audio mixing pipeline, HDR screenshots, full touchscreen parity, structured process search and CPU Core Map, standalone Process Rules, per-app mute and firewall blocking, window pinning and opacity, system-wide stutter tracing, fault capture, sleep/wake history, battery health trends, an opt-in Gaming Features toggle, and optional local AI assistant (MCP) integration.
 
 ---
 
 <a id="desktop-monitors"></a>
-## Desktop Monitors: Three Styles, Frosted or Transparent
+## Desktop Monitors &amp; Standalone Visual Editor
 
-Alcor offers **Standard Grid**, **Minimal Grid**, and **Minimal Single-Row Strip** desktop overlays. They stay on top with click-through enabled by default so they do not interfere with work or gameplay. Unlock from the top card whenever you want to reposition them; each style saves its own coordinates, layout, and opacity independently, and switches cleanly between frosted acrylic and pure transparency.
+Alcor offers **Standard Mode**, **Minimal Grid**, and **Minimal Single-Row Strip** desktop overlays—switchable from the editor toolbar or cycled via hotkey, supporting both **Toggle** and **Hold to peek** (`hold to show, release to hide`) triggers. Overlays stay on top with click-through enabled by default, and each style stores its own position, layout, frosted acrylic backdrop, and pure transparency independently.
 
 <table>
 <tr>
 <td width="33.3%" align="center" valign="top">
-<img src="../docs/images/hud-standard.gif" width="100%" alt="Alcor Standard Grid Desktop Monitor"><br>
-<b>Standard Grid</b><br>
-<sub>Labels and live curves with full detail</sub>
+<img src="../docs/images/hud-standard.gif" width="100%" alt="Alcor Standard Mode Desktop Monitor"><br>
+<b>Standard Mode</b><br>
+<sub>Compact left-column readings paired with live curves</sub>
 </td>
 <td width="33.3%" align="center" valign="top">
 <img src="../docs/images/hud-minimal-grid.gif" width="100%" alt="Alcor Minimal Grid Desktop Monitor"><br>
 <b>Minimal Grid</b><br>
-<sub>Icons and readings only, compact and tidy</sub>
+<sub>Colored hardware icons and compact values without labels</sub>
 </td>
 <td width="33.3%" align="center" valign="top">
 <img src="../docs/images/hud-minimal-strip.gif" width="100%" alt="Alcor Minimal Single-Row Strip Desktop Monitor"><br>
@@ -44,21 +44,20 @@ Alcor offers **Standard Grid**, **Minimal Grid**, and **Minimal Single-Row Strip
 </tr>
 </table>
 
-- **No-Injection FPS Monitoring**: Uses Windows' built-in frame telemetry without injecting DLLs into game processes. Optionally connects to RTSS if you also want frame-time curves, low-percentile FPS, or graphics API details.
-- **Multi-GPU & Presets**: Pick individual GPUs in the same order as Task Manager, save multiple layout presets, and optionally switch presets automatically when a game launches.
-
----
-
 <a id="visual-canvas-designer"></a>
-## Visual Canvas Designer: Arrange Every Tile Visually
+### Standalone Desktop Monitor Editor: Live Readings, Per-Tab Undo &amp; Safe Rollback
 
-All three desktop monitor styles come with a visual editor. In grid modes, dragged tiles snap and rearrange automatically while the bottom-right handle resizes tiles and column counts. In Single-Row Strip mode, click any hardware group in the live top preview to toggle and reorder its metrics on the right.
+The Components page displays a live miniature preview hero card that opens the dedicated **Edit Desktop Monitor** window (**Layout &amp; tiles**, **Appearance &amp; typography**, **Window &amp; hotkeys**) with live WYSIWYG updates on the real floating overlay:
+
+- **Visual Assembly with Real Readings**: Grid modes feature snap-to-grid collision avoidance, corner resizing, column toggles, and `50%–150%` canvas zoom. Single-Row Strip mode pairs a live horizontal preview bar with a vertical group list supporting whole-row live-lift drag reordering, displaying real local hardware values directly inside the canvas.
+- **Per-Tab Undo, Unified Save &amp; Auto-Revert**: Every tab maintains its own undo/redo history (`Ctrl+Z` / `Ctrl+Y`), while the titlebar provides unified **Save** (`Ctrl+S`) and **Save as…** controls. Closing with unsaved edits prompts to keep editing, discard (automatically reverting the live overlay and settings), or save.
+- **Three-State Gaming Features Switch (Off by Default)**: Choose **Off / Show here only / Show everywhere** under **Settings → General &amp; appearance → Gaming features**. When off, FPS capture, RTSS polling, and game-only controls stay completely disabled and hidden for zero background overhead; turning it on restores default FPS tiles only if the layout was unmodified (leaving custom layouts untouched) and enables no-injection ETW FPS capture, optional RTSS metrics, multi-GPU grouping, and automatic game preset switching.
 
 <table>
 <tr>
 <td width="33.3%" align="center" valign="top">
-<img src="../docs/images/designer-standard.gif" width="100%" alt="Alcor Standard Grid Canvas Designer"><br>
-<b>Standard Grid Designer</b><br>
+<img src="../docs/images/designer-standard.gif" width="100%" alt="Alcor Standard Mode Canvas Designer"><br>
+<b>Standard Mode Designer</b><br>
 <sub>Auto-reflow dragging and smooth tile resizing</sub>
 </td>
 <td width="33.3%" align="center" valign="top">
@@ -69,7 +68,7 @@ All three desktop monitor styles come with a visual editor. In grid modes, dragg
 <td width="33.3%" align="center" valign="top">
 <img src="../docs/images/designer-minimal-strip.gif" width="100%" alt="Alcor Single-Row Strip Live Editor"><br>
 <b>Single-Row Strip Editor</b><br>
-<sub>Click a group above to configure metrics on the right</sub>
+<sub>Live horizontal preview with vertical live-lift reordering</sub>
 </td>
 </tr>
 </table>
@@ -85,11 +84,11 @@ All three desktop monitor styles come with a visual editor. In grid modes, dragg
 </td>
 <td width="48%" valign="middle">
 <h3>Taskbar Hardware Monitor</h3>
-<p>Embeds directly into the Windows taskbar with <b>Labels, Curves, Capsules, and Large Figures</b> styles. Non-curve metrics like uptime and battery remaining automatically stack into compact two-line tiles to save space.</p>
+<p>Embeds directly into the Windows taskbar with <b>Labels, Two-row curves, Curves, Capsules, and Large figures</b> styles (defaulting to Curves with CPU, Memory, GPU, Disk, and Network readings) and a dedicated three-tab <b>Edit Taskbar Monitor</b> window.</p>
 <ul>
-<li><b>Adjustable Background Opacity</b>: Dial the backdrop down to full transparency while keeping readings crisp and legible.</li>
-<li><b>Hover Detail Card</b>: Hover to open a detail card showing live charge/discharge wattage, remaining battery time, and battery health on laptops.</li>
-<li><b>Secondary Displays &amp; Threshold Alerts</b>: Dock on either the primary or a secondary taskbar, with automatic color alerts when temperatures or load rise past your thresholds.</li>
+<li><b>Full-Card Drag &amp; Categorized Picker</b>: Reorder active devices with mouse or touch by dragging the full two-line card; multi-GPU systems clearly show <code>GPU 0 / GPU 1</code> with model subtitles. The right column provides graph/backdrop/divider toggles and a collapsible Add Device list, backed by unified Save and unsaved-close rollback.</li>
+<li><b>Interactive On-Taskbar Offset &amp; Secondary Displays</b>: Dock on primary or secondary taskbars, drag directly on the taskbar with mouse or touch to tune offsets, stack non-curve metrics into compact two-line tiles, and dial backdrop opacity down to pure transparency.</li>
+<li><b>Hover Detail Card &amp; Threshold Colors</b>: Hover to inspect live details—including laptop charge/discharge wattage, remaining runtime, and battery health—with automatic threshold color warnings.</li>
 </ul>
 </td>
 </tr>
@@ -100,7 +99,7 @@ All three desktop monitor styles come with a visual editor. In grid modes, dragg
 <ul>
 <li><b>Per-App Media Volume</b>: Hover to open the flyout and adjust the active media player's own volume without changing the system master volume.</li>
 <li><b>Per-App Output Switching</b>: Route just the active player to headphones or speakers right from the card; it automatically restores the Windows default when the app closes.</li>
-<li><b>Clean Long Titles</b>: Truncates long track titles with ellipses before crowding the source app name; supports seekbar scrubbing and secondary taskbar docking.</li>
+<li><b>Clean Long Titles &amp; Per-Side Offsets</b>: Truncates long track titles with ellipses before crowding the source app name; supports seekbar scrubbing, secondary taskbar docking, and symmetric left/right offset adjustment.</li>
 </ul>
 </td>
 <td width="52%" align="center" valign="middle">
@@ -117,12 +116,12 @@ All three desktop monitor styles come with a visual editor. In grid modes, dragg
 <img src="../docs/images/recording-replay.gif" width="100%" alt="Alcor Hardware Recording, 3s Countdown and Instant Replay">
 </td>
 <td width="48%" valign="middle">
-<h3>Hardware Recording &amp; Instant Replay</h3>
-<p>Manual recording and background Instant Replay share a single GPU hardware encoder pipeline to keep CPU overhead low. Pause and resume manual recordings at any time without interrupting Instant Replay.</p>
+<h3>Hardware Recording, Instant Replay &amp; Audio System</h3>
+<p>Manual recording and background Instant Replay share a single GPU hardware encoder pipeline to keep CPU load low. Pause and resume manual recordings anytime, tune replay buffers from <code>15–600 s</code>, and mux MP4 files in the background.</p>
 <ul>
-<li><b>3-Second Centered Transparent Countdown</b>: Displays a clean, frameless centered countdown that adapts to system Light/Dark mode and is excluded from the recorded video; press the hotkey again to cancel.</li>
-<li><b>Capture-Excluded Corner Badge</b>: Shows live recording duration and pause state in the corner for you, without appearing in the final video.</li>
-<li><b>Background MP4 Export</b>: Pick common frame rates and custom or recommended bitrates; saved clips are muxed in the background to minimize foreground interruption.</li>
+<li><b>Clean Audio &amp; Bluetooth HFP Fix</b>: Captures microphones using the console role first so Bluetooth headsets stay in high-quality stereo instead of switching to HFP hands-free mode; smooth soft-limiting and low-latency drift correction eliminate clipping and A/V desync.</li>
+<li><b>Dedicated Audio Controls &amp; Dual-Track MP4</b>: Expand the collapsible <b>Audio settings</b> card to pick system output and microphone devices, adjust live recording volume and mic gain on the fly (without changing Windows master volume), enable a lightweight local <b>Noise gate</b>, <b>Voice auto-ducking</b>, or <b>Dual independent AAC tracks</b> (separate system &amp; mic tracks in MP4).</li>
+<li><b>Recording Mic Mute Hotkey &amp; Excluded HUD</b>: Bind a global hotkey to mute only the recording/replay microphone stream (never muting Windows' system mic) with a live mute icon inside the capture-excluded corner timer badge, plus a 3-second centered frameless countdown.</li>
 </ul>
 </td>
 </tr>
@@ -150,21 +149,22 @@ All three desktop monitor styles come with a visual editor. In grid modes, dragg
 </td>
 <td width="48%" valign="middle">
 <h3>Window Pinning &amp; Opacity Control</h3>
-<p>Need to keep a reference window on top or make a guide semi-transparent in the corner? Select it from Processes or drag the top crosshair onto any target window.</p>
+<p>Keep a reference window on top or make any guide semi-transparent by selecting it in Processes or dragging the top crosshair onto the target window.</p>
 <ul>
-<li><b>Pin &amp; Adjust Opacity</b>: Pin most standard windows on top, adjust opacity smoothly, and restore defaults in one click (subject to Windows privilege boundaries).</li>
-<li><b>Ephemeral Details Drawer</b>: Even if you keep the details pane closed, crosshair picking opens it temporarily without changing your saved preference; the top overview bar can also be toggled off.</li>
+<li><b>Pin &amp; Adjust Opacity</b>: Pin standard windows on top, tune opacity smoothly, and restore defaults in one click (subject to Windows privilege boundaries).</li>
+<li><b>Ephemeral Details Drawer</b>: Even when the details pane is collapsed, crosshair picking opens it temporarily without altering your saved preference; the top overview bar can also be toggled off.</li>
 <li><b>Safe Topmost &amp; Auto-Restore</b>: Pinned windows will not trap Alcor underneath; modified windows are automatically restored on exit or anytime via the tray menu.</li>
 </ul>
 </td>
 </tr>
 <tr>
 <td width="48%" valign="middle">
-<h3>Process Rules &amp; Core Affinity</h3>
-<p>Configure priority, efficiency mode, and CPU core affinity once per app so Alcor applies them automatically whenever those programs launch.</p>
+<h3>Process Search, CPU Core Map &amp; Per-App Controls</h3>
+<p>Powerful process browsing, persistent rules, and per-app network/audio controls that apply automatically whenever programs launch.</p>
 <ul>
-<li><b>Hybrid Core Presets</b>: On processors that report distinct core classes (such as Intel hybrid CPUs and heterogeneous AMD chips), assign Performance, Efficiency, or Low-Power cores directly.</li>
-<li><b>Custom Core Selection</b>: On any CPU, expand the core list to pick exact logical cores manually (useful for multi-CCD / X3D setups) and optionally apply right away to already-running processes.</li>
+<li><b>Structured Field Search &amp; Core Map</b>: Search with structured field suggestions and a <b>Featured</b> filter, view process user names, and open the visual <b>CPU Core Map</b> right from a process context menu to assign exact logical cores live.</li>
+<li><b>Standalone Process Rules &amp; Hybrid Affinity</b>: Manage persistent priority, efficiency mode, and hybrid P-Core / E-Core / LP-E / custom core affinity rules in a dedicated <b>Process Rules</b> window and apply immediately to running apps.</li>
+<li><b>Per-App Mute, Firewall Blocking &amp; Listening Filter</b>: Mute any app or create paired outbound + inbound Windows Firewall block rules from the context menu (with built-in core OS and Alcor protection), toggle 7 activity badges beside names, and filter <b>Connections</b> by <b>Listening only</b> or manage <b>Blocked apps</b>.</li>
 </ul>
 </td>
 <td width="52%" align="center" valign="middle">
@@ -178,22 +178,22 @@ All three desktop monitor styles come with a visual editor. In grid modes, dragg
 <table>
 <tr>
 <td width="52%" align="center" valign="middle">
-<img src="../docs/images/diagnostics.gif" width="100%" alt="Alcor Fault Trace, Game Stutter Trace and Sanitized ZIP Export">
+<img src="../docs/images/diagnostics.gif" width="100%" alt="Alcor Fault Trace, System Stutter Trace and Sanitized ZIP Export">
 </td>
 <td width="48%" valign="middle">
-<h3>Fault Trace, Game Stutter Trace &amp; Resource Leak Detection</h3>
-<p>When unexpected black-screen reboots or recurring game stutters happen, enable background tracing under the System tab to capture context and export a diagnostic bundle that helps narrow down the cause.</p>
+<h3>Diagnostics: Stutter Trace, Fault Capture, Sleep &amp; Battery Health</h3>
+<p>Unified under the <b>System</b> tab with four on-demand views—Hardware Info, Fault Trace, Stutter Trace, and Sleep &amp; Wake—with zero background overhead while off.</p>
 <ul>
-<li><b>Pre-Crash Context Capture</b>: Keeps a rolling log of temperatures, power, and load, locks pre-reboot records after an unexpected restart, compares recent driver/system/BIOS changes, and gathers related system error logs.</li>
-<li><b>Stutter Snapshots &amp; Driver Tracing</b>: Tracks game frame times in memory and saves snapshots around noticeable drops; for deeper investigation, optionally run admin <b>Deep Driver Trace</b> to summarize high-latency <code>.sys</code> drivers.</li>
-<li><b>Leak Monitoring &amp; Redacted Exports</b>: Watches for sustained growth in process RAM, VRAM, and kernel memory; exported ZIP bundles redact local paths and include ready-to-use AI analysis prompts.</li>
+<li><b>System-Wide Stutter Trace (with Spike Waveforms)</b>: Captures unresponsive foreground apps (≥ 2 s), GPU driver resets (<code>TDR 4101</code>), USB/Bluetooth disconnects, optional admin Deep Driver DPC spikes (<code>.sys</code> attribution), and manual marks with inline spike waveform charts; integrates per-frame Game Stutter tracing when Gaming Features is enabled.</li>
+<li><b>Fault Trace &amp; Resource Leak Detection</b>: Keeps a rolling log of temperatures, power, and load, locks pre-reboot records with driver/BIOS change diffs, watches RAM/VRAM/handle/kernel pool leaks, and exports redacted ZIP bundles with AI analysis prompts.</li>
+<li><b>Sleep &amp; Wake History + Battery Health Trends</b>: Reads Windows sleep/Modern Standby sessions, wake sources, and drain rates on demand; laptops get Overview/Details tabs under <b>Performance → Battery</b> with AC underpowered drain notices and long-term battery health charts.</li>
 </ul>
 </td>
 </tr>
 <tr>
 <td width="48%" valign="middle">
 <h3>AI Assistant Access (MCP)</h3>
-<p>Enable local MCP under <b>Settings → Permissions &amp; system</b> so local AI assistants can read live hardware telemetry, process status, and stutter logs to assist with troubleshooting or layout tweaks.</p>
+<p>Enable local MCP under <b>Settings → Permissions &amp; system</b> (using the unified collapsible card layout) so local AI assistants can read live hardware telemetry, process status, and stutter logs to assist with troubleshooting or monitor configuration.</p>
 <ul>
 <li><b>Granular Opt-In Permissions</b>: Read-only by default; component/media control and process-rule/game-list edits each require a separate opt-in toggle, while destructive actions like killing processes or stopping services stay unavailable.</li>
 <li><b>Protected Core Processes</b>: Even when write toggles are enabled, core Windows system processes and Alcor itself remain strictly protected on the backend.</li>
@@ -212,12 +212,12 @@ All three desktop monitor styles come with a visual editor. In grid modes, dragg
 <img src="../docs/images/notifications.gif" width="100%" alt="Alcor Lock Keys and Collision-Free Notifications">
 </td>
 <td width="48%" valign="middle">
-<h3>Unified Notifications &amp; Lock Key Prompts</h3>
-<p>Lock-key indicators, recording/replay/screenshot notices, and battery drain alerts share one lightweight Windows 11 frosted popup style that stays clear without stealing window focus.</p>
+<h3>Unified Notifications, Lock Keys &amp; Threshold Alerts</h3>
+<p>Lock-key indicators, recording/replay/screenshot notices, hardware alerts, and battery drain warnings share one lightweight Windows 11 frosted popup style that stays clear without stealing window focus.</p>
 <ul>
 <li><b>Clear Lock-Key Feedback</b>: Shows instant status for <b>Caps Lock, Num Lock, Scroll Lock, and Insert</b>—handy for keyboards without LED indicators.</li>
 <li><b>Non-Overlapping Stacking</b>: Multiple simultaneous alerts stack vertically while updates on the same channel refresh in place.</li>
-<li><b>Customizable Anchor &amp; Duration</b>: Configure screen position and stay duration per feature, with automatic click-through quiet mode in fullscreen games.</li>
+<li><b>Fullscreen Silence &amp; Decoupled Hardware Alerts</b>: Configure anchor, duration, and <b>Hide in fullscreen</b> per feature; <b>Components → Thresholds</b> uses the collapsible card standard and separates reading color thresholds from independent CPU/GPU overheat and high memory alerts.</li>
 </ul>
 </td>
 </tr>
@@ -229,9 +229,19 @@ All three desktop monitor styles come with a visual editor. In grid modes, dragg
 
 <table>
 <tr>
-<td width="33.3%" valign="top"><b>Laptop Battery Adaptation</b><br>Automatically adjusts sampling and animation cadence between AC and battery power, with options to pause Instant Replay or sleep FPS monitoring on battery; desktop PCs hide battery-only controls.</td>
-<td width="33.3%" valign="top"><b>On-Demand Storage Cleanup</b><br>Expand the storage card under <b>General &amp; appearance</b> to inspect how much space replay caches, fault logs, and stutter records use in <code>data/</code> and clean selectively without touching configs.</td>
+<td width="33.3%" valign="top"><b>Rail Hardware Models &amp; Clickable Status Bar</b><br>The <b>Performance</b> sidebar displays single-line hardware model names, and status bar readings jump directly to their device pages; includes NPU and next-gen sensor support.</td>
+<td width="33.3%" valign="top"><b>Global Non-Blocking Hotkey Conflict Checks</b><br>Checks every hotkey across Alcor (show/hide, monitor, recording, mic mute, screenshot, stutter mark) for internal duplicates or external OS conflicts without blocking saves.</td>
+<td width="33.3%" valign="top"><b>Unified Collapsible Cards &amp; Data Cleanup</b><br>Large composite cards stay neatly collapsed by default and auto-expand on search hits; scan and selectively clean replay, fault, and stutter caches in <code>data/</code> while preserving configs.</td>
+</tr>
+<tr>
+<td width="33.3%" valign="top"><b>Laptop Battery Adaptation</b><br>Automatically adjusts sampling and animation cadence between AC and battery power, with options to pause Instant Replay or sleep FPS monitoring on battery and Windows 11 three-tier power mode fallback.</td>
+<td width="33.3%" valign="top"><b>Full Windows Touch Parity</b><br>Complete touch support across the main window, tables, drag controls, taskbar widgets, standalone editors, and overlays—tap, long-press, scrolling, dragging, and crosshair picking match mouse behavior.</td>
 <td width="33.3%" valign="top"><b>One-Click Config Backup</b><br>Export settings, thresholds, process rules, game lists, monitor presets, and UI preferences into one file to restore your setup quickly after a fresh install or PC switch.</td>
+</tr>
+<tr>
+<td width="33.3%" valign="top"><b>Wi-Fi Link &amp; Memory Die Specs</b><br><b>Performance → Network</b> displays Wi-Fi signal strength, band/channel, generation, and negotiated link rates when on Wi-Fi; Memory details show die vendor and XMP/EXPO specs on readable systems.</td>
+<td width="33.3%" valign="top"><b>Tiered Port Exposure Labels</b><br><b>Connections</b> clearly labels TCP listeners (<b>Exposed / Local only</b>) and fixed UDP ports, pairing cleanly with the <b>Listening only</b> filter to inspect open local services.</td>
+<td width="33.3%" valign="top"><b>Exact On-Demand Hardware Polling</b><br>Desktop and taskbar monitors poll only the hardware sensors required by currently active cards, letting unused discrete GPUs and sensors enter low-power sleep.</td>
 </tr>
 </table>
 
@@ -245,27 +255,29 @@ All three desktop monitor styles come with a visual editor. In grid modes, dragg
 |---|---|
 | **Platform** | Windows 10 / Windows 11 (64-bit `x86_64`), portable single-folder distribution—extract and run |
 | **Hardware Recording &amp; Replay** | Requires a GPU and driver with hardware encoding support (NVIDIA NVENC, AMD AMF, or Intel QSV; excludes entry-level cards without an encoder block) |
-| **Standard User Rights** | Desktop &amp; taskbar monitors, no-injection FPS capture, recording &amp; Instant Replay, HDR screenshots, taskbar media &amp; per-app audio control, standard process/window control, standard fault/stutter tracing, read-only / opt-in MCP |
-| **Optional Components / Admin** | Select CPU temperature &amp; package power sensors require the privileged service and **PawnIO**; extended frame-time / low-FPS metrics optionally use **RTSS**; controlling elevated windows, replacing Task Manager, and Deep Driver Trace require administrator rights |
+| **Standard User Rights** | Desktop &amp; taskbar monitors and editors, no-injection FPS capture, recording/Instant Replay &amp; audio mixing, HDR screenshots, taskbar media &amp; per-app audio control, standard process/window control &amp; core affinity, standard fault/stutter tracing, sleep history &amp; battery health, read-only / opt-in MCP |
+| **Optional Components / Admin** | Select CPU temperature &amp; package power sensors require the privileged service and **PawnIO**; extended frame-time / low-FPS metrics optionally use **RTSS**; per-app firewall blocking, controlling elevated windows, replacing Task Manager, and Deep Driver Trace require administrator rights |
 
 ### Default Hotkeys (all customizable or clearable in UI)
 
 | Action | Default Hotkey | Notes |
 |---|---|---|
-| Show / Hide Desktop Monitor | <kbd>Ctrl</kbd> + <kbd>I</kbd> | Toggles desktop overlay visibility globally |
+| Show / Hide Desktop Monitor | <kbd>Ctrl</kbd> + <kbd>I</kbd> | Supports both **Toggle** and **Hold to peek** trigger modes |
+| Cycle Desktop Monitor Style | `Unbound` | Optional; bind under Desktop Monitor Editor → **Window &amp; hotkeys** |
 | Start / Stop Screen Recording | <kbd>Ctrl</kbd> + <kbd>F9</kbd> | Shows a 3-second centered transparent countdown by default; press again to cancel |
 | Pause / Resume Recording | <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>F9</kbd> | Active while manual screen recording is running |
+| Mute Recording Microphone | `Unbound` | Mutes only the recording/replay mic stream without changing Windows system mic state |
 | Toggle Instant Replay | <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>F10</kbd> | Works alongside game auto-trigger and battery policies |
 | Save Instant Replay Clip | <kbd>Ctrl</kbd> + <kbd>F10</kbd> | Muxes buffered footage to MP4 in the background |
 | Quick Screenshot | <kbd>Ctrl</kbd> + <kbd>F11</kbd> | Saves lossless PNG with automatic HDR color mapping or native HDR |
-| Mark Stutter / Mark Game Start | `Unbound` | Optional; bind under **System → Game Stutter Trace** |
+| Mark Stutter / Mark Game Start | `Unbound` | Optional; bind under **System → Stutter Trace** (**Mark Game Start** shows when Gaming Features is enabled) |
 
 ---
 
 ## Download, Usage &amp; Uninstall
 
 1. Download `Alcor-x64.zip` from [Releases](https://github.com/LunarRapids/Alcor/releases/latest), extract it to any writable folder, and run `alcor.exe` (supports in-app updates).
-2. All settings, presets, caches, and trace logs are stored in the adjacent `data/` directory.
+2. All settings, presets, caches, battery health logs, and trace records are stored in the adjacent `data/` directory.
 3. To uninstall, run `uninstall-alcor.bat` in the app folder to stop processes and remove startup entries, privileged services, and Task Manager replacement. **Your `data/` folder, recorded videos, and screenshots are preserved by default**—delete `data/` manually if you want a full reset.
 
 ---
@@ -283,13 +295,13 @@ All three desktop monitor styles come with a visual editor. In grid modes, dragg
 </td>
 <td width="50%" align="center" valign="top">
 <img src="../docs/images/dark-preview-replay.png" width="420" alt="Alcor Dark Theme Recording and Replay"><br>
-<sub>Recording &amp; Instant Replay Settings</sub>
+<sub>Recording, Instant Replay &amp; Audio Settings</sub>
 </td>
 </tr>
 <tr>
 <td width="50%" align="center" valign="top">
-<img src="../docs/images/dark-preview-stutter.png" width="420" alt="Alcor Dark Theme Game Stutter Trace"><br>
-<sub>System Sidebar &amp; Game Stutter Trace</sub>
+<img src="../docs/images/dark-preview-stutter.png" width="420" alt="Alcor Dark Theme System Stutter Trace"><br>
+<sub>System Diagnostics &amp; Stutter Trace</sub>
 </td>
 <td width="50%" align="center" valign="top">
 <img src="../docs/images/dark-preview-mcp.png" width="420" alt="Alcor Dark Theme Two-Tier MCP"><br>
