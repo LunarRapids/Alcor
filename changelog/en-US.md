@@ -4,6 +4,28 @@
 
 User-visible changes in each Alcor release. Versions follow [Semantic Versioning](https://semver.org/). Alcor is refactored from [Argus](https://github.com/Ray-lea/Argus) (v0.8.0); earlier upstream history is maintained in the upstream repository.
 
+## [1.2.0](https://github.com/LunarRapids/Alcor/compare/v1.1.3...v1.2.0) - 2026-12-31
+
+### Features
+
+- **Standalone Desktop & Taskbar Monitor Editors**: Upgraded Components monitor cards to fixed-height live miniature hero cards and split editing into dedicated three-tab **Edit Desktop Monitor** and **Edit Taskbar Monitor** windows. Edits preview live on the real overlay/taskbar with per-tab undo/redo (`Ctrl+Z` / `Ctrl+Y`), unified titlebar **Save** (`Ctrl+S`) / **Save as…**, and unsaved-close confirmation with automatic rollback. The desktop designer now renders real local readings directly inside the canvas, adopts a balanced 11-row Standard default preset, and adds a **Hold to peek** hotkey mode; the taskbar editor adds 5 styles (restoring the Curves default preset), full-card mouse and touch drag reordering, multi-GPU `GPU 0 / GPU 1` model subtitles, a collapsible Add Device picker, and interactive on-taskbar offset dragging.
+- **Three-State Gaming Features Switch & Unified Collapsible Cards**: Added a three-state **Gaming features** master switch under **Settings → General & appearance** (**Off / Show here only / Show everywhere**, defaulting to Off on fresh installs while auto-migrating existing gamers). Turning it off completely disables FPS capture and RTSS polling and hides game-only controls; turning it back on restores default FPS tiles only if the layout was unmodified. Standardized default-collapsed behavior (auto-expanding on search hits) across large composite cards (Gaming Features, MCP, Audio Settings, Thresholds, and Storage Cleanup) and refreshed monitor card descriptions and first-run onboarding.
+- **Recording & Instant Replay Audio System Upgrade**: Added a collapsible **Audio settings** card with system output and microphone device pickers, live recording volume and mic gain controls (without changing Windows master volume), a lightweight local noise gate, voice auto-ducking, dual independent AAC audio tracks in MP4 output, and a global recording-only mic mute hotkey (synced with a mute icon on the capture-excluded corner timer badge).
+- **System-Wide Stutter Trace, Sleep & Wake History & Battery Health Details**: Generalized **Game Stutter Trace** into system-wide **Stutter Trace**, capturing unresponsive foreground apps (≥ 2 s), GPU driver resets (`TDR 4101`), and USB/Bluetooth resets with inline spike waveform charts on expanded events while keeping game frametime tracking as an internal sub-toggle. Added on-demand **Sleep & Wake** history under **System**, and added Overview/Details tabs to **Performance → Battery** with long-term battery health trend charts and an AC underpowered drain notice.
+- **Field Search Suggestions, CPU Core Map, Standalone Rules & Sensor Updates**: Added structured search suggestions, a **Featured** filter, and process user names on Processes; added a visual **CPU Core Map** and live per-process core assignment dialog to the context menu and moved Process Rules into a standalone window; added single-line hardware models to the Performance sidebar and clickable status bar readings; added a **Listening only** filter on Connections and expanded NPU plus next-gen motherboard, GPU, and memory sensor support.
+- **Global Non-Blocking Hotkey Conflict Checks & Settings Organization**: Unified internal duplicate and OS registration conflict detection across every global hotkey (saving without blocking while highlighting conflicts in amber on the affected row and in the Shortcuts overview modal), and refined section ordering and copy across Settings, Components, and About.
+
+### Fixes
+
+- **Bluetooth HFP Switching, Audio Clipping & A/V Drift**: Prioritized the console audio role (`eConsole`) for microphone capture so Bluetooth headsets stay in stereo instead of switching to HFP hands-free mode, replaced hard clipping with smooth soft-limiting, and added low-latency drift correction.
+- **Taskbar Editor Async Queue Deadlock, Modal Styling & Initial Placement**: Fixed a deferred settings callback leak when closing child editor windows that stalled subsequent Taskbar Monitor style updates; lifted the Save As modal scrim to cover the full window and made the unsaved-close confirmation card solid and opaque; aligned Taskbar Monitor's initial left/right label and card preview with actual taskbar placement.
+- **Resize Jitter, Narrow-Window Clipping & Hidden FPS Blank Holes**: Eliminated vertical layout jumping during horizontal window resizing and narrow-window clipping with a responsive single-row top navigation bar; fixed blank white holes in the Desktop Monitor Bento grid when Gaming Features is off and stabilized mode switching.
+
+### Performance
+
+- **Exact On-Demand Hardware Polling & Zero-Idle Editor Repaints**: Derived monitor hardware polling masks strictly from currently visible cards so unused discrete GPUs and sensors can enter low-power sleep; eliminated 1 Hz idle repaints on static editor tabs and replaced hot-path JSON serialization with zero-copy hardware name caches and typed struct comparisons.
+- **Lower Background Wakeups & Hot-Path Allocations**: Optimized process icon handling, table scrolling, chart rendering, on-demand event log parsing, and zero-allocation silent audio frames to reduce everyday CPU/GPU load and extend laptop battery life.
+
 ## [1.1.3](https://github.com/LunarRapids/Alcor/compare/v1.1.1...v1.1.3) - 2026-12-30
 
 ### Features
