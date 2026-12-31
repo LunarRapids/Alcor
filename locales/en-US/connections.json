@@ -11,7 +11,8 @@
     },
     "established": {
       "label": "Established"
-    }
+    },
+    "listenOnlyTip": "Show local listening ports only"
   },
   "exposure": {
     "loopback": "Local only",

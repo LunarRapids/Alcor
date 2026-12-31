@@ -1,4 +1,6 @@
 use super::*;
+mod core_change;
+mod core_picker;
 mod file_lock;
 mod frame;
 pub(in crate::frontend) mod inspector;
@@ -10,10 +12,12 @@ mod scrim;
 mod service_actions;
 pub(in crate::frontend) mod toasts;
 
+pub(in crate::frontend) use core_picker::{CoreHost, CorePicker, chip_name};
 pub(super) use frame::{Ask, DialogFrame, Modal, ModalKind};
 pub(in crate::frontend) use outcomes::deleted_name;
+pub(in crate::frontend) use outcomes::SHARED_HOSTS;
 pub(in crate::frontend::dialogs) use outcomes::{
-    PRIORITIES, SHARED_HOSTS, hex_code, name_of, runs_from_windows, valid_task,
+    PRIORITIES, hex_code, name_of, runs_from_windows, valid_task,
 };
 pub(super) use scrim::{Scrim, ScrimState};
 
@@ -143,6 +147,14 @@ impl Desktop {
                 self.process_batch(kind, &args, window, cx);
                 return;
             }
+            "cores" => {
+                self.set_cores(&args, window, cx);
+                return;
+            }
+            "rule" => {
+                self.open_rules(rules::Show::Rules, window, cx);
+                return;
+            }
             // Resuming is harmless; suspending asks first.
             "suspend" if !boolean(&args, "on") => {
                 self.process_batch("suspend", &args, window, cx);
@@ -243,10 +255,6 @@ impl Desktop {
             "hotkey" => {
                 self.set_settings_section("hotkey", window, cx);
                 self.begin_hotkey(window, cx);
-                return;
-            }
-            "rule" => {
-                self.set_settings_section("rules", window, cx);
                 return;
             }
             "proxy" => {
@@ -426,6 +434,15 @@ impl Desktop {
             }
             "task" => (label("tasks.title"), label("tasks.description"), None),
             "taskDanger" => (label("tasks.danger.title"), String::new(), None),
+            "corePicker" => (
+                label("processes.cores.title"),
+                if count == 1 && !picked {
+                    format!("{name} · PID {pid}")
+                } else {
+                    format!("{name} · {}", tr!("processes.total", count = count))
+                },
+                None,
+            ),
             "filelock" => (label("fileLock.title"), label("fileLock.intro"), None),
             "inspector" => (label("details.inspector.title"), String::new(), None),
             "columns" => (label("processes.columns.choose"), String::new(), None),
@@ -541,6 +558,11 @@ impl Desktop {
                     ));
                 }
                 ModalKind::Task => self.init_task_forms(&mut args, window, cx),
+                ModalKind::CorePicker => {
+                    if !self.init_core_picker(&args, window, cx) {
+                        return;
+                    }
+                }
                 ModalKind::Fonts => self.init_font_dialog(&mut args, window, cx),
                 ModalKind::Note => self.form(
                     "value",
@@ -1123,7 +1145,6 @@ impl Desktop {
                             d.child(self.text_field(
                                 input,
                                 widgets::input(input),
-                                Field::Boxed,
                                 label("common.marks.placeholder").into(),
                                 true,
                                 window,
@@ -1280,12 +1301,10 @@ impl Desktop {
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let mut elements = vec![];
-        if let Some(designer) = self.desk_designer_overlay(window, cx) {
-            elements.push(designer);
-        }
         if let Some(export_modal) = self.diag_export_modal_overlay(window, cx) {
             elements.push(export_modal);
         }
+        elements.extend(self.search_suggest_overlay(window, cx));
         elements.extend(self.menu_overlay(window, cx));
         elements.extend(self.select_overlay(window, cx));
         elements.extend(self.toast_layer(window, cx));

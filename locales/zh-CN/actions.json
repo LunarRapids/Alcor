@@ -123,7 +123,8 @@
     "imageName": "映像名称",
     "commandLine": "命令行",
     "details": "详细信息",
-    "version": "版本号"
+    "version": "版本号",
+    "windowTitle": "窗口标题"
   },
   "dump": {
     "writing": "正在为 {name} 创建内存转储文件…",
@@ -190,6 +191,14 @@
         "failed": "无法为所选进程关闭效率模式。{error}",
         "done": "已为 {count} 个进程关闭效率模式。"
       }
+    },
+    "cores": {
+      "failed": "无法更改所选进程使用的核心。{error}",
+      "done": "所选进程使用的核心已设为“{cores}”。",
+      "lifted": "所选进程已恢复使用全部核心。",
+      "undone": "已撤销对所选进程所用核心的更改。",
+      "held": "部分所选进程还受到其他限制，实际可用的核心：{cores}。",
+      "confined": "已取消所选进程的相关性限制，但部分进程重新启动前只能使用当前处理器组的核心。"
     }
   },
   "window": {
@@ -201,5 +210,22 @@
       "notFound": "窗口已关闭或进程已退出。",
       "refused": "Alcor 不允许操作该窗口。"
     }
+  },
+  "error": {
+    "accessDenied": "没有权限。请在设置中启用特权服务，或以管理员身份运行 Alcor。",
+    "accessDeniedPrivileged": "即使以管理员权限执行，Windows 仍拒绝了此操作。该进程可能受系统或安全软件保护。",
+    "serviceOutdated": "没有权限。特权服务版本不兼容，请更新服务后重试。",
+    "refused": "Alcor 不允许对该进程执行此操作。",
+    "notFound": "该进程已经退出。",
+    "notFoundNamed": "{name} 已经退出。"
+  },
+  "cores": {
+    "failed": "无法更改 {name} 使用的核心。{error}",
+    "partial": "已更改 {count} 个进程使用的核心，{failed} 个未能更改：{error}",
+    "done": "{name} 使用的核心已设为“{cores}”。",
+    "lifted": "{name} 已恢复使用全部核心。",
+    "undone": "已撤销对 {name} 所用核心的更改。",
+    "held": "{name} 还受到其他限制，实际可用的核心：{cores}。",
+    "confined": "已取消 {name} 的相关性限制，但进程重新启动前只能使用当前处理器组的核心。"
   }
 }

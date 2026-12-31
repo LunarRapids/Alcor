@@ -311,6 +311,9 @@ mod tests {
             efficiency: Some(true),
             affinity: None,
             affinity_apply_running: false,
+            cores: None,
+            io_priority: None,
+            memory_priority: None,
         }
     }
 

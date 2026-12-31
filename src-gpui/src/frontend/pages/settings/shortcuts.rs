@@ -380,14 +380,26 @@ impl Desktop {
             .taskmgr
             .get()
             .is_some_and(|st| st.state == alcor_service::taskmgr::TaskmgrState::Enabled);
-        let main_global_on =
-            settings.hotkey_enabled && !settings.hotkey.trim().is_empty() && settings.hotkey_error.is_none();
-        let global_rows: Vec<(&str, String, AnyElement, Option<String>)> = vec![
+        let main_global_on = settings.hotkey_enabled && !settings.hotkey.trim().is_empty();
+        let main_conflict = settings
+            .hotkey_error
+            .as_ref()
+            .map(recorder::hotkey_error_text)
+            .or_else(|| self.main_hotkey_alcor_conflict());
+        let desk_toggle_title = if alcor.desktop_hotkey_mode == crate::settings::DesktopHotkeyMode::Hold
+        {
+            label("settings.shortcuts.globalDeskHold")
+        } else {
+            label("settings.shortcuts.globalDeskToggle")
+        };
+        use crate::frontend::state::AlcorHotkeySlot;
+        let mut global_rows: Vec<(&str, String, AnyElement, Option<String>, Option<String>)> = vec![
             (
                 "KeyboardIcon",
                 label("settings.hotkey.title"),
                 chord_or_unbound(&settings.hotkey, main_global_on),
                 None,
+                main_conflict,
             ),
             (
                 "ShieldIcon",
@@ -398,54 +410,92 @@ impl Desktop {
                 } else {
                     "settings.shortcuts.taskManagerInactive"
                 })),
+                None,
             ),
             (
                 "ComputerIcon",
-                label("settings.shortcuts.globalDeskToggle"),
+                desk_toggle_title,
                 chord_or_unbound(&alcor.gamebar_hotkey, true),
                 None,
+                self.alcor_hotkey_conflict(AlcorHotkeySlot::DesktopToggle, &alcor.gamebar_hotkey),
             ),
             (
                 "DashboardIcon",
                 label("settings.shortcuts.globalDeskPreset"),
                 chord_or_unbound(&alcor.desktop_preset_hotkey, true),
                 None,
+                self.alcor_hotkey_conflict(
+                    AlcorHotkeySlot::DeskPresetCycle,
+                    &alcor.desktop_preset_hotkey,
+                ),
             ),
             (
                 "DashboardIcon",
                 label("settings.shortcuts.globalDeskStyle"),
                 chord_or_unbound(&alcor.desktop_style_cycle_hotkey, true),
                 None,
+                self.alcor_hotkey_conflict(
+                    AlcorHotkeySlot::DeskStyleCycle,
+                    &alcor.desktop_style_cycle_hotkey,
+                ),
             ),
             (
                 "ChartLineIcon",
                 label("settings.shortcuts.globalRecordToggle"),
                 chord_or_unbound(&alcor.replay.record_hotkey_toggle, true),
                 None,
+                self.alcor_hotkey_conflict(
+                    AlcorHotkeySlot::RecordToggle,
+                    &alcor.replay.record_hotkey_toggle,
+                ),
             ),
             (
                 "PauseIcon",
                 label("settings.shortcuts.globalRecordPause"),
                 chord_or_unbound(&alcor.replay.record_hotkey_pause, true),
                 None,
+                self.alcor_hotkey_conflict(
+                    AlcorHotkeySlot::RecordPause,
+                    &alcor.replay.record_hotkey_pause,
+                ),
             ),
             (
                 "PlayIcon",
                 label("settings.shortcuts.globalReplayToggle"),
                 chord_or_unbound(&alcor.replay.hotkey_toggle, true),
                 None,
+                self.alcor_hotkey_conflict(
+                    AlcorHotkeySlot::ReplayToggle,
+                    &alcor.replay.hotkey_toggle,
+                ),
             ),
             (
                 "SaveIcon",
                 label("settings.shortcuts.globalReplaySave"),
                 chord_or_unbound(&alcor.replay.hotkey_save, true),
                 None,
+                self.alcor_hotkey_conflict(AlcorHotkeySlot::ReplaySave, &alcor.replay.hotkey_save),
+            ),
+            (
+                "VolumeXIcon",
+                label("components.alcor.audio.micMuteHk"),
+                chord_or_unbound(&alcor.replay.mic_mute_hotkey, true),
+                None,
+                self.alcor_hotkey_conflict(
+                    AlcorHotkeySlot::MicMute,
+                    &alcor.replay.mic_mute_hotkey,
+                ),
             ),
             (
                 "SquareDashedIcon",
                 label("settings.shortcuts.globalScreenshot"),
                 chord_or_unbound(&alcor.screenshot.hotkey, alcor.screenshot.enabled),
                 None,
+                if alcor.screenshot.enabled {
+                    self.alcor_hotkey_conflict(AlcorHotkeySlot::Screenshot, &alcor.screenshot.hotkey)
+                } else {
+                    None
+                },
             ),
             (
                 "PulseIcon",
@@ -455,18 +505,35 @@ impl Desktop {
                     alcor.stutter_trace.enabled,
                 ),
                 None,
-            ),
-            (
-                "TimerIcon",
-                label("system.stutter.hkEnterTitle"),
-                chord_or_unbound(
-                    &alcor.stutter_trace.mark_game_start_hotkey,
-                    alcor.stutter_trace.enabled,
-                ),
-                None,
+                if alcor.stutter_trace.enabled {
+                    self.alcor_hotkey_conflict(
+                        AlcorHotkeySlot::StutterMark,
+                        &alcor.stutter_trace.mark_stutter_hotkey,
+                    )
+                } else {
+                    None
+                },
             ),
         ];
+        if alcor.game_features_shown_elsewhere() {
+            let ge_on = alcor.stutter_trace.enabled && alcor.stutter_trace.game_stutter_enabled;
+            global_rows.push((
+                "TimerIcon",
+                label("system.stutter.hkEnterTitle"),
+                chord_or_unbound(&alcor.stutter_trace.mark_game_start_hotkey, ge_on),
+                None,
+                if ge_on {
+                    self.alcor_hotkey_conflict(
+                        AlcorHotkeySlot::GameEntered,
+                        &alcor.stutter_trace.mark_game_start_hotkey,
+                    )
+                } else {
+                    None
+                },
+            ));
+        }
 
+        let amber = hsla(36. / 360., 0.85, 0.45, 1.0);
         let global_list = div()
             .border_1()
             .border_color(p.stroke)
@@ -474,43 +541,69 @@ impl Desktop {
             .bg(p.layer)
             .flex()
             .flex_col()
-            .children(global_rows.into_iter().enumerate().map(|(i, (glyph, title, keys_el, sub))| {
-                div()
-                    .px(px(14.))
-                    .py(px(9.))
-                    .when(i > 0, |d| d.border_t_1().border_color(p.stroke))
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(12.))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(9.))
-                            .min_w_0()
-                            .flex_1()
-                            .child(icon(glyph, p.muted).size(px(14.)).flex_shrink_0())
-                            .child(
+            .children(global_rows.into_iter().enumerate().map(
+                |(i, (glyph, title, keys_el, sub, conflict))| {
+                    div()
+                        .px(px(14.))
+                        .py(px(9.))
+                        .when(i > 0, |d| d.border_t_1().border_color(p.stroke))
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(12.))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(9.))
+                                        .min_w_0()
+                                        .flex_1()
+                                        .child(icon(glyph, p.muted).size(px(14.)).flex_shrink_0())
+                                        .child(
+                                            div()
+                                                .text_size(theme::font(12.5))
+                                                .text_color(p.ink)
+                                                .truncate()
+                                                .child(if let Some(s) = sub { s } else { title }),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(8.))
+                                        .when(conflict.is_some(), |d| {
+                                            d.child(
+                                                div()
+                                                    .px(px(6.))
+                                                    .py(px(2.))
+                                                    .rounded(px(4.))
+                                                    .bg(amber.opacity(0.14))
+                                                    .text_size(theme::font(10.5))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(amber)
+                                                    .child(label("settings.shortcuts.conflictBadge")),
+                                            )
+                                        })
+                                        .child(keys_el),
+                                ),
+                        )
+                        .when_some(conflict, |d, msg| {
+                            d.child(
                                 div()
-                                    .flex()
-                                    .flex_col()
-                                    .min_w_0()
-                                    .child(
-                                        div()
-                                            .text_size(theme::font(12.5))
-                                            .text_color(p.ink)
-                                            .truncate()
-                                            .child(if sub.is_some() {
-                                                sub.clone().unwrap()
-                                            } else {
-                                                title
-                                            }),
-                                    ),
-                            ),
-                    )
-                    .child(keys_el)
-            }));
+                                    .pl(px(23.))
+                                    .text_size(theme::font(11.))
+                                    .text_color(amber)
+                                    .child(msg),
+                            )
+                        })
+                },
+            ));
 
         let body = div()
             .flex()

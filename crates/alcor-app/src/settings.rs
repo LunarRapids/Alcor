@@ -142,6 +142,44 @@ impl From<TrayIcon> for String {
     }
 }
 
+/// Percentage readings supported by every live tray style. Older settings
+/// and unknown choices keep the original CPU reading.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TrayMetric {
+    Memory,
+    Gpu,
+    GpuMemory,
+    DiskActive,
+    Npu,
+    #[default]
+    #[serde(other)]
+    Cpu,
+}
+
+impl TrayMetric {
+    pub const ALL: [Self; 6] = [
+        Self::Cpu,
+        Self::Memory,
+        Self::Gpu,
+        Self::GpuMemory,
+        Self::DiskActive,
+        Self::Npu,
+    ];
+
+    /// Shares the corresponding monitor's label and thresholds.
+    pub fn metric(self) -> Metric {
+        match self {
+            Self::Cpu => Metric::Cpu,
+            Self::Memory => Metric::Memory,
+            Self::Gpu => Metric::Gpu,
+            Self::Npu => Metric::Npu,
+            Self::GpuMemory => Metric::GpuMemory,
+            Self::DiskActive => Metric::DiskActive,
+        }
+    }
+}
+
 /// What a right click on the tray icon opens. Stored as its name; one this
 /// version does not know reads as the default.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -173,13 +211,30 @@ impl From<TrayMenu> for String {
     }
 }
 
+/// A change to the tray's settings (`commands::set_tray`): each one given
+/// changes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrayPatch {
+    /// Whether the icon shows (`Settings::tray_visible`).
+    pub visible: Option<bool>,
+    pub icon: Option<TrayIcon>,
+    pub metric: Option<TrayMetric>,
+    pub card: Option<bool>,
+    pub menu: Option<TrayMenu>,
+}
+
 pub use alcor_core::game_detect::{FpsDetectMode, GameRules};
 pub use alcor_core::monitors::{
-    Decimals, DeskAnchor, DeskGrouping, DeskLayout, DeskStyle, DesktopMonitor, LIMIT_HOLDS, Limit,
-    MAX_AVERAGE, MAX_TASKBAR_NAME, MAX_TASKBAR_OFFSET, MONITOR_OPACITIES, Metric, Reading,
-    TaskbarMonitor, TaskbarOffsets, TaskbarPlace, TaskbarSize, TaskbarStyle, Thresholds,
-    ValueFormat, font_family, lenient_metrics, lenient_monitor, lenient_order, taskbar_name,
-    taskbar_names, taskbar_swapped,
+    Align, BarGraph, BarPlate, ColorMode, DEFAULT_CORNER, DEFAULT_LABEL_COLOR, DEFAULT_TILES_WIDTH,
+    DEFAULT_VALUE_COLOR, DESK_ZOOM, Decimals, Density, DeskAnchor, DeskArrange, DeskColumns,
+    DeskGraph, DeskGrouping, DeskLayout, DeskStyle, DesktopLook, DesktopMonitor, Gap, Gaps,
+    LIMIT_HOLDS, Limit, MAX_AVERAGE, MAX_CORNER, MAX_LOOK_NAME, MAX_LOOKS, MAX_TASKBAR_NAME,
+    MAX_TASKBAR_OFFSET, MONITOR_OPACITIES, Metric, MonitorGroup, Rate, Reading, SavedLook,
+    Separator, TASKBAR_FONT_WEIGHTS, TILES_WIDTH, TaskbarLook, TaskbarMonitor, TaskbarOffsets,
+    TaskbarPlace, TaskbarSize, TaskbarStyle, Thresholds, ValueFormat, desk_name_of, font_family,
+    lenient_metrics, lenient_monitor, lenient_order, look_name, normalize_hex_color, own_of,
+    parse_hex_color, taskbar_name, taskbar_names, taskbar_swapped,
 };
 
 /// Which releases count as updates.
@@ -223,6 +278,8 @@ pub struct Settings {
     pub close_to_tray: bool,
     /// What the tray icon shows.
     pub tray_icon: TrayIcon,
+    /// Which reading live tray icon styles track.
+    pub tray_metric: TrayMetric,
     /// Hovering the tray icon shows a card of live readings; off, the
     /// system tooltip shows them.
     pub tray_card: bool,
@@ -740,6 +797,8 @@ pub struct AlcorReplaySettings {
     pub record_hotkey_toggle: String,
     /// Manual screen recording pause/resume hotkey (default `Ctrl+Shift+F9`).
     pub record_hotkey_pause: String,
+    /// Global hotkey to mute/unmute microphone in recording/replay streams (empty = unbound).
+    pub mic_mute_hotkey: String,
     pub export_dir: String,
     pub temp_dir: String,
     pub duration_secs: u32,
@@ -751,7 +810,25 @@ pub struct AlcorReplaySettings {
     pub hdr_mode: String,
     /// Capture Windows system playback audio via WASAPI loopback (default true).
     pub capture_system_audio: bool,
+    /// Specific Windows render endpoint ID for system audio loopback (empty = system default).
+    pub system_audio_device_id: String,
+    /// System audio recording volume percentage (`0..=150`, default `100`, live-adjustable).
+    pub system_audio_volume_pct: u16,
     pub capture_mic: bool,
+    /// Specific Windows capture endpoint ID for microphone input (empty = default console mic).
+    pub mic_device_id: String,
+    /// Microphone input gain percentage (`0..=200`, default `100`, live-adjustable).
+    pub mic_gain_pct: u16,
+    /// Lightweight local envelope noise gate for microphone input (default false).
+    pub mic_noise_gate_enabled: bool,
+    /// Noise gate threshold percentage (`10..=80`, default `35`).
+    pub mic_noise_gate_pct: u8,
+    /// Automatically duck system/game audio while speaking into microphone (default false).
+    pub mic_ducking_enabled: bool,
+    /// Target percentage to duck system audio to while speaking (`10..=80`, default `30`).
+    pub mic_ducking_target_pct: u8,
+    /// Save system audio and microphone as two separate AAC tracks in MP4 (default false).
+    pub dual_audio_tracks: bool,
     /// Composite the mouse cursor onto recorded frames (default true).
     pub capture_cursor: bool,
     /// Show a 3-second centered countdown before starting manual screen recording (default true).
@@ -1038,6 +1115,7 @@ impl Default for AlcorReplaySettings {
             hotkey_save: "Ctrl+F10".into(),
             record_hotkey_toggle: "Ctrl+F9".into(),
             record_hotkey_pause: "Ctrl+Shift+F9".into(),
+            mic_mute_hotkey: String::new(),
             export_dir,
             temp_dir,
             duration_secs: 300,
@@ -1046,7 +1124,16 @@ impl Default for AlcorReplaySettings {
             bitrate_mbps: 0,
             hdr_mode: "autoToneMapSdr".into(),
             capture_system_audio: true,
+            system_audio_device_id: String::new(),
+            system_audio_volume_pct: 100,
             capture_mic: false,
+            mic_device_id: String::new(),
+            mic_gain_pct: 100,
+            mic_noise_gate_enabled: false,
+            mic_noise_gate_pct: 35,
+            mic_ducking_enabled: false,
+            mic_ducking_target_pct: 30,
+            dual_audio_tracks: false,
             capture_cursor: true,
             record_countdown: true,
             record_indicator: true,
@@ -1210,8 +1297,8 @@ pub fn desk_template_modules(_template: &str) -> Vec<DeskModule> {
         g("m1", "cpu", 1, 0, 0, 3, 4),
         g("m2", "gpu", 1, 0, 4, 3, 4),
         g("m3", "memory", 1, 0, 8, 3, 3),
-        c("m4", "fps", 3, 0, 7, 6),
-        c("m5", "cpu", 3, 6, 7, 5),
+        c("m4", "fps", 3, 0, 6, 4),
+        c("m5", "cpu", 3, 4, 6, 7),
     ]
 }
 
@@ -1236,6 +1323,10 @@ fn is_pre_1_0_4_version(version: &str) -> bool {
     is_pre_version(version, (1, 0, 4))
 }
 
+fn is_pre_1_2_0_version(version: &str) -> bool {
+    !version.trim().is_empty() && is_pre_version(version, (1, 2, 0))
+}
+
 fn metric_category(m: alcor_core::monitors::Metric) -> &'static str {
     use alcor_core::monitors::Metric;
     match m {
@@ -1249,6 +1340,7 @@ fn metric_category(m: alcor_core::monitors::Metric) -> &'static str {
         | Metric::GpuClock
         | Metric::GpuPower
         | Metric::GpuFan => "gpu",
+        Metric::Npu => "npu",
         Metric::Disk | Metric::DiskActive | Metric::DiskTemperature => "disk",
         Metric::Network => "network",
         Metric::BoardFan => "board",
@@ -1735,11 +1827,25 @@ impl Default for FaultTraceSettings {
     }
 }
 
-/// Game Stutter Trace (`系统 → 游戏卡顿追踪`) settings (OFF by default).
+/// Trigger mode for the Desktop Monitor visibility hotkey.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DesktopHotkeyMode {
+    /// Press once to toggle visibility on/off (default).
+    #[default]
+    Toggle,
+    /// Hold to peek while pressed, release to hide (suppresses toggle toast).
+    Hold,
+}
+
+/// System & Game Stutter Trace (`系统 → 卡顿追踪`) settings (OFF by default).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct StutterTraceSettings {
     pub enabled: bool,
+    /// Enable game frametime spike tracking inside System Stutter Trace (effective when
+    /// both `enabled` and global `game_features_enabled` are true; default true).
+    pub game_stutter_enabled: bool,
     /// Frametime spike trigger threshold in milliseconds (`30..=500`, default `80`).
     pub threshold_ms: u16,
     /// Manual mark stutter hotkey (empty = unbound by default).
@@ -1760,6 +1866,7 @@ impl Default for StutterTraceSettings {
     fn default() -> Self {
         Self {
             enabled: false,
+            game_stutter_enabled: true,
             threshold_ms: 80,
             mark_stutter_hotkey: String::new(),
             mark_game_start_hotkey: String::new(),
@@ -1806,6 +1913,14 @@ impl Default for AlcorHardwareAlertSettings {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct AlcorSettings {
+    /// Master switch controlling execution of all game-specific features
+    /// (default OFF for fresh installs; auto-enabled during upgrade migration if any game feature was configured).
+    pub game_features_enabled: bool,
+    /// When true (with `game_features_enabled` true), game features remain active at runtime
+    /// while their scattered UI controls and process menu items are hidden outside the Game Features card.
+    pub game_features_hide_elsewhere: bool,
+    /// Desktop Monitor visibility hotkey trigger mode (`Toggle` vs `Hold`).
+    pub desktop_hotkey_mode: DesktopHotkeyMode,
     pub media: AlcorMediaSettings,
     pub lock_keys: AlcorLockKeysSettings,
     pub replay: AlcorReplaySettings,
@@ -1939,9 +2054,27 @@ pub struct AlcorSettings {
     pub stutter_trace: StutterTraceSettings,
 }
 
+impl AlcorSettings {
+    /// Whether game-specific runtime features (FPS sampling, game presets, game power plans,
+    /// game replay auto-trigger, game stutter trace) are active.
+    pub fn game_features_active(&self) -> bool {
+        self.game_features_enabled
+    }
+
+    /// Whether game-specific UI entries outside the unified Settings → Game Features card
+    /// (per-page cards, Desktop Monitor FPS/preset controls, Thresholds frametime, process context menu)
+    /// should be visible.
+    pub fn game_features_shown_elsewhere(&self) -> bool {
+        self.game_features_enabled && !self.game_features_hide_elsewhere
+    }
+}
+
 impl Default for AlcorSettings {
     fn default() -> Self {
         Self {
+            game_features_enabled: false,
+            game_features_hide_elsewhere: false,
+            desktop_hotkey_mode: DesktopHotkeyMode::Toggle,
             media: AlcorMediaSettings::default(),
             lock_keys: AlcorLockKeysSettings::default(),
             replay: AlcorReplaySettings::default(),
@@ -2032,6 +2165,7 @@ impl Default for Settings {
             seen_version: String::new(),
             close_to_tray: true,
             tray_icon: TrayIcon::Hidden,
+            tray_metric: TrayMetric::default(),
             tray_card: false,
             tray_menu: TrayMenu::default(),
             minimized_interval: 1000,
@@ -2307,10 +2441,11 @@ impl Settings {
             alcor_core::game_detect::normalize_exe_list(&self.alcor.game_rules.blacklist);
         // Rule 1: Keep Taskbar Monitor and Taskbar Media Player on opposite sides
         // whenever both sit on the same display; allow independent placement across displays.
+        let tb_place = self.taskbar_monitor.place.unwrap_or(TaskbarPlace::Start);
         if same_taskbar_display(&self.taskbar_monitor.display, &self.alcor.media.display)
-            && self.alcor.media.place == self.taskbar_monitor.place
+            && self.alcor.media.place == tb_place
         {
-            self.alcor.media.place = opposite_taskbar_place(self.taskbar_monitor.place);
+            self.alcor.media.place = opposite_taskbar_place(tb_place);
         }
         // Sanitize Desktop custom dimensions, theme, Replay/Toast bounds, Minimal Mode, Fault & Stutter Trace.
         self.alcor.desktop_custom_width = self
@@ -2330,11 +2465,47 @@ impl Settings {
             self.alcor.desktop_bg_theme = "dark".into();
         }
         self.alcor.replay.fps = self.alcor.replay.fps.clamp(15, 240);
-        self.alcor.replay.duration_secs = self.alcor.replay.duration_secs.clamp(10, 1800);
+        self.alcor.replay.duration_secs = self.alcor.replay.duration_secs.clamp(15, 600);
+        self.alcor.replay.system_audio_volume_pct =
+            self.alcor.replay.system_audio_volume_pct.min(150);
+        self.alcor.replay.mic_gain_pct = self.alcor.replay.mic_gain_pct.min(200);
+        self.alcor.replay.mic_noise_gate_pct = self.alcor.replay.mic_noise_gate_pct.clamp(10, 80);
+        self.alcor.replay.mic_ducking_target_pct =
+            self.alcor.replay.mic_ducking_target_pct.clamp(10, 80);
         self.alcor.replay.disk_segment_secs = self.alcor.replay.disk_segment_secs.clamp(2, 60);
         self.alcor.replay.memory_budget_mb = self.alcor.replay.memory_budget_mb.clamp(128, 16384);
         if self.alcor.replay.bitrate_mbps != 0 {
             self.alcor.replay.bitrate_mbps = self.alcor.replay.bitrate_mbps.clamp(2, 200);
+        }
+        // v1.2.0 upgrade migration: automatically keep Game Features ON for existing users
+        // who already configured or enabled any game-specific feature before v1.2.0.
+        if is_pre_1_2_0_version(&self.seen_version) && !self.alcor.game_features_enabled {
+            let has_fps_mod = |mods: &[DeskModule]| {
+                mods.iter().any(|m| match &m.kind {
+                    DeskModuleKind::Group { cat, .. } => cat.eq_ignore_ascii_case("fps"),
+                    DeskModuleKind::Curve { metric } | DeskModuleKind::Kpi { metric } => {
+                        metric.starts_with("fps") || metric == "frametime"
+                    }
+                })
+            };
+            let used_game_features = self.alcor.rtss.enabled
+                || self.alcor.desktop_auto_switch_preset
+                || self.alcor.replay.auto_with_game
+                || self.alcor.power.game_power_plan_enabled
+                || self.alcor.stutter_trace.enabled
+                || !self.alcor.game_rules.whitelist.is_empty()
+                || !self.alcor.game_rules.blacklist.is_empty()
+                || (self.desktop_monitor.enabled
+                    && (has_fps_mod(&self.alcor.desktop_modules)
+                        || has_fps_mod(&self.alcor.desktop_minimal_modules)
+                        || self
+                            .alcor
+                            .desktop_minimal_strip_groups
+                            .iter()
+                            .any(|g| g.cat.eq_ignore_ascii_case("fps") && !g.metrics.is_empty())));
+            if used_game_features {
+                self.alcor.game_features_enabled = true;
+            }
         }
         self.alcor.desktop_toast_duration_ms = self.alcor.desktop_toast_duration_ms.clamp(500, 10000);
         self.alcor.lock_keys.duration_ms = self.alcor.lock_keys.duration_ms.clamp(500, 10000);
@@ -3234,7 +3405,7 @@ mod tests {
         assert!(newer.taskbar_monitor.enabled);
         assert!(newer.taskbar_monitor.metrics.is_empty());
         assert!(newer.desktop_monitor.order.is_empty() && newer.taskbar_monitor.order.is_empty());
-        assert_eq!(newer.taskbar_monitor.place, TaskbarPlace::Tray);
+        assert_eq!(newer.taskbar_monitor.place, None);
         // An arrangement keeps the metrics it knows, each once.
         let arranged: Settings = serde_json::from_str(
             r#"{"taskbarMonitor": {"order": ["disk", "fps", "cpuPower", "disk", 3, "cpu"]}}"#,
@@ -3249,19 +3420,18 @@ mod tests {
         // Settings without the later appearance fields show the defaults.
         assert_eq!(newer.taskbar_monitor.size, def_tb.size);
         assert_eq!(newer.taskbar_monitor.rows, def_tb.rows);
-        assert_eq!(newer.taskbar_monitor.colored, def_tb.colored);
+        assert_eq!(newer.taskbar_monitor.value_color_mode, def_tb.value_color_mode);
         assert_eq!(newer.taskbar_monitor.opacity, def_tb.opacity);
         assert_eq!(newer.taskbar_monitor.display, def_tb.display);
         let styled: Settings =
             serde_json::from_str(r#"{"taskbarMonitor": {"style": "figures"}}"#).unwrap();
         assert_eq!(styled.taskbar_monitor.style, TaskbarStyle::Figures);
         let sized: Settings = serde_json::from_str(
-            r#"{"taskbarMonitor": {"size": "large", "rows": 1, "colored": true, "opacity": 70}}"#,
+            r#"{"taskbarMonitor": {"size": "large", "rows": 1, "opacity": 70}}"#,
         )
         .unwrap();
         assert_eq!(sized.taskbar_monitor.size, TaskbarSize::Large);
         assert_eq!(sized.taskbar_monitor.rows, 1);
-        assert!(sized.taskbar_monitor.colored);
         assert_eq!(sized.taskbar_monitor.opacity, 70);
         let unnamed: Settings =
             serde_json::from_str(r#"{"taskbarMonitor": {"size": "huge"}}"#).unwrap();
@@ -3344,7 +3514,7 @@ mod tests {
         let mut sparse = Settings::default();
         sparse.taskbar_monitor.size = TaskbarSize::Small;
         sparse.taskbar_monitor.rows = 1;
-        sparse.taskbar_monitor.colored = true;
+        sparse.taskbar_monitor.value_color_mode = ColorMode::Colored;
         sparse.taskbar_monitor.opacity = 60;
         sparse.taskbar_monitor.format.average = 3;
         sparse
@@ -3386,12 +3556,7 @@ mod tests {
                 click_through: true,
                 opacity: 70,
                 position: Some([10, 20]),
-                anchor: Some(DeskAnchor {
-                    right: false,
-                    bottom: false,
-                    margin_x: 10,
-                    margin_y: 20,
-                }),
+                ..Default::default()
             },
             taskbar_monitor: TaskbarMonitor {
                 enabled: true,
@@ -3403,7 +3568,7 @@ mod tests {
                     .unwrap(),
                 ],
                 order: vec![Metric::Network, Metric::Memory],
-                place: TaskbarPlace::Start,
+                place: Some(TaskbarPlace::Start),
                 offsets: TaskbarOffsets {
                     tray: 24,
                     start: 112,
@@ -3411,7 +3576,7 @@ mod tests {
                 style: TaskbarStyle::Curves,
                 size: TaskbarSize::Large,
                 rows: 1,
-                colored: true,
+                value_color_mode: ColorMode::Colored,
                 opacity: 70,
                 display: r"\\?\DISPLAY#ACM0001#5&1&UID4353#{e6f07b5f-ee97-4a90-b076-33f57bf4eaa7}"
                     .into(),
@@ -3425,6 +3590,7 @@ mod tests {
                 names: std::collections::BTreeMap::from([("gpuTemperature".into(), "显卡".into())]),
                 swapped: std::collections::BTreeSet::from(["disk".into()]),
                 font: "Contoso Sans".into(),
+                ..Default::default()
             },
             ..Settings::default()
         };
@@ -3701,12 +3867,16 @@ mod tests {
             ..Default::default()
         };
         taskbar.merge(TaskbarMonitorPatch {
-            colored: Some(true),
+            value_color_mode: Some(ColorMode::Colored),
             ..Default::default()
         });
         let mut tb_state = TaskbarMonitor::default();
         taskbar.apply(&mut tb_state);
-        assert!(tb_state.enabled && tb_state.colored && tb_state.rows == 2);
+        assert!(
+            tb_state.enabled
+                && tb_state.value_color_mode == ColorMode::Colored
+                && tb_state.rows == 2
+        );
         // Names replace those saved, cut as kept.
         tb_state.names.insert("memory".into(), "RAM".into());
         TaskbarMonitorPatch {
@@ -4311,6 +4481,9 @@ mod tests {
             enabled: true,
             priority: Some(alcor_core::actions::Priority::High),
             efficiency: None,
+            io_priority: None,
+            memory_priority: None,
+            cores: None,
             affinity: Some(alcor_core::rules::CpuAffinityRule::NoLowPower),
             affinity_apply_running: false,
         });
@@ -4344,35 +4517,83 @@ mod tests {
     #[test]
     fn taskbar_monitor_and_media_widget_stay_on_opposite_sides() {
         let def = Settings::default();
-        assert_eq!(def.taskbar_monitor.place, TaskbarPlace::Start);
+        assert_eq!(def.taskbar_monitor.place, None);
         assert_eq!(def.alcor.media.place, TaskbarPlace::Tray);
         assert_eq!(opposite_taskbar_place(TaskbarPlace::Start), TaskbarPlace::Tray);
         assert_eq!(opposite_taskbar_place(TaskbarPlace::Tray), TaskbarPlace::Start);
 
         // Legacy or hand-edited config placing both on Tray flips Media Player to Start on migrate.
         let mut both_tray = Settings::default();
-        both_tray.taskbar_monitor.place = TaskbarPlace::Tray;
+        both_tray.taskbar_monitor.place = Some(TaskbarPlace::Tray);
         both_tray.alcor.media.place = TaskbarPlace::Tray;
         both_tray.migrate();
-        assert_eq!(both_tray.taskbar_monitor.place, TaskbarPlace::Tray);
+        assert_eq!(both_tray.taskbar_monitor.place, Some(TaskbarPlace::Tray));
         assert_eq!(both_tray.alcor.media.place, TaskbarPlace::Start);
 
         // Both on Start flips Media Player to Tray on migrate (same display).
         let mut both_start = Settings::default();
-        both_start.taskbar_monitor.place = TaskbarPlace::Start;
+        both_start.taskbar_monitor.place = Some(TaskbarPlace::Start);
         both_start.alcor.media.place = TaskbarPlace::Start;
         both_start.migrate();
-        assert_eq!(both_start.taskbar_monitor.place, TaskbarPlace::Start);
+        assert_eq!(both_start.taskbar_monitor.place, Some(TaskbarPlace::Start));
         assert_eq!(both_start.alcor.media.place, TaskbarPlace::Tray);
 
         // Rule 1: Different displays allow independent Left/Right choice.
         let mut split = Settings::default();
         split.taskbar_monitor.display = r"\\.\DISPLAY1".into();
-        split.taskbar_monitor.place = TaskbarPlace::Tray;
+        split.taskbar_monitor.place = Some(TaskbarPlace::Tray);
         split.alcor.media.display = r"\\.\DISPLAY2".into();
         split.alcor.media.place = TaskbarPlace::Tray;
         split.migrate();
-        assert_eq!(split.taskbar_monitor.place, TaskbarPlace::Tray);
+        assert_eq!(split.taskbar_monitor.place, Some(TaskbarPlace::Tray));
         assert_eq!(split.alcor.media.place, TaskbarPlace::Tray);
+    }
+
+    #[test]
+    fn v120_game_features_default_off_and_migrate_on_for_existing_gamers() {
+        // Fresh install keeps game_features_enabled OFF.
+        let mut fresh = Settings::default();
+        fresh.migrate();
+        assert!(!fresh.alcor.game_features_enabled);
+        assert_eq!(fresh.alcor.desktop_hotkey_mode, DesktopHotkeyMode::Toggle);
+
+        // Pre-1.2.0 user with no game feature configured stays OFF.
+        let mut quiet_old = Settings::default();
+        quiet_old.seen_version = "1.1.3".into();
+        quiet_old.migrate();
+        assert!(!quiet_old.alcor.game_features_enabled);
+
+        // Pre-1.2.0 user with RTSS / game power plan / game replay / game whitelist migrates ON.
+        let mut gamer_rtss = Settings::default();
+        gamer_rtss.seen_version = "1.1.3".into();
+        gamer_rtss.alcor.rtss.enabled = true;
+        gamer_rtss.migrate();
+        assert!(gamer_rtss.alcor.game_features_enabled);
+
+        let mut gamer_plan = Settings::default();
+        gamer_plan.seen_version = "1.1.2".into();
+        gamer_plan.alcor.power.game_power_plan_enabled = true;
+        gamer_plan.migrate();
+        assert!(gamer_plan.alcor.game_features_enabled);
+
+        let mut gamer_wl = Settings::default();
+        gamer_wl.seen_version = "1.0.9".into();
+        gamer_wl.alcor.game_rules.whitelist = vec!["eldenring.exe".into()];
+        gamer_wl.migrate();
+        assert!(gamer_wl.alcor.game_features_enabled);
+
+        // Replay audio clamps stay within valid v1.2.0 bounds.
+        let mut audio = Settings::default();
+        audio.alcor.replay.duration_secs = 9999;
+        audio.alcor.replay.system_audio_volume_pct = 999;
+        audio.alcor.replay.mic_gain_pct = 999;
+        audio.alcor.replay.mic_noise_gate_pct = 2;
+        audio.alcor.replay.mic_ducking_target_pct = 99;
+        audio.migrate();
+        assert_eq!(audio.alcor.replay.duration_secs, 600);
+        assert_eq!(audio.alcor.replay.system_audio_volume_pct, 150);
+        assert_eq!(audio.alcor.replay.mic_gain_pct, 200);
+        assert_eq!(audio.alcor.replay.mic_noise_gate_pct, 10);
+        assert_eq!(audio.alcor.replay.mic_ducking_target_pct, 80);
     }
 }

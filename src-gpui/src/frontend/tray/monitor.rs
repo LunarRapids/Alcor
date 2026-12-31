@@ -263,7 +263,7 @@ impl Flyout {
             // Shown at once in its new order, before the settings come back.
             arrange_panel(&mut self.monitor.kinds, &lift);
             let choice = if lift.list == KIND_LIST {
-                TaskbarChoice::Kinds(keys)
+                TaskbarChoice::Kinds(keys, None)
             } else {
                 TaskbarChoice::Metrics(keys)
             };

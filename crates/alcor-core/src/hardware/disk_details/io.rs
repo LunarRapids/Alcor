@@ -83,9 +83,23 @@ pub(super) fn query(index: u32) -> DiskDetails {
     let trim = property(handle.0, StorageDeviceTrimProperty)
         .and_then(|data| descriptor(&data, 9).and_then(|d| boolean(d[8])));
     result.trim_enabled = record(&mut result, DiskQuery::Trim, trim);
+    let node = super::pcie::disk_node(index);
+    let controller = node.and_then(super::super::disk::controller::of_disk);
+    if let Some(identity) = &mut result.identity
+        && let Some(model) = &mut identity.model
+        && let Some(full) = super::super::disk::model::resolve(
+            &identity.bus,
+            model,
+            result.capacity_bytes.unwrap_or_default(),
+            || node,
+        )
+    {
+        *model = full;
+    }
     let bus = result.identity.as_ref().map_or("", |i| i.bus.as_str());
     let native_nvme = bus == "nvme";
-    let controller = super::pcie::controller(index);
+    let usb = bus == "usb";
+    result.driver = super::super::disk::controller::shown(controller.as_deref());
     if probe_nvme(bus, result.solid_state, controller.as_deref()) {
         let identity = nvme_query(native_nvme, |scope| {
             protocol(handle.0, scope, NVMeDataTypeIdentify.0 as u32, 1, 4096)
@@ -110,7 +124,7 @@ pub(super) fn query(index: u32) -> DiskDetails {
         result.nvme_health = record(&mut result, DiskQuery::NvmeHealth, health);
         if native_nvme || result.nvme_identity.is_some() || result.nvme_health.is_some() {
             result.solid_state = Some(true);
-            let link = super::pcie::query(index).ok_or(Failure {
+            let link = node.and_then(super::pcie::query).ok_or(Failure {
                 state: DiskQueryState::Unsupported,
                 code: None,
             });
@@ -137,6 +151,10 @@ pub(super) fn query(index: u32) -> DiskDetails {
                 win32_error: None,
             });
         }
+    }
+    if usb {
+        result.usb_link = super::usb::query(index);
+        result.usb_device = super::usb::device(index).map(|(device, _)| device);
     }
     if result.needs_smart_supplement() {
         super::legacy::prediction(handle.0, &mut result);
@@ -220,20 +238,36 @@ fn probe_nvme(bus: &str, solid_state: Option<bool>, controller: Option<&str>) ->
 }
 
 /// The periodic temperature reading of a native NVMe drive on Microsoft's
-/// NVMe driver that declines `StorageDeviceTemperatureProperty`: reads the
-/// composite temperature from SMART / Health log (02h) through the sampler's
-/// zero-access handle.
+/// NVMe driver that declines `StorageDeviceTemperatureProperty`: the
+/// composite temperature in its SMART / Health log (02h), the page monitoring
+/// tools read for NVMe temperatures, through the sampler's own zero-access
+/// handle. Some drives fail the property with `ERROR_IO_DEVICE` yet answer
+/// the log, and log each declined property query in their error log while
+/// a log read adds nothing (GitHub issue 738).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(in crate::hardware) struct HealthLog {
+    /// The property that answered, asked alone from then on.
     scope: Option<STORAGE_PROPERTY_ID>,
+    /// WCTEMP from Identify Controller, read once with the first answer.
     warning: Option<Option<u16>>,
 }
 
 impl HealthLog {
+    /// Whether the log has answered through this handle.
     pub(in crate::hardware) fn answered(&self) -> bool {
         self.scope.is_some()
     }
 
+    /// What a test thermometer's answer leaves behind.
+    #[cfg(test)]
+    pub(in crate::hardware) fn answer(&mut self) {
+        self.scope
+            .get_or_insert(StorageAdapterProtocolSpecificProperty);
+    }
+
+    /// The composite temperature and warning threshold in whole °C, as
+    /// Windows reports them through the property; the Win32 error, if any,
+    /// when the drive declines.
     pub(in crate::hardware) fn read(
         &mut self,
         handle: HANDLE,
@@ -406,6 +440,14 @@ fn bytes<const N: usize>(data: &[u8], offset: usize) -> Result<[u8; N]> {
 
 fn u32_at(data: &[u8], offset: usize) -> Result<u32> {
     bytes(data, offset).map(u32::from_le_bytes)
+}
+
+#[cfg(test)]
+pub(super) fn fuzz(data: &[u8]) {
+    for length in [512, 4096] {
+        let _ = std::hint::black_box(protocol_payload(data, 2, length));
+    }
+    let _ = std::hint::black_box((descriptor(data, 36), identity(data)));
 }
 
 #[cfg(test)]

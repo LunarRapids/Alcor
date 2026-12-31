@@ -3,7 +3,7 @@
 //! replies themselves are in `app_command`, which names nothing here.
 
 use crate::app_command::{
-    AppCommand, AppReply, BatchItemResult, BatchItemValue, BatchOperation, BatchReply,
+    AppCommand, AppReply, BatchItemResult, BatchItemValue, BatchOperation, BatchReply, CoreReply,
     HostActionError,
 };
 use crate::commands;
@@ -228,9 +228,7 @@ pub fn execute(host: &Host, command: AppCommand) -> Result<AppReply, HostActionE
         AppCommand::AiAccessStatus => {
             Ok(AppReply::AiAccessStatus(commands::ai_access_status(host)))
         }
-        AppCommand::SetTray { icon, card, menu } => Ok(AppReply::Settings(commands::set_tray(
-            host, icon, card, menu,
-        )?)),
+        AppCommand::SetTray(patch) => Ok(AppReply::Settings(commands::set_tray(host, patch)?)),
         AppCommand::SetDesktopMonitor(patch) => Ok(AppReply::Settings(
             commands::set_desktop_monitor(host, patch)?,
         )),
@@ -485,6 +483,14 @@ pub fn execute(host: &Host, command: AppCommand) -> Result<AppReply, HostActionE
         AppCommand::PickPath { folder, task } => Ok(AppReply::OptionalText(commands::pick_path(
             host, folder, task,
         ))),
+        AppCommand::SetCores(request) => {
+            let results = request
+                .edits
+                .iter()
+                .map(|edit| commands::set_cores(app, edit.pid, edit.create_time, &edit.change))
+                .collect();
+            Ok(AppReply::Cores(CoreReply { request, results }))
+        }
         AppCommand::ProcessBatch(batch) => {
             let command_name = batch.operation.command_name().to_owned();
             let results = batch

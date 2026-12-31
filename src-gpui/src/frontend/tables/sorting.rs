@@ -47,7 +47,7 @@ macro_rules! sort_columns {
                 }
             }
 
-            pub(in crate::frontend) fn of_field(field: &str) -> Option<$name> {
+            fn of_field(field: &str) -> Option<$name> {
                 $name::ALL.iter().copied().find(|column| column.field() == field)
             }
 
@@ -91,6 +91,7 @@ sort_columns! {
         State = "state", "state";
     }
 }
+
 /// The column a list is ordered by: one of its own table's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(in crate::frontend) enum SortColumn {
@@ -135,7 +136,8 @@ impl SortColumn {
         }
     }
 
-    /// Text columns start ascending and figures descending, the useful first view.
+    /// Text columns start ascending and figures descending, the useful first
+    /// view; so do the cores, with the most limited processes on top.
     pub(in crate::frontend) fn descending_first(self) -> bool {
         match self {
             SortColumn::Process(column) => !matches!(
@@ -144,6 +146,7 @@ impl SortColumn {
                     | columns::Format::Text
                     | columns::Format::Identifier
                     | columns::Format::Timestamp
+                    | columns::Format::Cores
             ),
             SortColumn::Service(column) => column == ServiceSort::Pid,
             SortColumn::Startup(column) => column == StartupSort::Enabled,
@@ -166,9 +169,9 @@ impl Sort {
     /// The order `page`'s table opens in, if the page has one.
     pub(in crate::frontend) fn initial(page: Page) -> Option<Sort> {
         let (key, descending) = match page {
-            Page::Processes => (SortColumn::Process(ProcessColumn::Name), false),
+            Page::Processes => (SortColumn::Process(ProcessColumn::Cpu), true),
             Page::Services => (SortColumn::Service(ServiceSort::DisplayName), false),
-            Page::Startup => (SortColumn::Startup(StartupSort::Enabled), true),
+            Page::Startup => (SortColumn::Startup(StartupSort::Name), false),
             Page::Network => (SortColumn::Connection(ConnectionSort::LocalPort), false),
             Page::Performance | Page::Components | Page::Settings | Page::System => return None,
             #[cfg(not(feature = "offline"))]
@@ -237,8 +240,7 @@ impl Sort {
     }
 }
 
-/// The order of each list page. The history page's table keeps its own in
-/// the preferences alone (`Sort::saved`).
+/// The order of each list page.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::frontend) struct Sorts {
     pub processes: (ProcessColumn, bool),
@@ -251,9 +253,9 @@ impl Default for Sorts {
     /// The order each list opens in.
     fn default() -> Self {
         Sorts {
-            processes: (ProcessColumn::Name, false),
+            processes: (ProcessColumn::Cpu, true),
             services: (ServiceSort::DisplayName, false),
-            startup: (StartupSort::Enabled, true),
+            startup: (StartupSort::Name, false),
             connections: (ConnectionSort::LocalPort, false),
         }
     }
@@ -290,15 +292,12 @@ impl Sorts {
                 return None;
             }
             #[cfg(not(feature = "offline"))]
-            Page::About => {
-                return None;
-            }
+            Page::About => return None,
         };
         Some(Sort { key, descending })
     }
 
-    /// Orders the list `sort` is of. The history page's order is not kept
-    /// here.
+    /// Orders the list `sort` is of.
     pub(in crate::frontend) fn set(&mut self, sort: Sort) {
         match sort.key {
             SortColumn::Process(column) => self.processes = (column, sort.descending),
@@ -337,8 +336,8 @@ impl Desktop {
 mod tests {
     // Named imports keep the glob-imported GPUI `test` macro out of scope.
     use super::{
-        ConnectionSort, Page, ProcessColumn, ServiceSort, Sort, SortColumn, Sorts,
-        StartupSort, Value, json,
+        ConnectionSort, Page, ProcessColumn, ServiceSort, Sort, SortColumn, Sorts, StartupSort,
+        Value, json,
     };
 
     fn every_key(page: Page) -> Vec<SortColumn> {
@@ -478,6 +477,6 @@ mod tests {
         assert_eq!(sorts.of(Page::Services), Some(by_state));
         // The other lists stay as they were.
         assert_eq!(sorts.of(Page::Startup), Sort::initial(Page::Startup));
-        assert_eq!(sorts.processes, (ProcessColumn::Name, false));
+        assert_eq!(sorts.processes, (ProcessColumn::Cpu, true));
     }
 }

@@ -159,6 +159,7 @@ pub(super) enum WorkerCommand {
     Sample {
         fallback_volumes: Option<Vec<String>>,
         arm_temperature: bool,
+        priming: bool,
     },
     RefreshDescribe,
 }
@@ -166,6 +167,7 @@ pub(super) enum WorkerCommand {
 pub(super) enum WorkerMessage {
     Init(InitReply),
     Describe(DescribeReply),
+    PrimingTemperature,
     Sample(SampleReply),
 }
 
@@ -176,6 +178,7 @@ pub(super) trait DiskWorkerOps: Send + 'static {
         &mut self,
         fallback_volumes: Option<&[String]>,
         arm_temperature: bool,
+        before_temperature: Option<&dyn Fn()>,
     ) -> SampleOutput;
     fn reset_baseline(&mut self);
 }
@@ -198,6 +201,8 @@ impl Capacity {
         awake: Option<bool>,
         read: impl FnOnce() -> Result<u64, u32>,
     ) -> Option<Result<u64, u32>> {
+        // Keep the initial query on devices without power reporting. Once
+        // observed asleep, wait for a positive wake indication.
         if !awake.unwrap_or(self.deferred.is_none()) {
             self.deferred = Some(Instant::now());
             return None;
@@ -258,7 +263,9 @@ impl DiskWorkerOps for NativeDiskOps {
                 };
                 if !path.is_empty() {
                     info.history_id = path.clone();
+                    super::model::complete(&mut info, path);
                 }
+                info.driver = super::controller::shown(controller.as_deref());
                 let phase = Some(handle.phase_watch());
                 let disk = Disk::new(Some(handle), info.clone(), controller.clone());
                 let temperature_supported = disk.temperature_supported;
@@ -314,15 +321,18 @@ impl DiskWorkerOps for NativeDiskOps {
         let Some(handle) = disk.handle.as_ref() else {
             return DescribeOutcome::Failed { code: 0 };
         };
-        let (mut info, geometry_error) = match handle
-            .read(|raw, _| Ok(describe(raw, index, Vec::new(), &mut self.capacity)))
-        {
-            Ok(result) => result,
-            Err(code) => return DescribeOutcome::Failed { code },
-        };
+        let (mut info, geometry_error) =
+            match handle.read(|raw, _| Ok(describe(raw, index, Vec::new(), &mut self.capacity))) {
+                Ok(result) => result,
+                Err(code) => return DescribeOutcome::Failed { code },
+            };
         if !disk.info.history_id.is_empty() {
             info.history_id = disk.info.history_id.clone();
         }
+        if let DiskTarget::Interface { path, .. } = &self.target {
+            super::model::complete(&mut info, path);
+        }
+        info.driver = super::controller::shown(disk.controller.as_deref());
         disk.info = std::sync::Arc::new(info.clone());
         disk.arm_temperature();
         let temperature_supported = disk.temperature_supported;
@@ -341,6 +351,7 @@ impl DiskWorkerOps for NativeDiskOps {
         &mut self,
         fallback_volumes: Option<&[String]>,
         arm_temperature: bool,
+        before_temperature: Option<&dyn Fn()>,
     ) -> SampleOutput {
         let Some(disk) = self.disk.as_mut() else {
             return SampleOutput::default();
@@ -348,7 +359,12 @@ impl DiskWorkerOps for NativeDiskOps {
         if arm_temperature {
             disk.arm_temperature();
         }
-        let mut output = disk.sample_one(performance, volumes::read, fallback_volumes);
+        let mut output = disk.sample_one(
+            performance,
+            volumes::read,
+            fallback_volumes,
+            before_temperature,
+        );
         if self.capacity.due()
             && let Some(handle) = &disk.handle
             && let Ok(result) = handle.read(|raw, _| {
@@ -487,10 +503,18 @@ impl DiskSlot {
                         WorkerCommand::Sample {
                             fallback_volumes,
                             arm_temperature,
+                            priming,
                         } => {
                             let started = Instant::now();
+                            let ready = || {
+                                let _ = sink.send(wrap(id, WorkerMessage::PrimingTemperature));
+                            };
                             let mut output = crate::standby::read(|| {
-                                ops.sample(fallback_volumes.as_deref(), arm_temperature)
+                                ops.sample(
+                                    fallback_volumes.as_deref(),
+                                    arm_temperature,
+                                    priming.then_some(&ready as &dyn Fn()),
+                                )
                             })
                             .unwrap_or_default();
                             let observed = Instant::now();
@@ -593,7 +617,8 @@ impl DiskSlot {
     pub(super) fn apply_init(&mut self, reply: InitReply) {
         self.delay_logged = false;
         match reply.outcome {
-            InitOutcome::Ready(ready) => {
+            InitOutcome::Ready(mut ready) => {
+                ready.info.instance = self.id;
                 self.needs_describe = ready.info.size == 0 && ready.geometry_error.is_some();
                 self.index = Some(ready.index);
                 self.info = Some(std::sync::Arc::new(ready.info));
@@ -657,6 +682,7 @@ impl DiskSlot {
                 geometry_error,
                 temperature_supported,
             } => {
+                info.instance = self.id;
                 if let Some(existing) = self.info.as_deref() {
                     info.volumes = existing.volumes.clone();
                 }

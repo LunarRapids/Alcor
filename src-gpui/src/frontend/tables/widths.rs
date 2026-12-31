@@ -25,6 +25,14 @@ use std::time::Duration;
 
 pub(super) use super::cells::CellValues;
 
+/// Maximum tree indentation depth rendered and measured so deep process chains
+/// (e.g. fork chains of depth 500+) keep names readable inside the Name column.
+pub(super) const MAX_VISUAL_TREE_DEPTH: usize = 12;
+
+/// Maximum rows measured synchronously during automatic column sizing so extreme
+/// lists (50k+ connections or 10k+ processes) do not stall the UI thread.
+const MAX_MEASURED_ROWS: usize = 2_000;
+
 /// Widths grow in steps this wide: a slightly longer value does not move
 /// every column after it.
 const STEP: f32 = 8.;
@@ -66,6 +74,12 @@ impl Natural {
     }
 }
 
+#[derive(Clone, Copy, Default)]
+pub(super) struct AppHeadingWidths {
+    pub full: f32,
+    pub compact: f32,
+}
+
 #[derive(Default)]
 pub(super) struct AutoWidths {
     /// Each measured column's widths, by key.
@@ -74,6 +88,7 @@ pub(super) struct AutoWidths {
     /// never allocate a temporary `String`.
     measured: [HashMap<String, (f32, u64)>; ROLE_COUNT],
     epoch: u64,
+    pruned_epoch: u64,
     /// The list last measured in full: another one is measured again.
     source: Weak<Vec<WidthRow>>,
 }
@@ -84,7 +99,7 @@ pub(super) struct Contents<'a> {
     pub range: Range<usize>,
     /// The list measured in full (`WidthRows`).
     pub measured: &'a Arc<Vec<WidthRow>>,
-    pub totals: &'a HashMap<String, String>,
+    pub totals: &'a HashMap<String, totals::Total>,
     pub values: &'a mut CellValues,
     pub bits: bool,
 }
@@ -112,6 +127,14 @@ fn in_units(samples: &'static [&'static str]) -> Vec<Cow<'static, str>> {
 /// The widest figures in practice, in traditional byte symbols: the decimal
 /// units count no higher than the binary ones, and IEC symbols are relabelled.
 fn figures_envelope(field: &Field, bits: bool) -> &'static [&'static str] {
+    if let Some(scale) = field.scale {
+        return match scale {
+            columns::ResourceScale::BusyTime(1) => &["1000 ms/s"],
+            columns::ResourceScale::BusyTime(_) => &["88888 ms/s"],
+            columns::ResourceScale::Memory(_) => &["100%", "8.8%"],
+            _ => &["≈100%", "≈8.8%"],
+        };
+    }
     match field.kind {
         CellKind::Percent => &["100%", "8.8%"],
         CellKind::Memory if crate::frontend::columns::byte_count(field.key) => {
@@ -133,7 +156,7 @@ fn figures_envelope(field: &Field, bits: bool) -> &'static [&'static str] {
 /// start rather than widening, and cutting the total short, as they climb.
 fn total_envelope(field: &Field, bits: bool) -> Vec<Cow<'static, str>> {
     in_units(match field.key {
-        "cpu" | "mem" | "gpu" => &["100%"],
+        "cpu" | "mem" | "gpu" | "npu" => &["100%"],
         _ if field.kind != CellKind::Percent => figures_envelope(field, bits),
         _ => &[],
     })
@@ -153,6 +176,10 @@ enum NameShape {
     User,
     /// A category heading, with how many entries it counts.
     Section { nested: bool, count: u64 },
+    AppSection {
+        nested: bool,
+        counts: model::AppCounts,
+    },
     Process {
         nested: bool,
         depth: usize,
@@ -183,6 +210,11 @@ impl<'a> Name<'a> {
     ) -> Self {
         let shape = if row.user.is_some() {
             NameShape::User
+        } else if let Some(counts) = row.app_section_counts() {
+            NameShape::AppSection {
+                nested: row.nested,
+                counts,
+            }
         } else if row.section.is_some() {
             NameShape::Section {
                 nested: row.nested,
@@ -201,7 +233,7 @@ impl<'a> Name<'a> {
                 nested: row.nested,
                 depth: row.depth,
                 members: count,
-                efficiency: shown.efficiency && has_efficiency,
+                efficiency: has_efficiency,
                 suspended: count > 0 && all_suspended,
                 leak: leaks.row_kind(row),
                 marks: name_marks::Counts::of_row(row).shown(shown),
@@ -542,6 +574,7 @@ impl AutoWidths {
         for bucket in &mut self.measured {
             bucket.clear();
         }
+        self.pruned_epoch = 0;
         self.source = Weak::new();
     }
 
@@ -586,14 +619,21 @@ impl AutoWidths {
             run.font.family = theme::mono_font();
         }
         let width = f32::from(system.layout_line(clean.as_ref(), size, &[run], None).width).ceil();
-        if self.measured_total() >= 4096 {
+        let total = self.measured_total();
+        if total >= 16_384 {
+            for bucket in &mut self.measured {
+                bucket.clear();
+            }
+            self.pruned_epoch = self.epoch;
+        } else if total >= 8_192 && self.pruned_epoch != self.epoch {
             let epoch = self.epoch;
+            self.pruned_epoch = epoch;
             for bucket in &mut self.measured {
                 bucket.retain(|_, (_, seen)| epoch.saturating_sub(*seen) <= 2);
             }
-            if self.measured_total() >= 4096 {
+            if self.measured_total() >= 8_192 {
                 for bucket in &mut self.measured {
-                    bucket.clear();
+                    bucket.retain(|_, (_, seen)| *seen == epoch);
                 }
             }
         }
@@ -646,6 +686,60 @@ impl AutoWidths {
         self.measure(digits, role, system, cx)
     }
 
+    pub(super) fn app_heading_widths(
+        &mut self,
+        groups: &[groups::Group],
+        rows: &[Row],
+        system: &gpui_kit::gpui::WindowTextSystem,
+        cx: &App,
+    ) -> AppHeadingWidths {
+        let mut widest = AppHeadingWidths::default();
+        for group in groups {
+            let row = &rows[group.heading];
+            if let Some(counts) = row.app_section_counts() {
+                let w = self.app_heading(&row.title, counts, system, cx);
+                widest.full = widest.full.max(w.full);
+                widest.compact = widest.compact.max(w.compact);
+            }
+        }
+        widest
+    }
+
+    /// Width with both counts, and with just the process badge. The fold
+    /// control, square, four gaps and badge padding stay put.
+    fn app_heading(
+        &mut self,
+        title: &str,
+        counts: model::AppCounts,
+        system: &gpui_kit::gpui::WindowTextSystem,
+        cx: &App,
+    ) -> AppHeadingWidths {
+        let processes = totals::processes(counts.processes);
+        let entries = totals::entries(counts.entries);
+        let compact = 6.
+            + CELL_PADDING
+            + 18.
+            + 8.
+            + 4. * 8.
+            + self.measure(title, Role::Heading, system, cx)
+            + (self.measure_figures(&processes, Role::Badge, system, cx) + 14.).max(22.);
+        let full = compact + 8. + self.measure_figures(&entries, Role::Label, system, cx) + 12.;
+        AppHeadingWidths { full, compact }
+    }
+
+    pub(super) fn app_header_width(
+        &mut self,
+        total: &totals::Total,
+        system: &gpui_kit::gpui::WindowTextSystem,
+        cx: &App,
+    ) -> f32 {
+        self.measure_figures(&total.text, Role::Total, system, cx)
+            + total.entries.as_ref().map_or(0., |items| {
+                4. + self.measure("· ", Role::Label, system, cx)
+                    + self.measure_figures(items, Role::Label, system, cx)
+            })
+    }
+
     /// What a name cell takes, laid out as `NativeTable::name_cell` draws
     /// it: the indent, the fold button or its space, the icon, the name and
     /// whatever follows it.
@@ -670,6 +764,9 @@ impl AutoWidths {
                     + GAP
                     + self.measure(name.detail, Role::Label, system, cx);
             }
+            NameShape::AppSection { nested, counts } => {
+                return inset(nested) + self.app_heading(name.title, counts, system, cx).full;
+            }
             NameShape::Section { nested, count } => {
                 return edges
                     + inset(nested)
@@ -693,7 +790,7 @@ impl AutoWidths {
         // fold keeps 14 px in its place.
         let mut width = edges
             + inset(nested)
-            + depth as f32 * 20.
+            + depth.min(MAX_VISUAL_TREE_DEPTH) as f32 * 20.
             + 14.
             + GAP
             + 16.
@@ -734,6 +831,7 @@ impl AutoWidths {
                     cx,
                 ) + 14.;
         }
+        // The administrator's shield, then the chips (`mark_chip`).
         if marks.elevated > 0 {
             width += GAP + 12.;
         }
@@ -765,7 +863,19 @@ impl AutoWidths {
         } else {
             self.measure(text, Role::Cell, system, cx)
         };
-        content + CELL_PADDING * 2.
+        // A process's type has a dot and its gap before the label
+        // (`schema::cell_labels`).
+        // Where cores are limited, a strip shows them before their names.
+        let beside = match field.kind {
+            CellKind::ProcessType => super::schema::cell_labels(field.kind).2,
+            CellKind::Cores
+                if text != label("processes.cores.all") && text != label("format.missing") =>
+            {
+                cores::CELL_STRIP + cores::CELL_STRIP_GAP
+            }
+            _ => 0.,
+        };
+        content + beside + CELL_PADDING * 2.
     }
 
     /// What the row shown at `index` needs in `field`; the text is kept
@@ -781,6 +891,9 @@ impl AutoWidths {
     ) -> Option<f32> {
         let row = contents.rows.get(index)?;
         if field.kind == CellKind::Name {
+            // Automatic sizing already measures a static role in WidthRows.
+            // Do not let a visible tab widen it between builds. Explicit
+            // fitting (no column hint) still measures the displayed text.
             if column_hint.is_some()
                 && row.member_count() == 1
                 && row
@@ -817,9 +930,18 @@ impl AutoWidths {
         cx: &App,
     ) -> Vec<f32> {
         let measured = contents.measured;
-        let widths = measured
-            .iter()
-            .filter_map(|row| {
+        let sample_indices = |len: usize| -> Vec<usize> {
+            if len <= MAX_MEASURED_ROWS {
+                return (0..len).collect();
+            }
+            (0..MAX_MEASURED_ROWS)
+                .map(|k| (k * len) / MAX_MEASURED_ROWS)
+                .collect()
+        };
+        let widths = sample_indices(measured.len())
+            .into_iter()
+            .filter_map(|idx| {
+                let row = &measured[idx];
                 if field.kind == CellKind::Name {
                     return Some(self.name_width(row.name(), system, cx));
                 }
@@ -830,7 +952,8 @@ impl AutoWidths {
         if !widths.is_empty() {
             return widths;
         }
-        (0..contents.rows.len())
+        sample_indices(contents.rows.len())
+            .into_iter()
             .filter_map(|index| self.row_width(column_hint, index, field, contents, system, cx))
             .collect()
     }
@@ -849,9 +972,15 @@ impl AutoWidths {
         let shown = contents
             .totals
             .get(field.key)
-            .map(String::as_str)
+            .map(|total| total.text.as_str())
             .unwrap_or("");
-        let mut total = if numeric(field.kind) {
+        let mut total = if let Some(total) = contents
+            .totals
+            .get(field.key)
+            .filter(|t| t.entries.is_some())
+        {
+            self.app_header_width(total, system, cx)
+        } else if numeric(field.kind) {
             self.measure_figures(shown, Role::Total, system, cx)
         } else {
             self.measure(shown, Role::Total, system, cx)
@@ -876,9 +1005,30 @@ impl AutoWidths {
             required =
                 required.max(self.measure(&text, Role::Cell, &system, cx) + CELL_PADDING * 2.);
         }
-        for index in 0..contents.rows.len() {
-            if let Some(width) = self.row_width(None, index, field, &mut contents, &system, cx) {
-                required = required.max(width);
+        let row_count = contents.rows.len();
+        if row_count <= MAX_MEASURED_ROWS {
+            for index in 0..row_count {
+                if let Some(width) = self.row_width(None, index, field, &mut contents, &system, cx)
+                {
+                    required = required.max(width);
+                }
+            }
+        } else {
+            // Measure visible rows plus a deterministic strided sample across the table.
+            for index in contents.range.clone() {
+                if let Some(width) = self.row_width(None, index, field, &mut contents, &system, cx)
+                {
+                    required = required.max(width);
+                }
+            }
+            let stride = row_count.div_ceil(MAX_MEASURED_ROWS);
+            let mut index = 0;
+            while index < row_count {
+                if let Some(width) = self.row_width(None, index, field, &mut contents, &system, cx)
+                {
+                    required = required.max(width);
+                }
+                index += stride;
             }
         }
         let (minimum, limit) = limits(field.key);
@@ -909,7 +1059,18 @@ impl AutoWidths {
                 // ones in between can only widen it.
                 if full || current.is_none() {
                     let widths = self.measured_widths(hint, field, &mut contents, &system, cx);
-                    let all = widths.iter().copied().fold(0., f32::max);
+                    let mut all = widths.iter().copied().fold(0., f32::max);
+                    if contents.measured.len() > MAX_MEASURED_ROWS
+                        || contents.rows.len() > MAX_MEASURED_ROWS
+                    {
+                        for index in contents.range.clone() {
+                            if let Some(width) =
+                                self.row_width(hint, index, field, &mut contents, &system, cx)
+                            {
+                                all = all.max(width);
+                            }
+                        }
+                    }
                     let typical = stepped(typical(widths).clamp(floor, ceiling));
                     let all = stepped(all.clamp(floor, ceiling)).max(typical);
                     let typical = settled(current.map(|natural| natural.typical), typical);
@@ -997,9 +1158,7 @@ impl AutoWidths {
         let system = gpui_kit::gpui::WindowTextSystem::new(cx.text_system().clone());
         let measure_entry = |widths: &mut Self, shown: &str, field: &Field| {
             let content = match field.kind {
-                CellKind::Mono | CellKind::MonoDim => {
-                    widths.measure(shown, Role::Mono, &system, cx)
-                }
+                CellKind::Mono => widths.measure(shown, Role::Mono, &system, cx),
                 kind if numeric(kind) || kind == CellKind::ServicePid => {
                     widths.measure_figures(shown, Role::Cell, &system, cx)
                 }
@@ -1046,7 +1205,7 @@ impl AutoWidths {
             let natural = match field.track {
                 Track::Fill(_) => Natural::fixed(all.max(floor).ceil()),
                 // A few much longer names or descriptions are cut short.
-                _ if matches!(field.kind, CellKind::Name | CellKind::Dim) => {
+                _ if matches!(field.kind, CellKind::Name | CellKind::Text) => {
                     let typical = stepped(typical(widths).clamp(floor, ceiling));
                     let all = stepped(all.clamp(floor, ceiling)).max(typical);
                     let typical = settled(current.map(|natural| natural.typical), typical);

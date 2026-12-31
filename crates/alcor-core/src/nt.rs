@@ -1,6 +1,7 @@
 //! Native API structures not (fully) exposed by the `windows` crate.
 //! Layouts follow the phnt headers (System Informer) for x64.
 
+use windows::Wdk::Foundation::{NtQueryObject, OBJECT_INFORMATION_CLASS};
 use windows::Wdk::System::SystemInformation::{NtQuerySystemInformation, SYSTEM_INFORMATION_CLASS};
 use windows::Wdk::System::Threading::{NtQueryInformationProcess, PROCESSINFOCLASS};
 use windows::Win32::Foundation::{HANDLE, NTSTATUS};
@@ -34,6 +35,37 @@ unsafe extern "system" {
         output: *mut core::ffi::c_void,
         output_len: u32,
     ) -> NTSTATUS;
+}
+
+/// The build of Windows 10 or 11 this runs on, whatever the executable's
+/// manifest claims to support; None on another major version.
+pub fn windows_build() -> Option<u32> {
+    static BUILD: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
+    *BUILD.get_or_init(|| {
+        #[repr(C)]
+        struct Version {
+            size: u32,
+            major: u32,
+            minor: u32,
+            build: u32,
+            platform: u32,
+            service_pack: [u16; 128],
+        }
+        #[link(name = "ntdll")]
+        unsafe extern "system" {
+            fn RtlGetVersion(version: *mut Version) -> i32;
+        }
+        let mut version = Version {
+            size: size_of::<Version>() as u32,
+            major: 0,
+            minor: 0,
+            build: 0,
+            platform: 0,
+            service_pack: [0; 128],
+        };
+        (unsafe { RtlGetVersion(&mut version) } >= 0 && version.major == 10)
+            .then_some(version.build)
+    })
 }
 
 pub const STATUS_INFO_LENGTH_MISMATCH: i32 = 0xC000_0004_u32 as i32;
@@ -179,7 +211,10 @@ pub fn process_handles(
             // The old contents are not needed: release them first, so a
             // large table is never held twice.
             *buf = AlignedBuf::with_capacity(0);
-            *buf = AlignedBuf::with_capacity(wanted);
+            let Some(fresh) = AlignedBuf::try_with_capacity(wanted) else {
+                return Err(NTSTATUS(STATUS_NO_MEMORY));
+            };
+            *buf = fresh;
         }
         let mut returned = 0u32;
         let status = unsafe {
@@ -344,6 +379,54 @@ impl UnicodeString {
     }
 }
 
+/// A text `NtQueryObject` returns for `handle`: the object's name (class 1) or
+/// the name of its type (class 2). None when the query fails or the text does
+/// not lie within what it returned. A name query can block on a pipe or a
+/// device, so only the helper processes ask for one.
+pub(crate) fn object_text(handle: HANDLE, class: i32) -> Option<String> {
+    let mut buffer = AlignedBuf::with_capacity(1024);
+    for _ in 0..3 {
+        let mut needed = 0;
+        let status = unsafe {
+            NtQueryObject(
+                Some(handle),
+                OBJECT_INFORMATION_CLASS(class),
+                Some(buffer.as_mut_ptr()),
+                buffer.len() as u32,
+                Some(&mut needed),
+            )
+        };
+        if matches!(
+            status.0,
+            STATUS_INFO_LENGTH_MISMATCH | STATUS_BUFFER_TOO_SMALL | STATUS_BUFFER_OVERFLOW
+        ) {
+            if needed as usize <= buffer.len() || needed > 128 * 1024 {
+                return None;
+            }
+            buffer.grow_to(needed as usize);
+            continue;
+        }
+        if status.0 < 0 {
+            return None;
+        }
+        let text = unsafe { *buffer.as_ptr().cast::<UnicodeString>() };
+        if text.length == 0 {
+            return Some(String::new());
+        }
+        let start = text.buffer as usize;
+        let base = buffer.as_ptr() as usize;
+        if !text.length.is_multiple_of(2)
+            || !start.is_multiple_of(2)
+            || start < base
+            || start.checked_add(text.length as usize)? > base + buffer.len()
+        {
+            return None;
+        }
+        return Some(unsafe { text.to_string_lossy() });
+    }
+    None
+}
+
 #[repr(C)]
 pub struct SystemBasicProcessInformation {
     pub next: u32,
@@ -439,6 +522,7 @@ pub struct SystemProcessIdInformation {
 /// Upper bound for variable-size queries; the process list on a busy machine is
 /// a few MB, so anything beyond this means the call is failing for another reason.
 const MAX_QUERY_BYTES: usize = 64 * 1024 * 1024;
+const STATUS_NO_MEMORY: i32 = -1_073_741_801; // 0xC0000017
 
 /// Runs `NtQuerySystemInformation` for a variable-size class, growing `buf`
 /// to the size the kernel reports. Returns the number of bytes written.
@@ -452,11 +536,22 @@ pub fn query_system_information(
             NtQuerySystemInformation(class, buf.as_mut_ptr(), buf.len() as u32, &mut needed)
         };
         match status.0 {
-            STATUS_INFO_LENGTH_MISMATCH | STATUS_BUFFER_TOO_SMALL
-                if needed as usize > buf.len() && (needed as usize) < MAX_QUERY_BYTES =>
-            {
-                // The process list can grow between calls; leave headroom.
-                buf.grow_to(needed as usize + needed as usize / 8 + 16 * 1024);
+            STATUS_INFO_LENGTH_MISMATCH | STATUS_BUFFER_TOO_SMALL => {
+                let needed = needed as usize;
+                if needed > MAX_QUERY_BYTES || buf.len() >= MAX_QUERY_BYTES {
+                    return Err(status);
+                }
+                // The process list can grow between calls; leave headroom, or
+                // double when the kernel does not report a larger length.
+                let next = if needed > buf.len() {
+                    needed.saturating_add(needed / 8).saturating_add(16 * 1024)
+                } else {
+                    buf.len().max(64 * 1024).saturating_mul(2)
+                }
+                .min(MAX_QUERY_BYTES);
+                if next <= buf.len() || !buf.try_grow_to(next) {
+                    return Err(NTSTATUS(STATUS_NO_MEMORY));
+                }
             }
             s if s < 0 => return Err(status),
             _ => return Ok(needed as usize),

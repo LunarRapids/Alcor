@@ -777,42 +777,30 @@ impl Desktop {
                             cx,
                         ),
                     ))
-                    .child({
-                        let rtss_installed = crate::shell::alcor_rtss::detect_rtss_exe_cached(
-                            &settings.alcor.rtss.exe_path,
-                        )
-                        .is_some()
-                            || crate::shell::alcor_rtss::is_rtss_running();
-                        if rtss_installed {
-                            self.onboarding_row(
-                                label("onboarding.features.rtssTitle"),
-                                Some(label("onboarding.features.rtssHintReady")),
-                                self.toggle(
-                                    "onboarding-feat-rtss",
-                                    label("onboarding.features.rtssTitle"),
-                                    settings.alcor.rtss.enabled,
-                                    false,
-                                    |this, on, window, cx| {
+                    .child(self.onboarding_row(
+                        label("onboarding.features.gameTitle"),
+                        Some(label("onboarding.features.gameHint")),
+                        self.toggle(
+                            "onboarding-feat-game",
+                            label("onboarding.features.gameTitle"),
+                            settings.alcor.game_features_enabled,
+                            false,
+                            |this, on, window, cx| {
+                                this.send_alcor_update(
+                                    |a| {
+                                        a.game_features_enabled = on;
                                         if on {
-                                            crate::shell::alcor_rtss::reset_uac_cancelled();
+                                            a.game_features_hide_elsewhere = false;
                                         }
-                                        this.send_alcor_update(|a| a.rtss.enabled = on, window, cx);
                                     },
                                     window,
                                     cx,
-                                ),
-                            )
-                        } else {
-                            self.onboarding_row(
-                                label("onboarding.features.rtssTitle"),
-                                Some(label("onboarding.features.rtssHintMissing")),
-                                self.state_pill(
-                                    label("onboarding.features.rtssNotInstalled"),
-                                    "neutral",
-                                ),
-                            )
-                        }
-                    });
+                                );
+                            },
+                            window,
+                            cx,
+                        ),
+                    ));
             }
             "quicksetup" => {
                 let theme = settings.theme;
@@ -858,11 +846,10 @@ impl Desktop {
                     false,
                     move |this, index, window, cx| {
                         this.request(
-                            crate::app_command::AppCommand::SetTray {
+                            crate::app_command::AppCommand::SetTray(crate::settings::TrayPatch {
                                 icon: Some(looks[index].1),
-                                card: None,
-                                menu: None,
-                            },
+                                ..Default::default()
+                            }),
                             Some(Answer::Settings),
                             crate::app_command::RequestMeta::default(),
                             window,
@@ -1151,11 +1138,10 @@ impl Desktop {
                     false,
                     move |this, index, window, cx| {
                         this.request(
-                            crate::app_command::AppCommand::SetTray {
+                            crate::app_command::AppCommand::SetTray(crate::settings::TrayPatch {
                                 icon: Some(looks[index].1),
-                                card: None,
-                                menu: None,
-                            },
+                                ..Default::default()
+                            }),
                             Some(Answer::Settings),
                             crate::app_command::RequestMeta::default(),
                             window,

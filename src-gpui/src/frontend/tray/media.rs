@@ -306,7 +306,7 @@ impl Desktop {
                 next.media.place = place;
                 self.held.settings.settings.alcor = next.clone();
                 self.held.settings.settings.taskbar_monitor.place =
-                    alcor_app::settings::opposite_taskbar_place(place);
+                    Some(alcor_app::settings::opposite_taskbar_place(place));
                 self.request(
                     AppCommand::SetAlcorSettings(next),
                     Some(Answer::Settings),

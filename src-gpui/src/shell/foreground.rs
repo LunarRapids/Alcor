@@ -97,6 +97,10 @@ pub fn show_main(app: &Host) {
     super::hotkey::retry_failed(app);
 }
 
+pub fn show_main_at_page(app: &Host) {
+    show_main(app);
+}
+
 pub fn hide_main(window: &NativeWindow) {
     alcor_core::qos::set_main_window_visible(false);
     if let Ok(hwnd) = window.hwnd() {

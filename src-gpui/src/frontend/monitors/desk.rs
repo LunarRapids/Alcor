@@ -16,7 +16,15 @@ use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::rc::Rc;
 
+mod staging;
+
 pub(in crate::frontend) use alcor_view_logic::monitor_projection::{Curve, groups};
+pub(in crate::frontend) use staging::{Staging, desk_group_key, desk_value_key, stage};
+
+pub(in crate::frontend) fn custom_hsla([r, g, b]: [u8; 3]) -> Hsla {
+    gpui_kit::gpui::rgba((u32::from(r) << 24) | (u32::from(g) << 16) | (u32::from(b) << 8) | 0xFF)
+        .into()
+}
 
 pub(in crate::frontend) const PANEL_WIDTH_SINGLE: f32 = 352.;
 
@@ -36,10 +44,10 @@ pub(in crate::frontend) fn panel_width(_style: DeskStyle) -> f32 {
 pub(in crate::frontend) struct XboxExtras {
     pub cpu_model: String,
     /// Task-Manager-ordered `(reading_device_key, clean_model_name)` for each GPU.
-    pub gpu_devices: Vec<(String, String)>,
+    pub gpu_devices: std::sync::Arc<[(String, String)]>,
     /// `(reading_device_key, clean_model_name)` for each disk & NIC.
-    pub disk_devices: Vec<(String, String)>,
-    pub nic_devices: Vec<(String, String)>,
+    pub disk_devices: std::sync::Arc<[(String, String)]>,
+    pub nic_devices: std::sync::Arc<[(String, String)]>,
     pub main_gpu_key: String,
     pub has_battery: bool,
     pub battery_state: String,
@@ -335,6 +343,10 @@ pub(in crate::frontend) fn ground(
     ground_with_extras(None, p)
 }
 
+pub(in crate::frontend) fn editor_ground(_look: &DesktopMonitor, p: &Palette, _cx: &App) -> Hsla {
+    ground_with_extras(None, p)
+}
+
 pub(in crate::frontend) fn shorten_hw_name(raw: &str) -> String {
     let trimmed = raw
         .trim()
@@ -471,6 +483,7 @@ fn cat_of_metric(m: Metric) -> &'static str {
         | Metric::GpuClock
         | Metric::GpuPower
         | Metric::GpuFan => "gpu",
+        Metric::Npu => "npu",
         Metric::Memory | Metric::MemoryUsed | Metric::MemoryTemperature => "memory",
         Metric::Disk | Metric::DiskActive | Metric::DiskTemperature => "disk",
         Metric::Network => "network",
@@ -511,7 +524,9 @@ fn cat_title(cat: &str, extras: Option<&XboxExtras>) -> String {
 fn clean_metric_label(m: Metric) -> String {
     use crate::frontend::theme::label;
     match m {
-        Metric::Cpu | Metric::Gpu | Metric::Memory => label("components.alcor.desk.usage"),
+        Metric::Cpu | Metric::Gpu | Metric::Npu | Metric::Memory => {
+            label("components.alcor.desk.usage")
+        }
         Metric::CpuTemperature
         | Metric::MemoryTemperature
         | Metric::GpuTemperature

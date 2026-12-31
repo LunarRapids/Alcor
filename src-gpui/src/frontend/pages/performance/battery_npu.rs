@@ -1,6 +1,6 @@
 //! Battery and NPU performance detail views.
 use super::super::super::*;
-use super::{Device, HALF_MIN, MAIN_MIN, duration, missing, or_missing};
+use super::{Device, DevicePage, HALF_MIN, MAIN_MIN, duration, missing, or_missing};
 use charts::{ChartHeight, Line, Look, MetricFormat, Scale};
 
 /// Whole-percent utilization of an NPU, or `None` when no reading is available.
@@ -96,8 +96,19 @@ impl Desktop {
             return Vec::new();
         };
         let info = &battery.info;
+        // Record at most 1 daily battery health snapshot (fast-path = 1 atomic load).
+        alcor_app::battery_health::maybe_record_daily(
+            info.designed_capacity,
+            info.full_capacity,
+            info.cycle_count,
+        );
         let prefix = format!("hardware.batteries.{}", device.index);
         let state = battery.state;
+        let ac_deficit = alcor_app::battery_health::evaluate_ac_power_deficit(
+            alcor_core::qos::is_physical_ac_power(),
+            state,
+            battery.rate,
+        );
         let flow = label(if state == "charging" {
             "performance.battery.chargeRate"
         } else {
@@ -220,8 +231,17 @@ impl Desktop {
             .filter(|part| !part.is_empty())
             .collect::<Vec<_>>()
             .join(" ");
+        let page = self.hardware_page("batteryPage");
+        let head = self.perf_head(
+            label("performance.battery.title"),
+            Some(model),
+            Some(self.hardware_tabs("batteryPage", page, cx)),
+        );
+        if page == DevicePage::Details {
+            return vec![head, self.battery_details_view(battery, cx)];
+        }
         let mut out = vec![
-            self.perf_head(label("performance.battery.title"), Some(model), None),
+            head,
             self.chart_view(
                 "battery-level",
                 &[Line::new(format!("{prefix}.percent"), p.battery)],
@@ -263,6 +283,9 @@ impl Desktop {
             );
         }
         out.push(self.perf_stats(stats, rows, false, window));
+        if ac_deficit {
+            out.push(self.perf_note(label("performance.battery.acDeficitNote")));
+        }
         if let Some(health) = health.filter(|h| *h < 80.) {
             out.push(self.perf_note(tr!(
                 "performance.battery.wornNote",
@@ -270,5 +293,168 @@ impl Desktop {
             )));
         }
         out
+    }
+
+    fn battery_details_view(
+        &self,
+        battery: &alcor_core::hardware::BatteryStats,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let p = self.nav.palette;
+        let info = &battery.info;
+        let history = alcor_app::battery_health::load_history();
+        let cur_health = info
+            .full_capacity
+            .map(f64::from)
+            .zip(info.designed_capacity.map(f64::from))
+            .filter(|(f, d)| *f > 0. && *d > 0.)
+            .map(|(f, d)| (f / d * 100.0) as f32);
+
+        // Card 1: Battery health degradation history
+        let summary_line = match (history.first(), history.last()) {
+            (Some(first), Some(last)) if history.len() >= 2 => tr!(
+                "performance.battery.healthTrendSummary",
+                fromDate = first.date.clone(),
+                fromPct = format!("{:.1}", first.health_pct),
+                toPct = format!("{:.1}", last.health_pct),
+                days = history.len()
+            ),
+            _ => match cur_health {
+                Some(pct) => tr!(
+                    "performance.battery.healthSingleSummary",
+                    pct = format!("{pct:.1}")
+                ),
+                None => label("performance.battery.healthNoData"),
+            },
+        };
+
+        let trend_bars: AnyElement = if history.is_empty() {
+            div()
+                .py(px(8.))
+                .text_size(theme::font(12.))
+                .text_color(p.muted)
+                .child(label("performance.battery.healthEmpty"))
+                .into_any_element()
+        } else {
+            let slice_start = history.len().saturating_sub(30);
+            let recent = &history[slice_start..];
+            let min_pct = recent
+                .iter()
+                .map(|pt| pt.health_pct)
+                .fold(100.0f32, f32::min)
+                .min(85.0);
+            let max_pct = recent
+                .iter()
+                .map(|pt| pt.health_pct)
+                .fold(100.0f32, f32::max)
+                .max(min_pct + 5.0);
+            let span = (max_pct - min_pct).max(1.0);
+            let bar_row = div()
+                .w_full()
+                .h(px(72.))
+                .px(px(8.))
+                .py(px(6.))
+                .rounded(px(6.))
+                .border_1()
+                .border_color(p.stroke)
+                .bg(p.background)
+                .flex()
+                .items_end()
+                .gap(px(3.))
+                .children(recent.iter().map(|pt| {
+                    let frac = ((pt.health_pct - min_pct) / span).clamp(0.12, 1.0);
+                    let h = (frac * 54.0).max(6.0);
+                    let color = if pt.health_pct < 80.0 {
+                        p.danger
+                    } else {
+                        p.battery
+                    };
+                    div()
+                        .flex_1()
+                        .min_w(px(4.))
+                        .h(px(h))
+                        .rounded_t(px(2.))
+                        .bg(color.opacity(0.82))
+                }));
+            let axis_row = div()
+                .w_full()
+                .flex()
+                .items_center()
+                .justify_between()
+                .text_size(theme::font(11.))
+                .text_color(p.muted)
+                .child(recent.first().map(|pt| pt.date.clone()).unwrap_or_default())
+                .child(recent.last().map(|pt| pt.date.clone()).unwrap_or_default());
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .child(bar_row)
+                .child(axis_row)
+                .into_any_element()
+        };
+
+        let cap_meta = div()
+            .flex()
+            .flex_wrap()
+            .gap(px(16.))
+            .text_size(theme::font(12.))
+            .text_color(p.muted)
+            .child(format!(
+                "{} {}",
+                label("performance.battery.designCapacity"),
+                watt_hours(info.designed_capacity)
+            ))
+            .child(format!(
+                "{} {}",
+                label("performance.battery.fullCapacity"),
+                watt_hours(info.full_capacity)
+            ))
+            .when_some(info.cycle_count.filter(|&c| c > 0), |d, c| {
+                d.child(format!("{} {c}", label("performance.battery.cycles")))
+            });
+
+        let health_card = div()
+            .p(px(14.))
+            .rounded(px(8.))
+            .border_1()
+            .border_color(p.stroke)
+            .bg(p.layer)
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(3.))
+                    .child(
+                        div()
+                            .text_size(theme::font(13.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(p.ink)
+                            .child(label("performance.battery.healthHistoryTitle")),
+                    )
+                    .child(
+                        div()
+                            .text_size(theme::font(12.))
+                            .text_color(p.muted)
+                            .child(summary_line),
+                    ),
+            )
+            .child(cap_meta)
+            .child(trend_bars);
+
+        let sleep_card = self.sleep_sessions_card(true, cx);
+
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .pb(px(18.))
+            .child(health_card)
+            .child(sleep_card)
+            .into_any_element()
     }
 }

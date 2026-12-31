@@ -79,7 +79,9 @@
       "screenshotFailedReason": "Screenshot failed: {reason}",
       "batteryReplay": "On battery, Instant Replay active",
       "stopReplayBtn": "Turn off",
-      "dismissToday": "Dismiss today"
+      "dismissToday": "Dismiss today",
+      "micMuted": "Recording microphone muted",
+      "micUnmuted": "Recording microphone unmuted"
     },
     "reason": {
       "noEncoder": "Hardware encoder unavailable",
@@ -239,7 +241,8 @@
       "unavailable": "Search is temporarily unavailable",
       "serviceOutdated": "The privileged service doesn't support handle searches, so update the service; local search results are shown",
       "serviceUnavailable": "The privileged service is unavailable, so local search results are shown: {error}"
-    }
+    },
+    "clientMismatch": "The privileged service could not verify this copy of Alcor. Update the service from this copy."
   },
   "taskManager": {
     "alertTitle": "Alcor Task Manager Replacement",
@@ -365,7 +368,13 @@
     "deviceDisabled": "The PawnIO device is disabled in Windows. Kernel sensors remain off. Enable PawnIO in Device Manager and try again.",
     "cancelled": "Administrator permission was canceled; kernel sensors remain off.",
     "startTimeout": "Timed out waiting for PawnIO to become ready. Kernel sensors remain off. Check the driver device status or system messages and try again.",
-    "reboot": "A Windows restart is required to finish configuring the PawnIO device. Restart Windows, then enable kernel sensors again."
+    "reboot": "A Windows restart is required to finish configuring the PawnIO device. Restart Windows, then enable kernel sensors again.",
+    "storeImageMissing": "PawnIO.sys is missing from the PawnIO package in the Windows Driver Store. Follow the troubleshooting guide to remove the damaged package, then turn on kernel sensors again.",
+    "driverLoadFailed": "Windows could not load the PawnIO driver (Device Manager Code 39). Check the device status and events for PawnIO in Device Manager, then follow the troubleshooting guide.",
+    "installConflict": "PawnIO installation records conflict. Uninstall PawnIO from Installed apps in Windows, reinstall it from the official PawnIO website, then try again.",
+    "newerInstalled": "Windows has a newer version of PawnIO registered. Repair it with the official installer for that version or a later one, then try again.",
+    "missingDriverImage": "The driver file registered for the PawnIO service does not exist. Enabling was stopped. Security software may have quarantined the file, or another program may have deleted it; restore the file in security software, or uninstall and reinstall PawnIO with the official installer, then enable kernel sensors again.",
+    "missingDriverImagePath": "The driver file “{path}” registered for the PawnIO service does not exist. Enabling was stopped. Security software may have quarantined the file, or another program may have deleted it; restore the file in security software, or uninstall and reinstall PawnIO with the official installer, then enable kernel sensors again."
   },
   "admin": {
     "development": "Persistent administrator authorization is unavailable with development hot reload. Use a release build.",
@@ -387,9 +396,47 @@
     "evTdr4101": "Display 4101 (Display driver stopped responding and recovered)",
     "evWhea": "{provider} {id} (Hardware error report WHEA)",
     "evDisk": "{provider} {id} (Storage controller timeout or retry)",
-    "aiPrompt": "This diagnostic archive was exported by Alcor Fault Trace (user paths redacted).\nInspect timeline.jsonl, config_snapshot.json, windows_events.json, minidumps_index.json, and self_diagnostics.json to diagnose the fault:\n\nRequirements:\n1. Establish the exact timeline focusing on 5s, 30s, 5m, and 30m before the incident.\n2. Cross-validate CPU/GPU temps, power, VRAM, memory commit, disk latency, Windows events, and config diffs.\n3. Distinguish app crash, GPU TDR, BSOD, hard freeze, and sudden power loss; separate root cause from forced-reboot side effects (e.g. Kernel-Power 41).\n4. Rank candidate causes by evidence strength with supporting and counter-evidence.\n5. Recommend concrete single-variable verification steps.\n6. Conclude with confirmed facts, top suspects, ruled-out areas, and the best next check.\n"
+    "aiPrompt": "This diagnostic archive was exported by Alcor Fault Trace (user paths redacted).\nInspect timeline.jsonl, config_snapshot.json, windows_events.json, minidumps_index.json, and self_diagnostics.json to diagnose the fault:\n\nRequirements:\n1. Establish the exact timeline focusing on 5s, 30s, 5m, and 30m before the incident.\n2. Cross-validate CPU/GPU temps, power, VRAM, memory commit, disk latency, Windows events, and config diffs.\n3. Distinguish app crash, GPU TDR, BSOD, hard freeze, and sudden power loss; separate root cause from forced-reboot side effects (e.g. Kernel-Power 41).\n4. Rank candidate causes by evidence strength with supporting and counter-evidence.\n5. Recommend concrete single-variable verification steps.\n6. Conclude with confirmed facts, top suspects, ruled-out areas, and the best next check.\n",
+    "evUsb": "USB device or hub reset ({provider} #{id})",
+    "evBluetooth": "Bluetooth adapter reset or disconnect ({provider} #{id})"
   },
   "stutterTrace": {
     "aiPrompt": "This diagnostic archive was exported by Alcor Game Stutter Trace (user paths redacted).\nInspect stutter_events.json, config_snapshot.json, and windows_events.json to diagnose game stutters:\n\nRequirements:\n1. Align relative timestamps across sessions (sinceBootSecs / sinceLaunchSecs / sinceGameEnteredSecs) to check for periodic patterns.\n2. Compare frametime spikes, per-core CPU peaks, GPU/VRAM pressure, disk activity, background culprits, and driver DPC/ISR spikes.\n3. Compare stutter count, peak frametime, and 1% Low across experimentTag values.\n4. Rank likely causes by evidence strength and suggest single-variable next steps.\n"
+  },
+  "sleepDiag": {
+    "wakePowerButton": "Power button",
+    "wakeLid": "Lid opened",
+    "wakeInput": "Input device (keyboard/mouse/touch)",
+    "wakePowerChange": "AC power change",
+    "wakeMaintenance": "Scheduled maintenance wake",
+    "wakeNetwork": "Wake on LAN / Network",
+    "wakeUpdate": "Windows Update / Background task",
+    "wakeRtc": "RTC timer wake",
+    "wakeUsb": "USB / Peripheral device",
+    "wakeBattery": "Charging / Battery protection",
+    "wakeSensor": "Biometric / Sensor",
+    "wakeSystem": "System event",
+    "wakeFixedHardware": "Fixed hardware (lid/power)",
+    "wakeDevice": "Hardware device",
+    "wakeTimer": "Wake timer",
+    "wakeHibernate": "Resume from Hibernate (S4)",
+    "wakeUnknown": "Unknown wake source"
+  },
+  "security": {
+    "target": {
+      "service": "Privileged service",
+      "driver": "PawnIO driver"
+    },
+    "unsafePath": {
+      "general": "{target}: the protected folder's owner, permissions or links are unsafe; operation stopped.",
+      "writable": "{target}: the folder “{path}” allows non-administrator accounts to write or modify it; operation stopped. Restore default permissions and try again.",
+      "owner": "{target}: the folder “{path}” is not owned by SYSTEM, Administrators or TrustedInstaller; operation stopped. Restore the default owner and try again.",
+      "link": "{target}: the path “{path}” is a symbolic link or directory junction; operation stopped.",
+      "permissions": "{target}: the folder “{path}” lacks valid security permissions; operation stopped. Have an administrator restore permissions and try again.",
+      "itemWritable": "{target}: files or subfolders in “{path}” allow non-administrator accounts to write or modify them; operation stopped. Have an administrator restore permissions and try again.",
+      "itemOwner": "{target}: files or subfolders in “{path}” are not owned by SYSTEM, Administrators or TrustedInstaller; operation stopped. Have an administrator restore the owner and try again.",
+      "itemLink": "{target}: the folder “{path}” contains a symbolic link or directory junction; operation stopped.",
+      "itemPermissions": "{target}: files or subfolders in “{path}” lack valid security permissions; operation stopped. Have an administrator restore permissions and try again."
+    }
   }
 }

@@ -2,7 +2,7 @@
 //! rests on the reading: its device's main value with three more figures
 //! (`summary`), and the applications that use the device the most
 //! (`busiest_of`), the processes of each together as the processes page
-//! groups them (`model::application_key`), the other processes summed up
+//! groups them (`model::AppKeys`), the other processes summed up
 //! below.
 
 use std::collections::HashMap;
@@ -14,6 +14,7 @@ use alcor_core::{ProcessBirthMs, ProcessRow, Snapshot};
 use crate::gpu_usage::{self, EngineUsage, GpuUsage};
 use crate::model;
 use crate::monitor_projection::{self, Gauge};
+use crate::sensor_gap::SensorGap;
 use crate::units::{self, ByteUnit, ByteUnitExt, GIGA};
 
 /// The device a card tells about.
@@ -22,13 +23,15 @@ pub enum Device {
     Cpu,
     Memory,
     Gpu,
+    Npu,
     Disk,
     Network,
     Battery,
 }
 
 impl Device {
-    /// The card a reading opens: its device's. Uptime and frametime have none.
+    /// The card a reading opens: its device's. A battery's charge, a
+    /// motherboard fan and the time since Windows started have none.
     pub fn of(metric: Metric) -> Option<Self> {
         Some(match metric {
             Metric::Cpu | Metric::CpuTemperature | Metric::CpuClock | Metric::CpuPower => Self::Cpu,
@@ -41,10 +44,13 @@ impl Device {
             | Metric::GpuClock
             | Metric::GpuPower
             | Metric::GpuFan => Self::Gpu,
+            Metric::Npu => Self::Npu,
             Metric::Disk | Metric::DiskActive | Metric::DiskTemperature => Self::Disk,
             Metric::Network => Self::Network,
             Metric::Battery | Metric::BatteryPower | Metric::BatteryRemaining => Self::Battery,
-            Metric::BoardFan | Metric::Uptime | Metric::Clock | Metric::Frametime => return None,
+            Metric::BoardFan | Metric::Uptime | Metric::Clock | Metric::Frametime => {
+                return None;
+            }
         })
     }
 
@@ -54,6 +60,7 @@ impl Device {
             Self::Cpu => "cpu",
             Self::Memory => "memory",
             Self::Gpu => "gpu",
+            Self::Npu => "npu",
             Self::Disk => "disk",
             Self::Network => "network",
             Self::Battery => "battery",
@@ -73,12 +80,13 @@ impl Device {
     }
 
     /// The reading it shows large: its load, a disk's active time, a
-    /// network's rates, or battery charge.
+    /// network's rates.
     pub fn main(self) -> Metric {
         match self {
             Self::Cpu => Metric::Cpu,
             Self::Memory => Metric::Memory,
             Self::Gpu => Metric::Gpu,
+            Self::Npu => Metric::Npu,
             Self::Disk => Metric::DiskActive,
             Self::Network => Metric::Network,
             Self::Battery => Metric::Battery,
@@ -92,7 +100,7 @@ impl Device {
         match self {
             Self::Cpu => Some([f64::from(p.cpu), 0.]),
             Self::Memory => Some([p.private_ws as f64, 0.]),
-            Self::Gpu => None,
+            Self::Gpu | Self::Npu => None,
             Self::Disk => match (p.disk_read, p.disk_write) {
                 (None, None) => None,
                 (read, write) => Some([read.unwrap_or(0) as f64, write.unwrap_or(0) as f64]),
@@ -113,9 +121,11 @@ impl Device {
 /// together.
 #[derive(Clone, Debug, PartialEq)]
 pub struct App {
-    /// Its processes' key (`model::application_key`): those that ending it
+    /// Its processes' key (`model::AppKeys`): those that ending it
     /// ends.
     pub key: String,
+    /// The name and icon of the process its row on the processes page goes
+    /// by (`model::lead_order`).
     pub name: String,
     /// How many processes it has.
     pub count: usize,
@@ -129,11 +139,11 @@ pub struct App {
     pub figures: [f64; 2],
     /// Its part of the first application's figures, 0–1: the bar under it.
     pub share: f64,
-    /// Its busiest process, whose icon it shows and which its actions
-    /// take.
+    /// Its busiest process, which its actions take.
     pub pid: u32,
     pub create_time: ProcessBirthMs,
     pub icon: Option<u32>,
+    pub icon_source: crate::process_icon::Source,
     pub path: Option<Arc<str>>,
 }
 
@@ -152,17 +162,34 @@ pub struct Busiest {
     /// No process tells what it takes (a disk's, without per-process
     /// counters).
     pub unknown: bool,
+    /// The figures are dedicated GPU memory in bytes, not the engines'
+    /// share: the card of the GPU memory reading (issue #525).
+    pub memory: bool,
 }
 
 /// The `count` applications using `reading`'s device the most in
 /// `snapshot` (`busiest`): of a GPU, only its own engines, none of one no
-/// longer there; of the network, unknown without per-process counters.
+/// longer there; of the GPU memory reading, by dedicated GPU memory; of the
+/// network, unknown without per-process counters.
 pub fn busiest_of(snapshot: &Snapshot, reading: &Reading, device: Device, count: usize) -> Busiest {
     match device {
         Device::Network if !snapshot.process_network => Busiest {
             unknown: true,
             ..Busiest::default()
         },
+        // A process's dedicated memory is its total over every adapter:
+        // Windows does not split it by GPU.
+        Device::Gpu if reading.metric == Metric::GpuMemory => {
+            gpu_memory_busiest(&snapshot.processes, count)
+        }
+        Device::Npu => {
+            let Some(n) = monitor_projection::selected_npu(snapshot, reading.device.as_deref())
+            else {
+                return Busiest::default();
+            };
+            let luid = n.id.parse().ok();
+            neural_busiest(&snapshot.processes, luid, count)
+        }
         Device::Gpu => {
             let gpus = &snapshot.hardware.gpus;
             let place = match &reading.device {
@@ -198,9 +225,37 @@ pub fn busiest_of(snapshot: &Snapshot, reading: &Reading, device: Device, count:
 /// busiest first, and how many other processes use it and how much. The
 /// idle processor's process counts for none.
 pub fn busiest(processes: &[ProcessRow], device: Device, count: usize) -> Busiest {
+    if device == Device::Npu {
+        return neural_busiest(processes, None, count);
+    }
     if device == Device::Gpu {
         return gpu_busiest(processes, None, count);
     }
+    ranked(processes, |p| device.figures(p), device.most(), count)
+}
+
+/// The `count` applications among `processes` holding the most dedicated
+/// GPU memory, in bytes.
+pub fn gpu_memory_busiest(processes: &[ProcessRow], count: usize) -> Busiest {
+    Busiest {
+        memory: true,
+        ..ranked(
+            processes,
+            |p| p.gpu_dedicated.map(|bytes| [bytes as f64, 0.]),
+            None,
+            count,
+        )
+    }
+}
+
+/// The `count` applications whose processes' `figures` add up the most,
+/// each capped at `most`.
+fn ranked(
+    processes: &[ProcessRow],
+    figures_of: impl Fn(&ProcessRow) -> Option<[f64; 2]>,
+    most: Option<f64>,
+    count: usize,
+) -> Busiest {
     struct Group<'a> {
         figures: [f64; 2],
         processes: usize,
@@ -209,16 +264,19 @@ pub fn busiest(processes: &[ProcessRow], device: Device, count: usize) -> Busies
         ready: bool,
         top: &'a ProcessRow,
         top_total: f64,
+        /// The process that names it (`model::lead_order`).
+        lead: &'a ProcessRow,
     }
     let mut known = false;
     let mut groups: HashMap<String, Group> = HashMap::new();
-    for p in processes.iter().filter(|p| p.pid > 0) {
-        let figures = device.figures(p);
+    let keys = model::AppKeys::of(processes);
+    for (index, p) in processes.iter().enumerate().filter(|(_, p)| p.pid > 0) {
+        let figures = figures_of(p);
         known |= figures.is_some();
         let figures = figures.unwrap_or_default();
         let total = figures[0] + figures[1];
         let group = groups
-            .entry(model::application_key(p))
+            .entry(keys.get(index).to_owned())
             .or_insert_with(|| Group {
                 figures: [0.; 2],
                 processes: 0,
@@ -226,7 +284,11 @@ pub fn busiest(processes: &[ProcessRow], device: Device, count: usize) -> Busies
                 ready: true,
                 top: p,
                 top_total: f64::NEG_INFINITY,
+                lead: p,
             });
+        if model::lead_order(p) < model::lead_order(group.lead) {
+            group.lead = p;
+        }
         group.figures[0] += figures[0];
         group.figures[1] += figures[1];
         group.processes += 1;
@@ -261,13 +323,13 @@ pub fn busiest(processes: &[ProcessRow], device: Device, count: usize) -> Busies
         .iter()
         .map(|(key, group)| {
             let p = group.top;
-            let figures = match device.most() {
+            let figures = match most {
                 Some(most) => [group.figures[0].min(most), group.figures[1]],
                 None => group.figures,
             };
             App {
                 key: key.clone(),
-                name: model::title(p),
+                name: model::title(group.lead),
                 count: group.processes,
                 ready: group.ready,
                 engine: None,
@@ -279,7 +341,8 @@ pub fn busiest(processes: &[ProcessRow], device: Device, count: usize) -> Busies
                 },
                 pid: p.pid,
                 create_time: p.create_time,
-                icon: p.icon,
+                icon: group.lead.icon,
+                icon_source: crate::process_icon::Source::of(group.lead),
                 path: p.path.clone(),
             }
         })
@@ -296,7 +359,7 @@ pub fn busiest(processes: &[ProcessRow], device: Device, count: usize) -> Busies
                 ],
             })
         })
-        .map(|rest| match device.most() {
+        .map(|rest| match most {
             Some(most) => Rest {
                 figures: [rest.figures[0].min(most), rest.figures[1]],
                 ..rest
@@ -307,6 +370,7 @@ pub fn busiest(processes: &[ProcessRow], device: Device, count: usize) -> Busies
         apps,
         rest,
         unknown: false,
+        memory: false,
     }
 }
 
@@ -352,10 +416,29 @@ impl Adapter {
 /// share is that of its busiest engine with its processes' work on each
 /// engine added up (`gpu_usage::aggregate`), as the processes page groups it.
 fn gpu_busiest(processes: &[ProcessRow], adapter: Option<&Adapter>, count: usize) -> Busiest {
+    engine_busiest(processes, count, |p| {
+        adapter.map_or_else(|| GpuUsage::of_process(p), |gpu| gpu.usage(p))
+    })
+}
+
+fn neural_busiest(processes: &[ProcessRow], luid: Option<u64>, count: usize) -> Busiest {
+    let mut ranked = engine_busiest(processes, count, |p| {
+        GpuUsage::of_npu(p, luid).unwrap_or_default()
+    });
+    ranked.unknown = !processes.iter().any(|p| p.npu.is_some());
+    ranked
+}
+
+fn engine_busiest(
+    processes: &[ProcessRow],
+    count: usize,
+    usage_of: impl Fn(&ProcessRow) -> GpuUsage,
+) -> Busiest {
     let mut members = HashMap::<String, Vec<&ProcessRow>>::new();
-    for p in processes.iter().filter(|p| p.pid > 0) {
+    let keys = model::AppKeys::of(processes);
+    for (index, p) in processes.iter().enumerate().filter(|(_, p)| p.pid > 0) {
         members
-            .entry(model::application_key(p))
+            .entry(keys.get(index).to_owned())
             .or_default()
             .push(p);
     }
@@ -367,7 +450,7 @@ fn gpu_busiest(processes: &[ProcessRow], adapter: Option<&Adapter>, count: usize
         let mut peak = 0.;
         let mut using = 0;
         let usage = gpu_usage::aggregate(members.iter().map(|&p| {
-            let own = adapter.map_or_else(|| GpuUsage::of_process(p), |gpu| gpu.usage(p));
+            let own = usage_of(p);
             let usage = gpu_usage::aggregate([own]);
             if usage.gpu > peak {
                 top = Some(p);
@@ -377,9 +460,14 @@ fn gpu_busiest(processes: &[ProcessRow], adapter: Option<&Adapter>, count: usize
             usage
         }));
         let Some(p) = top else { continue };
+        let lead = members
+            .iter()
+            .copied()
+            .min_by_key(|m| model::lead_order(m))
+            .unwrap_or(p);
         let app = App {
             key,
-            name: model::title(p),
+            name: model::title(lead),
             count: members.len(),
             ready: members.iter().all(|p| p.create_time.0 >= 0),
             engine: usage.engine.as_deref().map(|engine| {
@@ -392,7 +480,8 @@ fn gpu_busiest(processes: &[ProcessRow], adapter: Option<&Adapter>, count: usize
             share: 0.,
             pid: p.pid,
             create_time: p.create_time,
-            icon: p.icon,
+            icon: lead.icon,
+            icon_source: crate::process_icon::Source::of(lead),
             path: p.path.clone(),
         };
         groups.push((app, usage, using));
@@ -422,6 +511,7 @@ fn gpu_busiest(processes: &[ProcessRow], adapter: Option<&Adapter>, count: usize
             .collect(),
         rest,
         unknown: false,
+        memory: false,
     }
 }
 
@@ -431,6 +521,8 @@ fn gpu_busiest(processes: &[ProcessRow], adapter: Option<&Adapter>, count: usize
 pub struct Stat {
     pub name: &'static str,
     pub value: String,
+    /// `value` says why there is none (`monitor_projection::Part::quiet`).
+    pub quiet: bool,
 }
 
 /// What a card shows of its device: what tells the device apart (its
@@ -444,22 +536,24 @@ pub struct Summary {
     /// "memory", "gpu:…", "disk:…" or "nic:…"; the processor's for a GPU or
     /// disk no longer there, none for a network adapter no longer there.
     pub page: String,
+    /// Why the processor's temperature is missing, on its card: what the
+    /// card says under its figures, with the way to the setting.
+    pub sensors: Option<SensorGap>,
 }
 
 /// What `reading`'s card shows of `device` in `snapshot`: rates in bits
 /// when `bits`, levels by `thresholds`. A disk's or a connection's reading
-/// without a device of its own tells of the busiest.
+/// without a device of its own tells of the busiest. `gap` is why a value
+/// only the kernel sensors give is missing (`SensorGap::for_missing`).
 pub fn summary(
     snapshot: &Snapshot,
     reading: &Reading,
     device: Device,
     bits: bool,
     thresholds: &Thresholds,
+    gap: Option<SensorGap>,
 ) -> Summary {
-    let at = |metric: Metric| Reading {
-        metric,
-        device: reading.device.clone(),
-    };
+    let at = |metric: Metric| Reading::of(metric, reading.device.clone());
     let missing = || alcor_core::i18n::text("format.missing");
     let units = ByteUnit::current();
     let gigabytes = |bytes: u64| units.figure(bytes as f64, GIGA, 1);
@@ -470,20 +564,36 @@ pub fn summary(
             Device::Memory => &[Metric::MemoryUsed],
             Device::Gpu => &[Metric::GpuTemperature, Metric::GpuPower],
             Device::Disk => &[Metric::Disk, Metric::DiskTemperature],
-            Device::Network => &[],
+            Device::Network | Device::Npu => &[],
             Device::Battery => &[Metric::BatteryPower, Metric::BatteryRemaining],
         }
         .iter()
         .map(|metric| at(*metric)),
     );
     let mut gauges = monitor_projection::gauges(Some(snapshot), &readings, bits, thresholds);
+    monitor_projection::mark_sensor_gaps(&mut gauges, Some(snapshot), gap);
     let text = |gauge: &Gauge, part: usize| {
         gauge
             .parts
             .get(part)
             .map_or_else(missing, |part| part.text.clone())
     };
-    let stat = |name, value| Stat { name, value };
+    let quiet = |gauge: &Gauge| gauge.parts.first().is_some_and(|part| part.quiet);
+    let stat = |name, value| Stat {
+        name,
+        value,
+        quiet: false,
+    };
+    // A gauge's value, or why it has none.
+    let shown = |name, gauge: &Gauge| Stat {
+        name,
+        value: text(gauge, 0),
+        quiet: quiet(gauge),
+    };
+    let sensors = match device {
+        Device::Cpu => gap.filter(|_| quiet(&gauges[1])),
+        _ => None,
+    };
     let hardware = &snapshot.hardware;
     let system = &snapshot.system;
     let page = |id: Option<String>| id.unwrap_or_else(|| "cpu".into());
@@ -491,9 +601,9 @@ pub fn summary(
         Device::Cpu => (
             hardware.cpu.name.trim().to_owned(),
             vec![
-                stat("temperature", text(&gauges[1], 0)),
+                shown("temperature", &gauges[1]),
                 stat("clock", text(&gauges[2], 0)),
-                stat("power", text(&gauges[3], 0)),
+                shown("power", &gauges[3]),
             ],
             page(None),
         ),
@@ -524,6 +634,14 @@ pub fn summary(
             ],
             "memory".into(),
         ),
+        Device::Npu => {
+            let n = monitor_projection::selected_npu(snapshot, reading.device.as_deref());
+            (
+                n.map(|n| n.name.clone()).unwrap_or_default(),
+                Vec::new(),
+                page(n.map(|n| format!("npu:{}", n.id))),
+            )
+        }
         Device::Gpu => {
             let gpus = monitor_projection::devices(Some(snapshot), "gpu");
             let key = reading
@@ -547,7 +665,7 @@ pub fn summary(
                 gpu.map(|gpu| gpu.info.name.trim().to_owned())
                     .unwrap_or_default(),
                 vec![
-                    stat("temperature", text(&gauges[1], 0)),
+                    shown("temperature", &gauges[1]),
                     stat("memory", memory),
                     stat("power", text(&gauges[2], 0)),
                 ],
@@ -616,6 +734,7 @@ pub fn summary(
                         .to_vec(),
                     main: gauges.swap_remove(0),
                     page: String::new(),
+                    sensors: None,
                 };
             }
             // Of all connections, the busiest tells its kind and speed.
@@ -666,9 +785,10 @@ pub fn summary(
                 .unwrap_or_default();
             let health = bat
                 .and_then(|b| match (b.info.designed_capacity, b.info.full_capacity) {
-                    (Some(d), Some(f)) if d > 0 => {
-                        Some(format!("{:.0}%", (f64::from(f) / f64::from(d) * 100.0).clamp(0.0, 100.0)))
-                    }
+                    (Some(d), Some(f)) if d > 0 => Some(format!(
+                        "{:.0}%",
+                        (f64::from(f) / f64::from(d) * 100.0).clamp(0.0, 100.0)
+                    )),
                     _ => None,
                 })
                 .unwrap_or_else(missing);
@@ -688,6 +808,7 @@ pub fn summary(
         main: gauges.swap_remove(0),
         stats,
         page,
+        sensors,
     }
 }
 
@@ -779,8 +900,9 @@ mod tests {
                 r"C:\Apps\chrome.exe",
                 json!({"cpu": 3., "description": "Browser"}),
             ),
-            process(2, r"C:\Apps\chrome.exe", json!({"cpu": 6.})),
-            process(3, r"C:\Apps\chrome.exe", json!({"cpu": 0.})),
+            // The browser's children.
+            process(2, r"C:\Apps\chrome.exe", json!({"cpu": 6., "ppid": 1})),
+            process(3, r"C:\Apps\chrome.exe", json!({"cpu": 0., "ppid": 1})),
             process(4, r"C:\Tools\rustc.exe", json!({"cpu": 25.5})),
             process(5, r"C:\Apps\code.exe", json!({"cpu": 4.})),
             process(6, r"C:\Apps\teams.exe", json!({"cpu": 1.})),
@@ -793,13 +915,14 @@ mod tests {
             .iter()
             .map(|app| app.name.as_str())
             .collect::<Vec<_>>();
-        assert_eq!(names, ["rustc.exe", "chrome.exe"]);
+        // Named as its row on the processes page: by its first process.
+        assert_eq!(names, ["rustc.exe", "Browser"]);
         let chrome = &top.apps[1];
         assert_eq!((chrome.count, chrome.figures), (3, [9., 0.]));
         // Ending it ends all three.
-        assert_eq!(chrome.key, crate::model::application_key(&list[3]));
+        assert_eq!(chrome.key, crate::model::app_key(&list, &list[3]));
         assert!(chrome.ready);
-        // Acting on its busiest process, by which it is named.
+        // Acting on its busiest process.
         assert_eq!(chrome.pid, 2);
         assert!((chrome.share - 9. / 25.5).abs() < 1e-9);
         assert_eq!(top.apps[0].share, 1.);
@@ -821,6 +944,46 @@ mod tests {
             json!({"cpu": 1., "createTime": -1}),
         )]);
         assert!(!busiest(&early, Device::Cpu, 5).apps[0].ready);
+    }
+
+    #[test]
+    fn a_packaged_app_goes_by_the_app_not_its_busier_service() {
+        let package = json!({"package": "Contoso.Notes_1.0.0.0_x64__8wekyb3d8bbwe"});
+        let app = json!({
+            "package": "Contoso.Notes_1.0.0.0_x64__8wekyb3d8bbwe",
+            "appId": "Contoso.Notes_8wekyb3d8bbwe!App",
+        });
+        let with = |mut value: Value, extra: &Value| {
+            value
+                .as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            value
+        };
+        let list = processes(&[
+            // Started before the app, and the busier.
+            with(
+                process(1, r"C:\Apps\service.exe", json!({"cpu": 5., "icon": 7})),
+                &package,
+            ),
+            with(
+                process(
+                    2,
+                    r"C:\Apps\notes.exe",
+                    json!({"cpu": 1., "description": "Notes", "listedApp": true, "icon": 3}),
+                ),
+                &app,
+            ),
+        ]);
+        let notes = &busiest(&list, Device::Cpu, 1).apps[0];
+        assert_eq!((notes.name.as_str(), notes.count), ("Notes", 2));
+        assert_eq!(notes.icon, Some(3));
+        assert_eq!(notes.pid, 1);
+        let mut gpu = list.clone();
+        gpu[0].gpu = 30.;
+        gpu[1].gpu = 2.;
+        let notes = &busiest(&gpu, Device::Gpu, 1).apps[0];
+        assert_eq!((notes.name.as_str(), notes.icon), ("Notes", Some(3)));
     }
 
     #[test]
@@ -884,6 +1047,38 @@ mod tests {
     }
 
     #[test]
+    fn the_gpu_memory_card_ranks_by_dedicated_memory() {
+        const MIB: u64 = 1 << 20;
+        let snapshot = Snapshot {
+            processes: processes(&[
+                // Busy engines, little memory.
+                process(
+                    1,
+                    r"C:\Apps\game.exe",
+                    json!({"gpu": 90., "gpuDedicated": 100 * MIB}),
+                ),
+                process(
+                    2,
+                    r"C:\Apps\model.exe",
+                    json!({"gpu": 0., "gpuDedicated": 600 * MIB}),
+                ),
+                process(3, r"C:\Apps\worker.exe", json!({"gpuDedicated": 400 * MIB})),
+                process(4, r"C:\Apps\idle.exe", json!({})),
+            ]),
+            ..Snapshot::default()
+        };
+        let ranked = busiest_of(&snapshot, &Reading::from(Metric::GpuMemory), Device::Gpu, 1);
+        assert!(ranked.memory);
+        assert_eq!((ranked.apps[0].pid, ranked.apps[0].count), (2, 1));
+        assert_eq!(ranked.apps[0].figures, [(600 * MIB) as f64, 0.]);
+        assert_eq!(ranked.apps[0].engine, None);
+        let rest = ranked.rest.unwrap();
+        assert_eq!((rest.count, rest.figures[0]), (2, (500 * MIB) as f64));
+        // The utilization reading of the same GPU keeps its engines' order.
+        assert!(!busiest_of(&snapshot, &Reading::from(Metric::Gpu), Device::Gpu, 1).memory);
+    }
+
+    #[test]
     fn an_applications_gpu_share_is_its_busiest_engine() {
         let row = |pid: u32, path: &str, node: &str, engine: &str, util: f64| {
             process(
@@ -938,10 +1133,10 @@ mod tests {
                     {"id": "2:0:0", "name": "GPU 1 - 3D", "util": 80}]}),
             ),
         ]);
-        let first = Reading {
-            metric: Metric::Gpu,
-            device: Some(monitor_projection::gpu_key(&snapshot.hardware.gpus[0].info)),
-        };
+        let first = Reading::of(
+            Metric::Gpu,
+            Some(monitor_projection::gpu_key(&snapshot.hardware.gpus[0].info)),
+        );
         let ranked = busiest_of(&snapshot, &first, Device::Gpu, 5);
         assert_eq!(ranked.apps.len(), 1);
         assert_eq!((ranked.apps[0].pid, ranked.apps[0].figures), (1, [20., 0.]));
@@ -973,10 +1168,7 @@ mod tests {
                       "linkSpeed": 1000000000}, "rx": 1200}
         ]))
         .unwrap();
-        let own = Reading {
-            metric: Metric::Network,
-            device: Some("nic:Contoso USB|Ethernet".into()),
-        };
+        let own = Reading::of(Metric::Network, Some("nic:Contoso USB|Ethernet".into()));
         let all = Reading::from(Metric::Network);
         let card = |snapshot: &Snapshot, reading: &Reading| {
             summary(
@@ -985,6 +1177,7 @@ mod tests {
                 Device::Network,
                 false,
                 &Thresholds::default(),
+                None,
             )
         };
         let unplugged = card(&snapshot, &own);

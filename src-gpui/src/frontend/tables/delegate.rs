@@ -13,11 +13,11 @@ pub(in crate::frontend) struct NativeTable {
     pub(super) font_size: Pixels,
     /// The families in use when the widths were measured (`theme::font_epoch`).
     pub(super) font_epoch: u32,
-    pub(super) locale: alcor_core::i18n::Locale,
+    pub(super) language: alcor_core::i18n::Revision,
     pub(super) byte_unit: ByteUnit,
     pub(super) bits: bool,
     pub(super) scope: (String, String),
-    pub(super) totals: HashMap<String, String>,
+    pub(super) totals: HashMap<String, totals::Total>,
     pub(super) auto_widths: widths::AutoWidths,
     /// The process list the automatic widths measure (`WidthRows`); the
     /// rows shown stand in until there is one.
@@ -39,6 +39,10 @@ pub(in crate::frontend) struct NativeTable {
     /// for each is ignored. Several can wait: rows picked with the keyboard
     /// are shown at once, each before the table reports the one before.
     pub(super) echo: std::collections::VecDeque<usize>,
+    /// The table emits SelectRow without the click count. Keep the click
+    /// on the selected row until that event, for both row renderers.
+    pub(super) row_click: Option<(usize, ClickEvent, Option<Instant>)>,
+    pressed_at: Option<Instant>,
     /// Cell hints (`tips`): the row under the pointer reports its hinted
     /// parts, read from the list's scroll handle once this render lays out rows.
     pub(super) tips: tips::Tips,
@@ -56,8 +60,6 @@ pub(in crate::frontend) struct NativeTable {
     /// Whether Alcor draws this frame's rows (`body`), settled by the frame
     /// before the table renders; the component's table then has none.
     pub(super) own_rows: bool,
-    /// The row the table selected last, which the keys go on from (`body`).
-    pub(super) selected_row: Option<usize>,
     /// The rows picked together with the selected one (`picks`), drawn
     /// selected as it is; the desktop keeps them in step with its picks.
     pub(super) picked: Rc<HashSet<usize>>,
@@ -100,13 +102,14 @@ impl NativeTable {
         Self {
             owner,
             tips,
+            row_click: None,
+            pressed_at: None,
             list: None,
             vertical: None,
             stretch: Rc::default(),
             laid_rows: 0,
             body: None,
             own_rows: false,
-            selected_row: None,
             picked: Rc::default(),
             near: None,
             near_due: false,
@@ -131,7 +134,7 @@ impl NativeTable {
             process_columns: columns::Preferences::default(),
             font_size: px(0.),
             font_epoch: 0,
-            locale: alcor_core::i18n::locale(),
+            language: alcor_core::i18n::revision(),
             byte_unit: ByteUnit::current(),
             bits: false,
             scope: (String::new(), String::new()),
@@ -226,6 +229,35 @@ impl TableDelegate for NativeTable {
     fn rows_count(&self, _cx: &App) -> usize {
         if self.own_rows { 0 } else { self.rows.len() }
     }
+    /// Both renderers use the displayed text as the accessible cell name.
+    fn cell_label(&self, row_ix: usize, col_ix: usize, _cx: &App) -> Option<SharedString> {
+        let text = display_cell(self.rows.get(row_ix)?, self.fields.get(col_ix)?, self.bits);
+        (!text.is_empty()).then(|| text.into())
+    }
+    /// The row as a screen reader reads it once selected (GitHub issue 713):
+    /// its first cell, the name, then each other cell after its column's
+    /// name, so that a figure is not read without what it measures. Cells
+    /// with no reading are left out; read one by one, they say so.
+    fn row_label(&self, row_ix: usize, _cx: &App) -> Option<SharedString> {
+        let row = self.rows.get(row_ix)?;
+        let missing = label("format.missing");
+        let parts: Vec<String> = self
+            .fields
+            .iter()
+            .enumerate()
+            .filter_map(|(index, field)| {
+                let text = display_cell(row, field, self.bits);
+                (!text.is_empty() && text != missing).then(|| {
+                    if index == 0 || field.label.is_empty() {
+                        text
+                    } else {
+                        format!("{} {text}", field.label)
+                    }
+                })
+            })
+            .collect();
+        (!parts.is_empty()).then(|| parts.join(", ").into())
+    }
     fn column(&self, index: usize, _cx: &App) -> Column {
         self.columns[index].clone()
     }
@@ -265,15 +297,32 @@ impl TableDelegate for NativeTable {
             self.near_due = self.tips.begin(window);
             self.near = None;
         }
-        // A search narrows the process list: an accent header with the card's
-        // accent ring (`.workspace.filtered .thead`), rounded into the card's
-        // corner, and the right one too while the details are closed.
+        // The header cells drawn this frame note where they are as they lay
+        // out (`render_th`). A column hidden since, scrolled out of view (the
+        // table draws only the headers in view) or of another page leaves
+        // no place behind, where a right press would find it instead of the
+        // column shown there now.
+        if let Some(owner) = self.owner.upgrade() {
+            owner
+                .read(cx)
+                .table_chrome
+                .header_bounds
+                .borrow_mut()
+                .clear();
+        }
+        // When a search filters the process list, tint the header with the
+        // card's accent ring, rounded into the card's top corners (including
+        // the right corner unless the list ends at the details pane).
         let filtered = (self.page == Page::Processes)
             .then(|| self.owner.upgrade())
             .flatten()
             .map(|owner| {
                 let app = owner.read(cx);
-                (!app.process.query.trim().is_empty(), app.details_shown())
+                let charts = &app.charts;
+                (
+                    app.process.searching(),
+                    charts.pane_fade.beside(&charts.live_motions),
+                )
             });
         let p = Palette::current(cx);
         let now = Instant::now();
@@ -330,13 +379,7 @@ impl TableDelegate for NativeTable {
                     window.defer(cx, move |window, cx| {
                         let _ = owner.update(cx, |this, cx| {
                             // The column under the pointer, for its own items.
-                            let column = this
-                                .table_chrome
-                                .header_bounds
-                                .borrow()
-                                .iter()
-                                .find(|(_, bounds)| bounds.contains(&at))
-                                .map(|(key, _)| key.clone());
+                            let column = this.header_column_at(at);
                             this.process_header_menu(column, None, window, cx)
                         });
                     });
@@ -363,7 +406,10 @@ impl TableDelegate for NativeTable {
         _window: &mut Window,
         _cx: &mut Context<TableState<Self>>,
     ) -> impl IntoElement {
-        div().w(px(ROW_INSET * 2.)).h_full().flex_shrink_0()
+        div()
+            .w(px(ROW_INSET * 2.))
+            .h_full()
+            .flex_shrink_0()
     }
     fn render_empty(
         &mut self,
@@ -379,10 +425,14 @@ impl TableDelegate for NativeTable {
         }
         let p = Palette::current(cx);
         let owner = self.owner.clone();
-        let (message, clear) = self
+        let (message, clear, anchors) = self
             .owner
             .upgrade()
-            .map(|owner| owner.read(cx).empty_message())
+            .map(|owner| {
+                let app = owner.read(cx);
+                let (message, clear) = app.empty_message();
+                (message, clear, Some(app.nav.anchors.clone()))
+            })
             .unwrap_or_default();
         div()
             .size_full()
@@ -395,30 +445,62 @@ impl TableDelegate for NativeTable {
             .child(message)
             .when_some(clear, |d, text| {
                 d.child(
-                    Button::new("table-clear-filter")
-                        .px_3()
-                        .h(px(32.))
-                        .rounded(px(4.))
-                        .border_1()
-                        .border_color(p.stroke)
-                        .bg(p.control)
-                        .text_color(p.ink)
-                        .hover(move |s| s.bg(p.hover))
-                        .child(text)
-                        .on_click(move |_, window, cx| {
-                            let owner = owner.clone();
-                            window.defer(cx, move |window, cx| {
-                                let _ = owner.update(cx, |this, cx| {
-                                    if matches!(this.nav.page, Page::Processes | Page::Network) {
-                                        this.prefs
-                                            .set(visibility::preference(this.nav.page), false);
-                                    }
-                                    this.clear_search(window, cx);
-                                    let page = this.nav.page;
-                                    this.clear_filters(page, cx);
-                                });
-                            });
-                        }),
+                    div()
+                        .relative()
+                        .child(
+                            Button::new("table-clear-filter")
+                                .px_3()
+                                .h(px(32.))
+                                .rounded(px(4.))
+                                .border_1()
+                                .border_color(p.stroke)
+                                .bg(p.control)
+                                .text_color(p.ink)
+                                .hover(move |s| s.bg(p.hover))
+                                .child(text)
+                                .on_click(move |_, window, cx| {
+                                    let owner = owner.clone();
+                                    window.defer(cx, move |window, cx| {
+                                        let _ = owner.update(cx, |this, cx| {
+                                            // The button does what its label says
+                                            // (`empty_message`): "Show all processes"
+                                            // leaves only the featured filter, and
+                                            // "Clear search" keeps it.
+                                            if this.featured_none_running() {
+                                                this.set_featured_only(false, window, cx);
+                                                return;
+                                            }
+                                            if matches!(
+                                                this.nav.page,
+                                                Page::Processes | Page::Network
+                                            ) && this
+                                                .prefs
+                                                .get(visibility::preference(this.nav.page), false)
+                                            {
+                                                this.prefs.set(
+                                                    visibility::preference(this.nav.page),
+                                                    false,
+                                                );
+                                                // "Show all and clear filters".
+                                                if this.nav.page == Page::Processes {
+                                                    this.prefs.set(
+                                                        alcor_view_logic::featured::ONLY,
+                                                        false,
+                                                    );
+                                                }
+                                            }
+                                            this.clear_search(window, cx);
+                                            let page = this.nav.page;
+                                            this.clear_filters(page, cx);
+                                        });
+                                    });
+                                }),
+                        )
+                        // Tests press it there (`clickAnchor`).
+                        .children(
+                            anchors
+                                .map(|anchors| layout::anchor_probe("table-clear-filter", anchors)),
+                        ),
                 )
             })
             .into_any_element()
@@ -509,6 +591,22 @@ impl TableDelegate for NativeTable {
                     })
                     .tooltip(move |window, cx| widgets::tooltip(tip.clone(), window, cx))
             });
+            let room = theme::font(15.) * FIGURES_ROOM;
+            let entries = total.entries.as_ref().and_then(|entries| {
+                let width = self.columns.get(index)?.width;
+                let reserved = CELL_PADDING * 2.
+                    + if app.process.searching() { 17. } else { 0. }
+                    + if alerts > 0 { 56. } else { 0. };
+                let needed = self
+                    .auto_widths
+                    .app_header_width(&total, window.text_system(), cx);
+                (f32::from(width) >= needed + reserved).then(|| {
+                    div()
+                        .text_size(theme::font(12.))
+                        .text_color(p.muted)
+                        .child(format!("· {entries}"))
+                })
+            });
             cell = cell.child(
                 div()
                     .flex()
@@ -517,27 +615,27 @@ impl TableDelegate for NativeTable {
                     .text_size(theme::font(15.))
                     .line_height(relative(1.25))
                     .font_family(theme::display_font())
-                    .text_color(p.ink)
+                    .text_color(if total.missing { p.faint } else { p.ink })
                     .whitespace_nowrap()
                     .max_w_full()
                     .overflow_hidden()
-                    .when(
-                        field.key == "name" && !app.process.query.trim().is_empty(),
-                        |d| {
-                            let tip = label("processes.filtered");
-                            d.child(
-                                div()
-                                    .id("filter-mark")
-                                    .flex()
-                                    .flex_shrink_0()
-                                    .child(icon("FilterIcon", p.accent).size(px(13.)))
-                                    .tooltip(move |window, cx| {
-                                        widgets::tooltip(tip.clone(), window, cx)
-                                    }),
-                            )
-                        },
-                    )
-                    .child(raised_brackets(total, theme::font(15.)))
+                    .py(room)
+                    .my(-room)
+                    .when(field.key == "name" && app.process.searching(), |d| {
+                        let tip = label("processes.filtered");
+                        d.child(
+                            div()
+                                .id("filter-mark")
+                                .flex()
+                                .flex_shrink_0()
+                                .child(icon("FilterIcon", p.accent).size(px(13.)))
+                                .tooltip(move |window, cx| {
+                                    widgets::tooltip(tip.clone(), window, cx)
+                                }),
+                        )
+                    })
+                    .child(raised_brackets(total.text, theme::font(15.)))
+                    .children(entries)
                     .children(leak_mark),
             );
         }
@@ -579,29 +677,15 @@ impl TableDelegate for NativeTable {
                         .flex_shrink_0(),
                 )
             })
-            // Rows held out of this order (`Desktop::holds_order`): the
-            // arrow gives way to a pause mark in the accent until they re-sort.
-            .when(sort.0 && sort.2, |d| {
-                let tip = theme::label("processes.orderHeld");
-                d.child(
-                    div()
-                        .id("order-held-mark")
-                        .flex()
-                        .flex_shrink_0()
-                        .child(icon("PauseIcon", p.accent).size(px(12.)))
-                        .tooltip(move |window, cx| {
-                            widgets::wrapping_tooltip(tip.clone().into(), px(320.), window, cx)
-                        }),
-                )
-            });
+            .when(sort.0 && sort.2, |d| d.child(order_held_mark(p.accent)));
         let hover = p.hover;
         let press = p.press;
         let header_bounds = owner
             .upgrade()
             .map(|owner| owner.read(cx).table_chrome.header_bounds.clone());
         let measured_key = key.clone();
-        // A column the table cannot sort by has a disabled header: no
-        // hover or press fill, and a click does nothing (`.th:disabled`).
+        // Unsortable columns keep a quiet header: no hover or press fill, and
+        // clicking does nothing.
         let sortable = sort_key.is_some();
         // While a column edge is dragged, the headers it passes over stay
         // quiet: no hover fill and no description.
@@ -626,14 +710,33 @@ impl TableDelegate for NativeTable {
             .when(self.page == Page::Processes && !resizing, |button| {
                 // The memory header's figure is whole-system usage, its rows
                 // private working sets: the hint names both.
-                let title = theme::label(&if key == "mem" {
+                let title = theme::label(&if field.scale.is_some()
+                    && let Some(col) = columns::ProcessColumn::from_key(field.key)
+                {
+                    format!("processes.column.{}.alternateTitle", col.resource().key())
+                } else if key == "mem" {
                     "processes.memoryScope.header".to_owned()
                 } else {
                     format!("processes.column.{key}.title")
                 });
+                let app_total = self
+                    .totals
+                    .get(field.key)
+                    .filter(|t| t.entries.is_some())
+                    .map(|t| (self.owner.clone(), t.full_text()));
                 // Wrapped like the cells' tips: some descriptions run to a few sentences.
                 button.tooltip(move |window, cx| {
-                    widgets::wrapping_tooltip(title.clone().into(), px(420.), window, cx)
+                    let text = match &app_total {
+                        Some((owner, total)) => {
+                            let counts = owner.upgrade().map_or_else(
+                                || total.clone(),
+                                |app| app.read(cx).with_hidden_processes(total.clone()),
+                            );
+                            format!("{counts}\n{title}")
+                        }
+                        None => title.clone(),
+                    };
+                    widgets::wrapping_tooltip(text.into(), px(420.), window, cx)
                 })
             })
             .child(cell.child(label))
@@ -715,7 +818,7 @@ impl TableDelegate for NativeTable {
                         .get(&self.page)
                         .is_some_and(|key| *key == row.key),
                     self.page == Page::Processes && app.is_fresh(row),
-                    !app.process.query.trim().is_empty(),
+                    app.process.searching(),
                 )
             })
             .unwrap_or_default();
@@ -760,8 +863,30 @@ impl TableDelegate for NativeTable {
                 }
             }
         });
+        // The component places this row's scrolled cells from the left of
+        // their lane, which layout does not mirror: from here to the empty
+        // column after them (`render_last_empty_col`), GPUI mirrors them.
+        // The cells' lane is the scrolled columns' less the empty column
+        // after them, which a mirrored row puts on the left.
+        let mirror_lane = (!self.own_rows)
+            .then(|| self.horizontal.as_ref().map(|handle| handle.bounds()))
+            .flatten()
+            .map(|lane| {
+                let inset = px(ROW_INSET * 2.);
+                Bounds::new(
+                    lane.origin + point(inset, px(0.)),
+                    size(lane.size.width - inset, lane.size.height),
+                )
+            });
+        // A switch's keyed state also lives under the row's element namespace.
+        let row_id = if self.page == Page::Startup {
+            (ElementId::from("startup-row"), row.key.clone()).into()
+        } else {
+            ElementId::from(("native-row", index))
+        };
+        let _ = mirror_lane;
         let tr = div()
-            .id(("native-row", index))
+            .id(row_id)
             .relative()
             .border_b_0()
             .rounded(px(4.));
@@ -771,23 +896,70 @@ impl TableDelegate for NativeTable {
                 .target(tr, tips::id((&self.page, &row.key, "row")), hint),
             None => tr,
         };
+        let tr = if self.page == Page::Startup
+            && let Some(owner) = self.owner.upgrade()
+        {
+            owner
+                .read(cx)
+                .table_chrome
+                .startup_order
+                .draw(tr, index, window, cx)
+        } else {
+            tr
+        };
         tr.when_some(refold, |d, refold| d.on_click(refold))
+            .when(self.page == Page::Processes && selected && !picked, |d| {
+                d.on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|state, _, _, _| {
+                        state.delegate_mut().pressed_at = Some(Instant::now());
+                    }),
+                )
+            })
+            .when(selected && !picked, |d| {
+                d.on_click(cx.listener(move |state, event: &ClickEvent, _, _| {
+                    let delegate = state.delegate_mut();
+                    delegate.row_click = Some((index, event.clone(), delegate.pressed_at.take()));
+                }))
+            })
             // A group's heading in its colour (`groups`).
             .when_some(tint, |d, tint| d.bg(tint))
             .when(fresh, |d| d.bg(p.network.opacity(0.15)))
             .when_some(picked_fill, |d, fill| d.bg(fill))
-            .when(selected, |d| {
+            .when(self.page == Page::Processes && selected, |d| {
+                let Some(owner) = self.owner.upgrade() else {
+                    return d;
+                };
+                let app = owner.read(cx);
+                let fade = &app.charts.pane_fade;
+                if !fade.entering(&app.charts.live_motions) {
+                    return d;
+                }
+                // Both row renderers set the selected fill on the row itself.
+                // Reveal it from the previous face, below the mark and cells,
+                // at the pane's pace. Keep the part leaving under the pane
+                // on the card colour so the tint never sweeps across it.
+                let card = p.chart_surface;
+                let hover = card.blend(*cx.theme().tokens.table_hover);
+                let previous = div()
+                    .absolute()
+                    .inset_0()
+                    .rounded(px(4.))
+                    .bg(card)
+                    .hover(move |s| s.bg(hover));
                 d.child(
                     div()
                         .absolute()
-                        .left_0()
-                        .top(px(8.))
-                        .bottom(px(8.))
-                        .w(px(3.))
-                        .rounded(px(2.))
-                        .bg(p.accent),
+                        .top_0()
+                        .bottom_0()
+                        .right_0()
+                        .w(px(app.details_display_width(window)))
+                        .rounded_r(px(4.))
+                        .bg(card),
                 )
+                .child(fade.draw_under(previous))
             })
+            .when(selected, |d| d.child(widgets::selection_mark(p.accent)))
             .when(last_pinned, |d| {
                 d.child(
                     div()
@@ -811,11 +983,32 @@ impl TableDelegate for NativeTable {
         menu
     }
 }
+/// The mark of rows held out of the order they sort by
+/// (`Desktop::holds_order`): beside the heading of the sorted column, in the
+/// accent and in the arrow's place, until they re-sort. Here and in the
+/// history page's table.
+pub(in crate::frontend) fn order_held_mark(accent: Hsla) -> impl IntoElement {
+    let tip = theme::label("processes.orderHeld");
+    div()
+        .id("order-held-mark")
+        .flex()
+        .flex_shrink_0()
+        .child(icon("PauseIcon", accent).size(px(12.)))
+        .tooltip(move |window, cx| {
+            widgets::wrapping_tooltip(tip.clone().into(), px(320.), window, cx)
+        })
+}
 /// How far the brackets in a process header's figures are raised, in em.
 /// The display font has no case-sensitive forms: its brackets reach below
 /// the baseline as they do around lowercase text, and hang under the
 /// figures and the Chinese text between them. Raised, they centre on both.
 const BRACKET_RAISE: f32 = 0.08;
+/// Room above and below a process header's figures, in em, inside the box
+/// that cuts a long count short at its end: raised, the brackets' line
+/// reaches above the 1.25 em line box (by two pixels at 100% scale), which
+/// would cut them off too. Padding inside equal negative margins: nothing
+/// moves.
+const FIGURES_ROOM: f32 = 0.2;
 /// `text` set in `size` with its brackets raised (`BRACKET_RAISE`).
 fn raised_brackets(text: String, size: Pixels) -> AnyElement {
     if !text.contains(['(', ')']) {

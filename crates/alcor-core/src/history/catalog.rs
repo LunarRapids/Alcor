@@ -616,6 +616,7 @@ mod tests {
                     board_fans: vec![crate::hardware::CpuFanReading {
                         channel: 2,
                         rpm: 900.,
+                        header: None,
                     }],
                     core_voltage: (n % 2 == 1).then_some(1.25),
                     ..Default::default()

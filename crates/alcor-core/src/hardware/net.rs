@@ -45,8 +45,12 @@ pub struct NicInfo {
     pub description: String,
     /// `ethernet` | `wifi` | `virtual` | `other`
     pub kind: &'static str,
-    /// Link speed in bits per second.
+    /// Link speed in bits per second: the faster of the two directions.
     pub link_speed: u64,
+    /// Receive link speed in bits per second, 0 when unknown.
+    pub receive_link_speed: u64,
+    /// Transmit link speed in bits per second, 0 when unknown.
+    pub transmit_link_speed: u64,
     pub mac: Option<String>,
     pub ipv4: Vec<String>,
     pub ipv6: Vec<String>,
@@ -60,6 +64,8 @@ struct NicInfoWire {
     description: String,
     kind: String,
     link_speed: u64,
+    receive_link_speed: u64,
+    transmit_link_speed: u64,
     mac: Option<String>,
     ipv4: Vec<String>,
     ipv6: Vec<String>,
@@ -68,6 +74,12 @@ struct NicInfoWire {
 impl<'de> serde::Deserialize<'de> for NicInfo {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let w = <NicInfoWire as serde::Deserialize>::deserialize(deserializer)?;
+        let (receive_link_speed, transmit_link_speed) =
+            if w.receive_link_speed == 0 && w.transmit_link_speed == 0 {
+                (w.link_speed, w.link_speed)
+            } else {
+                (w.receive_link_speed, w.transmit_link_speed)
+            };
         Ok(Self {
             id: w.id,
             history_guid: String::new(),
@@ -79,6 +91,8 @@ impl<'de> serde::Deserialize<'de> for NicInfo {
                 crate::serde_intern::intern(&w.kind, crate::serde_intern::NIC_KINDS)
             },
             link_speed: w.link_speed,
+            receive_link_speed,
+            transmit_link_speed,
             mac: w.mac,
             ipv4: w.ipv4,
             ipv6: w.ipv6,
@@ -253,6 +267,16 @@ mod ops {
                 .join("-")
         });
         let (ipv4, ipv6) = addrs.cloned().unwrap_or_default();
+        let rx_spd = if row.ReceiveLinkSpeed == u64::MAX {
+            0
+        } else {
+            row.ReceiveLinkSpeed
+        };
+        let tx_spd = if row.TransmitLinkSpeed == u64::MAX {
+            0
+        } else {
+            row.TransmitLinkSpeed
+        };
         NicInfo {
             id: unsafe { row.InterfaceLuid.Value }.to_string(),
             history_guid: format!("{:032x}", row.InterfaceGuid.to_u128()),
@@ -264,19 +288,9 @@ mod ops {
                 IF_TYPE_WIFI => "wifi",
                 _ => "other",
             },
-            link_speed: {
-                let rx_spd = if row.ReceiveLinkSpeed == u64::MAX {
-                    0
-                } else {
-                    row.ReceiveLinkSpeed
-                };
-                let tx_spd = if row.TransmitLinkSpeed == u64::MAX {
-                    0
-                } else {
-                    row.TransmitLinkSpeed
-                };
-                rx_spd.max(tx_spd)
-            },
+            link_speed: rx_spd.max(tx_spd),
+            receive_link_speed: rx_spd,
+            transmit_link_speed: tx_spd,
             mac,
             ipv4,
             ipv6,

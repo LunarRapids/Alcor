@@ -629,7 +629,7 @@ pub(crate) fn retire_legacy_setup() -> Result<()> {
     if !alcor_core::privilege::is_elevated() {
         return Err(5);
     }
-    remove_setup_folder_in(&crate::layout::legacy_setup()?)
+    remove_setup_folder_in(&crate::layout::setup()?)
 }
 
 fn remove_setup_folder_in(root: &Path) -> Result<()> {

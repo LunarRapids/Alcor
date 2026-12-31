@@ -9,7 +9,7 @@ use alcor_core::{ProcessBirthMs, ProcessRow, Snapshot, SystemStats};
 use super::{Block, Metric, Share, blocks};
 use crate::columns::ProcessColumn;
 use crate::model::{
-    ProcessOptions, Row, UserGroups, application_key, identity, process_rows, scoped_key,
+    ProcessOptions, Row, TypeGrouping, UserGroups, identity, process_rows, scoped_key,
 };
 use crate::views::ProcessView;
 
@@ -63,8 +63,10 @@ fn listed(snapshot: &Arc<Snapshot>, mode: ProcessView, view: &View<'_>) -> Vec<R
             sections: &folded,
             hosted: &HashMap::new(),
             visibility: view.hide_system.then_some(&rules),
+            featured: None,
             users: view.users,
             user_folds: &folded,
+            type_grouping: TypeGrouping::Auto,
             open: false,
         },
     )
@@ -124,12 +126,12 @@ fn an_idle_machine_is_one_idle_block() {
 fn programs_run_from_the_heaviest_down_and_areas_add_up() {
     let machine = snapshot(vec![
         process(10, 4, "editor.exe", 1., 100),
-        process(11, 10, "editor.exe", 9., 50),
+        process(11, 10, "helper.exe", 9., 50),
         process(12, 4, "player.exe", 5., 200),
         process(13, 4, "asleep.exe", 0., 0),
     ]);
     let (programs, neutral) = drawn(&machine, Metric::Cpu, &View::default());
-    // Processes of the same program group into one block.
+    // A helper goes with the program that started it.
     assert_eq!(programs.iter().map(|p| p.1).collect::<Vec<_>>(), [10., 5.]);
     assert_eq!(sum(&programs, &neutral), 100.);
 
@@ -148,6 +150,7 @@ fn each_block_is_a_row_of_the_apps_view() {
     let sessions = [session(1, "alice"), session(2, "bob")];
     let users = UserGroups::new(&sessions);
     let packaged = |pid, session_id| ProcessRow {
+        app_id: Some("Contoso.App".into()),
         session_id,
         ..process(pid, 4, "app.exe", 5., 50)
     };
@@ -183,33 +186,28 @@ fn each_block_is_a_row_of_the_apps_view() {
         rows.sort();
         assert_eq!(keys, rows);
     }
-    // An app two users run is a block for each of them.
+    // A packaged app two users run is a block for each of them.
     let view = View {
         users: Some(&users),
         ..Default::default()
     };
     let (programs, _) = drawn(&machine, Metric::Cpu, &view);
-    let app_row_key = application_key(&machine.processes[0]);
     for user in ["user:pc\\alice", "user:pc\\bob"] {
-        let key = scoped_key(&app_row_key, user);
+        let key = scoped_key("g:app:contoso.app", user);
         assert!(programs.contains(&(key, 10.)));
     }
 }
 
 #[test]
 fn a_search_leaves_the_rest_in_a_block_of_its_own() {
-    let helper = ProcessRow {
-        description: Some("helper".into()),
-        ..process(11, 10, "editor.exe", 5., 50)
-    };
     let machine = snapshot(vec![
         process(10, 4, "editor.exe", 10., 100),
-        helper,
+        process(11, 10, "helper.exe", 5., 50),
         process(12, 4, "player.exe", 25., 200),
     ]);
-    // Found by one of its processes, the editor keeps its row's key and matched total.
+    // Found by its helper, the editor keeps its row's key and total.
     let view = View {
-        query: "editor",
+        query: "helper",
         ..Default::default()
     };
     let (all, _) = drawn(&machine, Metric::Cpu, &View::default());
@@ -224,7 +222,7 @@ fn a_search_leaves_the_rest_in_a_block_of_its_own() {
 fn hidden_processes_are_filtered_not_idle() {
     let system = ProcessRow {
         windows_process: true,
-        ..process(11, 10, "editor.exe", 5., 50)
+        ..process(11, 10, "helper.exe", 5., 50)
     };
     let machine = snapshot(vec![process(10, 4, "editor.exe", 10., 100), system]);
     let view = View {

@@ -15,6 +15,7 @@ mod animation;
 mod cards;
 mod data;
 mod fonts;
+mod game_features;
 mod hotkey;
 mod language;
 mod name_marks;
@@ -28,6 +29,7 @@ mod update;
 
 pub(in crate::frontend) use animation::AdapterListing;
 pub(in crate::frontend) use cards::BODY_INDENT;
+pub(in crate::frontend) use fonts::{FontPick, FontRow, FontTarget, monitor_family};
 
 pub(in crate::frontend) const SECTIONS: [&str; 5] =
     ["general", "privilege", "data", "power", "rules"];
@@ -141,7 +143,7 @@ impl Desktop {
         } else {
             self.set_settings_section(section, window, cx);
         }
-        self.nav.located = Some((item.to_owned(), Instant::now()));
+        self.nav.located = Some(super::section_rail::Located::new(item));
     }
 
     pub(in crate::frontend) fn tick_settings(&mut self) -> bool {
@@ -150,7 +152,7 @@ impl Desktop {
             .nav
             .located
             .as_ref()
-            .is_some_and(|(_, at)| at.elapsed() > Duration::from_millis(2000))
+            .is_some_and(|located| located.at.elapsed() > Duration::from_millis(2000))
         {
             self.nav.located = None;
             changed = true;
@@ -184,6 +186,7 @@ impl Desktop {
                     icon: section_icon(section),
                     dot: None,
                 },
+                headed: true,
                 cards: self.settings_section_cards(section, window, cx),
                 overlays: Vec::new(),
             })
@@ -220,31 +223,6 @@ impl Desktop {
                     "settings.startup.autostart.title",
                     "settings.startup.autostart.desc",
                     vec![autostart],
-                ));
-                let themes = ["system", "light", "dark"]
-                    .map(|value| (value, label(&format!("settings.theme.{value}"))));
-                let theme = String::from(self.held.settings.theme);
-                let theme_title = label("settings.theme.title");
-                let mut theme_terms = vec![theme_title.clone()];
-                theme_terms.extend(themes.iter().map(|(_, text)| text.clone()));
-                cards.push(SectionCard::new(
-                    self.setting(
-                        "theme",
-                        self.glyph("ThemeIcon"),
-                        theme_title,
-                        None,
-                        None,
-                        vec![self.setting_choices(
-                            "theme",
-                            &theme,
-                            &themes,
-                            Some(|theme| crate::app_command::UiCommand::SetTheme {
-                                theme: serde_json::from_value(json!(theme)).unwrap_or_default(),
-                            }),
-                            cx,
-                        )],
-                    ),
-                    theme_terms,
                 ));
                 let default_page_keys: &[&str] = &[
                     DEFAULT_PAGE_LAST,
@@ -314,6 +292,32 @@ impl Desktop {
                         vec![dp_select],
                     ),
                     [dp_title, dp_desc, dp_last_label],
+                ));
+                cards.push(self.hotkey_card(window, cx));
+                let themes = ["system", "light", "dark"]
+                    .map(|value| (value, label(&format!("settings.theme.{value}"))));
+                let theme = String::from(self.held.settings.theme);
+                let theme_title = label("settings.theme.title");
+                let mut theme_terms = vec![theme_title.clone()];
+                theme_terms.extend(themes.iter().map(|(_, text)| text.clone()));
+                cards.push(SectionCard::new(
+                    self.setting(
+                        "theme",
+                        self.glyph("ThemeIcon"),
+                        theme_title,
+                        None,
+                        None,
+                        vec![self.setting_choices(
+                            "theme",
+                            &theme,
+                            &themes,
+                            Some(|theme| crate::app_command::UiCommand::SetTheme {
+                                theme: serde_json::from_value(json!(theme)).unwrap_or_default(),
+                            }),
+                            cx,
+                        )],
+                    ),
+                    theme_terms,
                 ));
                 let positions = [("side", "NavSideIcon"), ("top", "NavTopIcon")];
                 cards.push(self.setting_text(
@@ -391,24 +395,26 @@ impl Desktop {
                     ),
                     [lang_title],
                 ));
-                cards.push(self.net_unit_card(cx));
-                cards.push(self.hotkey_card(window, cx));
+                cards.push(self.game_features_card(window, cx));
                 cards.push(self.config_backup_card(cx));
                 cards.push(self.data_storage_card(window, cx));
             }
             "privilege" => {
                 cards.push(self.administrator_card(false, window, cx));
                 cards.push(self.service_card(cx));
+                cards.push(self.task_manager_card(cx));
                 if self.kernel_sensors_supported() {
                     cards.push(self.sensors_card(window, cx));
                 }
-                cards.push(self.rtss_card(window, cx));
+                if self.held.settings.alcor.game_features_shown_elsewhere() {
+                    cards.push(self.rtss_card(window, cx));
+                }
                 cards.push(self.telemetry_shm_card(window, cx));
                 cards.push(self.ai_access_card(window, cx));
-                cards.push(self.task_manager_card(cx));
             }
             "data" => {
                 self.data_cards(&mut cards, window, cx);
+                cards.push(self.net_unit_card(cx));
                 let chart = self.chart_select("chart-mode", window, cx);
                 let chart_capped = alcor_core::qos::dc_balanced_animations_active()
                     && self.charts.clock.borrow().mode == crate::frontend::motion::Mode::Fluid;
@@ -493,14 +499,23 @@ impl Desktop {
                     "settings.visibility.desc",
                     vec![self.visibility_editor_button(cx)],
                 ));
+                if self.held.settings.alcor.game_features_shown_elsewhere() {
+                    cards.push(self.setting_text(
+                        "gameRules",
+                        "FilterIcon",
+                        "settings.gameRules.title",
+                        "settings.gameRules.desc",
+                        vec![self.game_rules_editor_button(cx)],
+                    ));
+                }
                 cards.push(self.setting_text(
-                    "gameRules",
-                    "FilterIcon",
-                    "settings.gameRules.title",
-                    "settings.gameRules.desc",
-                    vec![self.game_rules_editor_button(cx)],
+                    "typeGrouping",
+                    "AppsIcon",
+                    "settings.typeGroups.title",
+                    "settings.typeGroups.desc",
+                    vec![self.type_grouping_setting(cx)],
                 ));
-                self.rule_cards(&mut cards, window, cx);
+                cards.push(self.rules_setting(cx));
             }
             _ => {}
         }

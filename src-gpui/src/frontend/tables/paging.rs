@@ -76,6 +76,7 @@ mod tests {
     use gpui_kit::gpui::{Pixels, ScrollStrategy, px};
 
     fn place(top: f32, scrolled: f32, strategy: ScrollStrategy) -> Option<Pixels> {
+        // Rows 30 px tall in a 300 px view of a 3000 px list.
         scroll_top_for(
             px(top),
             px(30.),
@@ -110,6 +111,7 @@ mod tests {
     fn the_ends_clamp_to_the_scrollable_range() {
         assert_eq!(place(0., 600., ScrollStrategy::Center), Some(px(0.)));
         assert_eq!(place(2970., 0., ScrollStrategy::Top), Some(px(2700.)));
+        // A list shorter than its view does not scroll.
         assert_eq!(
             scroll_top_for(
                 px(0.),

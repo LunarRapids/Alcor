@@ -558,7 +558,6 @@ impl Desktop {
                                                                 widgets::input(input)
                                                                     .font_family(theme::mono_font())
                                                                     .readonly(pending),
-                                                                Field::Boxed,
                                                                 label("tasks.placeholder").into(),
                                                                 !pending,
                                                                 window,
@@ -803,7 +802,6 @@ impl Desktop {
                                     d.child(self.text_field(
                                         input,
                                         widgets::input(input).readonly(pending),
-                                        Field::Boxed,
                                         label("tasks.otherUser.userPlaceholder").into(),
                                         !pending,
                                         window,
@@ -870,6 +868,7 @@ impl Desktop {
                                                         window.refresh();
                                                         cx.notify();
                                                     }),
+                                                    window,
                                                 );
                                             }
                                             window.refresh();
@@ -902,7 +901,6 @@ impl Desktop {
                                     d.child(self.text_field(
                                         input,
                                         widgets::input(input).readonly(pending),
-                                        Field::Boxed,
                                         label("tasks.otherUser.passwordPlaceholder").into(),
                                         !pending,
                                         window,

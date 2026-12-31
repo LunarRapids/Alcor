@@ -1,6 +1,6 @@
-//! Alcor MCP (AI Assistant Access) compact card inside Settings → Permissions & system.
-//! Uses unified `state_pill` status indicator, zero overhead when off, and Alcor-native
-//! configuration copy actions (`alcor --mcp`).
+//! Alcor MCP (AI Client Access) card inside Settings → Permissions & system.
+//! Aligned copy and privacy scope, expandable even when disabled (grayed out),
+//! and no redundant on/off status pill next to the master toggle.
 use super::super::section_rail::SectionCard;
 use super::*;
 use crate::frontend::layout::anchor_probe;
@@ -21,20 +21,23 @@ impl Desktop {
         key: &str,
         what: &'static str,
         text: String,
+        disabled: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         self.ai_button(
             id,
             self.btn_small(id, label(key), Some("CopyIcon"), Tone::Plain)
-                .inert(text.is_empty())
+                .inert(disabled || text.is_empty())
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.copy_text(text.clone(), label(what), cx);
-                    cx.notify();
+                    if !disabled {
+                        this.copy_text(text.clone(), label(what), cx);
+                        cx.notify();
+                    }
                 })),
         )
     }
 
-    /// Single compact MCP access card rendered inside `Settings → Permissions & system`.
+    /// MCP access card rendered inside `Settings → Permissions & system`.
     pub(super) fn ai_access_card(
         &self,
         window: &mut Window,
@@ -46,23 +49,41 @@ impl Desktop {
         let failure = status.and_then(|s| s.failure).filter(|_| on);
         let listening = status.is_some_and(|s| s.listening);
 
-        let (state_key, tone) = if !self.held.ai_access.came() && on {
-            ("settings.ai.state.checking", "busy")
-        } else if !on {
-            ("settings.ai.state.off", "off")
-        } else if listening {
-            ("settings.ai.state.on", "ok")
-        } else if failure.is_some() {
-            ("settings.ai.state.failed", "bad")
-        } else {
-            ("settings.ai.state.checking", "busy")
-        };
+        let title = label("settings.ai.title");
+        let desc = label("settings.ai.desc");
+        let scope = label("settings.ai.scope");
+        let terms = vec![
+            title.clone(),
+            desc.clone(),
+            scope.clone(),
+            label("settings.ai.status.title"),
+            label("settings.ai.prompt.title"),
+            label("settings.ai.client.title"),
+            label("settings.ai.tier.components.title"),
+            label("settings.ai.tier.processes.title"),
+            "MCP".to_owned(),
+            "AI".to_owned(),
+        ];
+        let found = self.section_search_finds("settings", &terms, cx);
+        let open = self.overlay.ai_access_expanded || found;
 
-        let switch = self.setting_toggle(
+        let switch = self.toggle(
             "aiAccess",
-            "settings.ai.title",
+            title.clone(),
             on,
-            |enabled| crate::app_command::AppCommand::SetAiAccess { enabled },
+            false,
+            |this, enabled, window, cx| {
+                if enabled {
+                    this.overlay.ai_access_expanded = true;
+                }
+                this.request(
+                    crate::app_command::AppCommand::SetAiAccess { enabled },
+                    Some(Answer::Settings),
+                    crate::app_command::RequestMeta::default(),
+                    window,
+                    cx,
+                );
+            },
             window,
             cx,
         );
@@ -83,24 +104,26 @@ impl Desktop {
                 .flex()
                 .items_start()
                 .gap(px(8.))
-                .px(px(8.))
-                .py(px(6.))
+                .px(px(10.))
+                .py(px(7.))
                 .rounded(px(6.))
                 .border_1()
-                .border_color(if checked {
+                .border_color(if checked && on {
                     p.accent.opacity(0.4)
                 } else {
                     p.stroke
                 })
-                .bg(if checked {
+                .bg(if checked && on {
                     p.accent.opacity(0.06)
                 } else {
                     p.layer
                 })
-                .cursor_pointer()
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.send_alcor_update(move |a| apply(a, !checked), window, cx);
-                }))
+                .when(on, |d| {
+                    d.cursor_pointer()
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.send_alcor_update(move |a| apply(a, !checked), window, cx);
+                        }))
+                })
                 .child(
                     div()
                         .mt(px(2.))
@@ -120,7 +143,9 @@ impl Desktop {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .when(checked, |d| d.child(icon("CheckIcon", p.on_accent).size(px(10.)))),
+                        .when(checked, |d| {
+                            d.child(icon("CheckIcon", p.on_accent).size(px(10.)))
+                        }),
                 )
                 .child(
                     div()
@@ -144,9 +169,15 @@ impl Desktop {
                 )
         };
 
-        let body = if on {
+        let body: AnyElement = if open {
             let valid = status.filter(|s| !s.program.is_empty());
-            let command = valid.map(|s| s.command_line()).unwrap_or_default();
+            let fallback_exe = std::env::current_exe()
+                .ok()
+                .map(|p| p.display().to_string())
+                .unwrap_or_else(|| "alcor.exe".into());
+            let command = valid
+                .map(|s| s.command_line())
+                .unwrap_or_else(|| format!("{fallback_exe} --mcp"));
             let config = valid.map(|s| s.client_config()).unwrap_or_default();
             let prompt = valid
                 .map(|s| {
@@ -156,25 +187,37 @@ impl Desktop {
                         args = s.args.join(" ")
                     )
                 })
-                .unwrap_or_default();
+                .unwrap_or_else(|| {
+                    tr!(
+                        "settings.ai.prompt.text",
+                        program = fallback_exe,
+                        args = "--mcp"
+                    )
+                });
 
-            let last_line = match status.and_then(|s| s.last.as_ref()) {
-                Some(last) => tr!(
+            let status_line = if !on {
+                label("settings.ai.status.off")
+            } else if let Some(code) = failure {
+                tr!("settings.ai.status.failed", code = code.to_string())
+            } else if let Some(last) = status.and_then(|s| s.last.as_ref()) {
+                tr!(
                     "settings.ai.status.last",
                     client = last
                         .client
                         .clone()
                         .unwrap_or_else(|| label("settings.ai.status.unknownClient")),
                     time = short_time(last.at)
-                ),
-                None => label("settings.ai.status.waiting"),
+                )
+            } else {
+                label("settings.ai.status.waiting")
             };
 
             let copy_prompt = self.ai_copy_small(
                 "ai-copy-prompt",
                 "settings.ai.prompt.copy",
                 "settings.ai.prompt.what",
-                prompt,
+                prompt.clone(),
+                !on,
                 cx,
             );
             let copy_config = self.ai_copy_small(
@@ -182,6 +225,7 @@ impl Desktop {
                 "settings.ai.client.copyConfig",
                 "settings.ai.client.config",
                 config,
+                !on,
                 cx,
             );
             let copy_command = self.ai_copy_small(
@@ -189,6 +233,7 @@ impl Desktop {
                 "settings.ai.client.copyCommand",
                 "settings.ai.client.command",
                 command.clone(),
+                !on,
                 cx,
             );
 
@@ -209,73 +254,240 @@ impl Desktop {
                 cx,
             );
 
-            Some(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(8.))
-                    .child(
-                        div()
-                            .text_size(theme::font(12.))
-                            .text_color(p.muted)
-                            .child(last_line),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(6.))
-                            .child(cb_comp)
-                            .child(cb_proc),
-                    )
-                    .child(
-                        div()
-                            .px(px(10.))
-                            .py(px(7.))
-                            .border_1()
-                            .border_color(p.stroke)
-                            .rounded(px(6.))
-                            .bg(p.layer_strong)
-                            .text_size(theme::font(12.))
-                            .font_family(theme::mono_font())
-                            .text_color(p.ink)
-                            .child(if command.is_empty() {
-                                label("format.missing")
-                            } else {
-                                command
-                            }),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .gap(px(8.))
-                            .child(copy_prompt)
-                            .child(copy_config)
-                            .child(copy_command),
-                    )
-                    .into_any_element(),
-            )
+            div()
+                .pt(px(10.))
+                .pl(px(BODY_INDENT))
+                .when(!on, |d| d.opacity(0.48))
+                .flex()
+                .flex_col()
+                .gap(px(10.))
+                // 1. Access status row
+                .child(
+                    div()
+                        .pt(px(4.))
+                        .pb(px(6.))
+                        .border_t_1()
+                        .border_color(p.stroke)
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(10.))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.))
+                                .child(
+                                    div()
+                                        .text_size(theme::font(12.5))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(p.ink)
+                                        .child(label("settings.ai.status.title")),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(theme::font(12.))
+                                        .text_color(p.muted)
+                                        .child(status_line),
+                                ),
+                        ),
+                )
+                // 2. Optional write-permission checkboxes
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.))
+                        .child(cb_comp)
+                        .child(cb_proc),
+                )
+                // 3. Let the AI client set it up (prompt text box + Copy button)
+                .child(
+                    div()
+                        .pt(px(8.))
+                        .border_t_1()
+                        .border_color(p.stroke)
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(8.))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w(px(200.))
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(2.))
+                                        .child(
+                                            div()
+                                                .text_size(theme::font(12.5))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(p.ink)
+                                                .child(label("settings.ai.prompt.title")),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(theme::font(12.))
+                                                .text_color(p.muted)
+                                                .child(label("settings.ai.prompt.desc")),
+                                        ),
+                                )
+                                .child(copy_prompt),
+                        )
+                        .child(
+                            div()
+                                .px(px(10.))
+                                .py(px(8.))
+                                .border_1()
+                                .border_color(p.stroke)
+                                .rounded(px(6.))
+                                .bg(p.layer_strong)
+                                .text_size(theme::font(12.))
+                                .line_height(px(18.))
+                                .text_color(p.ink)
+                                .child(prompt),
+                        ),
+                )
+                // 4. Client setup (command line + Copy config / Copy command)
+                .child(
+                    div()
+                        .pt(px(8.))
+                        .border_t_1()
+                        .border_color(p.stroke)
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(8.))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w(px(200.))
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(2.))
+                                        .child(
+                                            div()
+                                                .text_size(theme::font(12.5))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(p.ink)
+                                                .child(label("settings.ai.client.title")),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(theme::font(12.))
+                                                .text_color(p.muted)
+                                                .child(label("settings.ai.client.desc")),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(6.))
+                                        .child(copy_config)
+                                        .child(copy_command),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .px(px(10.))
+                                .py(px(7.))
+                                .border_1()
+                                .border_color(p.stroke)
+                                .rounded(px(6.))
+                                .bg(p.layer_strong)
+                                .text_size(theme::font(12.))
+                                .font_family(theme::mono_font())
+                                .text_color(p.ink)
+                                .child(command),
+                        ),
+                )
+                .into_any_element()
         } else {
-            None
+            div().into_any_element()
         };
 
-        let title = label("settings.ai.title");
-        let desc = label("settings.ai.desc");
-        let state_text = label(state_key);
+        let folded_body = super::super::section_rail::folding(
+            "aiAccess-fold".into(),
+            open,
+            0,
+            0.,
+            body,
+            window,
+            cx,
+        );
+
+        let mut controls = Vec::new();
+        // Only surface a status pill on actual failure (never repeat the on/off switch state).
+        if on && failure.is_some() && !listening {
+            controls.push(self.state_pill(label("settings.ai.state.failed"), "bad"));
+        }
+        controls.push(switch);
+        if !found {
+            let toggle_id = SharedString::from("aiAccess-collapse-toggle");
+            controls.push(
+                self.btn_small(
+                    toggle_id.clone(),
+                    label(if open {
+                        "common.collapse"
+                    } else {
+                        "common.expand"
+                    }),
+                    None,
+                    Tone::Ghost,
+                )
+                .aria_expanded(open)
+                .child(self.moving_icon(
+                    &toggle_id,
+                    if open { "ChevronUp" } else { "ChevronDown" },
+                    Some(p.ink),
+                    Some(px(12.)),
+                ))
+                .child(self.icon_probe(&toggle_id))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.overlay.ai_access_expanded = !this.overlay.ai_access_expanded;
+                    cx.notify();
+                }))
+                .into_any_element(),
+            );
+        }
+
+        let desc_block = div()
+            .flex()
+            .flex_col()
+            .gap(px(3.))
+            .child(div().text_color(p.muted).child(desc))
+            .child(
+                div()
+                    .text_size(theme::font(11.5))
+                    .text_color(p.muted.opacity(0.85))
+                    .child(scope),
+            )
+            .into_any_element();
 
         SectionCard::new(
-            self.setting_card(
+            self.setting_frame(
                 "aiAccess",
                 self.glyph("BotIcon"),
-                title.clone(),
-                Some(desc.clone().into_any_element()),
+                title,
+                Some(desc_block),
                 failure.map(|code| tr!("settings.ai.status.failed", code = code.to_string())),
-                vec![self.state_pill(state_text.clone(), tone), switch],
-                body,
+                controls,
+                folded_body,
             ),
-            [title, desc, state_text, "MCP".to_owned(), "AI".to_owned()],
+            terms,
         )
     }
 }

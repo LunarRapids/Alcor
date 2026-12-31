@@ -80,19 +80,21 @@ impl Desktop {
     pub(in crate::frontend) fn rebuild_rows_prepared(
         &mut self,
         hold: bool,
-        prepared: Option<Vec<Row>>,
+        prepared: Option<model::ProcessListing>,
         cx: &mut Context<Self>,
     ) {
         let started = Instant::now();
         self.process.rows_deferred = false;
-        let mut rows = if let Some(rows) = prepared {
-            rows
-        } else if self.nav.page == Page::Processes {
-            if let Some(snapshot) = self.snapshot.as_ref() {
+        let mut rows = if self.nav.page == Page::Processes {
+            let listing = if let Some(listing) = prepared {
+                listing
+            } else if let Some(snapshot) = self.snapshot.as_ref() {
                 let users = self.user_groups();
+                let featured = self.featured_filter();
+                let type_grouping = self.type_grouping();
                 let filtering = self.process.filter_muted || self.process.filter_blocked;
                 let empty_folds = HashSet::new();
-                model::process_rows(
+                model::process_listing(
                     snapshot,
                     model::ProcessOptions {
                         mode: self.process.view,
@@ -108,6 +110,8 @@ impl Desktop {
                         },
                         hosted: &self.hosted_services(),
                         visibility: self.visibility_rules(Page::Processes).as_ref(),
+                        featured: featured.as_ref(),
+                        type_grouping,
                         users: users.as_ref(),
                         user_folds: if filtering {
                             &empty_folds
@@ -118,8 +122,10 @@ impl Desktop {
                     },
                 )
             } else {
-                Vec::new()
-            }
+                model::ProcessListing::default()
+            };
+            self.process.app_counts = listing.app_counts;
+            listing.rows
         } else {
             let page = self.nav.page;
             let spec = self.list_spec(page);
@@ -192,6 +198,18 @@ impl Desktop {
                         filtered.push(row);
                     }
                 }
+                let mut f_entries = 0usize;
+                let mut f_procs = 0usize;
+                for r in &filtered {
+                    if r.user.is_none() && r.section.is_none() {
+                        f_entries += 1;
+                        f_procs += r.members().len().max(usize::from(r.primary_process().is_some()));
+                    }
+                }
+                self.process.app_counts = model::AppCounts {
+                    entries: f_entries,
+                    processes: f_procs,
+                };
                 rows = filtered;
             }
             self.mark_rows(&mut rows);

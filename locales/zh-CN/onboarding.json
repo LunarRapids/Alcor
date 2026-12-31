@@ -7,7 +7,9 @@
   "welcome": {
     "title": "欢迎使用 Alcor",
     "body": "Alcor 是一款现代的 Windows 任务管理器，可以查看进程、性能、服务、启动项与网络连接，并记录资源占用的历史。接下来用几步完成常用设置；每一步都可以跳过，之后也能在设置中修改。",
-    "language": "界面语言"
+    "language": "界面语言",
+    "intro": "<b>Alcor 开源免费。</b>它能结束进程、控制服务，并可取得管理员权限，请只从以下两处官方来源下载。",
+    "only": "{site} 是唯一官网，没有其他域名，也未与任何第三方网站合作分发。"
   },
   "portable": {
     "title": "当前运行的是免安装版",
@@ -131,14 +133,16 @@
   "features": {
     "title": "特色功能概览",
     "body": "Alcor 集成了性能监控浮窗、任务栏组件与硬件级即时回放，可在此直接启用：",
-    "desktopHint": "悬浮性能监控面板，支持自定义位置和显示游戏帧率。",
+    "desktopHint": "悬浮硬件监控面板，支持标准拼装、极简网格与极简横条三种模式。",
     "mediaTitle": "任务栏播放器",
     "mediaHint": "支持歌曲滚动与实时进度条拖动。",
-    "taskbarHint": "在任务栏直接常驻显示实时系统读数。",
+    "taskbarHint": "在任务栏常驻显示实时系统读数，支持多种样式与自定义编排。",
     "lockKeysTitle": "锁定键提示",
     "lockKeysHint": "Caps / Num / Scroll Lock 切换时弹出状态提示浮窗。",
     "screenshotTitle": "快捷截图",
     "screenshotHint": "后台零常驻占用，按下快捷键瞬间截取无损 PNG 原图。",
+    "gameTitle": "游戏功能",
+    "gameHint": "按需开启帧率监控、RTSS 高精度采样、按游戏切换预设/电源计划与游戏卡顿追踪。",
     "rtssTitle": "RTSS 高精度帧率采样",
     "rtssHintReady": "已检测到 RTSS，启用后可在桌面监控中查看帧时间、0.1% Low 与图形 API。",
     "rtssHintMissing": "未检测到 RTSS，安装后可在“设置 → 权限与系统”中开启高精度帧率采样。",

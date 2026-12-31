@@ -873,6 +873,62 @@ struct DrawnOverlay {
     element: AnyElement,
     clip: Bounds<Pixels>,
 }
+/// Paints `child` using grayscale antialiasing so translucent overlays over
+/// retained charts keep clean text edges.
+pub(in crate::frontend) fn layered(child: impl IntoElement) -> Layered {
+    Layered(child.into_any_element())
+}
+
+pub(in crate::frontend) struct Layered(AnyElement);
+
+impl Element for Layered {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        (self.0.request_layout(window, cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.0.prepaint(window, cx);
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.0.paint(window, cx);
+    }
+}
+
 fn plot_end(plot: &TimePlot, clock: &motion::Clock, now: f64) -> f64 {
     if clock.mode == motion::Mode::Pixel {
         let step = (plot.end - plot.start) / f64::from(plot.measured_width.get().max(1.));

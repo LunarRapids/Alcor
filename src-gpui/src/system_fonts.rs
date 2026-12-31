@@ -51,6 +51,22 @@ pub(crate) fn family_usable(name: &str) -> Option<bool> {
     find_family(&system_collection(false)?, name).map(|(_, usable)| usable)
 }
 
+/// The installed family `name` as written in `language`, or its English name.
+pub(crate) fn shown_family(name: &str, language: &str) -> Option<String> {
+    let collection = system_collection(false)?;
+    let (mut index, mut exists) = (0, BOOL(0));
+    unsafe { collection.FindFamilyName(&HSTRING::from(name), &mut index, &mut exists) }.ok()?;
+    if !exists.as_bool() {
+        return None;
+    }
+    let family = unsafe { collection.GetFontFamily(index) }.ok()?;
+    let names = unsafe { family.GetFamilyNames() }.ok()?;
+    let english = HSTRING::from("en-us");
+    let locale = HSTRING::from(language);
+    let fallback = name_in(&names, &english).or_else(|| name_at(&names, 0))?;
+    Some(name_in(&names, &locale).unwrap_or(fallback))
+}
+
 /// Where the family `name` (in any of its names) is in `collection`, and
 /// whether it can show interface text; `None` when it is not there.
 pub(crate) fn find_family(collection: &IDWriteFontCollection1, name: &str) -> Option<(u32, bool)> {

@@ -300,8 +300,11 @@ impl Sources for HostSources {
     }
 
     fn gaming_telemetry(&self) -> Value {
-        let (etw_snap, cached_rtss) = crate::shell::alcor_telemetry::latest_fps_for_telemetry();
         let settings = self.host.settings().get();
+        if !settings.alcor.game_features_enabled {
+            return json!({ "source": "disabled" });
+        }
+        let (etw_snap, cached_rtss) = crate::shell::alcor_telemetry::latest_fps_for_telemetry();
         let rtss_snap = cached_rtss.or_else(|| {
             if settings.alcor.rtss.enabled {
                 crate::shell::alcor_rtss::poll_sample(&settings.alcor.rtss)
@@ -606,19 +609,22 @@ impl Sources for HostSources {
                         }
                         if let Some(pl) = payload.get("place").and_then(Value::as_str) {
                             s.taskbar_monitor.place =
-                                alcor_app::settings::TaskbarPlace::from(pl.to_string());
+                                serde_json::from_value(Value::String(pl.to_string())).ok();
                         }
                         if let Some(op) = payload.get("opacity").and_then(Value::as_u64) {
                             s.taskbar_monitor.opacity = op.min(100) as u8;
                         }
                         // Enforce left/right opposite coupling with Taskbar Media Player on the same display.
+                        let monitor_place = s.taskbar_monitor.place.unwrap_or_else(|| {
+                            crate::shell::taskbar_usual_place(&s.taskbar_monitor.display)
+                        });
                         if alcor_app::settings::same_taskbar_display(
                             &s.taskbar_monitor.display,
                             &s.alcor.media.display,
-                        ) && s.alcor.media.place == s.taskbar_monitor.place
+                        ) && s.alcor.media.place == monitor_place
                         {
                             s.alcor.media.place =
-                                alcor_app::settings::opposite_taskbar_place(s.taskbar_monitor.place);
+                                alcor_app::settings::opposite_taskbar_place(monitor_place);
                         }
                     })
                     .map_err(|e| (Refusal::Unavailable, format!("{e:?}")))?;

@@ -1,9 +1,10 @@
 //! Disk details SMART/health assessment, attribute table formatting, and
 //! responsive multi-table [`Sheet`] layout solver.
 
+use alcor_core::hardware::DiskInfo;
 use alcor_core::hardware::disk_details::{
     AtaHealth, AtaMetric, DiskCounter, DiskDetails, NvmeHealth, PcieLinkRate, SmartHealth,
-    SmartSource,
+    SmartSource, UsbLink, UsbSpeed,
 };
 use alcor_core::tr;
 
@@ -173,6 +174,57 @@ pub fn sata_link(speed: Option<f32>) -> Option<String> {
     speed.map(|speed| format!("SATA {} Gb/s", f64::from(speed)))
 }
 
+/// The negotiated USB rate, and the fastest the device supports when it runs
+/// slower. A SuperSpeedPlus link names its USB 3.2 mode from its lanes; the
+/// hub tells only whether a device supports SuperSpeedPlus, not which mode.
+pub fn usb_link(link: UsbLink) -> String {
+    let current = match link.speed {
+        UsbSpeed::Low => "USB 1.1 · 1.5 Mbps".into(),
+        UsbSpeed::Full => "USB 1.1 · 12 Mbps".into(),
+        UsbSpeed::High => "USB 2.0 · 480 Mbps".into(),
+        UsbSpeed::Super => super_speed(link),
+    };
+    if link.slower_than_capable() {
+        let maximum = if link.super_speed_plus_capable == Some(true) {
+            "USB 3 · ≥ 10 Gbps"
+        } else {
+            "USB 3 · ≥ 5 Gbps"
+        };
+        tr!(
+            "performance.disk.linkMaximum",
+            current = current,
+            maximum = maximum
+        )
+    } else {
+        current
+    }
+}
+
+fn super_speed(link: UsbLink) -> String {
+    match link.super_speed_plus {
+        None => "USB 3 · ≥ 5 Gbps".into(),
+        Some(false) => "USB 3.2 Gen 1 · 5 Gbps".into(),
+        Some(true) => {
+            let (Some(lane), Some(lanes), Some(total)) =
+                (link.lane_mbps, link.lanes, link.total_mbps())
+            else {
+                return "USB 3 · ≥ 10 Gbps".into();
+            };
+            let rate = if total % 1000 == 0 {
+                format!("{} Gbps", total / 1000)
+            } else {
+                format!("{:.1} Gbps", f64::from(total) / 1000.0)
+            };
+            match (lane, lanes) {
+                (5000, 2) => format!("USB 3.2 Gen 1×2 · {rate}"),
+                (10_000, 1) => format!("USB 3.2 Gen 2 · {rate}"),
+                (10_000, 2) => format!("USB 3.2 Gen 2×2 · {rate}"),
+                _ => format!("USB 3 · {rate}"),
+            }
+        }
+    }
+}
+
 pub fn udma_link(mode: Option<u8>) -> Option<String> {
     let rate = [16, 25, 33, 44, 66, 100, 133].get(usize::from(mode?))?;
     Some(format!("UDMA/{rate}"))
@@ -206,6 +258,7 @@ pub fn link(rate: Option<PcieLinkRate>) -> Option<String> {
 pub fn interface(bus: &str) -> String {
     match bus {
         "nvme" => "NVMe".into(),
+        "iscsi" => "iSCSI".into(),
         "sata" => "SATA".into(),
         "ata" => "ATA".into(),
         "usb" => "USB".into(),
@@ -220,15 +273,50 @@ pub fn interface(bus: &str) -> String {
     }
 }
 
+/// A disk's medium and bus where they are known: "SSD (NVMe)". A bus without
+/// a name here is left out, where `interface` calls it another kind.
+pub fn disk_kind(info: &DiskInfo) -> String {
+    let bus = match info.bus {
+        "nvme" => "NVMe",
+        "iscsi" => "iSCSI",
+        "usb" => "USB",
+        "sata" => "SATA",
+        "ata" => "ATA",
+        "scsi" => "SCSI",
+        "sas" => "SAS",
+        "raid" => "RAID",
+        _ => "",
+    };
+    let media = match info.ssd {
+        Some(true) => "SSD".into(),
+        Some(false) => "HDD".into(),
+        None if info.model.eq_ignore_ascii_case("Romex RAMDISK") => {
+            alcor_core::i18n::text("performance.disk.ramDisk")
+        }
+        None if info.removable => alcor_core::i18n::text("performance.disk.removableMedia"),
+        None => String::new(),
+    };
+    [
+        media,
+        if bus.is_empty() {
+            String::new()
+        } else {
+            format!("({bus})")
+        },
+    ]
+    .into_iter()
+    .filter(|part| !part.is_empty())
+    .collect::<Vec<_>>()
+    .join(" ")
+}
+
 /// The local time of day of a Unix millisecond timestamp.
 pub fn time_of_day(ms: u64) -> String {
-    let offset = time::UtcOffset::current_local_offset().unwrap_or(time::UtcOffset::UTC);
     time::OffsetDateTime::from_unix_timestamp((ms / 1000) as i64)
-        .map(|t| {
-            let t = t.to_offset(offset);
-            format!("{:02}:{:02}:{:02}", t.hour(), t.minute(), t.second())
-        })
-        .unwrap_or_else(|_| missing())
+        .ok()
+        .and_then(crate::regional::local_time)
+        .map(|t| format!("{:02}:{:02}:{:02}", t.hour(), t.minute(), t.second()))
+        .unwrap_or_else(missing)
 }
 
 /// The drive's condition and the reasons for it, as keys under
@@ -293,7 +381,15 @@ pub enum Arrangement {
     Bands,
 }
 
-/// Whole groups side by side where that leaves the columns about even;
+/// How many rows each table of a band takes when a group of `rows` is laid
+/// across `tables` tables: no table of a single row while another has several.
+pub fn band_rows(rows: usize, tables: usize) -> usize {
+    let tables = tables.min(rows.div_ceil(2)).max(1);
+    rows.div_ceil(tables).max(1)
+}
+
+/// Whole groups side by side where that leaves the columns about even, or
+/// where laying each group's rows across the width would come out taller;
 /// otherwise each group's rows across the width, so that a short group does
 /// not leave the space under it empty.
 pub fn arrange(rows: &[usize], tables: usize) -> Arrangement {
@@ -302,6 +398,10 @@ pub fn arrange(rows: &[usize], tables: usize) -> Arrangement {
     }
     // Each group's rows plus its header and the gap under it.
     let weights = rows.iter().map(|count| count + 2).collect::<Vec<_>>();
+    let bands = rows
+        .iter()
+        .map(|count| band_rows(*count, tables) + 2)
+        .sum::<usize>();
     let (tallest, runs) = balance(&weights, tables);
     let mut taken = 0;
     let shortest = runs
@@ -314,7 +414,8 @@ pub fn arrange(rows: &[usize], tables: usize) -> Arrangement {
         .min()
         .unwrap_or(0);
     let (part, whole) = EVEN_COLUMNS;
-    if runs.len() == tables && shortest * whole >= tallest * part {
+    let even = shortest * whole >= tallest * part;
+    if runs.len() == tables && (even || tallest < bands) {
         Arrangement::Columns(runs)
     } else {
         Arrangement::Bands
@@ -358,22 +459,6 @@ impl Sheet {
             cells: cells.iter().map(|cell| (cell + spare).floor()).collect(),
             stacked: each < figures + name * NAME_SQUEEZE,
         }
-    }
-
-    /// Computes a [`Sheet`] given a text-width measurement callback.
-    pub fn solve<'a>(
-        width: f32,
-        names: impl IntoIterator<Item = &'a str>,
-        cell_columns: &[Vec<&'a str>],
-        most: usize,
-        mut measure: impl FnMut(&str) -> f32,
-    ) -> Self {
-        let name = Self::widest(names, &mut measure);
-        let cells: Vec<f32> = cell_columns
-            .iter()
-            .map(|col| Self::widest(col.iter().copied(), &mut measure))
-            .collect();
-        Self::fit(width, name, &cells, most)
     }
 
     /// The widest of `texts` as measured by `measure`, with a pixel to spare.
@@ -513,6 +598,8 @@ pub fn attributes(health: &NvmeHealth, hex: bool) -> Vec<(&'static str, Vec<Attr
             grouped(health.unsafe_shutdowns.0),
             raw(health.unsafe_shutdowns),
         ),
+        // A lifetime count that also grows with commands the drive does not
+        // support: not a sign of its health.
         attribute(
             "errorLogEntries",
             grouped(health.error_log_entries.0),
@@ -735,6 +822,95 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn iscsi_bus_has_its_interface_name() {
+        assert_eq!(interface("iscsi"), "iSCSI");
+    }
+
+    #[test]
+    fn iscsi_bus_is_shown_without_inventing_an_unknown_media_kind() {
+        let mut disk = DiskInfo::default();
+        disk.bus = "nvme";
+        disk.ssd = Some(true);
+        assert_eq!(disk_kind(&disk), "SSD (NVMe)");
+        disk.bus = "iscsi";
+        assert_eq!(disk_kind(&disk), "SSD (iSCSI)");
+        disk.ssd = Some(false);
+        assert_eq!(disk_kind(&disk), "HDD (iSCSI)");
+        disk.ssd = None;
+        assert_eq!(disk_kind(&disk), "(iSCSI)");
+        // Neither known: nothing, rather than empty brackets.
+        disk.bus = "";
+        assert_eq!(disk_kind(&disk), "");
+    }
+
+    #[test]
+    fn romex_ramdisk_has_a_medium_even_without_seek_penalty_data() {
+        crate::catalog::register();
+        let mut disk = DiskInfo::default();
+        disk.bus = "other";
+        disk.model = "Romex RAMDISK".into();
+        assert_eq!(
+            disk_kind(&disk),
+            alcor_core::i18n::text("performance.disk.ramDisk")
+        );
+        disk.model = "Contoso RAMDISK Backup".into();
+        assert!(disk_kind(&disk).is_empty());
+    }
+
+    #[test]
+    fn a_usb_link_names_the_fastest_only_when_running_slower() {
+        crate::catalog::register();
+        let link = |speed, capable| UsbLink {
+            speed,
+            super_speed_capable: capable,
+            super_speed_plus: None,
+            super_speed_plus_capable: None,
+            lane_mbps: None,
+            lanes: None,
+        };
+        assert_eq!(
+            usb_link(link(UsbSpeed::Super, Some(true))),
+            "USB 3 · ≥ 5 Gbps"
+        );
+        assert_eq!(usb_link(link(UsbSpeed::High, None)), "USB 2.0 · 480 Mbps");
+        let slow = usb_link(link(UsbSpeed::High, Some(true)));
+        assert!(slow.contains("USB 2.0 · 480 Mbps") && slow.contains("USB 3 · ≥ 5 Gbps"));
+    }
+
+    #[test]
+    fn a_super_speed_plus_link_names_its_usb_3_2_mode() {
+        let link = |plus, capable, lane, lanes| UsbLink {
+            speed: UsbSpeed::Super,
+            super_speed_capable: Some(true),
+            super_speed_plus: Some(plus),
+            super_speed_plus_capable: Some(capable),
+            lane_mbps: lane,
+            lanes,
+        };
+        assert_eq!(
+            usb_link(link(false, false, None, None)),
+            "USB 3.2 Gen 1 · 5 Gbps"
+        );
+        assert_eq!(
+            usb_link(link(true, true, Some(10_000), Some(1))),
+            "USB 3.2 Gen 2 · 10 Gbps"
+        );
+        assert_eq!(
+            usb_link(link(true, true, Some(10_000), Some(2))),
+            "USB 3.2 Gen 2×2 · 20 Gbps"
+        );
+        assert_eq!(
+            usb_link(link(true, true, Some(5000), Some(2))),
+            "USB 3.2 Gen 1×2 · 10 Gbps"
+        );
+        assert_eq!(usb_link(link(true, true, None, None)), "USB 3 · ≥ 10 Gbps");
+        // A 10 Gbps device on a 5 Gbps port is held back; its rate stays exact.
+        let slow = link(false, true, None, None);
+        assert!(slow.slower_than_capable());
+        assert_eq!(super_speed(slow), "USB 3.2 Gen 1 · 5 Gbps");
+    }
+
+    #[test]
     fn manufacturer_serial_precedes_namespace_and_bridge_identity() {
         let windows = "0000_0000_0000_0000_0123_4567_89AB_CDEF.";
         let mut details: DiskDetails = serde_json::from_value(json!({
@@ -896,6 +1072,19 @@ mod tests {
         assert_eq!(arrange(&[6, 8, 15], 3), Arrangement::Bands);
         // A somewhat shorter group still gets its column.
         assert_eq!(arrange(&[6, 8, 5], 3), Arrangement::Columns(vec![1, 1, 1]));
+        // Uneven, yet across the width the three bands would stand taller
+        // than the tallest column and part each group's related rows.
+        assert_eq!(arrange(&[5, 9, 9], 3), Arrangement::Columns(vec![1, 1, 1]));
+        assert_eq!(arrange(&[3, 9, 9], 3), Arrangement::Columns(vec![1, 1, 1]));
+    }
+
+    #[test]
+    fn bands_spread_rows_without_a_lone_row_table() {
+        assert_eq!(band_rows(5, 3), 2);
+        assert_eq!(band_rows(9, 3), 3);
+        assert_eq!(band_rows(3, 3), 2);
+        assert_eq!(band_rows(1, 3), 1);
+        assert_eq!(band_rows(0, 3), 1);
     }
 
     #[test]
@@ -931,17 +1120,16 @@ mod tests {
     }
 
     #[test]
-    fn solve_injects_text_width_measurement() {
-        // 10 px per character (+ 1 px margin in Sheet::widest).
-        let solved = Sheet::solve(
-            500.,
-            ["short", "twelve_chars"],
-            &[vec!["1234567"], vec!["1234567"]],
-            3,
-            |text| text.len() as f32 * 10.,
-        );
-        assert_eq!(solved.tables, 1);
-        assert!(!solved.stacked);
+    fn columns_are_as_wide_as_their_measured_text() {
+        // 10 px per character, and a pixel to spare.
+        let widest =
+            |texts: &[&str]| Sheet::widest(texts.iter().copied(), |text| text.len() as f32 * 10.);
+        assert_eq!(widest(&["short", "twelve_chars"]), 121.);
+        assert_eq!(widest(&[]), 0.);
+        let figures = widest(&["1234567"]);
+        let sheet = Sheet::fit(500., 121., &[figures, figures], 3);
+        assert_eq!(sheet.tables, 1);
+        assert!(!sheet.stacked);
     }
 
     #[test]
@@ -1072,6 +1260,53 @@ mod tests {
             remaining_life_percent: Some(percent),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn su650_confirmed_firmware_reports_raw_life() {
+        let mut disk: DiskDetails = serde_json::from_value(json!({
+            "index": 0,
+            "queriedAt": 0,
+            "volumes": ["C:"],
+            "viaService": true,
+            "queries": [],
+            "solidState": true,
+            "identity": {
+                "model": "ADATA SU650",
+                "firmwareRevision": "XD0R024F",
+                "bus": "sata",
+                "busCode": 11,
+                "removable": false
+            },
+            "smartHealth": {
+                "source": "ata",
+                "predictFailure": false,
+                "attributes": [
+                    { "id": 1, "flags": 0, "current": 100, "worst": 100, "threshold": 50, "raw": [0, 0, 0, 0, 0, 0], "failing": false },
+                    { "id": 5, "flags": 0, "current": 100, "worst": 100, "threshold": 10, "raw": [64, 3, 0, 0, 0, 0], "failing": false },
+                    { "id": 9, "flags": 0, "current": 100, "worst": 100, "threshold": 0, "raw": [250, 6, 0, 0, 0, 0], "failing": false },
+                    { "id": 12, "flags": 0, "current": 100, "worst": 100, "threshold": 0, "raw": [180, 3, 0, 0, 0, 0], "failing": false },
+                    { "id": 160, "flags": 0, "current": 100, "worst": 100, "threshold": 50, "raw": [64, 3, 0, 0, 0, 0], "failing": false },
+                    { "id": 161, "flags": 0, "current": 100, "worst": 100, "threshold": 50, "raw": [98, 0, 0, 0, 0, 0], "failing": false },
+                    { "id": 169, "flags": 0, "current": 100, "worst": 100, "threshold": 0, "raw": [98, 0, 0, 0, 0, 0], "failing": false },
+                    { "id": 241, "flags": 0, "current": 100, "worst": 100, "threshold": 0, "raw": [200, 63, 2, 0, 0, 0], "failing": false },
+                    { "id": 242, "flags": 0, "current": 100, "worst": 100, "threshold": 0, "raw": [132, 51, 4, 0, 0, 0], "failing": false }
+                ],
+                "counters": []
+            }
+        }))
+        .unwrap();
+        disk.refresh_ata_health();
+        let summary = disk.ata_health.as_ref().unwrap();
+        assert_eq!(summary.remaining_life_percent, Some(98));
+        assert_eq!(
+            summary.host_read_bytes.map(|count| count.0),
+            Some(275_332 * 32 * 1024 * 1024)
+        );
+        assert_eq!(
+            summary.host_written_bytes.map(|count| count.0),
+            Some(147_400 * 32 * 1024 * 1024)
+        );
     }
 
     #[test]

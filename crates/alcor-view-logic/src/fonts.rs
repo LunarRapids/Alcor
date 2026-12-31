@@ -178,6 +178,11 @@ pub fn script_sample(locale: Locale) -> &'static str {
     }
 }
 
+/// The same for the texts on screen.
+pub fn shown_sample() -> String {
+    script_sample(alcor_core::i18n::locale()).to_owned()
+}
+
 /// Basic Latin letters and digits: a family without them (symbol, icon and
 /// single-script fonts) cannot show the interface, whose figures, units and
 /// names are written in them in every language.

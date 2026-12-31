@@ -45,6 +45,7 @@ pub(in crate::frontend) enum ModalKind {
     Onboarding,
     WhatsNew,
     Fonts,
+    CorePicker,
 }
 
 impl ModalKind {
@@ -78,6 +79,7 @@ impl ModalKind {
             "onboarding" => Some(Self::Onboarding),
             "whatsnew" => Some(Self::WhatsNew),
             "fonts" => Some(Self::Fonts),
+            "corePicker" => Some(Self::CorePicker),
             _ => None,
         }
     }
@@ -112,6 +114,7 @@ impl ModalKind {
             Self::Onboarding => "onboarding",
             Self::WhatsNew => "whatsnew",
             Self::Fonts => "fonts",
+            Self::CorePicker => "corePicker",
         }
     }
 
@@ -421,6 +424,9 @@ impl Desktop {
                 window,
                 cx,
             );
+        }
+        if closed.kind == ModalKind::CorePicker {
+            self.overlay.core_picker = None;
         }
         if closed.kind == ModalKind::Inspector {
             self.held.forget(&Answer::Inspector);
@@ -960,6 +966,10 @@ impl Desktop {
             ModalKind::Fonts => {
                 let dialog = self.surface(dialog, id, 640., 16., window, cx);
                 self.font_dialog(dialog, &modal, window, cx)
+            }
+            ModalKind::CorePicker => {
+                let dialog = self.surface(dialog, id, 760., 16., window, cx);
+                self.core_picker_dialog(dialog, &modal, window, cx)
             }
             _ => {
                 let dialog = self.surface(dialog, id, 420., 16., window, cx);

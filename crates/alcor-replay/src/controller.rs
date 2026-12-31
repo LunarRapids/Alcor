@@ -1,4 +1,4 @@
-use crate::audio::{WasapiAudioCapturer, qpc_now_us};
+use crate::audio::{AudioCaptureConfig, WasapiAudioCapturer, qpc_now_us, set_live_audio_params};
 use crate::capability::{
     AdmissionResult, UNSUPPORTED_GPU_MESSAGE, VideoCodec, probe_hardware_encoder_admission,
     probe_hardware_encoder_admission_for_device,
@@ -163,7 +163,7 @@ struct ActiveStreamMeta {
     fps: u32,
     bitrate_mbps: u32,
     is_10bit_hdr: bool,
-    with_audio: bool,
+    audio_tracks: u8,
     sequence_header: Option<Vec<u8>>,
 }
 
@@ -456,7 +456,7 @@ impl ReplayController {
                     meta.bitrate_mbps,
                     meta.is_10bit_hdr,
                     meta.sequence_header,
-                    meta.with_audio,
+                    meta.audio_tracks,
                 ) {
                     Ok(rec) => {
                         *self.recorder.lock() = Some(rec);
@@ -751,7 +751,21 @@ impl ReplayController {
                     }
                 };
 
-                let with_audio = cfg.capture_system_audio || cfg.capture_mic;
+                let audio_tracks: u8 = if cfg.capture_system_audio && cfg.capture_mic && cfg.dual_audio_tracks {
+                    2
+                } else if cfg.capture_system_audio || cfg.capture_mic {
+                    1
+                } else {
+                    0
+                };
+                set_live_audio_params(
+                    cfg.system_audio_volume_pct,
+                    cfg.mic_gain_pct,
+                    cfg.mic_noise_gate_enabled,
+                    cfg.mic_noise_gate_pct,
+                    cfg.mic_ducking_enabled && audio_tracks < 2,
+                    cfg.mic_ducking_target_pct,
+                );
                 let initial_meta = ActiveStreamMeta {
                     codec: chosen_codec,
                     width: duplicator.out_width,
@@ -759,7 +773,7 @@ impl ReplayController {
                     fps: cfg.fps,
                     bitrate_mbps: eff_bitrate,
                     is_10bit_hdr: chosen_10bit,
-                    with_audio,
+                    audio_tracks,
                     sequence_header: encoder.sequence_header(),
                 };
                 *meta_arc.lock() = Some(initial_meta.clone());
@@ -780,7 +794,7 @@ impl ReplayController {
                         initial_meta.bitrate_mbps,
                         initial_meta.is_10bit_hdr,
                         initial_meta.sequence_header.clone(),
-                        with_audio,
+                        audio_tracks,
                     ) {
                         Ok(rec) => {
                             *recorder_arc.lock() = Some(rec);
@@ -816,8 +830,13 @@ impl ReplayController {
                 let rec_active_audio = record_flag.clone();
                 let rec_paused_audio = record_paused_flag.clone();
                 let mut audio = WasapiAudioCapturer::start(
-                    cfg.capture_system_audio,
-                    cfg.capture_mic,
+                    AudioCaptureConfig {
+                        capture_system: cfg.capture_system_audio,
+                        system_device_id: cfg.system_audio_device_id.clone(),
+                        capture_mic: cfg.capture_mic,
+                        mic_device_id: cfg.mic_device_id.clone(),
+                        dual_audio_tracks: audio_tracks == 2,
+                    },
                     move |chunk| {
                         // Never push audio during Windows Lock Screen (prevents A/V desync).
                         if alcor_core::qos::is_session_locked() {
@@ -987,7 +1006,7 @@ impl ReplayController {
                                 fps: cfg.fps,
                                 bitrate_mbps: next_br,
                                 is_10bit_hdr: is_10bit,
-                                with_audio,
+                                audio_tracks,
                                 sequence_header: hdr,
                             });
                             if let Some(ref mut r) = *ring_arc.lock() {
@@ -1021,7 +1040,7 @@ impl ReplayController {
                             meta.bitrate_mbps,
                             meta.is_10bit_hdr,
                             meta.sequence_header,
-                            meta.with_audio,
+                            meta.audio_tracks,
                         ) {
                             Ok(rec) => {
                                 *recorder_arc.lock() = Some(rec);

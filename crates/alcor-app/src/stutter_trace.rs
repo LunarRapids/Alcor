@@ -125,6 +125,7 @@ pub struct DeepTraceStatus {
 #[serde(rename_all = "camelCase", default)]
 pub struct StutterTraceOverview {
     pub enabled: bool,
+    pub system_active: bool,
     pub active_game: Option<String>,
     pub game_entered_marked: bool,
     pub deep_trace: DeepTraceStatus,
@@ -140,11 +141,14 @@ struct PendingCapture {
 
 struct StutterRuntime {
     loaded: bool,
+    system_active: bool,
     active_game: Option<String>,
     session_id: String,
     game_launch_ms: u64,
     game_entered_ms: Option<u64>,
     last_auto_trigger_ms: u64,
+    hung_fg_streak: u8,
+    last_dpc_auto_seq: u64,
     frame_ring: VecDeque<FrameSample>,
     hw_ring: VecDeque<StutterHwSlice>,
     dpc_ring: VecDeque<(u64, DriverDelaySpike)>,
@@ -162,11 +166,14 @@ impl Default for StutterRuntime {
     fn default() -> Self {
         Self {
             loaded: false,
+            system_active: false,
             active_game: None,
             session_id: String::new(),
             game_launch_ms: 0,
             game_entered_ms: None,
             last_auto_trigger_ms: 0,
+            hung_fg_streak: 0,
+            last_dpc_auto_seq: 0,
             frame_ring: VecDeque::with_capacity(512),
             hw_ring: VecDeque::with_capacity(RING_HW_CAPACITY),
             dpc_ring: VecDeque::with_capacity(64),
@@ -276,9 +283,15 @@ pub fn ingest_tick(
         if rt.deep_active {
             stop_deep_trace_locked(rt);
         }
-        if rt.active_game.is_some() || rt.pending.is_some() || !rt.dpc_ring.is_empty() {
+        if rt.system_active
+            || rt.active_game.is_some()
+            || rt.pending.is_some()
+            || !rt.dpc_ring.is_empty()
+        {
+            rt.system_active = false;
             rt.active_game = None;
             rt.game_entered_ms = None;
+            rt.hung_fg_streak = 0;
             rt.frame_ring.clear();
             rt.hw_ring.clear();
             rt.dpc_ring.clear();
@@ -288,19 +301,24 @@ pub fn ingest_tick(
         return;
     }
     ensure_loaded(rt);
+    if !rt.system_active {
+        rt.system_active = true;
+        STUTTER_SESSION_ACTIVE.store(true, Ordering::Release);
+        if rt.session_id.is_empty() {
+            rt.session_id = format!("sys-{now}");
+            rt.game_launch_ms = now;
+        }
+    }
 
-    // Detect game launch / exit transitions
+    // Detect game launch / exit transitions while keeping system-wide ring alive
     let game_owned = active_game.map(str::trim).filter(|s| !s.is_empty());
     match (rt.active_game.as_deref(), game_owned) {
         (None, Some(g)) => {
             rt.active_game = Some(g.to_string());
-            STUTTER_SESSION_ACTIVE.store(true, Ordering::Release);
             rt.session_id = format!("sess-{now}");
             rt.game_launch_ms = now;
             rt.game_entered_ms = None;
             rt.frame_ring.clear();
-            rt.hw_ring.clear();
-            rt.pending = None;
         }
         (Some(prev), Some(cur)) if !prev.eq_ignore_ascii_case(cur) => {
             if let Some(p) = rt.pending.take() {
@@ -308,30 +326,27 @@ pub fn ingest_tick(
                 std::thread::spawn(move || save_events(&snap_events));
             }
             rt.active_game = Some(cur.to_string());
-            STUTTER_SESSION_ACTIVE.store(true, Ordering::Release);
             rt.session_id = format!("sess-{now}");
             rt.game_launch_ms = now;
             rt.game_entered_ms = None;
             rt.frame_ring.clear();
-            rt.hw_ring.clear();
         }
         (Some(_), None) => {
-            // Flush any pending post-capture window before leaving game session
+            // Flush any pending post-capture window before leaving game session,
+            // then continue system-wide monitoring seamlessly.
             if let Some(p) = rt.pending.take() {
                 let snap_events = finalize_pending_locked(rt, p);
                 std::thread::spawn(move || save_events(&snap_events));
             }
             rt.active_game = None;
-            STUTTER_SESSION_ACTIVE.store(false, Ordering::Release);
+            rt.session_id = format!("sys-{now}");
+            rt.game_launch_ms = now;
             rt.game_entered_ms = None;
             rt.frame_ring.clear();
-            rt.hw_ring.clear();
             if rt.deep_active && settings.deep_trace_stop_on_exit {
                 stop_deep_trace_locked(rt);
             }
-            return;
         }
-        (None, None) => return,
         _ => {}
     }
 
@@ -449,9 +464,10 @@ pub fn ingest_tick(
         return;
     }
 
-    // Silent automatic trigger on frametime spike >= threshold_ms
+    // 1. Silent automatic trigger on game frametime spike >= threshold_ms (when game active)
     let thresh = f32::from(settings.threshold_ms.clamp(30, 500));
-    if let Some(ft_ms) = ft
+    if rt.active_game.is_some()
+        && let Some(ft_ms) = ft
         && ft_ms >= thresh
         && now.saturating_sub(rt.last_auto_trigger_ms) >= AUTO_COOLDOWN_MS
     {
@@ -464,8 +480,86 @@ pub fn ingest_tick(
             ft_ms,
             low_1_fps.unwrap_or(0.0),
             replay_running,
+            None,
+        );
+        return;
+    }
+
+    // 2. System-wide automatic trigger: foreground window hung >= 2s
+    if let Some(hung_app) = detect_hung_foreground_app() {
+        rt.hung_fg_streak = rt.hung_fg_streak.saturating_add(1);
+        if rt.hung_fg_streak >= 2
+            && now.saturating_sub(rt.last_auto_trigger_ms) >= AUTO_COOLDOWN_MS
+        {
+            rt.last_auto_trigger_ms = now;
+            rt.hung_fg_streak = 0;
+            start_capture_locked(
+                rt,
+                settings,
+                now,
+                false,
+                2000.0,
+                0.0,
+                replay_running,
+                Some((hung_app, "windowHung".into())),
+            );
+            return;
+        }
+    } else {
+        rt.hung_fg_streak = 0;
+    }
+
+    // 3. System-wide automatic trigger: severe driver DPC/ISR spike (>= 4 ms) while deep trace runs
+    if rt.deep_active
+        && let Some((seq, spike)) = rt.dpc_ring.back().cloned()
+        && seq > rt.last_dpc_auto_seq
+        && spike.duration_us >= 4_000
+        && now.saturating_sub(rt.last_auto_trigger_ms) >= AUTO_COOLDOWN_MS
+    {
+        rt.last_dpc_auto_seq = seq;
+        rt.last_auto_trigger_ms = now;
+        let target = rt
+            .active_game
+            .clone()
+            .unwrap_or_else(crate::settings::detect_foreground_app_folder_name);
+        start_capture_locked(
+            rt,
+            settings,
+            now,
+            false,
+            (spike.duration_us as f32) / 1000.0,
+            0.0,
+            replay_running,
+            Some((target, "driverDpc".into())),
         );
     }
+}
+
+#[cfg(windows)]
+fn detect_hung_foreground_app() -> Option<String> {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetForegroundWindow, GetWindowThreadProcessId, IsHungAppWindow,
+    };
+    unsafe {
+        let hwnd = GetForegroundWindow();
+        if hwnd.0.is_null() {
+            return None;
+        }
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        if pid == 0 || pid == std::process::id() {
+            return None;
+        }
+        if IsHungAppWindow(hwnd).as_bool() {
+            return Some(crate::settings::detect_foreground_app_folder_name());
+        }
+    }
+    None
+}
+
+#[cfg(not(windows))]
+fn detect_hung_foreground_app() -> Option<String> {
+    None
 }
 
 /// Manual hotkey mark: marks the moment the user entered gameplay (`标记进入游戏`).
@@ -486,7 +580,7 @@ pub fn mark_game_entered(settings: &StutterTraceSettings) -> bool {
 }
 
 /// Manual hotkey mark: immediately captures 60s before -> 15s after (`手动标记卡顿`).
-/// Returns `true` if a game is active and capture was started.
+/// Works both in games and on the general Windows desktop whenever Stutter Trace is enabled.
 pub fn mark_manual_stutter(settings: &StutterTraceSettings, replay_running: bool) -> bool {
     if !settings.enabled {
         return false;
@@ -496,9 +590,6 @@ pub fn mark_manual_stutter(settings: &StutterTraceSettings, replay_running: bool
     };
     let rt = guard.get_or_insert_with(StutterRuntime::default);
     ensure_loaded(rt);
-    if rt.active_game.is_none() {
-        return false;
-    }
     let now = now_unix_ms();
     let peak = rt
         .frame_ring
@@ -519,10 +610,25 @@ pub fn mark_manual_stutter(settings: &StutterTraceSettings, replay_running: bool
     } else {
         0.0
     };
-    start_capture_locked(rt, settings, now, true, peak, low_1, replay_running);
+    let target_override = if rt.active_game.is_none() {
+        Some((crate::settings::detect_foreground_app_folder_name(), String::new()))
+    } else {
+        None
+    };
+    start_capture_locked(
+        rt,
+        settings,
+        now,
+        true,
+        peak,
+        low_1,
+        replay_running,
+        target_override,
+    );
     true
 }
 
+#[allow(clippy::too_many_arguments)]
 fn start_capture_locked(
     rt: &mut StutterRuntime,
     settings: &StutterTraceSettings,
@@ -531,6 +637,7 @@ fn start_capture_locked(
     peak_ft: f32,
     low_1_fps: f32,
     replay_running: bool,
+    system_override: Option<(String, String)>,
 ) {
     let cutoff = now.saturating_sub(60_000);
     let frames: Vec<FrameSample> = rt
@@ -565,14 +672,28 @@ fn start_capture_locked(
         None
     };
 
-    let (causes, top_culprit_name, evidence_strength) =
+    let (mut causes, top_culprit_name, evidence_strength) =
         diagnose_stutter_evidence(&hw_slices, &driver_spikes, peak_ft, now);
+    let (target_name, extra_cause) = match system_override {
+        Some((name, cause)) => (name, (!cause.is_empty()).then_some(cause)),
+        None => (
+            rt.active_game
+                .clone()
+                .unwrap_or_else(crate::settings::detect_foreground_app_folder_name),
+            None,
+        ),
+    };
+    if let Some(c) = extra_cause
+        && !causes.contains(&c)
+    {
+        causes.insert(0, c);
+    }
 
     let event = StutterEvent {
         id: format!("stut-{now}"),
         triggered_ms: now,
         session_id: rt.session_id.clone(),
-        game_name: rt.active_game.clone().unwrap_or_else(|| "Unknown".into()),
+        game_name: target_name,
         experiment_tag: settings.experiment_tag.trim().to_string(),
         manual,
         since_boot_secs,
@@ -602,12 +723,16 @@ fn start_capture_locked(
 }
 
 fn finalize_pending_locked(rt: &mut StutterRuntime, mut p: PendingCapture) -> Vec<StutterEvent> {
-    let (causes, culprit, strength) = diagnose_stutter_evidence(
+    let had_window_hung = p.event.causes.iter().any(|c| c == "windowHung");
+    let (mut causes, culprit, strength) = diagnose_stutter_evidence(
         &p.event.hw_slices,
         &p.event.driver_spikes,
         p.event.peak_frametime_ms,
         p.event.triggered_ms,
     );
+    if had_window_hung && !causes.iter().any(|c| c == "windowHung") {
+        causes.insert(0, "windowHung".to_owned());
+    }
     p.event.causes = causes;
     p.event.top_culprit_name = culprit;
     p.event.evidence_strength = strength;
@@ -1222,6 +1347,7 @@ pub fn overview(enabled: bool, is_elevated: bool) -> StutterTraceOverview {
         let patterns = analyze_periodic_patterns(&rt.events);
         StutterTraceOverview {
             enabled,
+            system_active: rt.system_active,
             active_game: rt.active_game.clone(),
             game_entered_marked: rt.game_entered_ms.is_some(),
             deep_trace: DeepTraceStatus {

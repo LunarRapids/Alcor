@@ -613,6 +613,7 @@ mod tests {
             leaks: Vec::new(),
             windows: Vec::new(),
             process_network: false,
+            local_network: Default::default(),
             processes: vec![crate::ProcessRow {
                 pid: std::process::id(),
                 create_time: ProcessBirthMs::from_raw(1),
@@ -634,6 +635,7 @@ mod tests {
             leaks: Vec::new(),
             windows: Vec::new(),
             process_network: false,
+            local_network: Default::default(),
             processes: Vec::new(),
         };
         watch.record(&snapshot).unwrap();
@@ -688,6 +690,7 @@ mod tests {
                 leaks: vec![],
                 windows: vec![],
                 process_network: false,
+                local_network: Default::default(),
                 processes: vec![crate::ProcessRow {
                     pid,
                     create_time: birth.into(),
@@ -746,6 +749,7 @@ mod tests {
             leaks: Vec::new(),
             windows: Vec::new(),
             process_network: false,
+            local_network: Default::default(),
             processes: keys
                 .iter()
                 .map(|&(pid, created)| crate::ProcessRow {

@@ -355,7 +355,11 @@ impl Desktop {
         };
         let gp_on = power.game_power_plan_enabled;
         let gp_title = label("settings.power.gamePlanTitle");
-        let gp_desc = format!("{} ({})", label("settings.power.gamePlanDesc"), backend_badge);
+        let gp_desc = tr!(
+            "settings.power.gamePlanDescWithBackend",
+            desc = label("settings.power.gamePlanDesc"),
+            backend = backend_badge
+        );
         let gp_rules_btn = self
             .btn_small(
                 "alcor-power-game-rules",
@@ -509,15 +513,19 @@ impl Desktop {
             gp_terms,
         );
 
-        vec![
-            mode_card,
-            gp_card,
-            replay_card,
-            hw_card,
-            fps_card,
-            anim_card,
-            drain_card,
-            drain_toast_card,
-        ]
+        let game_on = self.held.settings.alcor.game_features_shown_elsewhere();
+        let mut cards = vec![mode_card];
+        if game_on {
+            cards.push(gp_card);
+        }
+        cards.push(replay_card);
+        cards.push(hw_card);
+        if game_on {
+            cards.push(fps_card);
+        }
+        cards.push(anim_card);
+        cards.push(drain_card);
+        cards.push(drain_toast_card);
+        cards
     }
 }

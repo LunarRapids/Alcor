@@ -427,11 +427,36 @@ impl LiveAudioScheduler {
     }
 }
 
+unsafe fn add_aac_audio_stream(writer: &IMFSinkWriter, sr: u32, ch: u32) -> Option<u32> {
+    unsafe {
+        let a_out = MFCreateMediaType().ok()?;
+        a_out.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio).ok()?;
+        a_out.SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_AAC).ok()?;
+        a_out.SetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND, sr).ok()?;
+        a_out.SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, ch).ok()?;
+        a_out.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 16).ok()?;
+        a_out.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, 24000).ok()?; // 192 kbps AAC
+
+        let a_in = MFCreateMediaType().ok()?;
+        a_in.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio).ok()?;
+        a_in.SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_Float).ok()?;
+        a_in.SetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND, sr).ok()?;
+        a_in.SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, ch).ok()?;
+        a_in.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 32).ok()?;
+        a_in.SetUINT32(&MF_MT_AUDIO_BLOCK_ALIGNMENT, ch * 4).ok()?;
+        a_in.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, sr * ch * 4).ok()?;
+
+        let idx = writer.AddStream(&a_out).ok()?;
+        writer.SetInputMediaType(idx, &a_in, None).ok()?;
+        Some(idx)
+    }
+}
+
 /// Exports buffered video+audio segments to a standard fast-start MP4 file via MF SinkWriter.
 ///
-/// Video and audio samples are interleaved in chronological timestamp order without cloning
-/// compressed packets or PCM buffers, with BT.709 (SDR) or BT.2020 PQ (HDR10) color metadata
-/// and strictly monotonic gapless video timestamps.
+/// Video and audio samples (single or dual AAC tracks) are interleaved in chronological
+/// timestamp order without cloning compressed packets or PCM buffers, with BT.709 (SDR) or
+/// BT.2020 PQ (HDR10) color metadata and strictly monotonic gapless video timestamps.
 #[allow(clippy::too_many_arguments)]
 pub fn export_segments_to_mp4(
     output_path: &Path,
@@ -450,17 +475,25 @@ pub fn export_segments_to_mp4(
 
     // Borrow video packets & audio chunks directly from segments (zero megabyte cloning!).
     let mut all_video: Vec<&EncodedVideoPacket> = Vec::new();
-    let mut all_audio: Vec<&AudioChunk> = Vec::new();
+    let mut audio_track0: Vec<&AudioChunk> = Vec::new();
+    let mut audio_track1: Vec<&AudioChunk> = Vec::new();
     for seg in segments {
         all_video.extend(seg.video_packets.iter());
-        all_audio.extend(seg.audio_chunks.iter());
+        for c in &seg.audio_chunks {
+            if c.track == 1 {
+                audio_track1.push(c);
+            } else {
+                audio_track0.push(c);
+            }
+        }
     }
     let Some(first_kf_idx) = all_video.iter().position(|p| p.is_keyframe) else {
         return Err(anyhow::anyhow!("No keyframe available in replay buffer"));
     };
     let slice_v = &all_video[first_kf_idx..];
     let origin_qpc_us = slice_v[0].qpc_us;
-    all_audio.sort_by_key(|c| c.qpc_us);
+    audio_track0.sort_by_key(|c| c.qpc_us);
+    audio_track1.sort_by_key(|c| c.qpc_us);
 
     // Precompute strictly monotonic, gapless video timestamps (`pts[i] + dur[i] == pts[i+1]`).
     let nominal_frame_us = (1_000_000u64 / fps.max(1) as u64).max(1_000);
@@ -491,12 +524,22 @@ pub fn export_segments_to_mp4(
 
     let sr = TARGET_SAMPLE_RATE;
     let ch = TARGET_CHANNELS as u32;
-    let audio_ops = if !all_audio.is_empty() {
-        plan_audio_stream(&all_audio, origin_qpc_us, video_end_us, sr, ch as usize)
+    let audio_ops_0 = if !audio_track0.is_empty() {
+        plan_audio_stream(&audio_track0, origin_qpc_us, video_end_us, sr, ch as usize)
     } else {
         Vec::new()
     };
-    let audio_gain = compute_clip_makeup_gain(&audio_ops);
+    let audio_ops_1 = if !audio_track1.is_empty() {
+        plan_audio_stream(&audio_track1, origin_qpc_us, video_end_us, sr, ch as usize)
+    } else {
+        Vec::new()
+    };
+    let audio_gain_0 = if crate::audio::live_system_volume_pct() >= 90 {
+        compute_clip_makeup_gain(&audio_ops_0)
+    } else {
+        1.0f32
+    };
+    let audio_gain_1 = 1.0f32;
 
     if let Some(parent) = output_path.parent() {
         std::fs::create_dir_all(parent)?;
@@ -561,64 +604,59 @@ pub fn export_segments_to_mp4(
             let video_stream_idx = writer.AddStream(&v_type)?;
             writer.SetInputMediaType(video_stream_idx, &v_type, None)?;
 
-            // Configure canonical 48kHz Stereo AAC stream (always supported by Windows MF AAC MFT)
-            let audio_stream_idx = if !audio_ops.is_empty() {
-                let a_out = MFCreateMediaType()?;
-                a_out.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)?;
-                a_out.SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_AAC)?;
-                a_out.SetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND, sr)?;
-                a_out.SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, ch)?;
-                a_out.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 16)?;
-                a_out.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, 24000)?; // 192 kbps AAC
-
-                let a_in = MFCreateMediaType()?;
-                a_in.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)?;
-                a_in.SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_Float)?;
-                a_in.SetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND, sr)?;
-                a_in.SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, ch)?;
-                a_in.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 32)?;
-                a_in.SetUINT32(&MF_MT_AUDIO_BLOCK_ALIGNMENT, ch * 4)?;
-                a_in.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, sr * ch * 4)?;
-
-                if let Ok(idx) = writer.AddStream(&a_out) {
-                    if writer.SetInputMediaType(idx, &a_in, None).is_ok() {
-                        Some(idx)
-                    } else {
-                        None
-                    }
-                } else {
-                    None
-                }
+            // Configure canonical 48kHz Stereo AAC stream(s) (Track 1 system/mixed, optional Track 2 mic)
+            let audio_stream_idx_0 = if !audio_ops_0.is_empty() {
+                add_aac_audio_stream(&writer, sr, ch)
+            } else {
+                None
+            };
+            let audio_stream_idx_1 = if !audio_ops_1.is_empty() {
+                add_aac_audio_stream(&writer, sr, ch)
             } else {
                 None
             };
 
             writer.BeginWriting()?;
 
-            // Chronologically interleave video and audio samples so IMFSinkWriter writes
+            // Chronologically interleave video and all audio track samples so IMFSinkWriter writes
             // tightly interleaved MP4 chunks without buffering the entire video in RAM.
             let mut vi = 0usize;
-            let mut ai = 0usize;
+            let mut a0 = 0usize;
+            let mut a1 = 0usize;
             let ch_usize = ch as usize;
-            while vi < slice_v.len() || (audio_stream_idx.is_some() && ai < audio_ops.len()) {
-                let pick_audio = match (audio_stream_idx, ai < audio_ops.len(), vi < slice_v.len())
-                {
-                    (Some(_), true, true) => audio_ops[ai].rel_us <= mono_pts[vi],
-                    (Some(_), true, false) => true,
-                    _ => false,
+            loop {
+                let next_v = (vi < slice_v.len()).then(|| mono_pts[vi]);
+                let next_a0 = (audio_stream_idx_0.is_some() && a0 < audio_ops_0.len())
+                    .then(|| audio_ops_0[a0].rel_us);
+                let next_a1 = (audio_stream_idx_1.is_some() && a1 < audio_ops_1.len())
+                    .then(|| audio_ops_1[a1].rel_us);
+                let Some(min_ts) = [next_v, next_a0, next_a1].into_iter().flatten().min() else {
+                    break;
                 };
-                if pick_audio {
-                    if let Some(a_idx) = audio_stream_idx {
+                if next_a0 == Some(min_ts) {
+                    if let Some(a_idx) = audio_stream_idx_0 {
                         write_planned_audio_sample(
                             &writer,
                             a_idx,
                             sr,
                             ch_usize,
-                            &audio_ops[ai],
-                            audio_gain,
+                            &audio_ops_0[a0],
+                            audio_gain_0,
                         )?;
                     }
-                    ai += 1;
+                    a0 += 1;
+                } else if next_a1 == Some(min_ts) {
+                    if let Some(a_idx) = audio_stream_idx_1 {
+                        write_planned_audio_sample(
+                            &writer,
+                            a_idx,
+                            sr,
+                            ch_usize,
+                            &audio_ops_1[a1],
+                            audio_gain_1,
+                        )?;
+                    }
+                    a1 += 1;
                 } else {
                     let pkt = slice_v[vi];
                     let rel_us = mono_pts[vi];
@@ -720,7 +758,7 @@ impl LiveMp4Recorder {
         bitrate_mbps: u32,
         is_10bit_hdr: bool,
         sequence_header: Option<Vec<u8>>,
-        with_audio: bool,
+        audio_tracks: u8,
     ) -> anyhow::Result<Self> {
         if let Some(parent) = final_path.parent() {
             std::fs::create_dir_all(parent)?;
@@ -761,7 +799,7 @@ impl LiveMp4Recorder {
                         let _ = init_tx.send(Err(anyhow::anyhow!("MFStartup failed: {e}")));
                         return;
                     }
-                    let writer_init: anyhow::Result<(IMFSinkWriter, u32, Option<u32>)> = (|| {
+                    let writer_init: anyhow::Result<(IMFSinkWriter, u32, Option<u32>, Option<u32>)> = (|| {
                         let wide_url: Vec<u16> = part_c
                             .as_os_str()
                             .to_string_lossy()
@@ -843,42 +881,22 @@ impl LiveMp4Recorder {
 
                         let sr = TARGET_SAMPLE_RATE;
                         let ch = TARGET_CHANNELS as u32;
-                        let audio_stream_idx = if with_audio {
-                            let a_out = MFCreateMediaType()?;
-                            a_out.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)?;
-                            a_out.SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_AAC)?;
-                            a_out.SetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND, sr)?;
-                            a_out.SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, ch)?;
-                            a_out.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 16)?;
-                            a_out.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, 24000)?;
-
-                            let a_in = MFCreateMediaType()?;
-                            a_in.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)?;
-                            a_in.SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_Float)?;
-                            a_in.SetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND, sr)?;
-                            a_in.SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, ch)?;
-                            a_in.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 32)?;
-                            a_in.SetUINT32(&MF_MT_AUDIO_BLOCK_ALIGNMENT, ch * 4)?;
-                            a_in.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, sr * ch * 4)?;
-
-                            if let Ok(idx) = writer.AddStream(&a_out) {
-                                if writer.SetInputMediaType(idx, &a_in, None).is_ok() {
-                                    Some(idx)
-                                } else {
-                                    None
-                                }
-                            } else {
-                                None
-                            }
+                        let audio_stream_idx_0 = if audio_tracks >= 1 {
+                            add_aac_audio_stream(&writer, sr, ch)
+                        } else {
+                            None
+                        };
+                        let audio_stream_idx_1 = if audio_tracks >= 2 {
+                            add_aac_audio_stream(&writer, sr, ch)
                         } else {
                             None
                         };
 
                         writer.BeginWriting()?;
-                        Ok((writer, video_stream_idx, audio_stream_idx))
+                        Ok((writer, video_stream_idx, audio_stream_idx_0, audio_stream_idx_1))
                     })();
 
-                    let (writer, video_idx, audio_idx) = match writer_init {
+                    let (writer, video_idx, audio_idx_0, audio_idx_1) = match writer_init {
                         Ok(w) => {
                             let _ = init_tx.send(Ok(()));
                             w
@@ -897,7 +915,9 @@ impl LiveMp4Recorder {
                     let mut total_paused_us: u64 = 0;
                     let mut awaiting_keyframe = true;
                     let mut last_video_pts: Option<u64> = None;
-                    let mut audio_sched =
+                    let mut audio_sched_0 =
+                        LiveAudioScheduler::new(TARGET_SAMPLE_RATE, TARGET_CHANNELS as usize);
+                    let mut audio_sched_1 =
                         LiveAudioScheduler::new(TARGET_SAMPLE_RATE, TARGET_CHANNELS as usize);
                     let mut wrote_any_video = false;
                     let mut last_stat_check = std::time::Instant::now();
@@ -998,7 +1018,12 @@ impl LiveMp4Recorder {
                                 }
                             }
                             LiveRecMsg::Audio(chunk) => {
-                                let Some(a_idx) = audio_idx else { continue };
+                                let (a_idx_opt, sched) = if chunk.track == 1 {
+                                    (audio_idx_1, &mut audio_sched_1)
+                                } else {
+                                    (audio_idx_0, &mut audio_sched_0)
+                                };
+                                let Some(a_idx) = a_idx_opt else { continue };
                                 let Some(origin) = origin_qpc_us else { continue };
                                 if paused_since_qpc.is_some()
                                     || awaiting_keyframe
@@ -1007,8 +1032,7 @@ impl LiveMp4Recorder {
                                 {
                                     continue;
                                 }
-                                let ops =
-                                    audio_sched.schedule_chunk(&chunk, origin, total_paused_us);
+                                let ops = sched.schedule_chunk(&chunk, origin, total_paused_us);
                                 for op in &ops {
                                     if write_planned_audio_sample(
                                         &writer,
@@ -1035,17 +1059,32 @@ impl LiveMp4Recorder {
                                 }
                             }
                             LiveRecMsg::Finish(reply) => {
-                                if let (Some(a_idx), Some(v_end)) = (audio_idx, last_video_pts) {
-                                    let tail_ops = audio_sched.pad_trailing(v_end);
-                                    for op in &tail_ops {
-                                        let _ = write_planned_audio_sample(
-                                            &writer,
-                                            a_idx,
-                                            TARGET_SAMPLE_RATE,
-                                            TARGET_CHANNELS as usize,
-                                            op,
-                                            1.0,
-                                        );
+                                if let Some(v_end) = last_video_pts {
+                                    if let Some(a_idx) = audio_idx_0 {
+                                        let tail_ops = audio_sched_0.pad_trailing(v_end);
+                                        for op in &tail_ops {
+                                            let _ = write_planned_audio_sample(
+                                                &writer,
+                                                a_idx,
+                                                TARGET_SAMPLE_RATE,
+                                                TARGET_CHANNELS as usize,
+                                                op,
+                                                1.0,
+                                            );
+                                        }
+                                    }
+                                    if let Some(a_idx) = audio_idx_1 {
+                                        let tail_ops = audio_sched_1.pad_trailing(v_end);
+                                        for op in &tail_ops {
+                                            let _ = write_planned_audio_sample(
+                                                &writer,
+                                                a_idx,
+                                                TARGET_SAMPLE_RATE,
+                                                TARGET_CHANNELS as usize,
+                                                op,
+                                                1.0,
+                                            );
+                                        }
                                     }
                                 }
                                 finish_reply = Some(reply);
@@ -1218,6 +1257,7 @@ mod tests {
             qpc_us: origin,
             sample_rate: 48_000,
             channels: 2,
+            track: 0,
             pcm_f32: vec![0.25f32; 960 * 2],
             silent_frames: 0,
         };
@@ -1231,6 +1271,7 @@ mod tests {
             qpc_us: origin + 20_000,
             sample_rate: 48_000,
             channels: 2,
+            track: 0,
             pcm_f32: vec![0.25f32; 960 * 2],
             silent_frames: 0,
         };
@@ -1244,6 +1285,7 @@ mod tests {
             qpc_us: origin + 140_000,
             sample_rate: 48_000,
             channels: 2,
+            track: 0,
             pcm_f32: vec![0.25f32; 960 * 2],
             silent_frames: 0,
         };
@@ -1259,6 +1301,7 @@ mod tests {
             qpc_us: origin + 660_000,
             sample_rate: 48_000,
             channels: 2,
+            track: 0,
             pcm_f32: vec![0.25f32; 960 * 2],
             silent_frames: 0,
         };

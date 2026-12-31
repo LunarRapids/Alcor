@@ -1,6 +1,6 @@
-//! Rules that give programs a priority or efficiency mode as they start: the
-//! engine checks every new process instance against the rules once, and every
-//! running one again whenever the rules change.
+//! Rules that give programs their priorities, efficiency mode and CPU cores
+//! as they start: the engine checks every new process instance against the
+//! rules once, and every running one again whenever the rules change.
 
 use std::collections::{HashMap, HashSet};
 
@@ -8,33 +8,27 @@ use serde::{Deserialize, Serialize};
 
 #[cfg(windows)]
 use crate::actions;
-use crate::actions::{ActionError, Priority};
+use crate::actions::{ActionError, CoreChange, CoreLimits, IoPriority, MemoryPriority, Priority};
+use crate::hardware::CpuInfo;
 use crate::identity::ProcessBirthMs;
-#[cfg(windows)]
-use crate::process::ProcessRow;
 
-/// CPU core affinity target applied by a [`ProcessRule`].
-/// Semantic presets (`Performance`, `Efficiency`, `LowPower`, etc.) resolve
-/// dynamically against the host CPU's topology so migrated rules stay valid
-/// across different machines.
+mod cores;
+pub use cores::{CoreChoice, RuleCores, Unfit};
+
+/// Legacy Alcor v1.1 single-group CPU affinity rule, preserved for seamless
+/// backward-compatible loading of existing `settings.json` rules.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", tag = "mode")]
 pub enum CpuAffinityRule {
-    /// Performance cores only (P-Core).
     Performance,
-    /// Efficiency cores only (E-Core, excluding LP-E).
     Efficiency,
-    /// Low-power efficiency cores only (LP-E Core).
     LowPower,
-    /// Performance + Efficiency cores (exclude LP-E cores lacking L3 cache).
     NoLowPower,
-    /// Efficiency + Low-power cores (exclude P-Cores).
     NoPerformance,
-    /// Explicit logical processor bitmask (group 0, up to 64 logical cores).
     Custom { mask: u64 },
 }
 
-/// Cached processor-group-0 logical bitmasks for each core class on this host.
+/// Cached processor-group-0 logical bitmasks for legacy affinity conversion.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct CpuAffinityTopology {
     pub logical_count: u32,
@@ -48,7 +42,7 @@ pub struct CpuAffinityTopology {
 }
 
 impl CpuAffinityTopology {
-    pub fn from_cpu_info(info: &crate::hardware::CpuInfo) -> Self {
+    pub fn from_cpu_info(info: &CpuInfo) -> Self {
         let mut topo = Self::default();
         for t in &info.threads {
             if t.group != 0 || t.processor >= 64 {
@@ -92,7 +86,6 @@ impl CpuAffinityTopology {
     }
 }
 
-/// Returns the cached host CPU affinity topology (computed once, zero ongoing cost).
 #[cfg(windows)]
 pub fn host_affinity_topology() -> CpuAffinityTopology {
     static TOPO: std::sync::OnceLock<CpuAffinityTopology> = std::sync::OnceLock::new();
@@ -108,7 +101,7 @@ fn is_false(v: &bool) -> bool {
     !*v
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProcessRule {
     pub id: String,
@@ -118,13 +111,114 @@ pub struct ProcessRule {
     pub priority: Option<Priority>,
     /// `Some(true)` turns efficiency mode on, `Some(false)` off.
     pub efficiency: Option<bool>,
-    /// Optional CPU core affinity preset or custom logical core bitmask.
+    #[serde(
+        default,
+        deserialize_with = "or_none",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub io_priority: Option<IoPriority>,
+    #[serde(
+        default,
+        deserialize_with = "or_none",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub memory_priority: Option<MemoryPriority>,
+    #[serde(
+        default,
+        deserialize_with = "or_none",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub cores: Option<RuleCores>,
+    /// Legacy Alcor v1.1 affinity rule; migrated automatically when `cores` is absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub affinity: Option<CpuAffinityRule>,
-    /// When false (default), affinity rules only apply to newly launched processes
-    /// so heavy live apps or games are never abruptly moved mid-frame.
     #[serde(default, skip_serializing_if = "is_false")]
     pub affinity_apply_running: bool,
+}
+
+/// A value of another version that does not read here asks for nothing,
+/// rather than taking the rule and the settings around it along.
+fn or_none<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value(value).unwrap_or(None))
+}
+
+impl ProcessRule {
+    /// Whether it asks for anything.
+    pub fn acts(&self) -> bool {
+        self.priority.is_some()
+            || self.efficiency.is_some()
+            || self.io_priority.is_some()
+            || self.memory_priority.is_some()
+            || self.cores.is_some()
+            || self.affinity.is_some()
+    }
+
+    /// Whether it is on and asks for something.
+    pub fn is_active(&self) -> bool {
+        self.enabled && self.acts()
+    }
+}
+
+/// What a rule asks of a process on this machine: its cores as the processors
+/// they are here, and nothing where the processor has no such cores.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RuleActions {
+    pub priority: Option<Priority>,
+    pub efficiency: Option<bool>,
+    pub io_priority: Option<IoPriority>,
+    pub memory_priority: Option<MemoryPriority>,
+    pub cores: Option<CoreChange>,
+}
+
+impl RuleActions {
+    pub fn of(rule: &ProcessRule, cpu: Option<&CpuInfo>) -> Self {
+        Self {
+            priority: rule.priority,
+            efficiency: rule.efficiency,
+            io_priority: rule.io_priority.filter(|priority| priority.settable()),
+            memory_priority: rule.memory_priority,
+            cores: rule
+                .cores
+                .as_ref()
+                .zip(cpu)
+                .and_then(|(cores, cpu)| cores.change(cpu).ok())
+                .or_else(|| {
+                    let aff = rule.affinity?;
+                    let cpu = cpu?;
+                    let mask = CpuAffinityTopology::from_cpu_info(cpu).resolve(aff)?;
+                    let chosen = crate::actions::Processors::of_group(0, mask);
+                    (!chosen.is_empty()).then_some(CoreChange {
+                        sets: None,
+                        affinity: Some(chosen),
+                    })
+                }),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// Whether a process left with `limits` runs where it was asked to.
+    pub fn kept(&self, limits: Option<&CoreLimits>) -> bool {
+        self.cores
+            .as_ref()
+            .zip(limits)
+            .is_none_or(|(change, limits)| change.fulfilled_by(limits))
+    }
+}
+
+/// What came of applying a rule to a process.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RuleOutcome {
+    Applied,
+    /// Something else, such as a job, keeps the process to other cores.
+    Limited,
 }
 
 /// What a rule has done since Alcor started (or since it was last edited).
@@ -132,6 +226,8 @@ pub struct ProcessRule {
 #[serde(rename_all = "camelCase", default)]
 pub struct RuleStats {
     pub applied: u32,
+    /// Processes that something else keeps to other cores than the rule's.
+    pub limited: u32,
     /// Processes it could not change without administrator rights.
     pub denied: u32,
     /// Transport or other unexpected errors; never silently replayed.
@@ -140,7 +236,7 @@ pub struct RuleStats {
 
 #[derive(Default)]
 pub struct RuleEngine {
-    rules: Vec<ProcessRule>,
+    rules: Vec<(ProcessRule, RuleActions)>,
     /// Active rule (index into `rules`) by lowercase executable name.
     by_name: HashMap<String, usize>,
     /// Process instances already checked.
@@ -149,80 +245,52 @@ pub struct RuleEngine {
     stats: HashMap<String, RuleStats>,
     /// Check every process on the next call, not just new ones.
     recheck: bool,
-    /// Lowercase executable names whose affinity rule was removed or disabled;
-    /// already-running instances are restored to full system affinity once.
-    restore_affinity: HashSet<String>,
 }
 
 impl RuleEngine {
-    pub fn set_rules(&mut self, rules: Vec<ProcessRule>) {
-        let old: HashMap<&str, &ProcessRule> =
-            self.rules.iter().map(|r| (r.id.as_str(), r)).collect();
-        // Queue safe full-core restoration whenever an active affinity rule is cleared or disabled.
-        for prev in &self.rules {
-            if prev.enabled && prev.affinity.is_some() {
-                let prev_name = prev.name.trim().to_lowercase();
-                let still_has_affinity = rules.iter().any(|r| {
-                    r.enabled
-                        && r.affinity.is_some()
-                        && r.name.trim().to_lowercase() == prev_name
-                });
-                if !still_has_affinity && !prev_name.is_empty() {
-                    self.restore_affinity.insert(prev_name);
-                }
-            }
-        }
+    /// Takes up `rules` as they apply on `cpu`.
+    pub fn set_rules(&mut self, rules: Vec<ProcessRule>, cpu: Option<&CpuInfo>) {
+        let rules: Vec<(ProcessRule, RuleActions)> = rules
+            .into_iter()
+            .map(|rule| {
+                let actions = RuleActions::of(&rule, cpu);
+                (rule, actions)
+            })
+            .collect();
         self.by_name.clear();
-        for (i, r) in rules.iter().enumerate() {
-            if r.enabled
-                && (r.priority.is_some() || r.efficiency.is_some() || r.affinity.is_some())
-            {
-                let key = r.name.trim().to_lowercase();
-                if r.affinity.is_some() {
-                    self.restore_affinity.remove(&key);
-                }
+        for (i, (rule, actions)) in rules.iter().enumerate() {
+            if rule.enabled && !actions.is_empty() {
                 // The first rule for a name wins.
-                self.by_name.entry(key).or_insert(i);
+                self.by_name
+                    .entry(rule.name.trim().to_lowercase())
+                    .or_insert(i);
             }
         }
         // An edited rule starts counting again.
+        let old: HashMap<&str, &(ProcessRule, RuleActions)> = self
+            .rules
+            .iter()
+            .map(|rule| (rule.0.id.as_str(), rule))
+            .collect();
         self.stats.retain(|id, _| {
-            rules.iter().any(|r| {
-                &r.id == id
-                    && old.get(id.as_str()).is_some_and(|o| {
-                        o.name == r.name
-                            && o.enabled == r.enabled
-                            && o.priority == r.priority
-                            && o.efficiency == r.efficiency
-                            && o.affinity == r.affinity
-                            && o.affinity_apply_running == r.affinity_apply_running
-                    })
-            })
+            rules
+                .iter()
+                .any(|rule| rule.0.id == *id && old.get(id.as_str()) == Some(&rule))
         });
         self.rules = rules;
         self.recheck = true;
     }
 
-    /// Applies the rules to processes that started since the last call (to all
-    /// of them right after the rules changed).
-    #[cfg(windows)]
-    pub fn apply(&mut self, processes: &[ProcessRow]) {
-        self.apply_with(
-            processes
-                .iter()
-                .map(|p| (p.pid, p.create_time, p.name.as_ref())),
-            apply_rule,
-        );
-    }
-
-    /// The host can execute matched rules outside the sampling thread and
-    /// route them through a privileged service without changing matching.
+    /// Matches the rules against processes that started since the last call
+    /// (against all of them right after the rules changed). `execute` carries
+    /// a matched rule out: the host does so outside the sampling thread, or
+    /// through the privileged service.
     pub fn apply_with<'a>(
         &mut self,
         processes: impl IntoIterator<Item = (u32, ProcessBirthMs, &'a str)>,
-        mut execute: impl FnMut(&ProcessRule, u32, ProcessBirthMs) -> Result<(), ActionError>,
+        mut execute: impl FnMut(&RuleActions, u32, ProcessBirthMs) -> Result<RuleOutcome, ActionError>,
     ) {
-        if self.by_name.is_empty() && self.restore_affinity.is_empty() {
+        if self.by_name.is_empty() {
             // Nothing to do; adding a rule rechecks everything anyway.
             self.seen.clear();
             if self.seen.capacity() > 64 {
@@ -242,7 +310,9 @@ impl RuleEngine {
         for (pid, created, process_name) in processes {
             let key = (pid, created);
             self.scratch_seen.insert(key);
-            let was_seen = self.seen.contains(&key);
+            if !self.recheck && self.seen.contains(&key) {
+                continue;
+            }
             name.clear();
             if process_name.is_ascii() {
                 name.push_str(process_name);
@@ -252,40 +322,20 @@ impl RuleEngine {
                 // context-sensitive letters such as Greek final sigma.
                 name = process_name.to_lowercase();
             }
-            #[cfg(windows)]
-            if !self.restore_affinity.is_empty() && self.restore_affinity.contains(&name) {
-                let _ = actions::restore_default_affinity(pid, created);
-            }
-            if !self.recheck && was_seen {
-                continue;
-            }
             let Some(&i) = self.by_name.get(&name) else {
                 continue;
             };
-            let rule = &self.rules[i];
-            let effective;
-            let to_apply = if was_seen && rule.affinity.is_some() && !rule.affinity_apply_running {
-                effective = ProcessRule {
-                    affinity: None,
-                    ..rule.clone()
-                };
-                if effective.priority.is_none() && effective.efficiency.is_none() {
-                    continue;
-                }
-                &effective
-            } else {
-                rule
-            };
-            let result = execute(to_apply, pid, created);
+            let (rule, actions) = &self.rules[i];
+            let result = execute(actions, pid, created);
             let stats = self.stats.entry(rule.id.clone()).or_default();
             match result {
-                Ok(()) => stats.applied += 1,
+                Ok(RuleOutcome::Applied) => stats.applied += 1,
+                Ok(RuleOutcome::Limited) => stats.limited += 1,
                 Err(ActionError::AccessDenied) => stats.denied += 1,
                 Err(ActionError::NotFound) => {}
                 Err(_) => stats.failed += 1,
             }
         }
-        self.restore_affinity.clear();
         std::mem::swap(&mut self.seen, &mut self.scratch_seen);
         self.scratch_seen.clear();
         let reserve = self.seen.len() + 32;
@@ -310,43 +360,66 @@ impl RuleEngine {
     }
 }
 
-#[cfg(windows)]
-pub fn apply_affinity(
-    affinity: CpuAffinityRule,
-    pid: u32,
-    create_time: ProcessBirthMs,
-) -> Result<(), ActionError> {
-    let topo = host_affinity_topology();
-    let Some(mask) = topo.resolve(affinity) else {
-        return Ok(());
-    };
-    actions::set_affinity(pid, create_time, mask)
-}
-
+/// Carries out everything a rule asks of a process, and returns the cores it
+/// is then kept to if the rule sets them. One thing refused does not keep the
+/// others from being done; the first refusal is what is told.
 #[cfg(windows)]
 pub fn apply_rule(
-    rule: &ProcessRule,
+    rule: &RuleActions,
     pid: u32,
     create_time: ProcessBirthMs,
-) -> Result<(), ActionError> {
+) -> Result<Option<CoreLimits>, ActionError> {
+    let mut refused = None;
+    let mut limits = None;
+    let mut tell = |result: Result<(), ActionError>| match result {
+        // It is gone, and so is what is left to do.
+        Err(ActionError::NotFound) => Err(ActionError::NotFound),
+        Err(error) => {
+            refused.get_or_insert(error);
+            Ok(())
+        }
+        Ok(()) => Ok(()),
+    };
     // Efficiency mode first: turning it on also lowers the priority, which an
     // explicit priority in the same rule then overrides.
     if let Some(on) = rule.efficiency {
-        actions::set_efficiency_mode(pid, create_time, on)?;
+        tell(actions::set_efficiency_mode(pid, create_time, on))?;
     }
     if let Some(priority) = rule.priority {
-        actions::set_priority(pid, create_time, priority)?;
+        tell(actions::set_priority(pid, create_time, priority).map(drop))?;
     }
-    if let Some(affinity) = rule.affinity {
-        apply_affinity(affinity, pid, create_time)?;
+    if let Some(priority) = rule.io_priority {
+        tell(actions::set_io_priority(pid, create_time, priority).map(drop))?;
     }
-    Ok(())
+    if let Some(priority) = rule.memory_priority {
+        tell(actions::set_memory_priority(pid, create_time, priority).map(drop))?;
+    }
+    if let Some(change) = &rule.cores {
+        tell(actions::set_cores(pid, create_time, change).map(|now| limits = Some(now)))?;
+    }
+    match refused {
+        Some(error) => Err(error),
+        None => Ok(limits),
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{ProcessRule, RuleEngine};
+    use super::{
+        CoreChoice, ProcessRule, RuleActions, RuleCores, RuleEngine, RuleOutcome, RuleStats,
+    };
     use crate::ProcessBirthMs;
+    use crate::actions::{ActionError, IoPriority, MemoryPriority, Priority};
+    use crate::hardware::{CpuInfo, CpuThread};
+
+    fn rule(name: &str) -> ProcessRule {
+        ProcessRule {
+            id: "rule".into(),
+            name: name.into(),
+            enabled: true,
+            ..Default::default()
+        }
+    }
 
     #[test]
     fn unicode_case_variants_match_stored_rules_once_per_process() {
@@ -357,15 +430,11 @@ mod tests {
             ("ΟΣ-1.EXE", "ος-1.exe"),
         ] {
             let mut engine = RuleEngine::default();
-            engine.set_rules(vec![ProcessRule {
-                id: "rule".into(),
-                name: saved.into(),
-                enabled: true,
-                priority: None,
+            let rule = ProcessRule {
                 efficiency: Some(true),
-                affinity: None,
-                affinity_apply_running: false,
-            }]);
+                ..rule(saved)
+            };
+            engine.set_rules(vec![rule], None);
             let mut applied = Vec::new();
             for _ in 0..2 {
                 engine.apply_with(
@@ -376,7 +445,7 @@ mod tests {
                     ],
                     |_, pid, _| {
                         applied.push(pid);
-                        Ok(())
+                        Ok(RuleOutcome::Applied)
                     },
                 );
             }
@@ -386,91 +455,169 @@ mod tests {
     }
 
     #[test]
-    fn hybrid_cpu_affinity_topology_resolves_p_e_lpe_and_custom_masks() {
-        use super::{CpuAffinityRule, CpuAffinityTopology};
-        use crate::hardware::{CpuInfo, CpuThread};
-
-        // Simulated Core Ultra topology: 2 P-threads (0,1), 2 E-threads (2,3), 2 LP-E threads (4,5)
-        let mut info = CpuInfo::default();
-        info.threads = vec![
-            CpuThread { group: 0, processor: 0, core: 0, efficient: false, low_power: false, ..Default::default() },
-            CpuThread { group: 0, processor: 1, core: 0, efficient: false, low_power: false, ..Default::default() },
-            CpuThread { group: 0, processor: 2, core: 1, efficient: true,  low_power: false, ..Default::default() },
-            CpuThread { group: 0, processor: 3, core: 2, efficient: true,  low_power: false, ..Default::default() },
-            CpuThread { group: 0, processor: 4, core: 3, efficient: true,  low_power: true,  ..Default::default() },
-            CpuThread { group: 0, processor: 5, core: 4, efficient: true,  low_power: true,  ..Default::default() },
-        ];
-        let topo = CpuAffinityTopology::from_cpu_info(&info);
-        assert!(topo.is_hybrid());
-        assert!(topo.has_lpe());
-        assert_eq!(topo.resolve(CpuAffinityRule::Performance), Some(0b00_0011));
-        assert_eq!(topo.resolve(CpuAffinityRule::Efficiency), Some(0b00_1100));
-        assert_eq!(topo.resolve(CpuAffinityRule::LowPower), Some(0b11_0000));
-        assert_eq!(topo.resolve(CpuAffinityRule::NoLowPower), Some(0b00_1111));
-        assert_eq!(topo.resolve(CpuAffinityRule::NoPerformance), Some(0b11_1100));
-        // Custom mask intersected with actual host cores (bits 6..7 dropped safely)
-        assert_eq!(topo.resolve(CpuAffinityRule::Custom { mask: 0b1100_0101 }), Some(0b00_0101));
-        assert_eq!(topo.resolve(CpuAffinityRule::Custom { mask: 0b1100_0000 }), None);
+    fn a_rule_saved_before_reads_and_one_of_another_version_keeps_the_rest() {
+        let before = serde_json::json!({
+            "id": "a", "name": "app.exe", "enabled": true, "priority": "high", "efficiency": null
+        });
+        let read: ProcessRule = serde_json::from_value(before.clone()).unwrap();
+        assert_eq!(read.priority, Some(Priority::High));
+        assert!(read.cores.is_none());
+        // What it did not have is not written either.
+        assert_eq!(serde_json::to_value(&read).unwrap(), before);
+        let later: ProcessRule = serde_json::from_value(serde_json::json!({
+            "id": "a", "name": "app.exe", "enabled": true, "priority": "high", "efficiency": null,
+            "ioPriority": "background",
+            "memoryPriority": "low",
+            "cores": {"choice": {"part": "quantum"}},
+            "network": "metered"
+        }))
+        .unwrap();
+        assert_eq!(later.priority, Some(Priority::High));
+        assert_eq!(later.memory_priority, Some(MemoryPriority::Low));
+        assert!(later.io_priority.is_none() && later.cores.is_none());
+        let whole = ProcessRule {
+            io_priority: Some(IoPriority::VeryLow),
+            memory_priority: Some(MemoryPriority::Medium),
+            cores: Some(RuleCores {
+                affinity: true,
+                choice: CoreChoice::Cache { index: 1 },
+            }),
+            ..read
+        };
+        let saved = serde_json::to_string(&whole).unwrap();
+        assert_eq!(serde_json::from_str::<ProcessRule>(&saved).unwrap(), whole);
     }
 
     #[test]
-    fn affinity_rule_protects_running_processes_unless_opt_in() {
-        use super::CpuAffinityRule;
+    fn a_rule_whose_cores_the_processor_lacks_does_the_rest() {
+        let mut cpu = CpuInfo::default();
+        cpu.threads = (0..4)
+            .map(|processor| CpuThread {
+                processor,
+                efficient: processor > 1,
+                ..Default::default()
+            })
+            .collect();
+        let cores = |choice| {
+            Some(RuleCores {
+                affinity: false,
+                choice,
+            })
+        };
+        let both = ProcessRule {
+            priority: Some(Priority::High),
+            cores: cores(CoreChoice::LargeCache),
+            ..rule("app.exe")
+        };
+        let actions = RuleActions::of(&both, Some(&cpu));
+        assert_eq!(actions.priority, Some(Priority::High));
+        assert!(actions.cores.is_none());
+        let asked = |cores, cpu: Option<&CpuInfo>| {
+            let mut engine = RuleEngine::default();
+            engine.set_rules(
+                vec![ProcessRule {
+                    cores,
+                    ..rule("app.exe")
+                }],
+                cpu,
+            );
+            let mut asked = 0;
+            engine.apply_with(
+                [(1, ProcessBirthMs::from_raw(1), "app.exe")],
+                |actions, _, _| {
+                    assert!(actions.cores.is_some());
+                    asked += 1;
+                    Ok(RuleOutcome::Applied)
+                },
+            );
+            asked
+        };
+        assert_eq!(asked(cores(CoreChoice::Efficient), Some(&cpu)), 1);
+        // Nothing left to ask for: the rule does not run at all.
+        assert_eq!(asked(cores(CoreChoice::LargeCache), Some(&cpu)), 0);
+        assert_eq!(asked(cores(CoreChoice::Efficient), None), 0);
+    }
+
+    #[test]
+    fn what_came_of_a_rule_is_counted_apart() {
         let mut engine = RuleEngine::default();
-        // First observe running process before any affinity rule exists
-        engine.set_rules(vec![ProcessRule {
-            id: "r1".into(),
-            name: "game.exe".into(),
-            enabled: true,
-            priority: None,
-            efficiency: Some(false),
-            affinity: None,
-            affinity_apply_running: false,
-        }]);
-        engine.apply_with([(10, ProcessBirthMs::from_raw(1), "game.exe")], |_, _, _| Ok(()));
-
-        // Edit rule to add P-Core affinity with default affinity_apply_running = false:
-        // existing PID 10 must NOT receive affinity, newly launched PID 20 MUST receive it!
-        engine.set_rules(vec![ProcessRule {
-            id: "r1".into(),
-            name: "game.exe".into(),
-            enabled: true,
-            priority: None,
-            efficiency: None,
-            affinity: Some(CpuAffinityRule::Performance),
-            affinity_apply_running: false,
-        }]);
-        let mut seen_affinity = Vec::new();
+        let rule = ProcessRule {
+            io_priority: Some(IoPriority::Low),
+            ..rule("app.exe")
+        };
+        engine.set_rules(vec![rule.clone()], None);
+        let outcomes = [
+            Ok(RuleOutcome::Applied),
+            Ok(RuleOutcome::Limited),
+            Err(ActionError::AccessDenied),
+            Err(ActionError::Refused),
+            Err(ActionError::NotFound),
+        ];
         engine.apply_with(
-            [
-                (10, ProcessBirthMs::from_raw(1), "game.exe"),
-                (20, ProcessBirthMs::from_raw(2), "game.exe"),
-            ],
-            |rule, pid, _| {
-                seen_affinity.push((pid, rule.affinity));
-                Ok(())
-            },
+            (0..5).map(|pid| (pid, ProcessBirthMs::from_raw(1), "app.exe")),
+            |_, pid, _| outcomes[pid as usize].clone(),
         );
-        assert_eq!(seen_affinity, vec![(20, Some(CpuAffinityRule::Performance))]);
+        let counted = RuleStats {
+            applied: 1,
+            limited: 1,
+            denied: 1,
+            failed: 1,
+        };
+        assert_eq!(engine.stats()["rule"], counted);
+        // The same rule goes on counting, an edited one starts again.
+        engine.set_rules(vec![rule.clone()], None);
+        assert_eq!(engine.stats()["rule"], counted);
+        engine.set_rules(
+            vec![ProcessRule {
+                io_priority: Some(IoPriority::VeryLow),
+                ..rule
+            }],
+            None,
+        );
+        assert!(engine.stats().is_empty());
+    }
 
-        // Turning affinity_apply_running = true applies to already-running PID 10 too.
-        engine.set_rules(vec![ProcessRule {
-            id: "r1".into(),
-            name: "game.exe".into(),
-            enabled: true,
-            priority: None,
-            efficiency: None,
-            affinity: Some(CpuAffinityRule::Performance),
-            affinity_apply_running: true,
-        }]);
-        seen_affinity.clear();
-        engine.apply_with(
-            [(10, ProcessBirthMs::from_raw(1), "game.exe")],
-            |rule, pid, _| {
-                seen_affinity.push((pid, rule.affinity));
-                Ok(())
-            },
+    #[cfg(windows)]
+    #[test]
+    fn everything_a_rule_asks_for_reaches_the_process() {
+        use crate::actions::{CoreChange, Processors};
+        use windows::Win32::System::Threading::{
+            BELOW_NORMAL_PRIORITY_CLASS, GetPriorityClass, OpenProcess,
+            PROCESS_QUERY_LIMITED_INFORMATION,
+        };
+        let (_child, pid, created) = crate::actions::tests::idle_child();
+        let handle = crate::util::OwnedHandle(
+            unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.unwrap(),
         );
-        assert_eq!(seen_affinity, vec![(10, Some(CpuAffinityRule::Performance))]);
+        let first = Processors::of_group(0, 1);
+        let rule = RuleActions {
+            priority: Some(Priority::BelowNormal),
+            efficiency: Some(true),
+            io_priority: Some(IoPriority::Low),
+            memory_priority: Some(MemoryPriority::Medium),
+            cores: Some(CoreChange {
+                sets: Some(first.clone()),
+                affinity: None,
+            }),
+        };
+        let limits = super::apply_rule(&rule, pid, created).unwrap();
+        assert!(rule.kept(limits.as_ref()));
+        assert_eq!(limits.unwrap().sets, first);
+        // The rule's own priority stands over that of efficiency mode.
+        assert_eq!(
+            unsafe { GetPriorityClass(handle.0) },
+            BELOW_NORMAL_PRIORITY_CLASS.0
+        );
+        assert_eq!(crate::process::io_priority(handle.0), Some(IoPriority::Low));
+        assert_eq!(
+            crate::process::memory_priority(handle.0),
+            Some(MemoryPriority::Medium)
+        );
+        // Another instance under the same number is left alone.
+        let other = ProcessBirthMs::from_raw(created.raw() + 1);
+        assert_eq!(
+            super::apply_rule(&rule, pid, other),
+            Err(ActionError::NotFound)
+        );
     }
 }

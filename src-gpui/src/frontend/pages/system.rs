@@ -496,6 +496,7 @@ impl Desktop {
         let active_sec = match self.overlay.system_section.as_str() {
             "fault" => "fault",
             "stutter" => "stutter",
+            "sleep" => "sleep",
             _ => "hardware",
         };
         if active_sec == "fault" && fault_trace::has_unread_incident() {
@@ -503,10 +504,11 @@ impl Desktop {
         }
         let has_unread = fault_trace::has_unread_incident();
 
-        let nav_items: [(&'static str, &'static str, &'static str, bool); 3] = [
+        let nav_items: [(&'static str, &'static str, &'static str, bool); 4] = [
             ("hardware", "system.nav.hardware", "ComputerIcon", false),
             ("fault", "system.nav.fault", "ShieldAlertIcon", has_unread),
             ("stutter", "system.nav.stutter", "PulseIcon", false),
+            ("sleep", "system.nav.sleep", "BatteryIcon", false),
         ];
         let selected_idx = nav_items
             .iter()
@@ -583,6 +585,7 @@ impl Desktop {
         let body: AnyElement = match active_sec {
             "fault" => self.system_fault_trace_body(window, cx),
             "stutter" => self.system_stutter_trace_body(window, cx),
+            "sleep" => self.system_sleep_diag_body(cx),
             _ => self.system_hardware_body(narrow, cx),
         };
 
@@ -1559,6 +1562,8 @@ impl Desktop {
     fn system_stutter_trace_body(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let p = self.nav.palette;
         let cfg = self.held.settings.alcor.stutter_trace.clone();
+        let game_features_on = self.held.settings.alcor.game_features_shown_elsewhere();
+        let game_sub_on = self.held.settings.alcor.game_features_active() && cfg.game_stutter_enabled;
         let is_elevated = self.held.info.elevated;
         let ov = stutter_trace::overview(cfg.enabled, is_elevated);
 
@@ -1569,7 +1574,7 @@ impl Desktop {
                     hsla(148. / 360., 0.65, 0.44, 1.0),
                 )
             } else {
-                (label("system.stutter.statusWaiting"), p.accent)
+                (label("system.stutter.statusSystemActive"), p.accent)
             };
             div()
                 .px(px(9.))
@@ -1610,6 +1615,18 @@ impl Desktop {
             cx,
         );
 
+        let game_sub_toggle = self.toggle(
+            "sys-stutter-game-sub",
+            label("system.stutter.gameSubTitle"),
+            cfg.game_stutter_enabled,
+            !cfg.enabled,
+            |this, v, window, cx| {
+                this.send_alcor_update(|a| a.stutter_trace.game_stutter_enabled = v, window, cx);
+            },
+            window,
+            cx,
+        );
+
         let thresh_ms = cfg.threshold_ms.clamp(30, 500);
         let thresh_slider = self.slider_ex(
             "sys-stutter-thresh-slider",
@@ -1621,7 +1638,7 @@ impl Desktop {
             60.0,
             crate::frontend::widgets::SliderInputMode::Standard,
             format!("{thresh_ms} ms"),
-            !cfg.enabled,
+            !cfg.enabled || !game_sub_on,
             |this, v, _, cx| {
                 this.held.settings.settings.alcor.stutter_trace.threshold_ms =
                     (v.round() as u16).clamp(30, 500);
@@ -1646,10 +1663,20 @@ impl Desktop {
             "sys-stutter-hk-enter",
             AlcorHotkeySlot::GameEntered,
             &cfg.mark_game_start_hotkey,
-            !cfg.enabled,
+            !cfg.enabled || !game_sub_on,
             window,
             cx,
         );
+        let mark_hk_err = if cfg.enabled {
+            self.alcor_hotkey_conflict(AlcorHotkeySlot::StutterMark, &cfg.mark_stutter_hotkey)
+        } else {
+            None
+        };
+        let enter_hk_err = if cfg.enabled && game_sub_on {
+            self.alcor_hotkey_conflict(AlcorHotkeySlot::GameEntered, &cfg.mark_game_start_hotkey)
+        } else {
+            None
+        };
 
         let capture_body = div()
             .flex()
@@ -1659,93 +1686,149 @@ impl Desktop {
             .child(
                 div()
                     .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(12.))
-                    .child(
-                        div()
-                            .text_size(theme::font(13.))
-                            .text_color(if cfg.enabled { p.ink } else { p.muted })
-                            .child(label("system.stutter.thresholdTitle")),
-                    )
-                    .child(thresh_slider),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(12.))
+                    .flex_col()
+                    .gap(px(4.))
                     .child(
                         div()
                             .flex()
-                            .flex_col()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(12.))
                             .child(
                                 div()
-                                    .text_size(theme::font(13.))
-                                    .text_color(if cfg.enabled { p.ink } else { p.muted })
-                                    .child(label("system.stutter.hkMarkTitle")),
+                                    .flex()
+                                    .flex_col()
+                                    .child(
+                                        div()
+                                            .text_size(theme::font(13.))
+                                            .text_color(if cfg.enabled { p.ink } else { p.muted })
+                                            .child(label("system.stutter.hkMarkTitle")),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(theme::font(11.5))
+                                            .text_color(p.muted)
+                                            .child(label("system.stutter.hkMarkDesc")),
+                                    ),
                             )
-                            .child(
+                            .child(div().flex().items_center().gap(px(6.)).children(hk_mark)),
+                    )
+                    .when_some(mark_hk_err, |d, err| {
+                        d.child(
+                            div()
+                                .text_size(theme::font(11.5))
+                                .text_color(hsla(36. / 360., 0.85, 0.45, 1.0))
+                                .child(err),
+                        )
+                    }),
+            )
+            .when(game_features_on, |d| {
+                d.child(
+                    div()
+                        .pt(px(8.))
+                        .border_t_1()
+                        .border_color(p.stroke)
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(12.))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .child(
+                                    div()
+                                        .text_size(theme::font(13.))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(if cfg.enabled { p.ink } else { p.muted })
+                                        .child(label("system.stutter.gameSubTitle")),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(theme::font(11.5))
+                                        .text_color(p.muted)
+                                        .child(label("system.stutter.gameSubDesc")),
+                                ),
+                        )
+                        .child(game_sub_toggle),
+                )
+                .child(
+                    div()
+                        .when(!game_sub_on, |r| r.opacity(0.48))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(12.))
+                        .child(
+                            div()
+                                .text_size(theme::font(13.))
+                                .text_color(if cfg.enabled && game_sub_on { p.ink } else { p.muted })
+                                .child(label("system.stutter.thresholdTitle")),
+                        )
+                        .child(thresh_slider),
+                )
+                .child(
+                    div()
+                        .when(!game_sub_on, |r| r.opacity(0.48))
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(12.))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .child(
+                                            div()
+                                                .text_size(theme::font(13.))
+                                                .text_color(if cfg.enabled && game_sub_on {
+                                                    p.ink
+                                                } else {
+                                                    p.muted
+                                                })
+                                                .child(label("system.stutter.hkEnterTitle")),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(theme::font(11.5))
+                                                .text_color(p.muted)
+                                                .child(label("system.stutter.hkEnterDesc")),
+                                        ),
+                                )
+                                .child(div().flex().items_center().gap(px(6.)).children(hk_enter)),
+                        )
+                        .when_some(enter_hk_err, |d, err| {
+                            d.child(
                                 div()
                                     .text_size(theme::font(11.5))
-                                    .text_color(p.muted)
-                                    .child(label("system.stutter.hkMarkDesc")),
-                            ),
-                    )
-                    .child(div().flex().items_center().gap(px(6.)).children(hk_mark)),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(12.))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .child(
-                                div()
-                                    .text_size(theme::font(13.))
-                                    .text_color(if cfg.enabled { p.ink } else { p.muted })
-                                    .child(label("system.stutter.hkEnterTitle")),
+                                    .text_color(hsla(36. / 360., 0.85, 0.45, 1.0))
+                                    .child(err),
                             )
-                            .child(
-                                div()
-                                    .text_size(theme::font(11.5))
-                                    .text_color(p.muted)
-                                    .child(label("system.stutter.hkEnterDesc")),
-                            ),
-                    )
-                    .child(div().flex().items_center().gap(px(6.)).children(hk_enter)),
-            )
+                        }),
+                )
+            })
             .into_any_element();
 
         // Card 1: Master switch + capture threshold & optional hotkeys
-        let stutter_hk_err = if cfg.enabled {
-            self.alcor_hotkey_conflict(AlcorHotkeySlot::StutterMark, &cfg.mark_stutter_hotkey)
-                .or_else(|| {
-                    self.alcor_hotkey_conflict(
-                        AlcorHotkeySlot::GameEntered,
-                        &cfg.mark_game_start_hotkey,
-                    )
-                })
-        } else {
-            None
-        };
         let mut stutter_controls = Vec::new();
         if let Some(pill) = status_pill {
             stutter_controls.push(pill);
         }
-        stutter_controls.push(game_rules_btn);
+        if game_features_on {
+            stutter_controls.push(game_rules_btn);
+        }
         stutter_controls.push(master_toggle);
         let master_card = self.setting_card(
             "sys-stutter-master-card",
             self.glyph("PulseIcon"),
             label("system.stutter.title"),
             Some(label("system.stutter.desc").into_any_element()),
-            stutter_hk_err,
+            None,
             stutter_controls,
             Some(capture_body),
         );
@@ -1829,6 +1912,7 @@ impl Desktop {
                     ev.causes
                         .iter()
                         .map(|c| match c.as_str() {
+                            "windowHung" => label("system.stutter.causeWindowHung"),
                             "driverDpc" => label("system.stutter.causeDriverDpc"),
                             "backgroundProcess" => label("system.stutter.causeBackgroundProcess"),
                             "diskLatency" => label("system.stutter.causeDiskLatency"),
@@ -1840,6 +1924,55 @@ impl Desktop {
                         .collect::<Vec<_>>()
                         .join(&sep)
                 };
+                // Lightweight static spike waveform preview (frametime series if available, else CPU load slices)
+                let wave_vals: Vec<f32> = if !ev.frames.is_empty() {
+                    let step = (ev.frames.len() / 28).max(1);
+                    ev.frames
+                        .iter()
+                        .step_by(step)
+                        .take(28)
+                        .map(|f| f.frametime_ms)
+                        .collect()
+                } else {
+                    let step = (ev.hw_slices.len() / 28).max(1);
+                    ev.hw_slices
+                        .iter()
+                        .step_by(step)
+                        .take(28)
+                        .map(|s| s.cpu_pct.max(s.disk_active_pct))
+                        .collect()
+                };
+                let max_wave = wave_vals.iter().copied().fold(1.0f32, f32::max);
+                let wave_strip = (!wave_vals.is_empty()).then(|| {
+                    div()
+                        .w(px(120.))
+                        .h(px(26.))
+                        .px(px(4.))
+                        .py(px(3.))
+                        .rounded(px(5.))
+                        .border_1()
+                        .border_color(p.stroke)
+                        .bg(p.layer)
+                        .flex()
+                        .items_end()
+                        .gap(px(1.5))
+                        .children(wave_vals.into_iter().map(|v| {
+                            let ratio = (v / max_wave).clamp(0.12, 1.0);
+                            let col = if ratio >= 0.78 {
+                                p.danger
+                            } else if ratio >= 0.50 {
+                                p.io
+                            } else {
+                                p.accent.opacity(0.75)
+                            };
+                            div()
+                                .flex_1()
+                                .min_w(px(2.))
+                                .h(px((ratio * 18.0).max(2.0)))
+                                .rounded_t(px(1.))
+                                .bg(col)
+                        }))
+                });
                 events_col = events_col.child(
                     div()
                         .px(px(12.))
@@ -1896,6 +2029,7 @@ impl Desktop {
                                         )),
                                 ),
                         )
+                        .children(wave_strip)
                         .child(
                             div()
                                 .flex_shrink_0()
@@ -2377,5 +2511,245 @@ impl Desktop {
             );
 
         Some(deferred(scrim).with_priority(12).into_any_element())
+    }
+
+    /// Shared on-demand Sleep & Wake diagnostics card used in both `系统 → 睡眠与唤醒`
+    /// and `性能 → 电池 → 详情`. Zero background polling: reads Windows power events only on open/refresh.
+    pub(in crate::frontend) fn sleep_sessions_card(
+        &self,
+        show_battery_cols: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        static SLEEP_CACHE: Mutex<Option<Vec<alcor_app::sleep_diag::SleepSessionRecord>>> =
+            Mutex::new(None);
+        static SLEEP_LOADING: std::sync::atomic::AtomicBool =
+            std::sync::atomic::AtomicBool::new(false);
+        let records = if self.options.fixture.is_some() {
+            Vec::new()
+        } else {
+            let cached = SLEEP_CACHE.lock().ok().and_then(|g| g.clone());
+            match cached {
+                Some(v) => v,
+                None => {
+                    if !SLEEP_LOADING.swap(true, std::sync::atomic::Ordering::AcqRel) {
+                        cx.spawn(async move |this, cx| {
+                            let res = cx
+                                .background_executor()
+                                .spawn(async move {
+                                    alcor_app::sleep_diag::query_recent_sleep_sessions(14)
+                                })
+                                .await;
+                            if let Ok(mut g) = SLEEP_CACHE.lock() {
+                                *g = Some(res);
+                            }
+                            SLEEP_LOADING.store(false, std::sync::atomic::Ordering::Release);
+                            let _ = this.update(cx, |_, cx| cx.notify());
+                        })
+                        .detach();
+                    }
+                    Vec::new()
+                }
+            }
+        };
+        let p = self.nav.palette;
+        let refresh_btn = self
+            .btn_small(
+                if show_battery_cols {
+                    "bat-sleep-refresh"
+                } else {
+                    "sys-sleep-refresh"
+                },
+                label("system.refresh"),
+                Some("RefreshIcon"),
+                Tone::Plain,
+            )
+            .on_click(cx.listener(|_, _, _, cx| {
+                if !SLEEP_LOADING.swap(true, std::sync::atomic::Ordering::AcqRel) {
+                    cx.spawn(async move |this, cx| {
+                        let res = cx
+                            .background_executor()
+                            .spawn(async move {
+                                alcor_app::sleep_diag::query_recent_sleep_sessions(14)
+                            })
+                            .await;
+                        if let Ok(mut g) = SLEEP_CACHE.lock() {
+                            *g = Some(res);
+                        }
+                        SLEEP_LOADING.store(false, std::sync::atomic::Ordering::Release);
+                        let _ = this.update(cx, |_, cx| cx.notify());
+                    })
+                    .detach();
+                }
+            }))
+            .into_any_element();
+
+        let fmt_local = |ms: u64| -> String {
+            let secs = (ms / 1000) as i64;
+            if let Ok(dt) = time::OffsetDateTime::from_unix_timestamp(secs) {
+                let off = time::UtcOffset::local_offset_at(dt).unwrap_or(time::UtcOffset::UTC);
+                let l = dt.to_offset(off);
+                format!(
+                    "{:02}-{:02} {:02}:{:02}",
+                    u8::from(l.month()),
+                    l.day(),
+                    l.hour(),
+                    l.minute()
+                )
+            } else {
+                "—".into()
+            }
+        };
+        let fmt_dur = |secs: u64| -> String {
+            let h = secs / 3600;
+            let m = (secs % 3600) / 60;
+            if h > 0 {
+                tr!("system.sleep.durHm", hours = h, mins = m)
+            } else {
+                tr!("system.sleep.durM", mins = m.max(1))
+            }
+        };
+
+        let mut list = div().flex().flex_col().gap(px(6.));
+        if records.is_empty() {
+            list = list.child(
+                div()
+                    .py(px(8.))
+                    .text_size(theme::font(12.5))
+                    .text_color(p.muted)
+                    .child(label("system.sleep.empty")),
+            );
+        } else {
+            for rec in records.iter().take(20) {
+                let kind_lbl = match rec.kind {
+                    alcor_app::sleep_diag::SleepKind::ModernStandby => {
+                        label("system.sleep.kindModern")
+                    }
+                    alcor_app::sleep_diag::SleepKind::ClassicSleep => {
+                        label("system.sleep.kindClassic")
+                    }
+                };
+                let bat_badge = (show_battery_cols && rec.drain_pct.is_some()).then(|| {
+                    let d = rec.drain_pct.unwrap_or(0);
+                    let rate_txt = if d > 0 {
+                        rec.drain_pct_per_hour
+                            .filter(|&r| r > 0.0)
+                            .map(|r| format!(" ({r:.1}%/h)"))
+                            .unwrap_or_default()
+                    } else {
+                        String::new()
+                    };
+                    let tone_col = if d > 0 && rec.drain_pct_per_hour.is_some_and(|r| r >= 2.5) {
+                        p.danger
+                    } else if d < 0 {
+                        p.accent
+                    } else {
+                        p.muted
+                    };
+                    let label_txt = if d > 0 {
+                        format!("-{d}%{rate_txt}")
+                    } else if d < 0 {
+                        format!("+{}%", d.abs())
+                    } else {
+                        "0%".to_owned()
+                    };
+                    div()
+                        .flex_shrink_0()
+                        .text_size(theme::font(12.))
+                        .font_features(theme::tabular())
+                        .text_color(tone_col)
+                        .child(label_txt)
+                });
+                list = list.child(
+                    div()
+                        .px(px(12.))
+                        .py(px(8.))
+                        .rounded(px(7.))
+                        .border_1()
+                        .border_color(p.stroke)
+                        .bg(p.background)
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(10.))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(8.))
+                                        .child(
+                                            div()
+                                                .text_size(theme::font(12.5))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .font_features(theme::tabular())
+                                                .text_color(p.ink)
+                                                .child(format!(
+                                                    "{} → {} · {}",
+                                                    fmt_local(rec.sleep_ms),
+                                                    fmt_local(rec.wake_ms),
+                                                    fmt_dur(rec.duration_secs)
+                                                )),
+                                        )
+                                        .child(
+                                            div()
+                                                .px(px(6.))
+                                                .py(px(1.))
+                                                .rounded(px(4.))
+                                                .bg(p.accent.opacity(0.12))
+                                                .text_size(theme::font(11.))
+                                                .text_color(p.accent)
+                                                .child(kind_lbl),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(theme::font(11.5))
+                                        .text_color(p.muted)
+                                        .truncate()
+                                        .child(tr!(
+                                            "system.sleep.wakeSource",
+                                            source = rec.wake_source.clone()
+                                        )),
+                                ),
+                        )
+                        .children(bat_badge),
+                );
+            }
+        }
+
+        self.setting_card(
+            if show_battery_cols {
+                "bat-sleep-card"
+            } else {
+                "sys-sleep-card"
+            },
+            self.glyph("BatteryIcon"),
+            label("system.sleep.title"),
+            Some(label("system.sleep.desc").into_any_element()),
+            None,
+            vec![refresh_btn],
+            Some(list.into_any_element()),
+        )
+    }
+
+    fn system_sleep_diag_body(&self, cx: &mut Context<Self>) -> AnyElement {
+        let has_battery = alcor_core::qos::has_system_battery();
+        div()
+            .w_full()
+            .max_w(px(CONTENT))
+            .min_w_0()
+            .pt(px(10.))
+            .pb(px(32.))
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .child(self.sleep_sessions_card(has_battery, cx))
+            .into_any_element()
     }
 }

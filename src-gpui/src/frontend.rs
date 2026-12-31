@@ -9,8 +9,12 @@ mod charts;
 mod collation;
 mod columns;
 mod command_backend;
+mod cores;
+mod crop;
 mod diagnostic_summary;
 mod dialogs;
+mod fade;
+mod featured;
 mod file_picker;
 mod fixture;
 mod flip;
@@ -23,8 +27,11 @@ mod layout;
 mod leaks;
 mod list_copy;
 mod lists;
+mod menu_presence;
 mod menus;
+mod mirror;
 mod model;
+mod monitor_editor;
 pub(crate) mod monitors;
 mod motion;
 mod pages;
@@ -33,18 +40,26 @@ mod plain;
 mod portable;
 mod prefs;
 mod process_icons;
+mod process_types;
 mod recorder;
 mod regions;
 mod release_notes;
 mod reorder;
+mod row_click;
+mod rules;
 mod scrollbar;
+mod search_suggest;
+mod sensor_hint;
+use mirror::{PlacedAt, left_to_right, physical};
 mod shift;
+mod splitter;
 mod star;
 mod state;
 mod tables;
 mod test_control;
 mod theme;
 mod tips;
+mod tool_window;
 mod tray;
 mod treemap;
 mod type_search;
@@ -57,6 +72,7 @@ use crate::{Options, native_runtime::Host};
 use answers::Answer;
 use alcor_core::tr;
 pub(in crate::frontend) use alcor_view_logic::page::Page;
+use alcor_view_logic::side_nav::{self, SideNav};
 pub(in crate::frontend) use alcor_view_logic::views::{
     ConnectionView, CpuMode, DevicePage, ProcessView, TreemapMode,
 };
@@ -188,6 +204,8 @@ pub(in crate::frontend) enum FrontendAction {
     /// round when it is ordered by it already.
     Sort(tables::SortColumn),
     Page(Page),
+    /// Opens a page already in place, without slide animation.
+    PageInPlace(Page),
     View(ProcessView),
     /// What the distribution view measures, or that it shows both.
     TreemapMode(TreemapMode),
@@ -207,6 +225,10 @@ pub(in crate::frontend) enum FrontendAction {
     CpuMode(CpuMode),
     CpuPage(DevicePage),
     Invoke(crate::app_command::UiCommand),
+    /// Writes a monitor's readings this way, or shows what a format of one's own is made of.
+    MonitorFormat(monitors::Monitor, Option<crate::settings::ValueFormat>),
+    /// Turns the monitors' editor to this one.
+    EditMonitor(monitors::Monitor),
     Dialog(String, Value),
     Popup(Vec<MenuItem>),
     /// Persisted preference key and new value.
@@ -215,6 +237,8 @@ pub(in crate::frontend) enum FrontendAction {
     FitProcessColumn(String),
     /// Resets process columns to defaults.
     ProcessColumnsReset,
+    /// Changes the unit of one primary resource column.
+    ResourcePercentage(columns::ProcessColumn, bool),
     /// Orders the process list by a column, in the direction given.
     ProcessSort {
         column: columns::ProcessColumn,
@@ -222,6 +246,8 @@ pub(in crate::frontend) enum FrontendAction {
     },
     /// Toggles visibility of a process column.
     ToggleProcessColumn(String),
+    /// Hides a process column; one already hidden stays so.
+    HideProcessColumn(String),
     /// Switches category inside the process-columns dialog.
     ColumnsCategory(String),
     /// Completes and closes onboarding.
@@ -241,6 +267,10 @@ pub(in crate::frontend) enum FrontendAction {
     GoToService(String),
     /// Clears the active list search box.
     ClearSearch,
+    /// Adds these executable names to the featured processes, or with false removes them.
+    Feature(Vec<String>, bool),
+    /// Shows only the featured processes on the process page, or all again.
+    FeaturedOnly(bool),
     /// Reveals a target process payload (`pid`, optional `createTime`/`historyFrame`).
     RevealProcess(Value),
     /// Toggles a saved process rule by id.
@@ -255,8 +285,12 @@ pub(in crate::frontend) enum FrontendAction {
     Pin(Option<String>),
     /// Navigates to Settings and selects a section.
     SettingsSection(String),
+    /// Navigates to a card of a Settings section (both by key), pointing it out.
+    LocateSetting(&'static str, &'static str),
     /// Hides or unhides a performance device in the rail.
     SetDeviceHidden(Value),
+    /// Shows or leaves out a performance device's name in the rail.
+    SetDeviceNameHidden(Value),
     /// Restores all hidden performance devices.
     RestoreDevices,
     /// Changes the disk ordering in the performance rail.
@@ -286,6 +320,7 @@ pub(in crate::frontend) enum FrontendAction {
     ToggleProcessFilterBlocked,
     /// Toggles the "network-blocked apps only" quick filter on the Connections page.
     ToggleConnectionFilterBlocked,
+    ToggleConnectionFilterListen,
     /// Toggles WASAPI per-application mute for a process or process group.
     ToggleProcessMute {
         pids: Vec<u32>,
@@ -354,11 +389,16 @@ pub(in crate::frontend) struct MenuItem {
     hint: Option<&'static str>,
     /// A quiet figure at the end of the row, such as "4/13".
     detail: Option<String>,
+    /// A label and live value, with no action or selection state.
+    reading: bool,
     scrollable: bool,
     /// A check that toggles in place: the menu stays open for the next one.
     stay: bool,
     separator: bool,
+    /// Children are tab headers, each with its own list of choices.
+    tabbed: bool,
     children: Vec<MenuItem>,
+    cores: Option<cores::CoreItem>,
 }
 impl MenuItem {
     fn new(label: impl Into<String>, action: FrontendAction) -> Self {
@@ -371,10 +411,13 @@ impl MenuItem {
             danger: false,
             hint: None,
             detail: None,
+            reading: false,
             scrollable: false,
             stay: false,
             separator: false,
+            tabbed: false,
             children: Vec::new(),
+            cores: None,
         }
     }
     fn checked(mut self, checked: bool) -> Self {
@@ -383,6 +426,11 @@ impl MenuItem {
     }
     fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
+        self
+    }
+    fn tabbed(mut self, items: Vec<MenuItem>) -> Self {
+        self.children = items;
+        self.tabbed = true;
         self
     }
 }
@@ -423,6 +471,8 @@ struct WorkCounters {
 struct Desktop {
     // ---- Core runtime, host & sampler -----------------------------------------
     host: Host,
+    /// The main window, for what another window of Alcor asks of it.
+    main_window: AnyWindowHandle,
     options: Options,
     backend: Box<dyn command_backend::CommandBackend>,
     prefs: prefs::Prefs,
@@ -453,6 +503,7 @@ struct Desktop {
     /// The process rows last asked to carry the optional counters
     /// (`sync_extra_counters`).
     extra_counters: RefCell<alcor_core::ExtraCounters>,
+    process_user_names: Cell<bool>,
     snapshot_pending: bool,
     last_poll: Instant,
     last_privilege: Instant,
@@ -471,6 +522,10 @@ struct Desktop {
     tray: tray::Flyouts,
     /// The desktop monitor's window (`monitors`).
     monitors: monitors::Monitors,
+    /// The monitors' editor (`monitor_editor`).
+    editor: monitor_editor::Editor,
+    /// The rules window (`rules`).
+    rules: rules::Rules,
 
     // ---- Seven inline UI sub-structs (zero extra Entity<T> allocations) ----
     process: state::ProcessPageState,
@@ -604,6 +659,7 @@ impl Desktop {
         let interval = prefs.get("interval", 1000);
         let mut this = Self {
             host: host.clone(),
+            main_window: window.window_handle(),
             options: options.clone(),
             backend,
             prefs,
@@ -623,6 +679,7 @@ impl Desktop {
             paused: false,
             control_paused: false,
             extra_counters: RefCell::default(),
+            process_user_names: Cell::new(false),
             snapshot_pending: false,
             last_poll: Instant::now() - Duration::from_secs(10),
             last_privilege: Instant::now() - Duration::from_secs(60),
@@ -636,6 +693,8 @@ impl Desktop {
             view_trace: None,
             tray: tray::Flyouts::default(),
             monitors: monitors::Monitors::default(),
+            editor: monitor_editor::Editor::default(),
+            rules: rules::Rules::default(),
             process: state::ProcessPageState {
                 view,
                 treemap_mode,
@@ -645,12 +704,14 @@ impl Desktop {
                 query: String::new(),
                 queries: HashMap::new(),
                 search: search.clone(),
+                search_suggest: Default::default(),
                 composing: None,
                 expanded: HashSet::new(),
                 tree_expanded: HashSet::new(),
                 sections,
                 user_folds,
                 rows: Arc::new(vec![]),
+                app_counts: Default::default(),
                 rows_epoch: 0,
                 rows_deferred: false,
                 width_rows: None,
@@ -659,9 +720,11 @@ impl Desktop {
                 regular_chrome: Rc::new(Cell::new(None)),
                 selected: HashMap::new(),
                 picks: Default::default(),
+                details_hold: None,
                 last_select: None,
                 deselect_due: None,
                 details_mode,
+                details_peek: None,
                 details_ephemeral: false,
                 details_width,
                 overview_seen: Cell::new(None),
@@ -686,6 +749,7 @@ impl Desktop {
                 services: None,
                 startup: None,
                 connections: None,
+                connection_counts: (0, 0, 0),
                 connections_read: 0,
                 owners: Arc::default(),
                 owners_read: 0,
@@ -693,6 +757,7 @@ impl Desktop {
                 connection_view,
                 connection_folds,
                 connection_filter_blocked: false,
+                connection_filter_listen: false,
                 connection_rows: None,
                 connection_build: 0,
                 connection_building: None,
@@ -724,6 +789,7 @@ impl Desktop {
                 placements: Rc::new(RefCell::new(HashMap::new())),
                 page_shift: Rc::new(Cell::new(Point::default())),
                 pane_motion: Rc::default(),
+                pane_fade: Rc::default(),
                 slide: None,
                 captions_inside: Default::default(),
                 lives: Default::default(),
@@ -739,6 +805,7 @@ impl Desktop {
                 filters,
                 pointer_in_table: false,
                 held_order: false,
+                startup_order: Default::default(),
                 reveal: None,
                 horizontal: 0.,
                 header_bounds: Rc::new(RefCell::new(HashMap::new())),
@@ -760,6 +827,8 @@ impl Desktop {
                 render_count: Default::default(),
                 regions: regions::Regions::default(),
                 nav_top,
+                side_nav: SideNav::new(nav_expanded, nav_width),
+                side_width: if nav_expanded { nav_width } else { layout::NAV_RAIL },
                 nav_expanded,
                 nav_width,
                 mark: Default::default(),
@@ -808,8 +877,26 @@ impl Desktop {
         // Marked text changes notify without an event.
         this.subscriptions
             .push(cx.observe_in(&search, window, |this, _, window, cx| {
-                this.composition_settled(window, cx)
+                this.composition_settled(window, cx);
+                this.note_search_input_observed(window, cx);
             }));
+        let main_window = window.window_handle();
+        let desktop = cx.weak_entity();
+        this.subscriptions
+            .push(cx.intercept_keystrokes(move |event, window, cx| {
+                if window.window_handle() != main_window {
+                    return;
+                }
+                let consumed = desktop
+                    .update(cx, |this, cx| {
+                        this.intercept_search_suggest_key(&event.keystroke, window, cx)
+                    })
+                    .unwrap_or(false);
+                if consumed {
+                    cx.stop_propagation();
+                }
+            }));
+        this.sync_process_user_names();
         this.watch_menu_window(window, cx);
         let owner = cx.weak_entity();
         this.subscriptions
@@ -913,6 +1000,8 @@ impl Desktop {
                     let visible = this.host.get_window("main").is_some_and(|w| {
                         w.is_visible().unwrap_or(false) && !w.is_minimized().unwrap_or(false)
                     });
+                    this.tick_editor(cx);
+                    this.tick_rules(window, cx);
                     if visible {
                         this.hidden_since = None;
                         let occluded = this.options.fixture.is_none()
@@ -999,6 +1088,21 @@ impl Desktop {
         this.apply_motion(cx);
         this
     }
+
+    /// Tells the sampler whether to query process owner account names: only
+    /// when the User Name column is visible or the list is grouped by user.
+    pub(in crate::frontend) fn sync_process_user_names(&mut self) {
+        let prefs = columns::Preferences::load(&self.prefs);
+        let needed = prefs
+            .selected
+            .iter()
+            .any(|key| key == columns::ProcessColumn::UserName.key())
+            || self.user_grouping() != model::UserGrouping::Off;
+        if self.process_user_names.get() != needed {
+            self.process_user_names.set(needed);
+            crate::commands::set_process_user_names(self.host.app(), needed);
+        }
+    }
 }
 pub fn run(host: Host, options: Options) -> anyhow::Result<()> {
     let open_error: Arc<std::sync::Mutex<Option<anyhow::Error>>> =
@@ -1008,6 +1112,7 @@ pub fn run(host: Host, options: Options) -> anyhow::Result<()> {
         .with_assets(assets::Assets)
         .run(move |cx| {
             gpui_kit::init(cx);
+            tables::bind_keys(cx);
             // GPUI Base takes the layout direction from the system's preferred
             // language: on an Arabic or Hebrew system the components laid out
             // with logical sides (table rows, menus) would mirror while the rest

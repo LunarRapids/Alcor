@@ -22,6 +22,17 @@ pub enum Locale {
     EnUs,
 }
 
+/// Identifies the active locale catalog for cache invalidation.
+pub type Revision = Locale;
+
+pub fn revision() -> Revision {
+    locale()
+}
+
+pub fn shown_tag() -> &'static str {
+    locale().tag()
+}
+
 impl Locale {
     /// The catalog every other one is translated from, and the fallback for a
     /// missing key.

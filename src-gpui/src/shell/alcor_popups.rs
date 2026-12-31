@@ -291,6 +291,7 @@ impl StatusPayload {
 struct RecIndicatorState {
     visible: bool,
     paused: bool,
+    mic_muted: bool,
     elapsed_secs: u64,
     position: PopupPosition,
     target_monitor: String,
@@ -301,6 +302,7 @@ impl Default for RecIndicatorState {
         Self {
             visible: false,
             paused: false,
+            mic_muted: false,
             elapsed_secs: 0,
             position: PopupPosition::TopRight,
             target_monitor: String::new(),
@@ -389,6 +391,7 @@ impl AlcorPopupsHandle {
         &self,
         visible: bool,
         paused: bool,
+        mic_muted: bool,
         elapsed_secs: u64,
         position: PopupPosition,
         target_monitor: String,
@@ -396,6 +399,7 @@ impl AlcorPopupsHandle {
         let next = RecIndicatorState {
             visible,
             paused,
+            mic_muted,
             elapsed_secs,
             position,
             target_monitor,
@@ -850,7 +854,7 @@ fn with_popups<R>(f: impl FnOnce(&mut PopupsCtx) -> R) -> Option<R> {
 }
 
 fn run_popups_thread(shared: Arc<SharedPopups>, hwnd_out: Arc<AtomicIsize>) {
-    let Some(painter) = Painter::new(14, "") else {
+    let Some(painter) = Painter::new(14, "", 0) else {
         return;
     };
     let hinst = unsafe { GetModuleHandleW(None).unwrap_or_default() };
@@ -1399,7 +1403,10 @@ impl PopupsCtx {
 
         let font_sz = (12.5 * s).round() as i32;
         let text_w = self.painter.measure_text(&time_text, font_sz, true) as f32;
-        let w = (28.0 * s + text_w + 12.0 * s).clamp(74.0 * s, 148.0 * s).ceil() as i32;
+        let mic_extra = if state.mic_muted { 20.0 * s } else { 0.0 };
+        let w = (28.0 * s + text_w + mic_extra + 12.0 * s)
+            .clamp(74.0 * s, 172.0 * s)
+            .ceil() as i32;
         let h = (28.0 * s).round() as i32;
         self.rec_w = w;
         self.rec_h = h;
@@ -1455,6 +1462,47 @@ impl PopupsCtx {
             rgb_hex(0xFFFFFF),
             0.96,
         );
+
+        if state.mic_muted {
+            // Crisp microphone-muted badge indicator to the right of the timer.
+            let mx = 26.0 * s + text_w + 11.0 * s;
+            let coral = rgb_hex(0xFF6B6B);
+            let cap_w = 5.0 * s;
+            let cap_h = 8.0 * s;
+            canvas.fill_rounded_rect(
+                [mx - cap_w * 0.5, cy - 5.2 * s, mx + cap_w * 0.5, cy - 5.2 * s + cap_h],
+                cap_w * 0.5,
+                coral,
+                0.92,
+            );
+            canvas.draw_line(
+                mx,
+                cy + 3.0 * s,
+                mx,
+                cy + 6.0 * s,
+                (1.5 * s).max(1.2),
+                coral,
+                0.92,
+            );
+            canvas.draw_line(
+                mx - 2.6 * s,
+                cy + 6.0 * s,
+                mx + 2.6 * s,
+                cy + 6.0 * s,
+                (1.5 * s).max(1.2),
+                coral,
+                0.92,
+            );
+            canvas.draw_line(
+                mx - 5.5 * s,
+                cy - 5.5 * s,
+                mx + 5.5 * s,
+                cy + 5.5 * s,
+                (1.8 * s).max(1.4),
+                coral,
+                0.98,
+            );
+        }
 
         if self
             .rec_dcomp

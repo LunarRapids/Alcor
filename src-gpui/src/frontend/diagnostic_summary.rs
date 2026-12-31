@@ -333,6 +333,9 @@ mod tests {
             efficiency: None,
             affinity: None,
             affinity_apply_running: false,
+            cores: None,
+            io_priority: None,
+            memory_priority: None,
         }];
         let mut replacement = alcor_service::taskmgr::Status::default();
         replacement.state = TaskmgrState::Conflict;

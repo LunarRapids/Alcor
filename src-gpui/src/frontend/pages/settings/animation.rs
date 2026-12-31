@@ -305,6 +305,8 @@ mod tests {
         let (options, choices, selected) = gpu_choices(held, current);
         OpenSelect {
             id: id.to_owned().into(),
+            window: gpui_kit::gpui::WindowId::from(0u64),
+            modal_id: None,
             options,
             selected,
             active: selected.unwrap_or(0),

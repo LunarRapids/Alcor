@@ -140,6 +140,7 @@ pub(crate) fn format_restart_manager_error(error: &RestartManagerError) -> Strin
 pub(crate) fn format_service_issue(issue: &ServiceIssue) -> String {
     match issue {
         ServiceIssue::Busy => tr!("service.busy"),
+        ServiceIssue::ClientMismatch => tr!("service.clientMismatch"),
         ServiceIssue::UnsafePath {
             reason,
             item,

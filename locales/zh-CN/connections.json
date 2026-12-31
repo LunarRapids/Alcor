@@ -11,7 +11,8 @@
     },
     "established": {
       "label": "已连接"
-    }
+    },
+    "listenOnlyTip": "仅显示处于本地监听状态的端口"
   },
   "exposure": {
     "loopback": "仅本机",

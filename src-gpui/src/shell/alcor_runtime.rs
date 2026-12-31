@@ -48,9 +48,10 @@ pub(super) const HOTKEY_RECORD_PAUSE: i32 = 0x4107;
 pub(super) const HOTKEY_STUTTER_MARK: i32 = 0x4108;
 pub(super) const HOTKEY_GAME_ENTERED: i32 = 0x4109;
 pub(super) const HOTKEY_DESK_STYLE_CYCLE: i32 = 0x410A;
+pub(super) const HOTKEY_MIC_MUTE: i32 = 0x410B;
 pub(super) const WM_APP_SYNC_ALCOR_HOTKEYS: u32 = WM_APP + 0x41;
 
-const ALL_HOTKEY_IDS: [i32; 10] = [
+const ALL_HOTKEY_IDS: [i32; 11] = [
     HOTKEY_RECORD_TOGGLE,
     HOTKEY_RECORD_PAUSE,
     HOTKEY_REPLAY_TOGGLE,
@@ -61,6 +62,7 @@ const ALL_HOTKEY_IDS: [i32; 10] = [
     HOTKEY_DESK_STYLE_CYCLE,
     HOTKEY_STUTTER_MARK,
     HOTKEY_GAME_ENTERED,
+    HOTKEY_MIC_MUTE,
 ];
 
 static SHUTTING_DOWN: AtomicBool = AtomicBool::new(false);
@@ -95,6 +97,7 @@ fn hotkey_conflict_bit(id: i32) -> u16 {
         HOTKEY_STUTTER_MARK => 1 << 7,
         HOTKEY_GAME_ENTERED => 1 << 8,
         HOTKEY_DESK_STYLE_CYCLE => 1 << 9,
+        HOTKEY_MIC_MUTE => 1 << 10,
         _ => 0,
     }
 }
@@ -487,7 +490,10 @@ struct ReplayLiveParams {
     bitrate_mbps: u32,
     hdr_mode: String,
     capture_system_audio: bool,
+    system_audio_device_id: String,
     capture_mic: bool,
+    mic_device_id: String,
+    dual_audio_tracks: bool,
     capture_cursor: bool,
     buffer_mode: String,
     memory_budget_mb: u32,
@@ -505,7 +511,10 @@ impl ReplayLiveParams {
             bitrate_mbps: s.bitrate_mbps,
             hdr_mode: s.hdr_mode.clone(),
             capture_system_audio: s.capture_system_audio,
+            system_audio_device_id: s.system_audio_device_id.clone(),
             capture_mic: s.capture_mic,
+            mic_device_id: s.mic_device_id.clone(),
+            dual_audio_tracks: s.dual_audio_tracks,
             capture_cursor: s.capture_cursor,
             buffer_mode: s.buffer_mode.clone(),
             memory_budget_mb: s.memory_budget_mb,
@@ -927,7 +936,7 @@ pub fn init(app: &Host, main_hwnd: HWND) {
     super::alcor_telemetry::set_enabled(alcor.telemetry_shm_enabled);
     let display_on = alcor_core::qos::is_display_on();
     alcor_rtss::sync_lifecycle(
-        &alcor.rtss,
+        &effective_rtss_for_game_gate(&alcor),
         display_on,
         LID_CLOSED.load(Ordering::Acquire) && !display_on,
     );
@@ -1154,6 +1163,14 @@ pub fn shutdown() {
     }
 }
 
+fn effective_rtss_for_game_gate(alcor: &AlcorSettings) -> alcor_app::settings::AlcorRtssSettings {
+    let mut cfg = alcor.rtss.clone();
+    if !alcor.game_features_enabled {
+        cfg.enabled = false;
+    }
+    cfg
+}
+
 /// Applies updated `AlcorSettings` to live widgets, power policies, RTSS, and global hotkeys.
 pub fn apply_settings(app: &Host, alcor: &AlcorSettings) {
     alcor_core::game_detect::set_rules(&alcor.game_rules);
@@ -1170,10 +1187,15 @@ pub fn apply_settings(app: &Host, alcor: &AlcorSettings) {
     super::alcor_telemetry::set_enabled(alcor.telemetry_shm_enabled);
     let display_on = alcor_core::qos::is_display_on();
     alcor_rtss::sync_lifecycle(
-        &alcor.rtss,
+        &effective_rtss_for_game_gate(alcor),
         display_on,
         LID_CLOSED.load(Ordering::Acquire) && !display_on,
     );
+    if !alcor.game_features_enabled {
+        std::thread::spawn(|| {
+            let _ = alcor_service::request_fps_control(false, None);
+        });
+    }
     // Apply immediate Replay DC policy changes (e.g. user switched AlwaysAc / AlwaysDc / PauseAndRelease).
     if prev_ac != now_ac {
         handle_effective_power_transition(app, now_ac);
@@ -1205,6 +1227,18 @@ pub fn apply_settings(app: &Host, alcor: &AlcorSettings) {
             alcor.lock_keys.position,
             alcor.lock_keys.acrylic_enabled,
             is_dark,
+        );
+        // Sync live lock-free audio DSP parameters immediately without restarting recording/replay.
+        alcor_replay::audio::set_live_audio_params(
+            alcor.replay.system_audio_volume_pct,
+            alcor.replay.mic_gain_pct,
+            alcor.replay.mic_noise_gate_enabled,
+            alcor.replay.mic_noise_gate_pct,
+            alcor.replay.mic_ducking_enabled
+                && !(alcor.replay.dual_audio_tracks
+                    && alcor.replay.capture_system_audio
+                    && alcor.replay.capture_mic),
+            alcor.replay.mic_ducking_target_pct,
         );
         // If Instant Replay is currently active (and Manual Recording is NOT active) and the user
         // changed a live capture parameter, seamlessly restart Replay so new settings take effect.
@@ -1641,6 +1675,11 @@ pub(super) fn sync_hotkeys_on_main_thread(main_hwnd: HWND, app: &Host, notify_co
         "record_pause",
     );
     reg(
+        HOTKEY_MIC_MUTE,
+        &alcor.replay.mic_mute_hotkey,
+        "mic_mute",
+    );
+    reg(
         HOTKEY_REPLAY_TOGGLE,
         &alcor.replay.hotkey_toggle,
         "replay_toggle",
@@ -1674,11 +1713,17 @@ pub(super) fn sync_hotkeys_on_main_thread(main_hwnd: HWND, app: &Host, notify_co
             &alcor.stutter_trace.mark_stutter_hotkey,
             "stutter_mark",
         );
-        reg(
-            HOTKEY_GAME_ENTERED,
-            &alcor.stutter_trace.mark_game_start_hotkey,
-            "game_entered",
-        );
+        if alcor.game_features_enabled && alcor.stutter_trace.game_stutter_enabled {
+            reg(
+                HOTKEY_GAME_ENTERED,
+                &alcor.stutter_trace.mark_game_start_hotkey,
+                "game_entered",
+            );
+        } else {
+            unsafe {
+                let _ = UnregisterHotKey(Some(main_hwnd), HOTKEY_GAME_ENTERED);
+            }
+        }
     } else {
         unsafe {
             let _ = UnregisterHotKey(Some(main_hwnd), HOTKEY_STUTTER_MARK);
@@ -2058,6 +2103,85 @@ pub fn probe_replay_admission_cached(force_refresh: bool) -> AdmissionResult {
     probe_hardware_encoder_admission(false)
 }
 
+pub fn toggle_mic_record_mute(app: &Host) {
+    let muted = alcor_replay::audio::toggle_mic_record_muted();
+    notify_record_tick();
+    if let Some(st) = STATE.get() {
+        let rep_cfg = app.settings().get().alcor.replay;
+        if !(rep_cfg.suppress_in_fullscreen && alcor_core::qos::is_fullscreen_active()) {
+            st.popups.show_channel_status(
+                "mic_mute",
+                if muted {
+                    alcor_core::tr!("alcor.status.micMuted")
+                } else {
+                    alcor_core::tr!("alcor.status.micUnmuted")
+                },
+                if muted {
+                    StatusTone::Warn
+                } else {
+                    StatusTone::Success
+                },
+                rep_cfg.toast_duration_ms.clamp(500, 5000),
+                rep_cfg.toast_position,
+                None,
+            );
+        }
+    }
+    app.emit(crate::native_runtime::HostEvent::AlcorSettingsChanged);
+}
+
+static HOLD_PEEK_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+pub fn is_hold_peek_active() -> bool {
+    HOLD_PEEK_ACTIVE.load(Ordering::Acquire)
+}
+
+/// Global hotkey handler for Desktop Monitor: honors `Hold` (runtime-only peek with zero
+/// `settings.json` writes) or falls through to normal `toggle_gamebar`.
+pub fn handle_gamebar_hotkey(app: &Host) {
+    let alcor_cfg = app.settings().get().alcor;
+    if alcor_cfg.desktop_hotkey_mode == alcor_app::settings::DesktopHotkeyMode::Hold {
+        // Hold-to-peek mode: runtime-only overlay visibility without writing settings.json or showing toasts.
+        if HOLD_PEEK_ACTIVE.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        app.emit(crate::native_runtime::HostEvent::AlcorSettingsChanged);
+        let vk = parse_hotkey(alcor_cfg.gamebar_hotkey.trim())
+            .ok()
+            .map(|a| i32::from(a.virtual_key()))
+            .unwrap_or(0);
+        let app_c = app.clone();
+        let spawned = std::thread::Builder::new()
+            .name("alcor-desk-hold".into())
+            .spawn(move || {
+                use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
+                let start = std::time::Instant::now();
+                loop {
+                    std::thread::sleep(std::time::Duration::from_millis(35));
+                    if SHUTTING_DOWN.load(Ordering::Acquire)
+                        || start.elapsed() > std::time::Duration::from_secs(60)
+                    {
+                        break;
+                    }
+                    let held = vk != 0 && unsafe { (GetAsyncKeyState(vk) as u16 & 0x8000) != 0 };
+                    if !held {
+                        break;
+                    }
+                }
+                HOLD_PEEK_ACTIVE.store(false, Ordering::Release);
+                if !SHUTTING_DOWN.load(Ordering::Acquire) {
+                    app_c.emit(crate::native_runtime::HostEvent::AlcorSettingsChanged);
+                }
+            });
+        if spawned.is_err() {
+            HOLD_PEEK_ACTIVE.store(false, Ordering::Release);
+            app.emit(crate::native_runtime::HostEvent::AlcorSettingsChanged);
+        }
+        return;
+    }
+    toggle_gamebar(app);
+}
+
 pub fn toggle_gamebar(app: &Host) {
     let next_enabled = !app.settings().get().desktop_monitor.enabled;
     let unsaved = app.settings().change(move |s| {
@@ -2312,10 +2436,11 @@ pub fn handle_hotkey(app: &Host, id: i32) -> bool {
             | HOTKEY_RECORD_PAUSE
             | HOTKEY_STUTTER_MARK
             | HOTKEY_GAME_ENTERED
+            | HOTKEY_MIC_MUTE
     ) {
         return false;
     }
-    static LAST_FIRED: Mutex<[(i32, Option<std::time::Instant>); 10]> = Mutex::new([
+    static LAST_FIRED: Mutex<[(i32, Option<std::time::Instant>); 11]> = Mutex::new([
         (HOTKEY_REPLAY_TOGGLE, None),
         (HOTKEY_REPLAY_SAVE, None),
         (HOTKEY_GAMEBAR_TOGGLE, None),
@@ -2326,6 +2451,7 @@ pub fn handle_hotkey(app: &Host, id: i32) -> bool {
         (HOTKEY_RECORD_PAUSE, None),
         (HOTKEY_STUTTER_MARK, None),
         (HOTKEY_GAME_ENTERED, None),
+        (HOTKEY_MIC_MUTE, None),
     ]);
     if let Ok(mut table) = LAST_FIRED.lock() {
         let now = std::time::Instant::now();
@@ -2347,9 +2473,10 @@ pub fn handle_hotkey(app: &Host, id: i32) -> bool {
         .spawn(move || match id {
             HOTKEY_RECORD_TOGGLE => toggle_record(&app_async),
             HOTKEY_RECORD_PAUSE => toggle_record_pause(&app_async),
+            HOTKEY_MIC_MUTE => toggle_mic_record_mute(&app_async),
             HOTKEY_REPLAY_TOGGLE => toggle_replay(&app_async),
             HOTKEY_REPLAY_SAVE => save_replay(&app_async),
-            HOTKEY_GAMEBAR_TOGGLE => toggle_gamebar(&app_async),
+            HOTKEY_GAMEBAR_TOGGLE => handle_gamebar_hotkey(&app_async),
             HOTKEY_SCREENSHOT => take_screenshot(&app_async),
             HOTKEY_DESK_PRESET_CYCLE => cycle_desk_preset(&app_async),
             HOTKEY_DESK_STYLE_CYCLE => cycle_desk_style(&app_async),
@@ -2393,6 +2520,14 @@ pub fn handle_hotkey(app: &Host, id: i32) -> bool {
 
 /// Feeds a live sampler snapshot into Fault Trace & Game Stutter Trace (zero-cost when OFF).
 pub fn ingest_trace_sample(app: &Host, snap: &alcor_core::Snapshot) {
+    // Passive daily battery health snapshot (zero-op on desktops; single atomic check once/day on laptops).
+    if let Some(bat) = snap.hardware.batteries.first() {
+        alcor_app::battery_health::maybe_record_daily(
+            bat.info.designed_capacity,
+            bat.info.full_capacity,
+            bat.info.cycle_count,
+        );
+    }
     let alcor = app.settings().get().alcor;
     if !alcor.fault_trace.enabled && !alcor.stutter_trace.enabled {
         return;
@@ -2410,7 +2545,10 @@ pub fn ingest_trace_sample(app: &Host, snap: &alcor_core::Snapshot) {
         );
     }
     if alcor.stutter_trace.enabled {
-        let (fps, low1, ft) = if let Some(r) = rtss_snap {
+        let game_on = alcor.game_features_enabled && alcor.stutter_trace.game_stutter_enabled;
+        let (fps, low1, ft) = if !game_on {
+            (None, None, None)
+        } else if let Some(r) = rtss_snap {
             (
                 (r.fps > 0.0).then_some(r.fps),
                 (r.low_1_fps > 0.0).then_some(r.low_1_fps),
@@ -2428,7 +2566,7 @@ pub fn ingest_trace_sample(app: &Host, snap: &alcor_core::Snapshot) {
         alcor_app::stutter_trace::ingest_tick(
             &alcor.stutter_trace,
             snap,
-            active_game.as_deref(),
+            if game_on { active_game.as_deref() } else { None },
             fps,
             low1,
             ft,
@@ -2497,7 +2635,9 @@ fn try_resume_replay_after_power(app: &Host) {
             {
                 return;
             }
-            let replay_settings = app_c.settings().get().alcor.replay;
+            let alcor_cfg = app_c.settings().get().alcor;
+            let replay_settings = alcor_cfg.replay;
+            let auto_game_allowed = alcor_cfg.game_features_enabled && replay_settings.auto_with_game;
             // Preserve game-auto ownership so resuming a game-triggered session never
             // pollutes `settings.json` with `replay.enabled = true`, and don't restart
             // if the game already exited while suspended.
@@ -2506,7 +2646,7 @@ fn try_resume_replay_after_power(app: &Host) {
                 .ok()
                 .and_then(|g| g.auto_game_pid.filter(|_| g.auto_started_by_game || g.dc_blocked_game_pid.is_some()));
             if let Some(pid) = resume_game_pid {
-                if !replay_settings.auto_with_game || !is_pid_alive(pid) {
+                if !auto_game_allowed || !is_pid_alive(pid) {
                     if let Ok(mut gr) = GAME_REPLAY_STATE.lock() {
                         gr.auto_started_by_game = false;
                         gr.auto_game_pid = None;
@@ -2525,7 +2665,7 @@ fn try_resume_replay_after_power(app: &Host) {
             let started = if let Ok(mut rep) = st.replay.lock() {
                 if !rep.is_active() {
                     if let Some(pid) = resume_game_pid
-                        && replay_settings.auto_with_game
+                        && auto_game_allowed
                         && is_pid_alive(pid)
                         && let Ok(mut gr) = GAME_REPLAY_STATE.lock()
                     {
@@ -2573,7 +2713,7 @@ pub fn on_remote_session_change(app: &Host, connected: bool) {
     }
     let display_on = alcor_core::qos::is_display_on();
     alcor_rtss::sync_lifecycle(
-        &app.settings().get().alcor.rtss,
+        &effective_rtss_for_game_gate(&app.settings().get().alcor),
         display_on,
         LID_CLOSED.load(Ordering::Acquire) && !display_on,
     );
@@ -2586,7 +2726,11 @@ pub fn handle_power_broadcast_event(app: &Host, event: u32, lparam: isize) {
         PBT_APMSUSPEND => {
             alcor_core::qos::set_display_on(false);
             suspend_replay_for_power(app);
-            alcor_rtss::sync_lifecycle(&app.settings().get().alcor.rtss, false, true);
+            alcor_rtss::sync_lifecycle(
+                &effective_rtss_for_game_gate(&app.settings().get().alcor),
+                false,
+                true,
+            );
         }
         PBT_APMRESUMEAUTOMATIC => {
             // Unattended background wake (e.g. Windows Update / scheduled task): keep display_on
@@ -2606,7 +2750,11 @@ pub fn handle_power_broadcast_event(app: &Host, event: u32, lparam: isize) {
                 handle_effective_power_transition(app, now_ac);
             } else {
                 app.app().sampler.send(crate::sampler::Control::Refresh);
-                alcor_rtss::sync_lifecycle(&app.settings().get().alcor.rtss, true, false);
+                alcor_rtss::sync_lifecycle(
+                    &effective_rtss_for_game_gate(&app.settings().get().alcor),
+                    true,
+                    false,
+                );
             }
             if let Some(st) = STATE.get() {
                 st.media_widget.notify_media_changed();
@@ -2635,7 +2783,7 @@ pub fn handle_power_broadcast_event(app: &Host, event: u32, lparam: isize) {
                         notify_game_auto();
                     }
                     alcor_rtss::sync_lifecycle(
-                        &app.settings().get().alcor.rtss,
+                        &effective_rtss_for_game_gate(&app.settings().get().alcor),
                         display_on,
                         closed && !display_on,
                     );
@@ -2661,7 +2809,7 @@ pub fn handle_power_broadcast_event(app: &Host, event: u32, lparam: isize) {
                         notify_game_auto();
                     }
                     alcor_rtss::sync_lifecycle(
-                        &app.settings().get().alcor.rtss,
+                        &effective_rtss_for_game_gate(&app.settings().get().alcor),
                         now_on,
                         LID_CLOSED.load(Ordering::Acquire) && !now_on,
                     );
@@ -2701,7 +2849,7 @@ fn handle_effective_power_transition(app: &Host, now_ac: bool) {
     // Always sync managed RTSS lifecycle and notify frontend so Power/Components UI updates live.
     let display_on = alcor_core::qos::is_display_on();
     alcor_rtss::sync_lifecycle(
-        &alcor.rtss,
+        &effective_rtss_for_game_gate(&alcor),
         display_on,
         LID_CLOSED.load(Ordering::Acquire) && !display_on,
     );
@@ -2774,12 +2922,14 @@ fn try_resume_replay_after_dc_policy(app: &Host) {
             }
             let replay_settings = app_c.settings().get().alcor.replay;
             // If paused during a game-auto-started session, only resume when that game is still alive.
+            let auto_game_allowed =
+                app_c.settings().get().alcor.game_features_enabled && replay_settings.auto_with_game;
             let dc_blocked_game = GAME_REPLAY_STATE
                 .lock()
                 .ok()
                 .and_then(|g| g.dc_blocked_game_pid);
             if let Some(pid) = dc_blocked_game {
-                if !replay_settings.auto_with_game || !is_pid_alive(pid) {
+                if !auto_game_allowed || !is_pid_alive(pid) {
                     if let Ok(mut gr) = GAME_REPLAY_STATE.lock() {
                         gr.dc_blocked_game_pid = None;
                         gr.auto_game_pid = None;
@@ -2797,7 +2947,7 @@ fn try_resume_replay_after_dc_policy(app: &Host) {
             let started = if let Ok(mut rep) = st.replay.lock() {
                 if !rep.is_active() {
                     if dc_blocked_game.is_some()
-                        && replay_settings.auto_with_game
+                        && auto_game_allowed
                         && let Ok(mut gr) = GAME_REPLAY_STATE.lock()
                     {
                         gr.auto_started_by_game = true;
@@ -2915,6 +3065,7 @@ fn spawn_record_indicator_worker(app: &Host) {
                         st.popups.update_record_indicator(
                             false,
                             false,
+                            false,
                             0,
                             rep_cfg.record_indicator_position,
                             rep_cfg.target_monitor,
@@ -2934,9 +3085,12 @@ fn spawn_record_indicator_worker(app: &Host) {
                 let (elapsed_secs, _bytes) = record_progress().unwrap_or((0, 0));
                 let visible = rep_cfg.record_indicator;
                 let paused = is_record_paused();
+                let mic_muted =
+                    rep_cfg.capture_mic && alcor_replay::audio::is_mic_record_muted();
                 st.popups.update_record_indicator(
                     visible,
                     paused,
+                    mic_muted,
                     elapsed_secs,
                     rep_cfg.record_indicator_position,
                     rep_cfg.target_monitor,
@@ -2979,12 +3133,15 @@ fn spawn_game_automation_worker(app: &Host) {
                 let (lock, cvar) = game_auto_signal();
                 let observed_seq = lock.lock().map(|g| *g).unwrap_or(0);
                 let snap = app_c.settings().get();
-                let want_preset = snap.alcor.desktop_auto_switch_preset
+                let game_on = snap.alcor.game_features_enabled;
+                let want_preset = game_on
+                    && snap.alcor.desktop_auto_switch_preset
                     && snap.desktop_monitor.enabled
                     && (!snap.alcor.desktop_game_preset_id.is_empty()
                         || !snap.alcor.desktop_idle_preset_id.is_empty());
-                let want_replay = snap.alcor.replay.auto_with_game;
-                let want_power_plan = snap.alcor.power.game_power_plan_enabled
+                let want_replay = game_on && snap.alcor.replay.auto_with_game;
+                let want_power_plan = game_on
+                    && snap.alcor.power.game_power_plan_enabled
                     && !snap.alcor.power.game_power_plan_guid.trim().is_empty();
 
                 let display_or_locked_off = !alcor_core::qos::is_display_on()

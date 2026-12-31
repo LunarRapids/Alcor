@@ -4,6 +4,8 @@
 //! process and thread with their counters, which is far cheaper than Toolhelp,
 //! PDH or WMI. Rates are computed from deltas against the previous sample.
 
+mod category;
+mod cores;
 #[cfg(windows)]
 pub mod disk;
 mod facts;
@@ -18,10 +20,17 @@ mod query;
 mod rates;
 #[cfg(windows)]
 mod roster;
+#[cfg(windows)]
+pub mod users;
 
+pub use cores::{CoreChange, CoreLimits, Processors};
+#[cfg(windows)]
+pub(crate) use cores::{core_map, read_limits, set_affinity, set_sets};
 pub use facts::Facts;
 #[cfg(windows)]
 pub(crate) use handles::frozen;
+#[cfg(windows)]
+pub(crate) use handles::query_handle;
 pub use model::{ExtraCounters, Found, ProcessCounters, ProcessExtra, ProcessRow};
 #[cfg(windows)]
 pub(crate) use on_demand::{Suspension, list_lineage, suspension};

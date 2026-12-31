@@ -152,7 +152,7 @@ fn legacy_root(id: &str) -> Result<PathBuf> {
     if !valid_id(id) {
         return Err(87);
     }
-    Ok(crate::layout::legacy_runtime()?.join(id))
+    Ok(crate::layout::runtime()?.join(id))
 }
 fn directory(id: &str, sid: &str) -> Result<PathBuf> {
     security::validate_sid(sid)?;
@@ -486,7 +486,7 @@ fn install_inner(id: &str, sid: &str, enable: bool, maintenance: bool) -> Result
 fn flush_tasks() -> bool {
     util::stage(
         "administrator task registration flush",
-        crate::install::flush_key(
+        crate::registration::flush_key(
             windows::Win32::System::Registry::HKEY_LOCAL_MACHINE,
             TASK_HIVE,
         ),

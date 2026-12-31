@@ -344,6 +344,9 @@ pub enum HostEvent {
     /// Where the taskbar monitor lies changed while the settings page
     /// asks (`shell::taskbar_reach`).
     TaskbarReach,
+    /// The taskbar monitor being moved along the taskbar changed, or
+    /// stopped being moved (`shell::taskbar_adjusted`).
+    TaskbarAdjust,
     FilesDropped(Vec<String>),
     TaskManagerReady,
     WindowPicked(WindowPickOutcome),
@@ -380,6 +383,7 @@ impl HostEvent {
             Self::TaskbarCard(_) => "alcor-taskbar-card",
             Self::TaskbarCut => "alcor-taskbar-cut",
             Self::TaskbarReach => "alcor-taskbar-reach",
+            Self::TaskbarAdjust => "alcor-taskbar-adjust",
             Self::FilesDropped(_) => "alcor-files-dropped",
             Self::TaskManagerReady => "alcor-taskmgr-ready",
             Self::WindowPicked(_) => "alcor-window-picked",
@@ -398,6 +402,7 @@ impl HostEvent {
                 | (Self::LanguageChanged, Self::LanguageChanged)
                 | (Self::TaskbarCut, Self::TaskbarCut)
                 | (Self::TaskbarReach, Self::TaskbarReach)
+                | (Self::TaskbarAdjust, Self::TaskbarAdjust)
         )
     }
 }

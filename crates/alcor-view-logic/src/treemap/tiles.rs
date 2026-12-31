@@ -69,7 +69,7 @@ pub fn blocks(rows: &[Row], snapshot: &Snapshot, metric: Metric) -> Vec<Block> {
     for (index, row) in rows.iter().enumerate() {
         // Headings gather other rows; a search unfolds the processes and
         // windows it found below the program's own row.
-        if row.section.is_some() || row.depth > 0 {
+        if row.section.is_some() || row.depth > 0 || row.window().is_some() {
             continue;
         }
         for &member in row.member_indices() {

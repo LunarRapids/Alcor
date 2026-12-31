@@ -49,7 +49,8 @@
     "starting": "Starting…",
     "download": "Download",
     "later": "Later",
-    "close": "Close"
+    "close": "Close",
+    "website": "View the full changelog on the website"
   },
   "service": {
     "title": "Update the privileged service?",
@@ -68,20 +69,20 @@
     "serviceOutdated": "The installed privileged service is an older version. Update it to keep all elevated features working.",
     "highlights": {
       "h1": {
-        "title": "Full Touch Parity & Per-App Controls",
-        "summary": "Added complete Windows touch support across windows, tables, drag controls, and overlays; added per-app mute, Windows Firewall network blocking, and configurable process name badges."
+        "title": "Standalone Monitor Editor & Taskbar Polish",
+        "summary": "Upgraded Desktop and Taskbar Monitors with fixed-height preview cards and a standalone editor window, interactive mouse and touch offset dragging, rail hardware models, and clickable status bar readings."
       },
       "h2": {
-        "title": "Unified Monitor Styles & Vertical Strip Designer",
-        "summary": "Unified desktop monitor styles into a single dropdown with a cycling hotkey; redesigned the Single-Row Strip designer with live horizontal preview, vertical live-lift reordering, Light/Dark themes, and a standalone Time group."
+        "title": "Field Search, CPU Core Map & Rules Window",
+        "summary": "Added structured search suggestions, a standalone Process Rules window, visual CPU Core Map and per-process core assignment, process user names, Featured filter, and NPU plus next-gen hardware sensor support."
       },
       "h3": {
-        "title": "Wi-Fi Details, Memory Specs & Independent Alerts",
-        "summary": "Added Wi-Fi signal, band, and link rates, memory die and XMP/EXPO decoding, tiered connection exposure labels, decoupled overheat/RAM alerts, and per-side Taskbar Media Player offsets."
+        "title": "Recording & Replay Audio Upgrade",
+        "summary": "Fixed Bluetooth HFP switching and mix clipping; added output/mic device pickers, live gain and volume, noise gate, voice ducking, dual AAC MP4 tracks, and a recording mic mute hotkey."
       },
       "h4": {
-        "title": "Fullscreen Quiet Mode & Power Efficiency",
-        "summary": "Unified fullscreen hiding across popups and lock-key HUDs, redesigned the live Shortcuts overview, fixed window Z-order and designer stutter, and cut idle audio polling and hot-path allocations."
+        "title": "Gaming Switch, Stutter Trace & Power Diagnostics",
+        "summary": "Added a master Gaming Features switch with grouped module controls; expanded Stutter Trace to system hangs and driver resets, plus Sleep history, Battery Health trends, and a Listening-only Connections filter."
       }
     }
   }

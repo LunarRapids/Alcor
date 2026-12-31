@@ -125,6 +125,8 @@ pub(super) struct ListSpec {
     /// When set on the Connections page, only include connections whose owning
     /// executable matches one of these normalized firewall-blocked path keys.
     pub blocked_exe_keys: Option<HashSet<String>>,
+    /// When true on the Connections page, only include local listening (`LISTEN`) ports.
+    pub listen_only: bool,
 }
 
 /// How a row compares in the chosen order, computed once per row.
@@ -214,7 +216,7 @@ fn startup_order(
         By::Location => {
             let shown =
                 alcor_core::i18n::text_in(locale, &format!("startup.location.{}", s.location));
-            Order::Key(collation::key_for(&locale, &shown))
+            Order::Key(collation::key_for(locale.tag(), &shown))
         }
         By::Trigger => {
             let shown = s
@@ -225,7 +227,7 @@ fn startup_order(
                 })
                 .collect::<Vec<_>>()
                 .join(" / ");
-            Order::Key(collation::key_for(&locale, &shown))
+            Order::Key(collation::key_for(locale.tag(), &shown))
         }
     }
 }
@@ -256,12 +258,15 @@ fn connection_order(c: &Connection, column: tables::ConnectionSort, owners: &Own
 /// The rows of a service, startup or connection list, in the page's order with
 /// pinned rows first, as the tables show them.
 pub(super) fn list_rows(spec: &ListSpec, source: ListSource<'_>, owners: &Owners) -> Vec<Row> {
-    let query = alcor_view_logic::search_fold::Query::parse(&spec.query);
-    let contains = |value: &str| query.finds(value);
+    use alcor_view_logic::search_filter::{
+        Clause, SearchScope, StructuredQuery, matches_bool, matches_enum, matches_protocol,
+        number_starts_with,
+    };
     let column = spec.sort.map(|sort| sort.key);
 
     match source {
         ListSource::Services(services) => {
+            let query = StructuredQuery::parse(SearchScope::Services, &spec.query);
             let ordered: Vec<(Order, Row)> = services
                 .iter()
                 .filter(|s| {
@@ -276,12 +281,53 @@ pub(super) fn list_rows(spec: &ListSpec, source: ListSource<'_>, owners: &Owners
                     let mark_key = Some(row_key.to_lowercase());
                     let (note, pinned) = read_mark(&spec.marks, mark_key.as_ref());
                     if !query.is_empty() {
-                        let found_note = note.as_deref().is_some_and(contains);
-                        let found = query.finds_number(u64::from(s.pid))
-                            || contains(&s.name)
-                            || contains(&s.display_name)
-                            || s.description.as_deref().is_some_and(contains)
-                            || found_note;
+                        let found = query.matches(|clause, _| match clause {
+                            Clause::Field { field, value } => match *field {
+                                "pid" => number_starts_with(s.pid, value),
+                                "name" => {
+                                    model::contains_folded(&s.name, value)
+                                        || model::contains_folded(&s.display_name, value)
+                                }
+                                "desc" => s
+                                    .description
+                                    .as_deref()
+                                    .is_some_and(|d| model::contains_folded(d, value)),
+                                "state" => {
+                                    let loc = label(&format!("services.state.{}", s.state));
+                                    matches_enum(s.state, Some(&loc), value)
+                                }
+                                "start" => {
+                                    s.pending_start_type.or(s.start_type).is_some_and(|st| {
+                                        let loc = label(&format!("services.startType.{st}"));
+                                        matches_enum(st, Some(&loc), value)
+                                    })
+                                }
+                                "path" => s
+                                    .path
+                                    .as_deref()
+                                    .is_some_and(|p| model::contains_folded(p, value)),
+                                "account" => s
+                                    .account
+                                    .as_deref()
+                                    .is_some_and(|a| model::contains_folded(a, value)),
+                                "note" => note
+                                    .as_deref()
+                                    .is_some_and(|n| model::contains_folded(n, value)),
+                                _ => false,
+                            },
+                            Clause::Text(term) => {
+                                (Clause::is_digits(term)
+                                    && term.parse::<u32>().is_ok_and(|n| n == s.pid))
+                                    || model::contains_folded(&s.name, term)
+                                    || model::contains_folded(&s.display_name, term)
+                                    || s.description
+                                        .as_deref()
+                                        .is_some_and(|d| model::contains_folded(d, term))
+                                    || note
+                                        .as_deref()
+                                        .is_some_and(|n| model::contains_folded(n, term))
+                            }
+                        });
                         if !found {
                             return None;
                         }
@@ -301,6 +347,7 @@ pub(super) fn list_rows(spec: &ListSpec, source: ListSource<'_>, owners: &Owners
             finish_ordered(ordered, spec)
         }
         ListSource::Startup(items) => {
+            let query = StructuredQuery::parse(SearchScope::Startup, &spec.query);
             let ordered: Vec<(Order, Row)> = items
                 .iter()
                 .filter(|s| {
@@ -317,12 +364,52 @@ pub(super) fn list_rows(spec: &ListSpec, source: ListSource<'_>, owners: &Owners
                     let mark_key = Some(row_key.clone());
                     let (note, pinned) = read_mark(&spec.marks, mark_key.as_ref());
                     if !query.is_empty() {
-                        let found_note = note.as_deref().is_some_and(contains);
-                        let found = contains(&s.name)
-                            || contains(&s.entry)
-                            || s.publisher.as_deref().is_some_and(contains)
-                            || contains(&s.command)
-                            || found_note;
+                        let found = query.matches(|clause, _| match clause {
+                            Clause::Field { field, value } => match *field {
+                                "name" => model::contains_folded(&s.name, value),
+                                "entry" => model::contains_folded(&s.entry, value),
+                                "publisher" => s
+                                    .publisher
+                                    .as_deref()
+                                    .is_some_and(|p| model::contains_folded(p, value)),
+                                "cmd" => model::contains_folded(&s.command, value),
+                                "path" => s
+                                    .path
+                                    .as_deref()
+                                    .is_some_and(|p| model::contains_folded(p, value)),
+                                "location" => {
+                                    let group = startup_location_group(s.location);
+                                    let loc = label(&format!("startup.location.{}", s.location));
+                                    let group_loc = (!group.is_empty())
+                                        .then(|| label(&format!("startup.locationFilter.{group}")));
+                                    matches_enum(group, group_loc.as_deref(), value)
+                                        || matches_enum(s.location, Some(&loc), value)
+                                }
+                                "enabled" => {
+                                    s.blocked != Some("unavailable")
+                                        && matches_bool(s.enabled, value)
+                                }
+                                "trigger" => s.triggers.iter().any(|t| {
+                                    let loc = label(&format!("startup.trigger.{t}"));
+                                    matches_enum(t, Some(&loc), value)
+                                }),
+                                "note" => note
+                                    .as_deref()
+                                    .is_some_and(|n| model::contains_folded(n, value)),
+                                _ => false,
+                            },
+                            Clause::Text(term) => {
+                                model::contains_folded(&s.name, term)
+                                    || model::contains_folded(&s.entry, term)
+                                    || s.publisher
+                                        .as_deref()
+                                        .is_some_and(|p| model::contains_folded(p, term))
+                                    || model::contains_folded(&s.command, term)
+                                    || note
+                                        .as_deref()
+                                        .is_some_and(|n| model::contains_folded(n, term))
+                            }
+                        });
                         if !found {
                             return None;
                         }
@@ -344,6 +431,7 @@ pub(super) fn list_rows(spec: &ListSpec, source: ListSource<'_>, owners: &Owners
             finish_ordered(ordered, spec)
         }
         ListSource::Connections(connections) => {
+            let query = StructuredQuery::parse(SearchScope::Network, &spec.query);
             // Listening sockets by owner and port: a connection on such a port is local.
             let listening: HashSet<(u32, u16)> = connections
                 .iter()
@@ -352,6 +440,9 @@ pub(super) fn list_rows(spec: &ListSpec, source: ListSource<'_>, owners: &Owners
                 .collect();
             let exited = label("connections.exited");
             let owner_of = |c: &Connection| (c.pid != 0).then(|| owners.get(&c.pid)).flatten();
+            // A process may bind one endpoint several times (e.g. UDP 5353);
+            // each row needs a unique key so selection stays distinct.
+            let mut seen: HashMap<String, usize> = HashMap::new();
             let ordered: Vec<(Order, Row)> = connections
                 .iter()
                 .filter(|c| {
@@ -359,6 +450,7 @@ pub(super) fn list_rows(spec: &ListSpec, source: ListSource<'_>, owners: &Owners
                         c.pid != 0 && owner_of(c).is_none_or(|p| !rules.hides(&p.name, p.windows))
                     })
                 })
+                .filter(|c| !spec.listen_only || c.state == Some("listen"))
                 .filter(|c| {
                     spec.blocked_exe_keys.as_ref().is_none_or(|blocked| {
                         owner_of(c)
@@ -385,7 +477,7 @@ pub(super) fn list_rows(spec: &ListSpec, source: ListSource<'_>, owners: &Owners
                     })
                 })
                 .filter_map(|c| {
-                    let row_key = format!(
+                    let mut row_key = format!(
                         "{}|{}|{}|{}|{}|{}|{}",
                         c.protocol,
                         c.ipv6,
@@ -395,6 +487,11 @@ pub(super) fn list_rows(spec: &ListSpec, source: ListSource<'_>, owners: &Owners
                         c.remote_address.as_deref().unwrap_or(""),
                         c.remote_port.map_or(String::new(), |p| p.to_string()),
                     );
+                    let count = seen.entry(row_key.clone()).or_default();
+                    *count += 1;
+                    if *count > 1 {
+                        row_key.push_str(&format!("|{count}"));
+                    }
                     let process = owner_of(c);
                     let title = match process {
                         Some(p) if p.description.is_empty() => p.name.clone(),
@@ -419,25 +516,64 @@ pub(super) fn list_rows(spec: &ListSpec, source: ListSource<'_>, owners: &Owners
                     });
                     let (note, pinned) = read_mark(&spec.marks, mark_key.as_ref());
                     if !query.is_empty() {
-                        // A number (optionally prefixed with `:`) finds ports and PIDs; other terms, text.
-                        let found = query.terms().iter().any(|term| {
-                            match term.strip_prefix(':').unwrap_or(term).parse::<u64>() {
-                                Ok(n) => {
-                                    u64::from(c.local_port) == n
-                                        || c.remote_port.is_some_and(|p| u64::from(p) == n)
-                                        || u64::from(c.pid) == n
+                        let found = query.matches(|clause, _| match clause {
+                            Clause::Field { field, value } => match *field {
+                                "pid" => number_starts_with(c.pid, value),
+                                "name" => {
+                                    model::contains_folded(&title, value)
+                                        || process.is_some_and(|p| {
+                                            model::contains_folded(&p.name, value)
+                                                || model::contains_folded(&p.description, value)
+                                        })
                                 }
-                                Err(_) => {
-                                    let contains = |value: &str| model::contains_folded(value, term);
-                                    contains(&title)
-                                        || c.local_address.contains(term.as_str())
+                                "port" => {
+                                    number_starts_with(u32::from(c.local_port), value)
+                                        || c.remote_port.is_some_and(|p| {
+                                            number_starts_with(u32::from(p), value)
+                                        })
+                                }
+                                "lport" => number_starts_with(u32::from(c.local_port), value),
+                                "rport" => c
+                                    .remote_port
+                                    .is_some_and(|p| number_starts_with(u32::from(p), value)),
+                                "addr" => {
+                                    model::contains_folded(&c.local_address, value)
                                         || c.remote_address
                                             .as_deref()
-                                            .is_some_and(|a| a.contains(term.as_str()))
-                                        || process.is_some_and(|p| {
-                                            contains(&p.name) || contains(&p.description)
-                                        })
-                                        || note.as_deref().is_some_and(contains)
+                                            .is_some_and(|a| model::contains_folded(a, value))
+                                }
+                                "local" => model::contains_folded(&c.local_address, value),
+                                "remote" => c
+                                    .remote_address
+                                    .as_deref()
+                                    .is_some_and(|a| model::contains_folded(a, value)),
+                                "proto" => matches_protocol(c.protocol, c.ipv6, value),
+                                "state" => c.state.is_some_and(|st| {
+                                    let loc = label(&format!("connections.state.{st}"));
+                                    matches_enum(st, Some(&loc), value)
+                                }),
+                                "note" => note
+                                    .as_deref()
+                                    .is_some_and(|n| model::contains_folded(n, value)),
+                                _ => false,
+                            },
+                            Clause::Text(term) => {
+                                match term.strip_prefix(':').unwrap_or(term).parse::<u64>() {
+                                    Ok(n) => {
+                                        u64::from(c.local_port) == n
+                                            || c.remote_port.is_some_and(|p| u64::from(p) == n)
+                                            || u64::from(c.pid) == n
+                                    }
+                                    Err(_) => {
+                                        let contains = |v: &str| model::contains_folded(v, term);
+                                        contains(&title)
+                                            || contains(&c.local_address)
+                                            || c.remote_address.as_deref().is_some_and(contains)
+                                            || process.is_some_and(|p| {
+                                                contains(&p.name) || contains(&p.description)
+                                            })
+                                            || note.as_deref().is_some_and(contains)
+                                    }
                                 }
                             }
                         });
@@ -530,6 +666,7 @@ fn group_connections(rows: Vec<Row>, spec: &ListSpec, owners: &Owners) -> Vec<Ro
         let opened = searching || spec.opened.contains(app);
         let mut heading = Row::connection_group(
             one.then_some(first_pid).flatten(),
+            first_pid,
             icon,
             members.len(),
             app.to_owned(),
@@ -629,6 +766,7 @@ impl Desktop {
             },
             blocked_exe_keys: (page == Page::Network && self.net_lists.connection_filter_blocked)
                 .then(|| self.process.blocked_exe_keys.clone()),
+            listen_only: page == Page::Network && self.net_lists.connection_filter_listen,
         }
     }
     /// The connections' owners in the current snapshot, read again only for
@@ -851,6 +989,7 @@ mod tests {
             grouped: false,
             opened: Default::default(),
             blocked_exe_keys: None,
+            listen_only: false,
         }
     }
     fn conns_from(list: Vec<Value>) -> Vec<Arc<Connection>> {
@@ -1285,7 +1424,7 @@ mod tests {
                 let shown =
                     alcor_core::i18n::text_in(locale, &format!("startup.location.{location}"));
                 (
-                    collation::key_for(&locale, &shown),
+                    collation::key_for(locale.tag(), &shown),
                     format!("{location}|Contoso"),
                 )
             });

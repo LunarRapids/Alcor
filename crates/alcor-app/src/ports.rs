@@ -3,7 +3,9 @@
 use std::path::Path;
 
 use alcor_core::ProcessBirthMs;
-use alcor_core::actions::{ActionError, IoPriority, MemoryPriority, Priority};
+use alcor_core::actions::{
+    ActionError, CoreChange, CoreLimits, IoPriority, MemoryPriority, Priority,
+};
 use alcor_core::handles::HandleReport;
 use alcor_core::services::{ServiceAction, StartType};
 
@@ -74,6 +76,11 @@ pub enum PrivilegedOperation {
         create_time: ProcessBirthMs,
         priority: MemoryPriority,
     },
+    Cores {
+        pid: u32,
+        create_time: ProcessBirthMs,
+        change: CoreChange,
+    },
     Suspend {
         pid: u32,
         create_time: ProcessBirthMs,
@@ -107,6 +114,7 @@ pub enum PrivilegedOperation {
 pub enum PrivilegedReply {
     Done,
     Priority(Priority),
+    Cores(CoreLimits),
     Error(ActionError),
 }
 

@@ -159,32 +159,68 @@ impl Desktop {
             .flex()
             .h(px(BUTTON_HEIGHT))
             .when(!compact, |buttons| buttons.child(keep))
-            .child(native(
-                "minimize",
-                WindowControlArea::Min,
-                IconName::WindowMinimize,
-                plain,
-            ))
-            .child(if window.is_maximized() {
-                native(
-                    "restore",
-                    WindowControlArea::Max,
-                    IconName::WindowRestore,
-                    plain,
-                )
-            } else {
-                native(
-                    "maximize",
-                    WindowControlArea::Max,
-                    IconName::WindowMaximize,
-                    plain,
-                )
-            })
-            .child(native(
-                "close",
-                WindowControlArea::Close,
-                IconName::WindowClose,
-                close,
-            ))
+            .children(window_buttons(window, cx))
     }
+}
+
+type Colors = (Hsla, Hsla, Hsla);
+
+fn plain_colors(cx: &App) -> Colors {
+    let theme = cx.theme();
+    (
+        theme.secondary_hover,
+        theme.secondary_active,
+        theme.secondary_foreground,
+    )
+}
+
+fn caption_button(id: &'static str, (hover, press, hover_ink): Colors, cx: &App) -> Stateful<Div> {
+    div()
+        .id(id)
+        .relative()
+        .flex_shrink_0()
+        .w(px(BUTTON_WIDTH))
+        .h(px(BUTTON_HEIGHT))
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_color(cx.theme().foreground)
+        .hover(move |s| s.bg(hover).text_color(hover_ink))
+        .active(move |s| s.bg(press).text_color(hover_ink))
+}
+
+pub(super) fn window_buttons(window: &Window, cx: &App) -> [Stateful<Div>; 3] {
+    let native = |id, area, glyph: IconName, colors| {
+        caption_button(id, colors, cx)
+            .window_control_area(area)
+            .child(Icon::new(glyph).small())
+    };
+    let theme = cx.theme();
+    let close = (theme.danger, theme.danger_active, theme.danger_foreground);
+    let (size, glyph) = if window.is_maximized() {
+        ("restore", IconName::WindowRestore)
+    } else {
+        ("maximize", IconName::WindowMaximize)
+    };
+    [
+        native(
+            "minimize",
+            WindowControlArea::Min,
+            IconName::WindowMinimize,
+            plain_colors(cx),
+        ),
+        native(size, WindowControlArea::Max, glyph, plain_colors(cx)),
+        native(
+            "close",
+            WindowControlArea::Close,
+            IconName::WindowClose,
+            close,
+        ),
+    ]
+}
+
+pub(super) fn drags_window(row: Stateful<Div>) -> Stateful<Div> {
+    row.on_mouse_down(MouseButton::Left, |_, _, cx| {
+        GlobalState::suppress_text_selection(cx)
+    })
 }

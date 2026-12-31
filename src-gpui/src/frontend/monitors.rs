@@ -12,6 +12,9 @@ use crate::settings::{
 use alcor_view_logic::units::ByteUnit;
 use alcor_view_logic::value_format::PRESETS;
 use desk::{Curve, Drawn, XboxExtras};
+pub(in crate::frontend) use desk::{
+    Spots, Staging, custom_hsla, desk_group_key, desk_value_key, editor_ground as desk_ground,
+};
 use std::collections::BTreeSet;
 
 mod desk;
@@ -118,6 +121,7 @@ pub(in crate::frontend) fn metric_color(metric: Metric, p: Palette) -> Hsla {
         | Metric::GpuClock
         | Metric::GpuPower
         | Metric::GpuFan => p.gpu,
+        Metric::Npu => p.npu,
         Metric::Disk | Metric::DiskActive | Metric::DiskTemperature => p.io,
         Metric::Network => p.network,
         Metric::Battery | Metric::BatteryPower | Metric::BatteryRemaining => p.battery,
@@ -179,8 +183,9 @@ impl PartialEq for TaskbarPanel {
 
 /// One of the two monitors: which of them readings are chosen or arranged
 /// for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub(in crate::frontend) enum Monitor {
+    #[default]
     Desktop,
     Taskbar,
 }
@@ -202,13 +207,16 @@ impl MonitorPatch {
             Self::Desktop(patch) => patch.clone().apply(&mut settings.desktop_monitor),
             Self::Taskbar(patch) => {
                 patch.clone().apply(&mut settings.taskbar_monitor);
+                let monitor_place = settings.taskbar_monitor.place.unwrap_or_else(|| {
+                    crate::shell::taskbar_usual_place(&settings.taskbar_monitor.display)
+                });
                 if alcor_app::settings::same_taskbar_display(
                     &settings.taskbar_monitor.display,
                     &settings.alcor.media.display,
-                ) && settings.alcor.media.place == settings.taskbar_monitor.place
+                ) && settings.alcor.media.place == monitor_place
                 {
                     settings.alcor.media.place =
-                        alcor_app::settings::opposite_taskbar_place(settings.taskbar_monitor.place);
+                        alcor_app::settings::opposite_taskbar_place(monitor_place);
                 }
             }
             Self::Thresholds(patch) => patch.clone().apply(&mut settings.thresholds),
@@ -270,6 +278,52 @@ pub(in crate::frontend) struct PagePreviews {
     pub ground: Hsla,
 }
 
+/// A picture of the taskbar's monitor as it is, for one window, and what it
+/// was drawn for.
+#[derive(Default)]
+pub(in crate::frontend) struct BarImage {
+    drawn: u64,
+    image: Option<Arc<RenderImage>>,
+    /// Where its values and the gaps between its groups are, in pixels of
+    /// the image (`TaskbarPreview`).
+    pub values: Vec<(String, [i32; 4])>,
+    pub seams: Vec<[i32; 4]>,
+    /// What each value stands on: the taskbar, or its card.
+    pub grounds: Vec<Hsla>,
+}
+
+impl BarImage {
+    pub(in crate::frontend) fn part(&self, rect: Bounds<Pixels>, scale: f32) -> Div {
+        let whole = self.image.clone().map(|image| {
+            let pixels = image.size(0);
+            img(image)
+                .absolute()
+                .left(-rect.left())
+                .top(-rect.top())
+                .w(px(pixels.width.0 as f32 / scale))
+                .h(px(pixels.height.0 as f32 / scale))
+        });
+        div()
+            .w(rect.size.width)
+            .h(rect.size.height)
+            .overflow_hidden()
+            .children(whole)
+    }
+
+    pub(in crate::frontend) fn drop_from(&mut self, window: &mut Window) {
+        if let Some(image) = std::mem::take(self).image {
+            let _ = window.drop_image(image);
+            window.invalidate_render_cache();
+        }
+    }
+}
+
+pub(in crate::frontend) struct DeskPicture {
+    pub element: AnyElement,
+    pub width: f32,
+    pub spots: desk::Spots,
+}
+
 #[derive(Default)]
 pub(in crate::frontend) struct Monitors {
     desk: Option<Open>,
@@ -288,6 +342,10 @@ pub(in crate::frontend) struct Monitors {
     previews: Vec<(u64, Vec<Option<Arc<RenderImage>>>)>,
     /// The previews the components page last showed in the main window.
     page_previews: Vec<Option<Arc<RenderImage>>>,
+    /// The taskbar monitor on its card on the components page.
+    page_bar: BarImage,
+    /// The size the desktop's strip took there when it was last laid out.
+    pub(in crate::frontend) page_strip: Rc<Cell<Option<(f32, f32)>>>,
     /// The main window handle where `page_previews` were uploaded.
     main_window: Option<AnyWindowHandle>,
     /// How long the readings have been past their limits, for those whose
@@ -397,10 +455,41 @@ fn taskbar_image(
     light: bool,
     scale: f32,
 ) -> Option<Arc<RenderImage>> {
-    let (width, height, pixels) =
-        crate::shell::taskbar_preview(groups, look, family, light, scale)?;
-    let buffer = image::RgbaImage::from_raw(width, height, pixels)?;
-    Some(Arc::new(RenderImage::new(vec![image::Frame::new(buffer)])))
+    taskbar_bar_image(groups, look, family, light, scale).and_then(|b| b.image)
+}
+
+fn taskbar_bar_image(
+    groups: &[crate::shell::TaskbarGroup],
+    look: crate::shell::TaskbarLook,
+    family: &str,
+    light: bool,
+    scale: f32,
+) -> Option<BarImage> {
+    let drawn = crate::shell::taskbar_preview(groups, look, family, light, scale)?;
+    let buffer = image::RgbaImage::from_raw(drawn.width, drawn.height, drawn.pixels)?;
+    let under = |picture: &image::RgbaImage, [left, top, _, _]: &[i32; 4]| -> Hsla {
+        let within = |at: &i32, size: u32| (*at + 1).clamp(0, size.saturating_sub(1) as i32) as u32;
+        let at = (within(left, picture.width()), within(top, picture.height()));
+        let image::Rgba([blue, green, red, _]) = *picture.get_pixel(at.0, at.1);
+        Rgba {
+            r: f32::from(red) / 255.,
+            g: f32::from(green) / 255.,
+            b: f32::from(blue) / 255.,
+            a: 1.,
+        }
+        .into()
+    };
+    Some(BarImage {
+        grounds: drawn
+            .values
+            .iter()
+            .map(|(_, at)| under(&buffer, at))
+            .collect(),
+        image: Some(Arc::new(RenderImage::new(vec![image::Frame::new(buffer)]))),
+        values: drawn.values,
+        seams: drawn.seams,
+        ..Default::default()
+    })
 }
 
 /// A reading being given a name of its own on the taskbar: which, as saved
@@ -465,7 +554,7 @@ fn gauges_visually_equal(a: &[Gauge], b: &[Gauge], layout: DeskLayout, style: De
                 left.parts.len() != 2 && group_starts.iter().any(|range| range.start == index)
             }
             (DeskLayout::Panel, DeskStyle::List) => left.parts.len() == 1,
-            (DeskLayout::Panel, DeskStyle::Curves) => false,
+            (DeskLayout::Panel, DeskStyle::Curves | DeskStyle::Tiles | DeskStyle::Matrix) => false,
         };
         if visible_bar && quantized_fraction(left.fraction) != quantized_fraction(right.fraction) {
             return false;
@@ -667,7 +756,7 @@ impl DeskMonitor {
         });
         let (x, y) = crate::shell::desk::place_anchored(
             self.settings.position,
-            self.settings.anchor,
+            Some(self.settings.anchor),
             current,
             wide,
             tall,
@@ -944,7 +1033,7 @@ impl Desktop {
                     mask |= HW_KERNEL_SENSORS
                 }
                 Metric::CpuClock | Metric::CpuPower => mask |= HW_CPU_COUNTERS | HW_KERNEL_SENSORS,
-                Metric::Gpu | Metric::GpuMemory => mask |= HW_GPUS,
+                Metric::Gpu | Metric::GpuMemory | Metric::Npu => mask |= HW_GPUS,
                 Metric::GpuTemperature
                 | Metric::GpuHotspot
                 | Metric::GpuMemoryTemperature
@@ -1029,57 +1118,90 @@ impl Desktop {
         let mut desktop = self.held.settings.desktop_monitor.clone();
         desktop.layout = DeskLayout::Panel;
         let alcor_pre = &self.held.settings.alcor;
-        let is_minimal = alcor_pre.desktop_minimal_mode;
-        let min_ov = if is_minimal {
+        let designer_draft = self.monitors.desk_designer.as_ref();
+        let is_minimal = designer_draft
+            .map(|ds| ds.minimal_mode)
+            .unwrap_or(alcor_pre.desktop_minimal_mode);
+        let min_ov = if is_minimal && designer_draft.is_none() {
             crate::shell::alcor_runtime::runtime_desk_preset_override()
                 .and_then(|id| alcor_pre.desktop_minimal_presets.iter().find(|p| p.id == id))
         } else {
             None
         };
-        let eff_min_form = min_ov
-            .map(|p| p.form)
+        let eff_min_form = designer_draft
+            .map(|ds| ds.minimal_form)
+            .or_else(|| min_ov.map(|p| p.form))
             .unwrap_or(alcor_pre.desktop_minimal_form);
-        let eff_min_modules = min_ov
-            .map(|p| p.modules.as_slice())
+        let eff_min_modules = designer_draft
+            .map(|ds| ds.modules.as_slice())
+            .or_else(|| min_ov.map(|p| p.modules.as_slice()))
             .unwrap_or(alcor_pre.desktop_minimal_modules.as_slice());
-        let eff_min_strip = min_ov
-            .map(|p| p.strip_groups.as_slice())
+        let eff_min_strip = designer_draft
+            .map(|ds| ds.strip_groups.as_slice())
+            .or_else(|| min_ov.map(|p| p.strip_groups.as_slice()))
             .unwrap_or(alcor_pre.desktop_minimal_strip_groups.as_slice());
+        let eff_std_modules = designer_draft
+            .map(|ds| ds.modules.as_slice())
+            .unwrap_or(alcor_pre.desktop_modules.as_slice());
+        if let Some(ds) = designer_draft {
+            desktop.metrics = ds.draft_metrics.clone();
+            desktop.order = ds.draft_order.clone();
+        }
         if is_minimal {
             match eff_min_form {
                 crate::settings::MinimalLayoutForm::Grid => {
                     desktop.position = alcor_pre.desktop_minimal_grid_position;
-                    desktop.anchor = alcor_pre.desktop_minimal_grid_anchor;
+                    desktop.anchor = alcor_pre
+                        .desktop_minimal_grid_anchor
+                        .unwrap_or_default();
                 }
                 crate::settings::MinimalLayoutForm::Strip => {
                     desktop.position = alcor_pre.desktop_minimal_strip_position;
-                    desktop.anchor = alcor_pre.desktop_minimal_strip_anchor;
+                    desktop.anchor = alcor_pre
+                        .desktop_minimal_strip_anchor
+                        .unwrap_or_default();
                 }
             }
         }
-        let rtss_wants = alcor_pre.rtss.enabled
-            && (alcor_pre.rtss.show_frametime
-                || alcor_pre.rtss.show_low_01_fps
-                || alcor_pre.rtss.show_avg_fps
-                || alcor_pre.rtss.show_api);
-        let designer_open = self.monitors.desk_designer.is_some();
+        let game_on_pre = alcor_pre.game_features_enabled;
+        let show_fps_pre = designer_draft
+            .map(|ds| ds.draft_show_fps)
+            .unwrap_or(alcor_pre.gamebar_show_fps);
+        let show_low_fps_pre = designer_draft
+            .map(|ds| ds.draft_show_low_fps)
+            .unwrap_or(alcor_pre.gamebar_show_low_fps);
+        let rtss_ft_pre = designer_draft
+            .map(|ds| ds.draft_rtss_frametime)
+            .unwrap_or(alcor_pre.rtss.show_frametime);
+        let rtss_01_pre = designer_draft
+            .map(|ds| ds.draft_rtss_low_01)
+            .unwrap_or(alcor_pre.rtss.show_low_01_fps);
+        let rtss_avg_pre = designer_draft
+            .map(|ds| ds.draft_rtss_avg)
+            .unwrap_or(alcor_pre.rtss.show_avg_fps);
+        let rtss_api_pre = designer_draft
+            .map(|ds| ds.draft_rtss_api)
+            .unwrap_or(alcor_pre.rtss.show_api);
+        let rtss_wants = game_on_pre
+            && alcor_pre.rtss.enabled
+            && (rtss_ft_pre || rtss_01_pre || rtss_avg_pre || rtss_api_pre);
         let has_content = if is_minimal {
             match eff_min_form {
                 crate::settings::MinimalLayoutForm::Grid => {
                     !eff_min_modules.is_empty()
                         || !desktop.metrics.is_empty()
-                        || alcor_pre.gamebar_show_fps
+                        || (game_on_pre && show_fps_pre)
                 }
                 crate::settings::MinimalLayoutForm::Strip => !eff_min_strip.is_empty(),
             }
         } else {
             !desktop.metrics.is_empty()
-                || !alcor_pre.desktop_modules.is_empty()
-                || alcor_pre.gamebar_show_fps
-                || alcor_pre.gamebar_show_low_fps
+                || !eff_std_modules.is_empty()
+                || (game_on_pre && (show_fps_pre || show_low_fps_pre))
                 || rtss_wants
         };
-        let wanted = !designer_open && desktop.enabled && has_content;
+        let hold_peek = crate::shell::alcor_runtime::is_hold_peek_active();
+        let wanted = (desktop.enabled || hold_peek) && has_content;
         alcor_core::qos::set_gamebar_active(wanted);
         if !wanted {
             if let Some(Open { window, .. }) = self.monitors.desk.take() {
@@ -1100,7 +1222,7 @@ impl Desktop {
             return;
         }
         let alcor_cfg = &self.held.settings.alcor;
-        let modules_need_fps = if alcor_cfg.desktop_minimal_mode {
+        let modules_need_fps = if is_minimal {
             match eff_min_form {
                 crate::settings::MinimalLayoutForm::Grid => {
                     eff_min_modules.iter().any(desk::is_fps_only_module)
@@ -1110,21 +1232,19 @@ impl Desktop {
                     .any(|g| g.cat.eq_ignore_ascii_case("fps") && !g.metrics.is_empty()),
             }
         } else {
-            let runtime_mods = crate::shell::alcor_runtime::runtime_desk_preset_override()
-                .and_then(|id| alcor_cfg.desktop_presets.iter().find(|p| p.id == id))
-                .map(|p| p.modules.as_slice())
-                .unwrap_or(alcor_cfg.desktop_modules.as_slice());
+            let runtime_mods = if designer_draft.is_some() {
+                eff_std_modules
+            } else {
+                crate::shell::alcor_runtime::runtime_desk_preset_override()
+                    .and_then(|id| alcor_cfg.desktop_presets.iter().find(|p| p.id == id))
+                    .map(|p| p.modules.as_slice())
+                    .unwrap_or(alcor_cfg.desktop_modules.as_slice())
+            };
             runtime_mods.iter().any(desk::is_fps_only_module)
         };
         let want_fps = wanted
-            && (modules_need_fps
-                || alcor_cfg.gamebar_show_fps
-                || alcor_cfg.gamebar_show_low_fps
-                || (alcor_cfg.rtss.enabled
-                    && (alcor_cfg.rtss.show_frametime
-                        || alcor_cfg.rtss.show_low_01_fps
-                        || alcor_cfg.rtss.show_avg_fps
-                        || alcor_cfg.rtss.show_api)));
+            && alcor_cfg.game_features_enabled
+            && (modules_need_fps || show_fps_pre || show_low_fps_pre || rtss_wants);
         let effective_readings = self.desk_effective_readings(&desktop.metrics);
         let gauges = self.monitor_gauges(&effective_readings);
         let (curves, y_max_labels) = self.desk_curves_and_peaks(&gauges);
@@ -1159,12 +1279,18 @@ impl Desktop {
     }
 
     fn desk_effective_readings(&self, checked: &[Reading]) -> Vec<Reading> {
-        let mut out: Vec<Reading> = checked.to_vec();
-        let mut seen: BTreeSet<String> = out.iter().map(Reading::text).collect();
+        let mut out: Vec<Reading> = Vec::new();
+        let mut seen: BTreeSet<String> = BTreeSet::new();
         let alcor = &self.held.settings.alcor;
         let gpu_devs = devices(self.snapshot.as_deref(), "gpu");
         let main_gpu = main_gpu_key(self.snapshot.as_deref(), &gpu_devs);
-        let mut add_metric_key = |raw: &str| {
+        let push_reading = |out: &mut Vec<Reading>, seen: &mut BTreeSet<String>, reading: Reading| {
+            let key = reading.text();
+            if seen.insert(key) {
+                out.push(reading);
+            }
+        };
+        let mut add_metric_key = |raw: &str, out: &mut Vec<Reading>, seen: &mut BTreeSet<String>| {
             if raw.to_ascii_lowercase().starts_with("fps") {
                 return;
             }
@@ -1184,31 +1310,35 @@ impl Desktop {
                 Some(Reading {
                     metric: base_reading.metric,
                     device: if is_main { None } else { dev_key },
+                    rate: None,
                 })
             } else {
                 Reading::parse(stripped)
             };
             if let Some(reading) = parsed {
-                let key = reading.text();
-                if seen.insert(key) {
-                    out.push(reading);
-                }
+                push_reading(out, seen, reading);
             }
         };
-        let min_ov = if alcor.desktop_minimal_mode {
+        let designer_draft = self.monitors.desk_designer.as_ref();
+        let eff_minimal = designer_draft
+            .map(|ds| ds.minimal_mode)
+            .unwrap_or(alcor.desktop_minimal_mode);
+        let min_ov = if eff_minimal && designer_draft.is_none() {
             crate::shell::alcor_runtime::runtime_desk_preset_override()
                 .and_then(|id| alcor.desktop_minimal_presets.iter().find(|p| p.id == id))
         } else {
             None
         };
-        let eff_min_form = min_ov
-            .map(|p| p.form)
+        let eff_min_form = designer_draft
+            .map(|ds| ds.minimal_form)
+            .or_else(|| min_ov.map(|p| p.form))
             .unwrap_or(alcor.desktop_minimal_form);
-        if alcor.desktop_minimal_mode
-            && eff_min_form == crate::settings::MinimalLayoutForm::Strip
-        {
-            let eff_strip = min_ov
-                .map(|p| p.strip_groups.as_slice())
+        // Strip mode renders strictly `eff_strip` — never pull unreferenced legacy `checked`
+        // metrics, so removed GPUs/disks/kernel sensors stop polling and can enter D3Cold sleep.
+        if eff_minimal && eff_min_form == crate::settings::MinimalLayoutForm::Strip {
+            let eff_strip = designer_draft
+                .map(|ds| ds.strip_groups.as_slice())
+                .or_else(|| min_ov.map(|p| p.strip_groups.as_slice()))
                 .unwrap_or(alcor.desktop_minimal_strip_groups.as_slice());
             for grp in eff_strip {
                 let gpu_idx = grp
@@ -1219,15 +1349,17 @@ impl Desktop {
                     if let Some(gi) = gpu_idx
                         && !m.contains(':')
                     {
-                        add_metric_key(&format!("{m}:{gi}"));
+                        add_metric_key(&format!("{m}:{gi}"), &mut out, &mut seen);
                     } else {
-                        add_metric_key(m);
+                        add_metric_key(m, &mut out, &mut seen);
                     }
                 }
             }
             return out;
         }
-        let mods = if alcor.desktop_minimal_mode {
+        let mods = if let Some(ds) = designer_draft {
+            ds.modules.as_slice()
+        } else if eff_minimal {
             min_ov
                 .map(|p| p.modules.as_slice())
                 .unwrap_or(alcor.desktop_minimal_modules.as_slice())
@@ -1237,13 +1369,77 @@ impl Desktop {
                 .map(|p| p.modules.as_slice())
                 .unwrap_or(alcor.desktop_modules.as_slice())
         };
+        if mods.is_empty() {
+            for r in checked {
+                push_reading(&mut out, &mut seen, r.clone());
+            }
+            return out;
+        }
+        // Only include `checked` readings belonging to Group categories actually present in `mods`.
+        let group_cats: Vec<String> = mods
+            .iter()
+            .filter_map(|m| match &m.kind {
+                crate::settings::DeskModuleKind::Group { cat, .. } => Some(cat.to_ascii_lowercase()),
+                _ => None,
+            })
+            .collect();
+        if !group_cats.is_empty() {
+            let gpu_index_of = |dev: Option<&str>| -> Option<usize> {
+                match dev {
+                    None => gpu_devs
+                        .iter()
+                        .position(|d| Some(d.key.as_str()) == main_gpu.as_deref())
+                        .or(Some(0)),
+                    Some(k) => gpu_devs.iter().position(|d| d.key == k),
+                }
+            };
+            for r in checked {
+                let matches_group = match r.metric {
+                    Metric::Cpu | Metric::CpuTemperature | Metric::CpuClock | Metric::CpuPower => {
+                        group_cats.iter().any(|c| c == "cpu")
+                    }
+                    Metric::Memory | Metric::MemoryUsed | Metric::MemoryTemperature => {
+                        group_cats.iter().any(|c| c == "memory")
+                    }
+                    Metric::Gpu
+                    | Metric::GpuTemperature
+                    | Metric::GpuHotspot
+                    | Metric::GpuMemoryTemperature
+                    | Metric::GpuMemory
+                    | Metric::GpuClock
+                    | Metric::GpuPower
+                    | Metric::GpuFan => {
+                        let gi = gpu_index_of(r.device.as_deref());
+                        group_cats.iter().any(|c| {
+                            c == "gpu"
+                                || gi.is_some_and(|i| c == &format!("gpu:{i}"))
+                        })
+                    }
+                    Metric::Npu => group_cats.iter().any(|c| c == "npu"),
+                    Metric::Disk | Metric::DiskActive | Metric::DiskTemperature => {
+                        group_cats.iter().any(|c| c == "disk")
+                    }
+                    Metric::Network => group_cats.iter().any(|c| c == "network"),
+                    Metric::BoardFan => group_cats.iter().any(|c| c == "board" || c == "motherboard"),
+                    Metric::Battery | Metric::BatteryPower | Metric::BatteryRemaining => {
+                        group_cats.iter().any(|c| c == "battery")
+                    }
+                    Metric::Clock => group_cats.iter().any(|c| c == "time" || c == "other"),
+                    Metric::Uptime => group_cats.iter().any(|c| c == "other" || c == "system"),
+                    Metric::Frametime => false,
+                };
+                if matches_group {
+                    push_reading(&mut out, &mut seen, r.clone());
+                }
+            }
+        }
         for module in mods {
             let raw = match &module.kind {
                 crate::settings::DeskModuleKind::Curve { metric }
                 | crate::settings::DeskModuleKind::Kpi { metric } => metric.as_str(),
                 crate::settings::DeskModuleKind::Group { .. } => continue,
             };
-            add_metric_key(raw);
+            add_metric_key(raw, &mut out, &mut seen);
         }
         out
     }
@@ -1319,6 +1515,7 @@ impl Desktop {
                 // Physically bounded 0-100% metrics
                 Metric::Cpu
                 | Metric::Gpu
+                | Metric::Npu
                 | Metric::Memory
                 | Metric::GpuMemory
                 | Metric::GpuFan
@@ -1438,14 +1635,15 @@ impl Desktop {
                 .unwrap_or(alcor_cfg.desktop_modules.as_slice());
             runtime_mods.iter().any(desk::is_fps_only_module)
         };
-        let want_fps = modules_need_fps
-            || alcor_cfg.gamebar_show_fps
-            || alcor_cfg.gamebar_show_low_fps
-            || (rtss_cfg.enabled
-                && (rtss_cfg.show_frametime
-                    || rtss_cfg.show_low_01_fps
-                    || rtss_cfg.show_avg_fps
-                    || rtss_cfg.show_api));
+        let want_fps = alcor_cfg.game_features_enabled
+            && (modules_need_fps
+                || alcor_cfg.gamebar_show_fps
+                || alcor_cfg.gamebar_show_low_fps
+                || (rtss_cfg.enabled
+                    && (rtss_cfg.show_frametime
+                        || rtss_cfg.show_low_01_fps
+                        || rtss_cfg.show_avg_fps
+                        || rtss_cfg.show_api)));
         let dc_sleep_fps = alcor_core::qos::dc_sleep_fps_monitor_active();
         if poll_live_fps && want_fps && alcor_core::qos::is_display_on() {
             // Priority 1: Pure RTSS shared-memory sampling only when enabled.
@@ -1689,16 +1887,23 @@ impl Desktop {
             .ok()
             .map(|r| r.iter().copied().collect::<Vec<_>>())
             .unwrap_or_default();
-        let rtss_last = crate::shell::alcor_telemetry::latest_fps_for_telemetry().1;
-        let rtss_connected =
-            rtss_cfg.enabled && !dc_sleep_fps && crate::shell::alcor_rtss::is_connected_fast();
+        let game_on = self.held.settings.alcor.game_features_enabled;
+        let rtss_last = if game_on {
+            crate::shell::alcor_telemetry::latest_fps_for_telemetry().1
+        } else {
+            None
+        };
+        let rtss_connected = game_on
+            && rtss_cfg.enabled
+            && !dc_sleep_fps
+            && crate::shell::alcor_rtss::is_connected_fast();
 
         type HwNameCache = (
             (usize, usize, usize),
             String,
-            Vec<(String, String)>,
-            Vec<(String, String)>,
-            Vec<(String, String)>,
+            std::sync::Arc<[(String, String)]>,
+            std::sync::Arc<[(String, String)]>,
+            std::sync::Arc<[(String, String)]>,
             String,
         );
         static HW_NAME_CACHE: std::sync::LazyLock<std::sync::Mutex<Option<HwNameCache>>> =
@@ -1716,49 +1921,54 @@ impl Desktop {
                     {
                         (
                             cpu.clone(),
-                            gpus.clone(),
-                            disks.clone(),
-                            nics.clone(),
+                            std::sync::Arc::clone(gpus),
+                            std::sync::Arc::clone(disks),
+                            std::sync::Arc::clone(nics),
                             main_gpu.clone(),
                         )
                     } else {
                         let cpu_model = hw.cpu.name.trim().to_string();
                         let gpu_list = devices(Some(snap), "gpu");
                         let main_gpu_key = main_gpu_key(Some(snap), &gpu_list).unwrap_or_default();
-                        let gpu_devices: Vec<(String, String)> = gpu_list
+                        let gpu_devices: std::sync::Arc<[(String, String)]> = gpu_list
                             .into_iter()
                             .map(|d| (d.key, d.title))
-                            .collect();
-                        let disk_devices: Vec<(String, String)> = devices(Some(snap), "disk")
-                            .into_iter()
-                            .map(|d| {
-                                let model = if !d.detail.is_empty() && !d.title.is_empty() {
-                                    format!("{} ({})", d.title, d.detail)
-                                } else if !d.detail.is_empty() {
-                                    d.detail
-                                } else {
-                                    d.title
-                                };
-                                (d.key, model)
-                            })
-                            .collect();
-                        let nic_devices: Vec<(String, String)> = devices(Some(snap), "network")
-                            .into_iter()
-                            .map(|d| {
-                                let model = if !d.detail.is_empty() {
-                                    d.detail
-                                } else {
-                                    d.title
-                                };
-                                (d.key, model)
-                            })
-                            .collect();
+                            .collect::<Vec<_>>()
+                            .into();
+                        let disk_devices: std::sync::Arc<[(String, String)]> =
+                            devices(Some(snap), "disk")
+                                .into_iter()
+                                .map(|d| {
+                                    let model = if !d.detail.is_empty() && !d.title.is_empty() {
+                                        format!("{} ({})", d.title, d.detail)
+                                    } else if !d.detail.is_empty() {
+                                        d.detail
+                                    } else {
+                                        d.title
+                                    };
+                                    (d.key, model)
+                                })
+                                .collect::<Vec<_>>()
+                                .into();
+                        let nic_devices: std::sync::Arc<[(String, String)]> =
+                            devices(Some(snap), "network")
+                                .into_iter()
+                                .map(|d| {
+                                    let model = if !d.detail.is_empty() {
+                                        d.detail
+                                    } else {
+                                        d.title
+                                    };
+                                    (d.key, model)
+                                })
+                                .collect::<Vec<_>>()
+                                .into();
                         *guard = Some((
                             sig,
                             cpu_model.clone(),
-                            gpu_devices.clone(),
-                            disk_devices.clone(),
-                            nic_devices.clone(),
+                            std::sync::Arc::clone(&gpu_devices),
+                            std::sync::Arc::clone(&disk_devices),
+                            std::sync::Arc::clone(&nic_devices),
                             main_gpu_key.clone(),
                         ));
                         (
@@ -1787,9 +1997,9 @@ impl Desktop {
             } else {
                 (
                     String::new(),
-                    Vec::new(),
-                    Vec::new(),
-                    Vec::new(),
+                    std::sync::Arc::default(),
+                    std::sync::Arc::default(),
+                    std::sync::Arc::default(),
                     String::new(),
                     None,
                     None,
@@ -1797,20 +2007,25 @@ impl Desktop {
             };
 
         let alcor = &self.held.settings.alcor;
-        let is_minimal = alcor.desktop_minimal_mode;
-        let min_override = if is_minimal {
+        let designer_draft = self.monitors.desk_designer.as_ref();
+        let is_minimal = designer_draft
+            .map(|ds| ds.minimal_mode)
+            .unwrap_or(alcor.desktop_minimal_mode);
+        let min_override = if is_minimal && designer_draft.is_none() {
             crate::shell::alcor_runtime::runtime_desk_preset_override()
                 .and_then(|id| alcor.desktop_minimal_presets.iter().find(|p| p.id == id))
         } else {
             None
         };
-        let runtime_override = if is_minimal {
+        let runtime_override = if is_minimal || designer_draft.is_some() {
             None
         } else {
             crate::shell::alcor_runtime::runtime_desk_preset_override()
                 .and_then(|id| alcor.desktop_presets.iter().find(|p| p.id == id))
         };
-        let active_raw_modules: &[crate::settings::DeskModule] = if is_minimal {
+        let active_raw_modules: &[crate::settings::DeskModule] = if let Some(ds) = designer_draft {
+            ds.modules.as_slice()
+        } else if is_minimal {
             min_override
                 .map(|p| p.modules.as_slice())
                 .unwrap_or(alcor.desktop_minimal_modules.as_slice())
@@ -1888,14 +2103,41 @@ impl Desktop {
                     .collect()
             })
             .unwrap_or_default();
-        let checked_metrics = &self.held.settings.desktop_monitor.metrics;
-        let fps_flags_mask: u8 = u8::from(alcor.gamebar_show_fps)
-            | (u8::from(alcor.gamebar_show_low_fps) << 1)
+        let checked_metrics = designer_draft
+            .map(|ds| &ds.draft_metrics)
+            .unwrap_or(&self.held.settings.desktop_monitor.metrics);
+        let show_fps_eff = game_on
+            && designer_draft
+                .map(|ds| ds.draft_show_fps)
+                .unwrap_or(alcor.gamebar_show_fps);
+        let show_low_fps_eff = game_on
+            && designer_draft
+                .map(|ds| ds.draft_show_low_fps)
+                .unwrap_or(alcor.gamebar_show_low_fps);
+        let show_ft_eff = game_on
+            && designer_draft
+                .map(|ds| ds.draft_rtss_frametime)
+                .unwrap_or(alcor.rtss.show_frametime);
+        let show_low_01_eff = game_on
+            && designer_draft
+                .map(|ds| ds.draft_rtss_low_01)
+                .unwrap_or(alcor.rtss.show_low_01_fps);
+        let show_avg_eff = game_on
+            && designer_draft
+                .map(|ds| ds.draft_rtss_avg)
+                .unwrap_or(alcor.rtss.show_avg_fps);
+        let show_api_eff = game_on
+            && designer_draft
+                .map(|ds| ds.draft_rtss_api)
+                .unwrap_or(alcor.rtss.show_api);
+        let fps_flags_mask: u8 = u8::from(show_fps_eff)
+            | (u8::from(show_low_fps_eff) << 1)
             | (u8::from(rtss_connected) << 2)
-            | (u8::from(alcor.rtss.show_frametime) << 3)
-            | (u8::from(alcor.rtss.show_low_01_fps) << 4)
-            | (u8::from(alcor.rtss.show_avg_fps) << 5)
-            | (u8::from(alcor.rtss.show_api) << 6);
+            | (u8::from(show_ft_eff) << 3)
+            | (u8::from(show_low_01_eff) << 4)
+            | (u8::from(show_avg_eff) << 5)
+            | (u8::from(show_api_eff) << 6)
+            | (u8::from(game_on) << 7);
 
         let (has_battery, battery_state) = self
             .snapshot
@@ -1916,6 +2158,9 @@ impl Desktop {
                 (c.effective_modules.clone(), c.checked_reading_keys.clone())
             } else {
                 let mut eff = active_raw_modules.to_vec();
+                if !game_on {
+                    eff.retain(|m| !desk::is_fps_only_module(m));
+                }
                 if !eff.is_empty() {
                     let count_for_cat = |cat: &str| -> usize {
                         if cat.eq_ignore_ascii_case("fps") {
@@ -1984,6 +2229,7 @@ impl Desktop {
                                     | Metric::GpuClock
                                     | Metric::GpuPower
                                     | Metric::GpuFan => "gpu",
+                                    Metric::Npu => "npu",
                                     Metric::Memory
                                     | Metric::MemoryUsed
                                     | Metric::MemoryTemperature => "memory",
@@ -2060,19 +2306,21 @@ impl Desktop {
             modules: effective_modules,
             checked_reading_keys,
             y_max_labels: Vec::new(),
-            show_fps: alcor.gamebar_show_fps,
-            show_low_fps: alcor.gamebar_show_low_fps,
-            show_frametime: alcor.rtss.show_frametime,
-            show_low_01_fps: alcor.rtss.show_low_01_fps,
-            show_avg_fps: alcor.rtss.show_avg_fps,
-            show_api: alcor.rtss.show_api,
+            show_fps: show_fps_eff,
+            show_low_fps: show_low_fps_eff,
+            show_frametime: show_ft_eff,
+            show_low_01_fps: show_low_01_eff,
+            show_avg_fps: show_avg_eff,
+            show_api: show_api_eff,
             section_gap: active_section_gap,
             pure_transparent: active_transparent,
             text_shadow: active_text_shadow,
             bg_theme: active_bg_theme,
             opacity: active_opacity,
             font_scale_pct: active_font_scale_pct,
-            fps_order: alcor.desktop_fps_order.clone(),
+            fps_order: designer_draft
+                .map(|ds| ds.draft_fps_order.clone())
+                .unwrap_or_else(|| alcor.desktop_fps_order.clone()),
             fps_idle_mode: alcor.desktop_fps_idle_mode,
             frametime_high_ms: if alcor.thresholds_enabled {
                 alcor_view_logic::heat::Bounds::of(
@@ -2095,16 +2343,27 @@ impl Desktop {
                 None
             },
             minimal_mode: is_minimal,
-            minimal_form: min_override
-                .map(|p| p.form)
+            minimal_form: designer_draft
+                .map(|ds| ds.minimal_form)
+                .or_else(|| min_override.map(|p| p.form))
                 .unwrap_or(alcor.desktop_minimal_form),
-            minimal_strip_groups: min_override
-                .map(|p| p.strip_groups.clone())
-                .unwrap_or_else(|| alcor.desktop_minimal_strip_groups.clone()),
-            minimal_strip_separator: min_override
-                .map(|p| p.strip_separator)
+            minimal_strip_groups: {
+                let mut groups = designer_draft
+                    .map(|ds| ds.strip_groups.clone())
+                    .or_else(|| min_override.map(|p| p.strip_groups.clone()))
+                    .unwrap_or_else(|| alcor.desktop_minimal_strip_groups.clone());
+                if !game_on {
+                    groups.retain(|g| !g.cat.eq_ignore_ascii_case("fps"));
+                }
+                groups
+            },
+            minimal_strip_separator: designer_draft
+                .map(|ds| ds.strip_separator)
+                .or_else(|| min_override.map(|p| p.strip_separator))
                 .unwrap_or(alcor.desktop_minimal_strip_separator),
-            clock_show_seconds: alcor.desktop_clock_show_seconds,
+            clock_show_seconds: designer_draft
+                .map(|ds| ds.draft_clock_show_seconds)
+                .unwrap_or(alcor.desktop_clock_show_seconds),
             gpu_vram_used_gb,
         }
     }
@@ -2160,19 +2419,17 @@ impl Desktop {
     }
 
     fn refresh_taskbar_monitor(&mut self) {
-        let taskbar = &self.held.settings.taskbar_monitor;
-        if !taskbar.enabled {
+        if !self.held.settings.taskbar_monitor.enabled {
             // Averages start again once it shows again.
             self.monitors.recent = Recent::default();
             return;
         }
-        let (metrics, curves, format, names, swapped) = (
-            taskbar.metrics.clone(),
-            matches!(taskbar.style, TaskbarStyle::Curves | TaskbarStyle::Graphs),
-            taskbar.format,
-            taskbar.names.clone(),
-            taskbar.swapped.clone(),
+        let metrics = self.held.settings.taskbar_monitor.metrics.clone();
+        let curves = matches!(
+            self.held.settings.taskbar_monitor.style,
+            TaskbarStyle::Curves | TaskbarStyle::Graphs
         );
+        let format = self.held.settings.taskbar_monitor.format;
         let mut shown = self.monitor_gauges(&metrics);
         write_values(
             &mut shown,
@@ -2182,14 +2439,15 @@ impl Desktop {
         );
         // Only curves need the readings' recent values.
         let timeline = curves.then_some(&self.charts.timeline);
+        let tb = &self.held.settings.taskbar_monitor;
         let groups = with_swapped(
-            with_names(taskbar_groups(&shown, timeline), &shown, &names),
+            with_names(taskbar_groups(&shown, timeline), &shown, &tb.names),
             &shown,
-            &swapped,
+            &tb.swapped,
         );
         self.monitors.taskbar_rows = shown
             .iter()
-            .map(|gauge| TaskbarRow::of(gauge, &swapped))
+            .map(|gauge| TaskbarRow::of(gauge, &tb.swapped))
             .collect();
         if self.options.test {
             self.monitors.taskbar_values = shown
@@ -2254,11 +2512,12 @@ impl Desktop {
         &mut self,
         monitor: Monitor,
         order: Vec<Metric>,
+        positions: DeviceOrder,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let (readings, _) = self.monitor_readings(monitor);
-        let metrics = arrange(self.snapshot.as_deref(), &order, readings.to_vec());
+        let metrics = positions.readings(self.snapshot.as_deref(), &order, readings.to_vec());
         let patch = match monitor {
             Monitor::Desktop => MonitorPatch::Desktop(crate::settings::DesktopMonitorPatch {
                 order: Some(order),
@@ -2317,13 +2576,14 @@ impl Desktop {
         }
         if let Some(taskbar) = &self.monitors.queued.taskbar {
             taskbar.clone().apply(&mut settings.taskbar_monitor);
+            let tb_place = crate::shell::taskbar_place(&settings.taskbar_monitor);
             if alcor_app::settings::same_taskbar_display(
                 &settings.taskbar_monitor.display,
                 &settings.alcor.media.display,
-            ) && settings.alcor.media.place == settings.taskbar_monitor.place
+            ) && settings.alcor.media.place == tb_place
             {
                 settings.alcor.media.place =
-                    alcor_app::settings::opposite_taskbar_place(settings.taskbar_monitor.place);
+                    alcor_app::settings::opposite_taskbar_place(tb_place);
             }
         }
         if let Some(thresholds) = &self.monitors.queued.thresholds {
@@ -2474,7 +2734,7 @@ impl Desktop {
                     return;
                 }
                 self.held.settings.settings.desktop_monitor.position = Some(*position);
-                self.held.settings.settings.desktop_monitor.anchor = Some(*anchor);
+                self.held.settings.settings.desktop_monitor.anchor = *anchor;
                 let patch = crate::settings::DesktopMonitorPatch {
                     position: Some(*position),
                     anchor: Some(*anchor),
@@ -2534,10 +2794,13 @@ impl Desktop {
         (shown, key)
     }
 
-    /// `readings` as the taskbar monitor shows them (`preview_readings`),
+    /// `readings` as `monitor` shows them (`preview_readings`),
     /// written as the latest sample alone.
-    fn preview_groups(&self, readings: &[Reading]) -> Vec<crate::shell::TaskbarGroup> {
-        let monitor = &self.held.settings.taskbar_monitor;
+    fn preview_groups(
+        &self,
+        monitor: &crate::settings::TaskbarMonitor,
+        readings: &[Reading],
+    ) -> Vec<crate::shell::TaskbarGroup> {
         let format = preview_format(&monitor.format);
         let mut shown = self.preview_gauges(readings);
         write_values(&mut shown, &format, &mut Recent::default(), None);
@@ -2561,12 +2824,10 @@ impl Desktop {
         let monitor = &self.held.settings.taskbar_monitor;
         let light = crate::shell::taskbar_light();
         let (shown, readings) = self.preview_readings();
+        let base = crate::shell::TaskbarLook::from(monitor);
         let key = super::charts::hash_of((
             readings,
-            String::from(monitor.size),
-            monitor.rows,
-            monitor.colored,
-            monitor.opacity,
+            format!("{base:?}"),
             monitor.font.clone(),
             light,
             scale.to_bits(),
@@ -2578,7 +2839,7 @@ impl Desktop {
                 cache.insert(0, entry);
             }
             None => {
-                let groups = self.preview_groups(&shown);
+                let groups = self.preview_groups(monitor, &shown);
                 let monitor = &self.held.settings.taskbar_monitor;
                 let base = crate::shell::TaskbarLook::from(monitor);
                 let previews = TASKBAR_STYLES
@@ -2599,47 +2860,6 @@ impl Desktop {
         (self.monitors.previews[0].1.clone(), taskbar_ground(light))
     }
 
-    /// The taskbar monitor in its look with its text in `family` (empty for
-    /// the default), for the font dialog: its first readings as the style
-    /// previews show them. Drawn again only when what it shows changed; the
-    /// image it replaces leaves the window's atlas at once, the last one
-    /// once the dialog has closed (`page_previews`).
-    pub(in crate::frontend) fn font_preview(
-        &mut self,
-        family: &str,
-        window: &mut Window,
-    ) -> Option<Arc<RenderImage>> {
-        let scale = window.scale_factor();
-        let monitor = &self.held.settings.taskbar_monitor;
-        let light = crate::shell::taskbar_light();
-        let look = crate::shell::TaskbarLook::from(monitor);
-        let (shown, readings) = self.preview_readings();
-        let drawn = super::charts::hash_of((
-            readings,
-            String::from(look.style),
-            String::from(look.size),
-            look.rows,
-            look.colored,
-            look.opacity,
-            family,
-            light,
-            scale.to_bits(),
-        ));
-        if let Some((key, image)) = &self.monitors.font_preview
-            && *key == drawn
-        {
-            return image.clone();
-        }
-        let groups = self.preview_groups(&shown);
-        let image = taskbar_image(&groups, look, family, light, scale);
-        let replaced = self.monitors.font_preview.replace((drawn, image.clone()));
-        if let Some((_, Some(replaced))) = replaced {
-            let _ = window.drop_image(replaced);
-            window.invalidate_render_cache();
-        }
-        image
-    }
-
     /// What the taskbar monitor's panel shows.
     pub(in crate::frontend) fn taskbar_panel(&mut self, scale: f32) -> TaskbarPanel {
         let (previews, ground) = self.taskbar_previews(scale);
@@ -2658,180 +2878,18 @@ impl Desktop {
                 Vec::new()
             },
             display: monitor.display.clone(),
-            place: monitor.place,
+            place: crate::shell::taskbar_place(monitor),
         }
-    }
-
-    /// The taskbar monitor's labels in each format on offer (`PRESETS`),
-    /// on made-up readings, in its size, colours and opacity: drawn again
-    /// only when what they show changed, as the styles' are.
-    fn format_previews(&mut self, scale: f32) -> Vec<Option<Arc<RenderImage>>> {
-        let monitor = &self.held.settings.taskbar_monitor;
-        let light = crate::shell::taskbar_light();
-        let bits = self.bits();
-        // The made-up rates are every adapter's: the other way up as that
-        // reading is.
-        let swapped = monitor.swapped.clone();
-        let key = super::charts::hash_of((
-            String::from(monitor.size),
-            monitor.colored,
-            monitor.opacity,
-            light,
-            scale.to_bits(),
-            bits,
-            ByteUnit::current().key(),
-            swapped.clone(),
-            monitor.font.clone(),
-        ));
-        if let Some((drawn, previews)) = &self.monitors.format_previews
-            && *drawn == key
-        {
-            return previews.clone();
-        }
-        let look = crate::shell::TaskbarLook {
-            style: TaskbarStyle::Labels,
-            rows: 2,
-            ..crate::shell::TaskbarLook::from(monitor)
-        };
-        let sample = format_sample(bits);
-        let family = monitor.font.clone();
-        let previews = PRESETS
-            .iter()
-            .map(|(_, format)| {
-                let mut shown = sample.clone();
-                write_values(&mut shown, format, &mut Recent::default(), None);
-                let groups = with_swapped(taskbar_groups(&shown, None), &shown, &swapped);
-                taskbar_image(&groups, look, &family, light, scale)
-            })
-            .collect::<Vec<_>>();
-        self.monitors.format_previews = Some((key, previews.clone()));
-        previews
-    }
-
-    /// The reading `key` (as saved) on the taskbar under `typed`, or under
-    /// the name it goes by where its device shows anyway while that is
-    /// empty, with its latest values written as the monitor writes them,
-    /// in the labels style at `scale`: a single value on one row, a pair of
-    /// rates on the monitor's rows. None once it no longer shows. Drawn
-    /// again only when what it shows changed.
-    pub(in crate::frontend) fn name_preview(
-        &mut self,
-        key: &str,
-        typed: &str,
-        scale: f32,
-    ) -> Option<Arc<RenderImage>> {
-        let monitor = &self.held.settings.taskbar_monitor;
-        let index = monitor
-            .metrics
-            .iter()
-            .position(|reading| reading.text() == key)?;
-        let light = crate::shell::taskbar_light();
-        let format = ValueFormat {
-            average: 1,
-            ..monitor.format
-        };
-        let base = crate::shell::TaskbarLook::from(monitor);
-        let metrics = monitor.metrics.clone();
-        let mut names = monitor.names.clone();
-        match taskbar_name(typed) {
-            Some(name) => names.insert(key.to_owned(), name),
-            None => names.remove(key),
-        };
-        let swapped = monitor.swapped.clone();
-        let family = monitor.font.clone();
-        let mut shown = self.preview_gauges(&metrics);
-        write_values(&mut shown, &format, &mut Recent::default(), None);
-        let mut group = with_swapped(
-            with_names(taskbar_groups(&shown, None), &shown, &names),
-            &shown,
-            &swapped,
-        )
-        .into_iter()
-        .nth(index)?;
-        // Alone, a value would go by its device's name: it goes by its
-        // parameter's where a reading of its device stands before it.
-        if let [cell] = group.cells.as_mut_slice()
-            && !cell.name.is_empty()
-        {
-            cell.label = cell.name.clone();
-        }
-        let look = crate::shell::TaskbarLook {
-            style: TaskbarStyle::Labels,
-            rows: if group.cells.len() > 1 { base.rows } else { 1 },
-            ..base
-        };
-        let drawn = super::charts::hash_of((
-            format!("{:?}", group.cells),
-            look.rows,
-            String::from(look.size),
-            look.colored,
-            look.opacity,
-            &family,
-            light,
-            scale.to_bits(),
-        ));
-        if let Some((key, image)) = &self.monitors.name_preview
-            && *key == drawn
-        {
-            return image.clone();
-        }
-        let image = taskbar_image(&[group], look, &family, light, scale);
-        self.monitors.name_preview = Some((drawn, image.clone()));
-        image
     }
 
     /// What the reading `key` (as saved) goes by on the taskbar without a
     /// name of its own (`usual_names`); nothing once it no longer shows.
     pub(in crate::frontend) fn usual_name(&self, key: &str) -> String {
-        let metrics = &self.held.settings.taskbar_monitor.metrics;
+        let monitor = &self.held.settings.taskbar_monitor;
+        let metrics = &monitor.metrics;
         match metrics.iter().position(|reading| reading.text() == key) {
-            Some(index) => usual_names(&self.preview_gauges(metrics)).swap_remove(index),
+            Some(index) => usual_names(&self.preview_gauges(metrics), monitor).swap_remove(index),
             None => String::new(),
-        }
-    }
-
-    /// The previews for the components page in the main window: the
-    /// styles', the formats', and the taskbar's colour under them; those it
-    /// no longer shows leave the window's atlas, the name box's among them
-    /// (`name_preview`), each one drawn for a name typed before, and the font
-    /// dialog's (`font_preview`) once it has closed.
-    pub(in crate::frontend) fn page_previews(&mut self, window: &mut Window) -> PagePreviews {
-        self.monitors.main_window = Some(window.window_handle());
-        let (styles, ground) = self.taskbar_previews(window.scale_factor());
-        let formats = self.format_previews(window.scale_factor());
-        if self.monitors.naming.is_none() {
-            self.monitors.name_preview = None;
-        }
-        if !self.choosing_taskbar_font() {
-            self.monitors.font_preview = None;
-        }
-        let dialogs = [&self.monitors.name_preview, &self.monitors.font_preview]
-            .map(|preview| preview.as_ref().and_then(|(_, image)| image.clone()));
-        let previews = styles
-            .iter()
-            .chain(&formats)
-            .cloned()
-            .chain(dialogs)
-            .collect::<Vec<_>>();
-        let old = std::mem::replace(&mut self.monitors.page_previews, previews.clone());
-        let mut dropped = false;
-        for image in old.into_iter().flatten() {
-            if !previews
-                .iter()
-                .flatten()
-                .any(|new| Arc::ptr_eq(new, &image))
-            {
-                let _ = window.drop_image(image);
-                dropped = true;
-            }
-        }
-        if dropped {
-            window.invalidate_render_cache();
-        }
-        PagePreviews {
-            styles,
-            formats,
-            ground,
         }
     }
 
@@ -2873,17 +2931,19 @@ impl Desktop {
                 }
             }
             TaskbarChoice::Readings(next) => self.choose_metrics(monitor, next, window, cx),
-            TaskbarChoice::Kinds(kinds) => {
+            TaskbarChoice::Kinds(kinds, moved) => {
                 let kinds = kinds.iter().map(String::as_str).collect::<Vec<_>>();
-                let (_, saved) = self.monitor_readings(monitor);
+                let (chosen, saved) = self.monitor_readings(monitor);
                 let order = with_kinds(saved, &kinds);
-                self.arrange_readings(monitor, order, window, cx);
+                let positions = DeviceOrder::by_kind(&order, chosen, moved.as_deref());
+                self.arrange_readings(monitor, order, positions, window, cx);
             }
             TaskbarChoice::Metrics(metrics) => {
                 let metrics = super::pages::components::metrics_named(&metrics);
-                let (_, saved) = self.monitor_readings(monitor);
+                let (chosen, saved) = self.monitor_readings(monitor);
                 let order = with_metrics(saved, &metrics);
-                self.arrange_readings(monitor, order, window, cx);
+                let positions = DeviceOrder::saved(saved, chosen);
+                self.arrange_readings(monitor, order, positions, window, cx);
             }
             TaskbarChoice::Display(display) => {
                 // The monitor leaves the panel behind on the taskbar it was on.
@@ -2909,10 +2969,11 @@ impl Desktop {
                     cx,
                 );
             }
+            TaskbarChoice::Adjust => {
+                crate::shell::taskbar_adjust(crate::shell::TaskbarAdjust::Start);
+            }
             TaskbarChoice::Settings => {
-                super::dialogs::toasts::mark_opening_components_settings();
-                self.open_components("taskbar", window, cx);
-                crate::shell::show_main(&self.host);
+                self.open_editor(monitor, None, window, cx);
             }
             TaskbarChoice::Hide => self.request(
                 crate::app_command::AppCommand::SetTaskbarMonitor(
@@ -2985,6 +3046,145 @@ impl Desktop {
             .into_any_element()
     }
 
+    pub(in crate::frontend) fn bar_gap_places(
+        &self,
+        monitor: &crate::settings::TaskbarMonitor,
+        gap: crate::settings::Gap,
+        window: &Window,
+    ) -> Vec<[f32; 4]> {
+        let scale = window.scale_factor();
+        let places = crate::shell::taskbar_gaps(
+            &self.preview_groups(monitor, &monitor.readings()),
+            crate::shell::TaskbarLook::from(monitor),
+            &monitor.font,
+            scale,
+            gap,
+        );
+        places
+            .into_iter()
+            .map(|rect| rect.map(|at| at as f32 / scale))
+            .collect()
+    }
+
+    pub(in crate::frontend) fn bar_picture(
+        &self,
+        monitor: &crate::settings::TaskbarMonitor,
+        cache: &mut BarImage,
+        window: &mut Window,
+    ) -> Option<(AnyElement, Size<f32>)> {
+        let look = crate::shell::TaskbarLook::from(monitor);
+        let light = crate::shell::taskbar_light();
+        let scale = window.scale_factor();
+        let groups = self.preview_groups(monitor, &monitor.readings());
+        let drawn = super::charts::hash_of((
+            format!("{groups:?}{look:?}"),
+            &monitor.font,
+            light,
+            scale.to_bits(),
+        ));
+        if cache.drawn != drawn || cache.image.is_none() {
+            cache.drop_from(window);
+            let picture = (!groups.is_empty())
+                .then(|| taskbar_bar_image(&groups, look, &monitor.font, light, scale))
+                .flatten();
+            *cache = BarImage {
+                drawn,
+                ..picture.unwrap_or_default()
+            };
+        }
+        let image = cache.image.clone()?;
+        let pixels = image.size(0);
+        let across = |pixels: i32| pixels as f32 / scale;
+        let shown = size(across(pixels.width.0), across(pixels.height.0));
+        let picture = img(image)
+            .flex_none()
+            .w(px(shown.width))
+            .h(px(shown.height));
+        Some((picture.into_any_element(), shown))
+    }
+
+    pub(in crate::frontend) fn page_bar_picture(
+        &mut self,
+        window: &mut Window,
+    ) -> Option<AnyElement> {
+        let mut picture = std::mem::take(&mut self.monitors.page_bar);
+        let monitor = &self.held.settings.taskbar_monitor;
+        let shown = self.bar_picture(monitor, &mut picture, window);
+        self.monitors.page_bar = picture;
+        shown.map(|(picture, _)| picture)
+    }
+
+    /// Renders Alcor's real Desktop Monitor HUD (Standard Bento, Minimal Grid, or
+    /// Minimal Strip) for the Components Hero Preview Card and standalone Editor Stage.
+    pub(in crate::frontend) fn desk_picture(
+        &self,
+        look: &DesktopMonitor,
+        _extent: Rc<Cell<Option<(f32, f32)>>>,
+        staging: Option<desk::Staging>,
+        window: &Window,
+        cx: &App,
+    ) -> DeskPicture {
+        let all = self.preview_gauges(&look.metrics);
+        let curves: Vec<Curve> = all
+            .iter()
+            .map(|gauge| desk_curve(&self.charts.timeline, gauge))
+            .collect();
+        let p = self.nav.palette;
+        let mut extras = self.build_xbox_extras(false);
+        // Inside the preview card (no OS acrylic blur behind the div), boost simulated
+        // frosted opacity and avoid blurry text-shadow on opaque cards so text stays crisp.
+        if !extras.pure_transparent {
+            extras.opacity = extras.opacity.max(88);
+            extras.text_shadow = false;
+        }
+        let width = desk::panel_width_for(all.len(), Some(&extras));
+        let spots = desk::Spots::default();
+        desk::stage(staging);
+        let shown = Drawn {
+            gauges: &all,
+            curves: &curves,
+            style: look.style,
+            grouping: look.grouping,
+            spots: Some(spots.clone()),
+            extras: Some(&extras),
+            on_select: None,
+        };
+        let panel = desk::panel(&shown, Some(width), &p, window, cx);
+        desk::stage(None);
+        let ground = desk::ground_with_extras(Some(&extras), &p);
+        let border = if extras.pure_transparent {
+            hsla(0., 0., 0., 0.)
+        } else {
+            p.stroke_strong.opacity(0.65)
+        };
+        let element = div()
+            .relative()
+            .w(px(width))
+            .rounded(px(8.))
+            .overflow_hidden()
+            .bg(ground)
+            .border_1()
+            .border_color(border)
+            .text_color(p.ink)
+            .text_size(theme::font(13.))
+            .line_height(theme::line_height())
+            .font_features(theme::tabular())
+            .child(panel)
+            .into_any_element();
+        DeskPicture {
+            element,
+            width,
+            spots,
+        }
+    }
+
+    pub(in crate::frontend) fn desk_blocks(
+        &self,
+        look: &DesktopMonitor,
+    ) -> Vec<alcor_view_logic::desk_blocks::Block> {
+        alcor_view_logic::desk_blocks::blocks(&self.preview_gauges(&look.readings()), None, look)
+    }
+
     /// What the tests read of the monitors (`inspectLayout.monitors`).
     pub(in crate::frontend) fn monitors_test_state(&self, cx: &App) -> Value {
         let desk = self.monitors.desk.as_ref().map(|open| {
@@ -3027,7 +3227,7 @@ impl Desktop {
             "taskbarStyle": taskbar.style,
             "taskbarSize": String::from(taskbar.size),
             "taskbarRows": taskbar.rows,
-            "taskbarColored": taskbar.colored,
+            "taskbarColored": taskbar.value_color_mode == crate::settings::ColorMode::Colored,
             "taskbarOpacity": taskbar.opacity,
             "taskbarFormat": taskbar.format,
             // The values it was last given, in its format: a list per
@@ -3067,7 +3267,7 @@ impl Desktop {
                 "typed": self
                     .overlay
                     .inputs
-                    .get(super::pages::components::NAME_BOX)
+                    .get("taskbar-name")
                     .map(|input| input.read(cx).value().to_string()),
             })),
             // The kinds of reading as arranged, for each monitor.
@@ -3115,22 +3315,26 @@ mod tests {
         Gauge {
             reading: Reading::parse(reading).unwrap(),
             name: reading.to_uppercase(),
+            device: String::new(),
             short: reading.to_uppercase(),
+            caption: reading.to_uppercase(),
+            turned: false,
             parts: vec![Part {
                 mark: String::new(),
                 text: text.into(),
                 widest: "100%".into(),
                 value: None,
-                figure: None,
+                unit: None,
+                quiet: false,
             }],
             fraction,
             bar: fraction.is_some(),
             level: Level::Normal,
+            tone: None,
             value: None,
             bounds: None,
             trend: None,
             pair: None,
-            tone_override: None,
         }
     }
 

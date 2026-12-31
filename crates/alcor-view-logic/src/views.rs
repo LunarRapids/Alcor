@@ -58,8 +58,7 @@ macro_rules! named_choice {
 
 named_choice! {
     /// How the process list shows: programs with their processes under them,
-    /// processes under the ones that started them, every process on its own,
-    /// or the machine's load as area.
+    /// processes under the ones that started them, or every process on its own.
     pub enum ProcessView {
         #[default]
         Apps = "apps",
@@ -108,8 +107,8 @@ named_choice! {
     /// What the CPU graphs draw: the processor as a whole, or each logical
     /// processor.
     pub enum CpuMode {
-        Overall = "overall",
         #[default]
+        Overall = "overall",
         Logical = "logical",
     }
 }
@@ -153,11 +152,22 @@ mod tests {
     }
 
     #[test]
+    fn only_the_distribution_view_picks_one_row_at_a_time() {
+        for view in ProcessView::ALL {
+            assert_eq!(
+                view.picks_together(),
+                *view != ProcessView::Treemap,
+                "{view}"
+            );
+        }
+    }
+
+    #[test]
     fn a_name_that_is_no_choice_reads_as_the_default() {
         assert_eq!(ProcessView::saved("grid"), ProcessView::Apps);
         assert_eq!(ProcessView::saved("tree"), ProcessView::Tree);
         assert_eq!(ConnectionView::saved(""), ConnectionView::List);
-        assert_eq!(CpuMode::saved("numa"), CpuMode::default());
+        assert_eq!(CpuMode::saved("numa"), CpuMode::Overall);
         assert_eq!(DevicePage::saved("details"), DevicePage::Details);
     }
 }

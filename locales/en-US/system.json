@@ -61,7 +61,8 @@
   "nav": {
     "hardware": "Hardware Info",
     "fault": "Fault Trace",
-    "stutter": "Game Stutter Trace"
+    "stutter": "Stutter Trace",
+    "sleep": "Sleep Log"
   },
   "fault": {
     "title": "Fault Trace",
@@ -87,8 +88,8 @@
     "badgeNew": "New"
   },
   "stutter": {
-    "title": "Game Stutter Trace",
-    "desc": "Tracks recent frame times and system metrics in memory during gameplay and saves snapshots automatically on frame spikes to pinpoint causes.",
+    "title": "Stutter Trace",
+    "desc": "Keep a short in-memory buffer to record hung windows, driver latency, and display resets automatically or via hotkey.",
     "statusOff": "Off",
     "statusWaiting": "Waiting for game",
     "statusTracking": "Tracking: {game}",
@@ -119,7 +120,7 @@
     "eventsTitle": "Stutter records & export",
     "eventsCount": "{count} stutter snapshots captured",
     "exportBtn": "Export diagnostic pack",
-    "noEvents": "No stutter records yet. Turn on and launch a game to monitor automatically and export diagnostic packs in one click.",
+    "noEvents": "No stutter records yet; system hangs and driver resets are captured automatically while enabled, or press the hotkey to mark manually.",
     "badgeManual": "Manual",
     "causeUnknown": "Needs further analysis",
     "causeDriverDpc": "Driver DPC latency",
@@ -129,7 +130,11 @@
     "causeGpuThrottle": "GPU thermal / throttle",
     "causeCpuSaturation": "CPU saturation",
     "causeSep": ", ",
-    "patternLine": "Pattern detected: {game} frequently stutters around minute {mins}, {count} occurrences."
+    "patternLine": "Pattern detected: {game} frequently stutters around minute {mins}, {count} occurrences.",
+    "statusSystemActive": "Monitoring system",
+    "gameSubTitle": "Gaming stutter tracking",
+    "gameSubDesc": "Additionally track per-frame frametime drops, recurring play-time patterns, and game-start markers while gaming.",
+    "causeWindowHung": "Foreground window hung"
   },
   "export": {
     "modalTitle": "Export diagnostic pack",
@@ -143,6 +148,16 @@
     "privacyNote": "User names and profile paths are automatically redacted; includes a ready-to-paste AI analysis prompt.",
     "confirmBtn": "Export",
     "saveFaultTitle": "Save Fault Trace Diagnostic Pack",
-    "saveStutterTitle": "Save Game Stutter Diagnostic Pack"
+    "saveStutterTitle": "Save Stutter Trace Diagnostic Package"
+  },
+  "sleep": {
+    "title": "Sleep Log",
+    "desc": "Read Windows event logs on demand to view recent Modern Standby and S3 sleep duration, drain rate, and wake sources.",
+    "empty": "No recent sleep or Modern Standby sessions were found in the Windows System event log.",
+    "kindModern": "Modern Standby",
+    "kindClassic": "Classic Sleep (S3)",
+    "wakeSource": "Wake source: {source}",
+    "durHm": "{hours}h {mins}m",
+    "durM": "{mins} min"
   }
 }

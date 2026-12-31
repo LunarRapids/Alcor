@@ -22,9 +22,23 @@ impl Desktop {
         self.nav
             .located
             .as_ref()
-            .filter(|(target, _)| target == id)
-            .map(|(_, at)| 1. - theme::ease_out((at.elapsed().as_secs_f32() / 1.8).min(1.)))
+            .filter(|located| located.item == id)
+            .map(|located| {
+                1. - theme::ease_out((located.at.elapsed().as_secs_f32() / 1.8).min(1.))
+            })
             .unwrap_or(0.)
+    }
+
+    /// Scroll layout cell for a card pointed out by `locate_setting`.
+    pub(in crate::frontend) fn located_scroll(
+        &self,
+        id: &str,
+    ) -> Option<Rc<Cell<Option<super::super::section_rail::CardLayout>>>> {
+        self.nav
+            .located
+            .as_ref()
+            .filter(|located| located.item == id)
+            .map(|located| located.layout.clone())
     }
 
     /// A located card's border and fill: eased
@@ -162,12 +176,13 @@ impl Desktop {
                     .min_w_0()
                     .flex()
                     .flex_col()
-                    .child(div().child(title))
+                    .gap(px(4.))
+                    .child(div().line_height(relative(1.4)).child(title))
                     .when_some(desc, |d, desc| {
                         d.child(
                             div()
-                                .mt(px(2.))
                                 .text_size(theme::font(12.))
+                                .line_height(relative(1.52))
                                 .text_color(p.muted)
                                 .child(desc),
                         )
@@ -175,8 +190,9 @@ impl Desktop {
                     .when_some(error, |d, error| {
                         d.child(
                             div()
-                                .mt(px(4.))
+                                .mt(px(2.))
                                 .text_size(theme::font(12.))
+                                .line_height(relative(1.48))
                                 .text_color(p.danger)
                                 .child(error),
                         )
@@ -207,7 +223,7 @@ impl Desktop {
             .flex()
             .flex_col()
             .px(px(16.))
-            .py(px(12.))
+            .py(px(14.))
             .border_1()
             .border_color(border)
             .rounded(px(6.))

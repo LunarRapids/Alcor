@@ -6,6 +6,8 @@ use charts::{ChartHeight, Line, Look, MetricFormat, Scale};
 
 /// Whether the CPU graphs draw kernel time under the usage curves.
 pub(in crate::frontend) const KERNEL_TIME: &str = "cpuKernelTime";
+/// Allow captions above the logical processor graphs wherever they fit.
+const CORE_CAPTIONS: &str = "cpuCoreCaptions";
 /// The kernel time of one logical processor: a fainter line in the
 /// processor's colour (the cards are too small for dashes), over an area
 /// that deepens the usage curve's own.
@@ -190,8 +192,18 @@ impl Desktop {
                     }),
             );
         }
-        let shown = self.prefs.get(KERNEL_TIME, true);
         items.push(MenuItem::separator());
+        if logical {
+            let shown = self.prefs.get(CORE_CAPTIONS, true);
+            items.push(
+                MenuItem::new(
+                    label("performance.cpu.showCoreMetrics"),
+                    FrontendAction::Preference(CORE_CAPTIONS.into(), json!(!shown)),
+                )
+                .checked(shown),
+            );
+        }
+        let shown = self.prefs.get(KERNEL_TIME, true);
         items.push(
             MenuItem::new(
                 label("performance.cpu.showKernelTime"),
@@ -716,8 +728,12 @@ impl Desktop {
             .filter(|index| filter == "all" || CoreKind::of(threads.get(*index)).key() == filter)
             .collect::<Vec<_>>();
         let gap = theme::dimension("coreGap");
-        let (caption_width, short_caption_width) =
-            self.core_caption_widths(hybrid, &visible, window, cx);
+        let show_captions = self.prefs.get(CORE_CAPTIONS, true);
+        let (caption_width, short_caption_width) = if show_captions {
+            self.core_caption_widths(hybrid, &visible, window, cx)
+        } else {
+            (px(0.), px(0.))
+        };
         let header = theme::dimension("coreHeaderHeight");
         // The room the grid has in this display before the view scrolls, and
         // how much of the view shows below its top (less the legend); until

@@ -30,6 +30,8 @@ pub enum GpuMemoryLayout {
 pub struct GpuAdapters {
     /// The adapters the performance page lists, with how their memory is grouped.
     pub listed: HashMap<u64, GpuMemoryLayout>,
+    /// Hardware NPUs, matched by full DXCore LUID. Never used for GPU memory.
+    pub npus: HashSet<u64>,
     /// Adapters it leaves out: software renderers such as the Microsoft Basic
     /// Render Driver that renders on the CPU, display-only and compute-only
     /// adapters, and LUIDs an enumeration did not return.
@@ -47,6 +49,7 @@ pub struct ProcessGpu {
     pub dedicated: Option<u64>,
     pub shared: Option<u64>,
     pub engines: Vec<ProcessGpuEngine>,
+    pub npu_engines: Vec<ProcessGpuEngine>,
 }
 
 #[derive(Debug, Clone)]
@@ -67,6 +70,47 @@ pub struct GpuEngineUsage {
     pub id: Arc<str>,
     pub name: Arc<str>,
     pub util: f32,
+}
+
+/// Present only when a valid process counter matched a live NPU.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct NpuUsage {
+    pub util: f32,
+    pub engine: Option<Arc<str>>,
+    pub engines: Vec<GpuEngineUsage>,
+}
+
+impl NpuUsage {
+    pub(crate) fn from_counters(
+        counters: Vec<ProcessGpuEngine>,
+        device_index: impl Fn(u64) -> Option<usize>,
+    ) -> Option<Arc<Self>> {
+        let mut reading = None;
+        for e in counters {
+            let Some(i) = device_index(e.luid) else {
+                continue;
+            };
+            if !e.util.is_finite() || !(0.0..=100.).contains(&e.util) {
+                continue;
+            }
+            let usage = reading.get_or_insert_with(Self::default);
+            if e.util == 0. {
+                continue;
+            }
+            let name: Arc<str> = format!("NPU {i} - {}", e.name).into();
+            if e.util > usage.util {
+                usage.util = e.util;
+                usage.engine = Some(name.clone());
+            }
+            usage.engines.push(GpuEngineUsage {
+                id: format!("{}:{}:{}", e.luid, e.physical, e.node).into(),
+                name,
+                util: e.util,
+            });
+        }
+        reading.map(Arc::new)
+    }
 }
 
 impl GpuEngineUsage {
@@ -94,7 +138,8 @@ pub(crate) fn pretty_engine(raw: &str) -> String {
 #[cfg(windows)]
 mod native {
     use std::collections::{HashMap, HashSet};
-    use std::sync::Arc;
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
 
     use windows::Win32::System::Performance::PDH_HCOUNTER;
     use windows::core::w;
@@ -102,13 +147,26 @@ mod native {
     use super::{
         GpuAdapters, GpuMemoryLayout, ProcessGpu, ProcessGpuEngine, pretty_engine, utilization,
     };
+    use crate::bounded_worker::{BoundedWorker, SampleOutcome};
     use crate::pdh::{self, Query};
     use crate::util::AlignedBuf;
 
     /// Memory counter readings by process, adapter LUID and physical adapter.
     type MemoryReadings = HashMap<(u32, u64, u32), Option<u64>>;
 
-    pub struct GpuProcessTracker {
+    const INIT_WAIT_BUDGET: Duration = Duration::from_millis(400);
+    const WAIT_BUDGET: Duration = Duration::from_millis(50);
+    const STALE_AFTER: Duration = Duration::from_secs(10);
+
+    #[derive(Clone, Default)]
+    struct GpuSample {
+        started: Option<Instant>,
+        usage: HashMap<u32, ProcessGpu>,
+        memory_available: [bool; 2],
+        unknown: HashSet<u64>,
+    }
+
+    struct Inner {
         query: Query,
         /// Only the listed adapters count.
         adapters: GpuAdapters,
@@ -125,17 +183,11 @@ mod native {
         last_active: usize,
     }
 
-    // PDH handles are process-wide; the sampler uses them from one thread at a time.
-    unsafe impl Send for GpuProcessTracker {}
+    // PDH handles are process-wide; the worker owns them on one thread.
+    unsafe impl Send for Inner {}
 
-    impl GpuProcessTracker {
-        /// Measures the processes' use of the listed adapters. None without one
-        /// (a machine without a GPU has only the software renderer) or when the
-        /// machine publishes no GPU counters (no WDDM 2.x adapter).
-        pub fn new(adapters: GpuAdapters) -> Option<Self> {
-            if adapters.listed.is_empty() {
-                return None;
-            }
+    impl Inner {
+        fn open(adapters: GpuAdapters) -> Option<Self> {
             let query = Query::open()?;
             let engines = query.add(w!(r"\GPU Engine(*)\Utilization Percentage"));
             // Local/Non Local Usage report resident budget usage. Dedicated/Shared Usage
@@ -165,14 +217,21 @@ mod native {
             })
         }
 
-        /// GPU usage of every process that has any, by PID.
-        pub fn sample(&mut self) -> HashMap<u32, ProcessGpu> {
+        fn set_adapters(&mut self, adapters: GpuAdapters) {
+            if self.memory_counters[2].is_none() {
+                self.memory_counters[2] = committed_dedicated(&self.query, &adapters);
+            }
+            self.adapters = adapters;
+        }
+
+        fn sample(&mut self) -> GpuSample {
+            let started = Instant::now();
             let mut out: HashMap<u32, ProcessGpu> =
                 HashMap::with_capacity(self.last_active.max(16));
             self.memory_available = [false; 2];
             self.unknown.clear();
             if !self.query.collect() {
-                return out;
+                return GpuSample::default();
             }
             let (buf, names, adapters, unknown) = (
                 &mut self.buf,
@@ -186,34 +245,41 @@ mod native {
                 pdh::each_where(
                     c,
                     buf,
-                    |value| utilization(value).is_some(),
+                    |value| {
+                        utilization(value).is_some() || (!adapters.npus.is_empty() && value == 0.)
+                    },
                     |instance, value| {
-                        let Some(util) = utilization(value) else {
-                            return;
-                        };
                         let Some(i) = listed(instance, adapters, unknown) else {
                             return;
                         };
-                        let entry = out.entry(i.pid).or_default();
                         let Some(node) = i.node else { return };
+                        let is_npu = adapters.npus.contains(&i.luid);
+                        let util = match utilization(value) {
+                            Some(v) => v,
+                            None if is_npu && value == 0. => 0.,
+                            None => return,
+                        };
+                        let entry = out.entry(i.pid).or_default();
+                        let engines = if is_npu {
+                            &mut entry.npu_engines
+                        } else {
+                            &mut entry.engines
+                        };
                         let name = match names.get(i.engine) {
                             Some(n) => n.clone(),
                             None => {
                                 let n: Arc<str> = pretty_engine(i.engine).into();
-                                if names.len() < 512 {
-                                    names.insert(i.engine.to_owned(), n.clone());
-                                }
+                                names.insert(i.engine.to_owned(), n.clone());
                                 n
                             }
                         };
-                        if let Some(existing) = entry
-                            .engines
+                        if let Some(existing) = engines
                             .iter_mut()
                             .find(|e| (e.luid, e.physical, e.node) == (i.luid, i.physical, node))
                         {
                             existing.util = existing.util.max(util);
                         } else {
-                            entry.engines.push(ProcessGpuEngine {
+                            engines.push(ProcessGpuEngine {
                                 luid: i.luid,
                                 physical: i.physical,
                                 node,
@@ -221,7 +287,7 @@ mod native {
                                 util,
                             });
                         }
-                        if util > entry.util {
+                        if !is_npu && util > entry.util {
                             entry.util = util;
                             entry.engine = Some((i.luid, name));
                         }
@@ -285,7 +351,98 @@ mod native {
                 entry.shared = entry.shared.zip(shared).map(|(a, b)| a.saturating_add(b));
             }
             self.last_active = out.len();
-            out
+            use crate::diagnostics::memory::{Estimate, GPU_COUNTERS};
+            let mut size = Estimate::map(&self.names);
+            size.bytes += self.buf.len();
+            for readings in &self.memory {
+                size += Estimate::map(readings);
+            }
+            GPU_COUNTERS.publish(size);
+            GpuSample {
+                started: Some(started),
+                usage: out,
+                memory_available: self.memory_available,
+                unknown: self.unknown.clone(),
+            }
+        }
+    }
+
+    pub struct GpuProcessTracker {
+        worker: BoundedWorker<(), GpuSample>,
+        reading_started: Option<Instant>,
+        pending_adapters: Arc<Mutex<Option<GpuAdapters>>>,
+        memory_available: [bool; 2],
+        unknown: HashSet<u64>,
+    }
+
+    impl GpuProcessTracker {
+        /// Measures the processes' use of the listed adapters on a bounded
+        /// worker thread so a stalled display driver or TDR cannot block the
+        /// sampler thread. None without any listed adapter.
+        pub fn new(adapters: GpuAdapters) -> Option<Self> {
+            if adapters.listed.is_empty() && adapters.npus.is_empty() {
+                return None;
+            }
+            let pending_adapters: Arc<Mutex<Option<GpuAdapters>>> = Arc::new(Mutex::new(None));
+            let worker_pending = pending_adapters.clone();
+            let worker = BoundedWorker::spawn_with_context(
+                "alcor-gpu-pdh",
+                "gpu pdh",
+                "gpu-process",
+                INIT_WAIT_BUDGET,
+                WAIT_BUDGET,
+                STALE_AFTER,
+                move || Inner::open(adapters),
+                move |inner, ()| {
+                    let next = worker_pending
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .take();
+                    if let Some(adapters) = next {
+                        inner.set_adapters(adapters);
+                    }
+                    SampleOutcome::keep(Some(inner.sample()))
+                },
+            )?;
+            Some(Self {
+                worker,
+                reading_started: None,
+                pending_adapters,
+                memory_available: [false; 2],
+                unknown: HashSet::new(),
+            })
+        }
+
+        pub(crate) fn defer_counter_init(&mut self) {
+            self.worker.defer_init();
+        }
+
+        pub fn is_stopped(&self) -> bool {
+            self.worker.is_stopped()
+        }
+
+        /// GPU usage of every process that has any, by PID.
+        pub fn sample(&mut self) -> HashMap<u32, ProcessGpu> {
+            let started = Instant::now();
+            self.worker.start_poll(());
+            match self.worker.finish_poll(started, || ()) {
+                Some(reading) => {
+                    self.reading_started = reading.value.started;
+                    self.memory_available = reading.value.memory_available;
+                    self.unknown = reading.value.unknown.clone();
+                    reading.value.usage.clone()
+                }
+                None => {
+                    self.reading_started = None;
+                    self.memory_available = [false; 2];
+                    self.unknown.clear();
+                    HashMap::new()
+                }
+            }
+        }
+
+        pub(crate) fn reading_started(&self) -> Option<Instant> {
+            self.reading_started
         }
 
         pub fn memory_available(&self) -> [bool; 2] {
@@ -301,10 +458,10 @@ mod native {
         /// Follows a new enumeration from the next sample on, keeping the query
         /// and its utilization baseline.
         pub fn set_adapters(&mut self, adapters: GpuAdapters) {
-            if self.memory_counters[2].is_none() {
-                self.memory_counters[2] = committed_dedicated(&self.query, &adapters);
-            }
-            self.adapters = adapters;
+            *self
+                .pending_adapters
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = Some(adapters);
         }
     }
 
@@ -378,7 +535,9 @@ mod native {
         unknown: &mut HashSet<u64>,
     ) -> Option<Instance<'a>> {
         let instance = parse(instance)?;
-        if adapters.listed.contains_key(&instance.luid) {
+        if adapters.listed.contains_key(&instance.luid)
+            || (instance.node.is_some() && adapters.npus.contains(&instance.luid))
+        {
             return Some(instance);
         }
         if !adapters.ignored.contains(&instance.luid) {
@@ -445,7 +604,39 @@ mod tests {
         GpuAdapters {
             listed: HashMap::from([(0x10A2B, GpuMemoryLayout::Discrete)]),
             ignored: HashSet::from([0x196FB]),
+            npus: HashSet::new(),
         }
+    }
+
+    #[test]
+    fn neural_engines_are_separate_from_gpu_memory_and_other_compute_devices() {
+        let mut a = adapters();
+        a.npus.insert(0x196FB);
+        let mut unknown = HashSet::new();
+        let base = "pid_9_luid_0x00000000_0x000196FB_phys_0";
+        assert!(listed(base, &a, &mut unknown).is_none());
+        assert!(listed(&format!("{base}_eng_1_engtype_Compute"), &a, &mut unknown).is_some());
+        assert!(
+            listed(
+                "pid_9_luid_0x00000001_0x000196FB_phys_0_eng_1_engtype_Compute",
+                &a,
+                &mut unknown
+            )
+            .is_none()
+        );
+        let sample = |luid, util| super::ProcessGpuEngine {
+            luid,
+            physical: 0,
+            node: 1,
+            name: "Compute".into(),
+            util,
+        };
+        let usage = |values| super::NpuUsage::from_counters(values, |id| (id == 12).then_some(0));
+        assert!(usage(vec![sample(13, 61.)]).is_none());
+        assert_eq!(usage(vec![sample(12, 0.)]).unwrap().util, 0.);
+        let v = usage(vec![sample(12, 42.), sample(13, 80.)]).unwrap();
+        assert_eq!(v.util, 42.);
+        assert_eq!(v.engines[0].adapter(), Some(12));
     }
 
     #[test]

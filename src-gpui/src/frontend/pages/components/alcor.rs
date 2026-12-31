@@ -8,9 +8,18 @@
 use super::*;
 use crate::app_command::{AppCommand, RequestMeta};
 use crate::frontend::state::AlcorHotkeySlot;
-use crate::frontend::widgets::Field;
 use crate::frontend::widgets::ButtonExt;
 use crate::settings::{AlcorSettings, PopupPosition, ToastClickMode};
+
+/// Alcor's real Desktop Monitor setting cards surfaced inside the standalone Monitor Editor tabs.
+pub(in crate::frontend) struct AlcorDesktopEditorCards {
+    pub mode: AnyElement,
+    pub presets: AnyElement,
+    pub designer: AnyElement,
+    pub appearance: AnyElement,
+    pub toast: AnyElement,
+    pub hotkeys: AnyElement,
+}
 use crate::shell::{alcor_runtime, alcor_screenshot};
 use alcor_replay::capability::AdmissionResult;
 use alcor_replay::ring_buffer::{estimate_buffer_mb, resolve_effective_buffer_mode};
@@ -18,6 +27,47 @@ use alcor_replay::{
     BufferMode, HdrMode, ReplayResolution, primary_monitor_height, recommended_bitrate_mbps,
     resolve_effective_bitrate_mbps,
 };
+
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+fn cached_audio_endpoints() -> (
+    Vec<alcor_replay::audio::AudioEndpointInfo>,
+    Vec<alcor_replay::audio::AudioEndpointInfo>,
+) {
+    type Cache = (
+        Instant,
+        Vec<alcor_replay::audio::AudioEndpointInfo>,
+        Vec<alcor_replay::audio::AudioEndpointInfo>,
+    );
+    static CACHE: OnceLock<Mutex<Option<Cache>>> = OnceLock::new();
+    let lock = CACHE.get_or_init(|| Mutex::new(None));
+    if let Ok(mut guard) = lock.lock() {
+        if let Some((at, render, capture)) = guard.as_ref()
+            && at.elapsed() < Duration::from_secs(45)
+        {
+            return (render.clone(), capture.clone());
+        }
+        let render = alcor_replay::audio::list_render_devices();
+        let capture = alcor_replay::audio::list_capture_devices();
+        *guard = Some((Instant::now(), render.clone(), capture.clone()));
+        return (render, capture);
+    }
+    (Vec::new(), Vec::new())
+}
+
+fn amber_warning_text(msg: String) -> AnyElement {
+    div()
+        .pt(px(2.))
+        .flex()
+        .items_center()
+        .gap(px(5.))
+        .text_size(theme::font(11.5))
+        .text_color(hsla(36. / 360., 0.85, 0.45, 1.0))
+        .child(icon("WarningIcon", hsla(36. / 360., 0.85, 0.45, 1.0)).size(px(12.)))
+        .child(msg)
+        .into_any_element()
+}
 
 fn format_alcor_hotkey_key_down(event: &KeyDownEvent) -> Result<String, Option<String>> {
     let mut ctrl = event.keystroke.modifiers.control;
@@ -97,7 +147,7 @@ impl Desktop {
         let norm = |s: &str| s.trim().to_ascii_lowercase();
         let target = norm(trimmed);
         let a = &self.held.settings.alcor;
-        let peers: [(Option<AlcorHotkeySlot>, &str, String); 11] = [
+        let peers: [(Option<AlcorHotkeySlot>, &str, String); 12] = [
             (
                 Some(AlcorHotkeySlot::DesktopToggle),
                 &a.gamebar_hotkey,
@@ -134,6 +184,11 @@ impl Desktop {
                 label("components.alcor.replay.hkSave"),
             ),
             (
+                Some(AlcorHotkeySlot::MicMute),
+                &a.replay.mic_mute_hotkey,
+                label("components.alcor.audio.micMuteHk"),
+            ),
+            (
                 Some(AlcorHotkeySlot::Screenshot),
                 if a.screenshot.enabled {
                     &a.screenshot.hotkey
@@ -153,7 +208,7 @@ impl Desktop {
             ),
             (
                 Some(AlcorHotkeySlot::GameEntered),
-                if a.stutter_trace.enabled {
+                if a.game_features_enabled && a.stutter_trace.enabled && a.stutter_trace.game_stutter_enabled {
                     &a.stutter_trace.mark_game_start_hotkey
                 } else {
                     ""
@@ -188,6 +243,7 @@ impl Desktop {
             AlcorHotkeySlot::RecordPause => 0x4107,
             AlcorHotkeySlot::StutterMark => 0x4108,
             AlcorHotkeySlot::GameEntered => 0x4109,
+            AlcorHotkeySlot::MicMute => 0x410B,
         };
         if alcor_runtime::is_hotkey_system_busy(sys_id) {
             return Some(tr!(
@@ -214,6 +270,7 @@ impl Desktop {
                 AlcorHotkeySlot::RecordPause => a.replay.record_hotkey_pause = chord,
                 AlcorHotkeySlot::ReplayToggle => a.replay.hotkey_toggle = chord,
                 AlcorHotkeySlot::ReplaySave => a.replay.hotkey_save = chord,
+                AlcorHotkeySlot::MicMute => a.replay.mic_mute_hotkey = chord,
                 AlcorHotkeySlot::Screenshot => a.screenshot.hotkey = chord,
                 AlcorHotkeySlot::StutterMark => a.stutter_trace.mark_stutter_hotkey = chord,
                 AlcorHotkeySlot::GameEntered => a.stutter_trace.mark_game_start_hotkey = chord,
@@ -248,14 +305,15 @@ impl Desktop {
             current.to_string()
         };
 
+        let has_binding = !current.trim().is_empty();
         let capture_pill = div()
             .id(SharedString::from(format!("{id_prefix}-rec")))
             .when(!disabled, |d| {
                 d.track_focus(&fh).focusable().cursor_pointer()
             })
             .h(px(30.))
-            .min_w(px(148.))
-            .px(px(12.))
+            .w(px(if has_binding { 124. } else { 158. }))
+            .px(px(10.))
             .rounded(px(5.))
             .border_1()
             .border_color(if focused { p.accent } else { p.stroke_strong })
@@ -268,6 +326,7 @@ impl Desktop {
             .flex()
             .items_center()
             .justify_center()
+            .truncate()
             .text_size(theme::font(12.5))
             .font_weight(if focused || !current.is_empty() {
                 FontWeight::SEMIBOLD
@@ -292,6 +351,7 @@ impl Desktop {
                         this.overlay.alcor_hotkey_hint.clear();
                         fh.focus(window, cx);
                     }
+                    this.notify_editor(cx);
                     cx.notify();
                 }))
             })
@@ -302,6 +362,7 @@ impl Desktop {
                     if key.eq_ignore_ascii_case("escape") {
                         this.overlay.alcor_hotkey_recording = None;
                         this.overlay.alcor_hotkey_hint.clear();
+                        this.notify_editor(cx);
                         cx.notify();
                         return;
                     }
@@ -310,14 +371,17 @@ impl Desktop {
                             this.overlay.alcor_hotkey_recording = None;
                             this.overlay.alcor_hotkey_hint.clear();
                             this.apply_alcor_hotkey(slot, canon, window, cx);
+                            this.notify_editor(cx);
                         }
                         Err(Some(preview)) => {
                             this.overlay.alcor_hotkey_hint = preview;
+                            this.notify_editor(cx);
                             cx.notify();
                         }
                         Err(None) => {
                             this.overlay.alcor_hotkey_hint =
                                 label("components.alcor.hotkey.invalid");
+                            this.notify_editor(cx);
                             cx.notify();
                         }
                     }
@@ -342,12 +406,14 @@ impl Desktop {
                     } else {
                         format!("{}+...", mods.join("+"))
                     };
+                    this.notify_editor(cx);
                     cx.notify();
                 }))
                 .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                     if this.overlay.alcor_hotkey_recording.is_some() {
                         this.overlay.alcor_hotkey_recording = None;
                         this.overlay.alcor_hotkey_hint.clear();
+                        this.notify_editor(cx);
                         cx.notify();
                     }
                 }))
@@ -355,15 +421,21 @@ impl Desktop {
             .into_any_element();
 
         let mut ctrls = vec![capture_pill];
-        if !current.trim().is_empty() {
+        if has_binding {
+            let clear_tip = label("components.alcor.hotkey.clear");
             ctrls.push(
                 self.btn_small(
                     SharedString::from(format!("{id_prefix}-clear")),
-                    label("components.alcor.hotkey.clear"),
-                    None,
+                    "",
+                    Some("CloseIcon"),
                     Tone::Plain,
                 )
+                .w(px(28.))
+                .h(px(30.))
+                .px(px(0.))
                 .inert_dimmed(disabled)
+                .accessibility_label(clear_tip.clone())
+                .tooltip(move |window, cx| widgets::tooltip(clear_tip.clone(), window, cx))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.overlay.alcor_hotkey_recording = None;
                     this.overlay.alcor_hotkey_hint.clear();
@@ -372,7 +444,15 @@ impl Desktop {
                 .into_any_element(),
             );
         }
-        ctrls
+        vec![
+            div()
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .children(ctrls)
+                .into_any_element(),
+        ]
     }
 
     fn commit_alcor_duration(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -477,13 +557,21 @@ impl Desktop {
         let mut next = self.held.settings.alcor.clone();
         mutate(&mut next);
         self.held.settings.settings.alcor = next.clone();
+        let monitor_place = self
+            .held
+            .settings
+            .taskbar_monitor
+            .place
+            .unwrap_or_else(|| {
+                crate::shell::taskbar_usual_place(&self.held.settings.taskbar_monitor.display)
+            });
         if alcor_app::settings::same_taskbar_display(
             &self.held.settings.taskbar_monitor.display,
             &next.media.display,
-        ) && next.media.place == self.held.settings.taskbar_monitor.place
+        ) && next.media.place == monitor_place
         {
             self.held.settings.settings.taskbar_monitor.place =
-                alcor_app::settings::opposite_taskbar_place(next.media.place);
+                Some(alcor_app::settings::opposite_taskbar_place(next.media.place));
         }
         self.request(
             AppCommand::SetAlcorSettings(next),
@@ -493,6 +581,7 @@ impl Desktop {
             cx,
         );
         self.sync_monitors(Some(window), cx);
+        self.notify_editor(cx);
         cx.notify();
     }
 
@@ -630,24 +719,26 @@ impl Desktop {
          -> AnyElement {
             div()
                 .w_full()
-                .py(px(8.))
+                .py(px(10.))
                 .when(top_divider, |d| d.border_t_1().border_color(p.stroke))
                 .when(row_disabled, |d| d.opacity(0.48))
                 .flex()
+                .flex_wrap()
                 .items_center()
                 .justify_between()
-                .gap(px(14.))
+                .gap_x(px(14.))
+                .gap_y(px(8.))
                 .child(
                     div()
                         .flex_1()
-                        .min_w_0()
+                        .min_w(px(160.))
                         .flex()
                         .flex_col()
-                        .gap(px(4.))
+                        .gap(px(5.))
                         .child(
                             div()
                                 .text_size(theme::font(13.))
-                                .line_height(px(18.))
+                                .line_height(relative(1.42))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(if row_disabled { p.muted } else { p.ink })
                                 .child(title),
@@ -655,7 +746,7 @@ impl Desktop {
                         .child(
                             div()
                                 .text_size(theme::font(12.))
-                                .line_height(px(17.))
+                                .line_height(relative(1.52))
                                 .text_color(p.muted)
                                 .child(desc),
                         ),
@@ -1010,7 +1101,6 @@ impl Desktop {
                         .child(div().flex_1().min_w_0().child(self.text_field(
                             &inp,
                             widgets::input(&inp),
-                            Field::Boxed,
                             label("components.alcor.presets.namePlaceholder").into(),
                             true,
                             window,
@@ -1132,65 +1222,86 @@ impl Desktop {
             cx,
         );
 
-        let presets_body = div()
-            .flex()
-            .flex_col()
-            .gap(px(4.))
-            .child(
-                div()
-                    .pb(px(6.))
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap(px(8.))
-                    .child(rename_btn)
-                    .child(dup_btn)
-                    .child(del_btn)
-                    .child(export_preset_btn)
-                    .child(import_preset_btn),
-            )
-            .children(rename_inline)
-            .child(labeled_row(
-                true,
-                false,
-                auto_sw_lbl.clone(),
-                label("components.alcor.presets.autoSwitchDesc"),
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .child(game_rules_btn)
-                    .child(auto_sw_toggle)
-                    .into_any_element(),
-            ))
-            .child(labeled_row(
-                true,
-                !auto_sw_on,
-                label("components.alcor.presets.gamePreset"),
-                label("components.alcor.presets.gamePresetDesc"),
-                game_preset_select,
-            ))
-            .child(labeled_row(
-                true,
-                !auto_sw_on,
-                label("components.alcor.presets.idlePreset"),
-                label("components.alcor.presets.idlePresetDesc"),
-                idle_preset_select,
-            ))
-            .into_any_element();
-
+        let game_on = alcor.game_features_shown_elsewhere();
         let presets_title = label("components.alcor.presets.title");
         let presets_desc = label("components.alcor.presets.desc");
-        let presets_card = SectionCard::new(
-            self.setting_card(
-                "alcor-desk-presets-card",
-                self.glyph("DashboardIcon"),
+        let mut preset_rows = vec![
+            self.editor_row(
                 presets_title.clone(),
-                Some(presets_desc.clone().into_any_element()),
-                None,
+                Some(presets_desc.clone()),
                 vec![preset_select],
-                Some(presets_body),
             ),
+            div()
+                .px(px(16.))
+                .py(px(10.))
+                .flex()
+                .flex_col()
+                .gap(px(8.))
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(rename_btn)
+                        .child(dup_btn)
+                        .child(del_btn)
+                        .child(export_preset_btn)
+                        .child(import_preset_btn),
+                )
+                .children(rename_inline)
+                .into_any_element(),
+        ];
+        if game_on {
+            let auto_sw_switch = self.switch(
+                "alcor-desk-auto-switch-preset",
+                auto_sw_lbl.clone(),
+                auto_sw_on,
+                false,
+                move |this, v, window, cx| {
+                    this.send_alcor_update(
+                        move |a| {
+                            a.desktop_auto_switch_preset = v;
+                            let cur_id = if is_minimal {
+                                a.desktop_minimal_active_preset_id.clone()
+                            } else {
+                                a.desktop_active_preset_id.clone()
+                            };
+                            if v && a.desktop_game_preset_id.is_empty() {
+                                a.desktop_game_preset_id = cur_id.clone();
+                            }
+                            if v && a.desktop_idle_preset_id.is_empty() {
+                                a.desktop_idle_preset_id = cur_id;
+                            }
+                        },
+                        window,
+                        cx,
+                    );
+                },
+                window,
+                cx,
+            );
+            let _ = auto_sw_toggle;
+            preset_rows.push(self.editor_row(
+                auto_sw_lbl.clone(),
+                Some(label("components.alcor.presets.autoSwitchDesc")),
+                vec![game_rules_btn, auto_sw_switch],
+            ));
+            preset_rows.push(self.editor_row_dimmed(
+                label("components.alcor.presets.gamePreset"),
+                Some(label("components.alcor.presets.gamePresetDesc")),
+                !auto_sw_on,
+                vec![game_preset_select],
+            ));
+            preset_rows.push(self.editor_row_dimmed(
+                label("components.alcor.presets.idlePreset"),
+                Some(label("components.alcor.presets.idlePresetDesc")),
+                !auto_sw_on,
+                vec![idle_preset_select],
+            ));
+        }
+        let presets_card = SectionCard::new(
+            self.editor_card(Some(presets_title.clone()), preset_rows),
             [presets_title, presets_desc, auto_sw_lbl],
         );
 
@@ -1319,53 +1430,42 @@ impl Desktop {
             cx,
         );
 
-        let designer_body = div()
-            .flex()
-            .flex_col()
-            .gap(px(2.))
-            .child(labeled_row(
-                false,
-                false,
-                label("components.alcor.desk.fontScaleLabel"),
-                label("components.alcor.desk.fontScaleDesc"),
-                scale_ctrl,
-            ))
-            .child(labeled_row(
-                true,
-                false,
-                label("components.alcor.desk.gapLabel"),
-                label("components.alcor.desk.gapDesc"),
-                gap_ctrl,
-            ))
-            .child(labeled_row(
-                true,
-                false,
-                label("components.alcor.desk.fpsIdleTitle"),
-                label("components.alcor.desk.fpsIdleDesc"),
-                fps_idle_select,
-            ))
-            .into_any_element();
+        let designer_body: Option<AnyElement> = game_on.then(|| {
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .child(labeled_row(
+                    false,
+                    false,
+                    label("components.alcor.desk.fpsIdleTitle"),
+                    label("components.alcor.desk.fpsIdleDesc"),
+                    fps_idle_select,
+                ))
+                .into_any_element()
+        });
 
         let designer_title = label("components.alcor.designer.cardTitle");
         let designer_desc = label("components.alcor.designer.cardDesc");
+        let mut designer_terms = vec![
+            designer_title.clone(),
+            designer_desc.clone(),
+            label("components.alcor.designer.openBtn"),
+        ];
+        if game_on {
+            designer_terms.push(label("components.alcor.desk.fpsIdleTitle"));
+        }
         let designer_card = SectionCard::new(
             self.setting_card(
                 "alcor-desk-designer-card",
                 self.glyph("PanelIcon"),
-                designer_title.clone(),
-                Some(designer_desc.clone().into_any_element()),
+                designer_title,
+                Some(designer_desc.into_any_element()),
                 None,
                 vec![open_designer_btn],
-                Some(designer_body),
+                designer_body,
             ),
-            [
-                designer_title,
-                designer_desc,
-                label("components.alcor.designer.openBtn"),
-                label("components.alcor.desk.fontScaleLabel"),
-                label("components.alcor.desk.gapLabel"),
-                label("components.alcor.desk.fpsIdleTitle"),
-            ],
+            designer_terms,
         );
 
         // 2. Appearance & Transparency (independent per mode: Standard vs Minimal)
@@ -1399,7 +1499,7 @@ impl Desktop {
             label("components.alcor.desk.theme"),
             bg_labels,
             bg_sel,
-            desk_off,
+            false,
             move |this, idx, window, cx| {
                 let theme = bg_keys[idx].to_string();
                 this.send_alcor_update(
@@ -1417,11 +1517,11 @@ impl Desktop {
             cx,
         );
         let pure_lbl = label("components.alcor.desk.pureTransparent");
-        let pure_toggle = self.toggle(
+        let pure_toggle = self.switch(
             "alcor-desk-pure-transparent",
             pure_lbl.clone(),
             cur_transparent,
-            desk_off,
+            false,
             move |this, v, window, cx| {
                 this.send_alcor_update(
                     move |a| {
@@ -1439,12 +1539,11 @@ impl Desktop {
             cx,
         );
         let shadow_lbl = label("components.alcor.desk.textShadow");
-        let shadow_disabled = desk_off || !cur_transparent;
-        let shadow_toggle = self.toggle(
+        let shadow_toggle = self.switch(
             "alcor-desk-text-shadow",
             shadow_lbl.clone(),
             cur_text_shadow,
-            shadow_disabled,
+            !cur_transparent,
             move |this, v, window, cx| {
                 this.send_alcor_update(
                     move |a| {
@@ -1471,101 +1570,151 @@ impl Desktop {
         } else {
             label("components.alcor.desk.opacityDesc")
         };
-        let appearance_body = div()
-            .flex()
-            .flex_col()
-            .gap(px(2.))
-            .child(labeled_row(
-                false,
-                false,
-                label("components.alcor.desk.theme"),
-                label("components.alcor.desk.themeDesc"),
-                bg_ctrl,
-            ))
-            .child(labeled_row(
-                true,
-                false,
-                pure_lbl.clone(),
-                label("components.alcor.desk.pureTransparentDesc"),
-                pure_toggle,
-            ))
-            .child(labeled_row(
-                true,
-                !cur_transparent,
-                shadow_lbl.clone(),
-                shadow_desc,
-                shadow_toggle,
-            ))
-            .child(labeled_row(
-                true,
-                cur_transparent,
-                label("components.desktop.opacity.title"),
-                opacity_desc,
-                opacity_ctrl,
-            ))
-            .into_any_element();
+        let _ = desk_off;
         let appearance_lbl = label("components.alcor.desk.appearance");
-        let appearance_card = SectionCard::new(
-            self.setting_card(
-                "alcor-desk-appearance",
-                self.glyph("ThemeIcon"),
-                appearance_lbl.clone(),
-                None,
-                None,
-                Vec::new(),
-                Some(appearance_body),
+        let appearance_rows = vec![
+            self.editor_row(
+                label("components.alcor.desk.theme"),
+                Some(label("components.alcor.desk.themeDesc")),
+                vec![bg_ctrl],
             ),
+            self.editor_row(
+                label("components.alcor.desk.fontScaleLabel"),
+                Some(label("components.alcor.desk.fontScaleDesc")),
+                vec![scale_ctrl],
+            ),
+            self.editor_row(
+                label("components.alcor.desk.gapLabel"),
+                Some(label("components.alcor.desk.gapDesc")),
+                vec![gap_ctrl],
+            ),
+            self.editor_row(
+                pure_lbl.clone(),
+                Some(label("components.alcor.desk.pureTransparentDesc")),
+                vec![pure_toggle],
+            ),
+            self.editor_row_dimmed(
+                shadow_lbl.clone(),
+                Some(shadow_desc),
+                !cur_transparent,
+                vec![shadow_toggle],
+            ),
+            self.editor_row_dimmed(
+                label("components.desktop.opacity.title"),
+                Some(opacity_desc),
+                cur_transparent,
+                vec![opacity_ctrl],
+            ),
+        ];
+        let appearance_card = SectionCard::new(
+            self.editor_card(Some(appearance_lbl.clone()), appearance_rows),
             [
                 appearance_lbl,
                 pure_lbl,
                 shadow_lbl,
                 label("components.alcor.desk.theme"),
+                label("components.alcor.desk.fontScaleLabel"),
+                label("components.alcor.desk.gapLabel"),
             ],
-        )
-        .disabled(desk_off);
-
-        // 3. Desktop Monitor toggle toast popup (position + stay duration + fullscreen visibility)
-        let desk_toast_card = self.alcor_popup_card(
-            "alcor-desk-toast",
-            alcor.desktop_toast_position,
-            alcor.desktop_toast_duration_ms,
-            alcor.desktop_toast_suppress_in_fullscreen,
-            None,
-            false,
-            |a, pos| a.desktop_toast_position = pos,
-            |a, ms| a.desktop_toast_duration_ms = ms,
-            |a, fs| a.desktop_toast_suppress_in_fullscreen = fs,
-            |_, _| {},
-            cx,
         );
 
-        // 4. Hotkeys (toggle monitor + cycle presets + cycle style, always enabled)
+        // 3. Desktop Monitor toggle toast popup (unified editor_card)
+        let toast_title = label("components.alcor.popup.title");
+        let toast_pos_ctrl = self.popup_position_select(
+            "alcor-desk-toast-pos",
+            alcor.desktop_toast_position,
+            false,
+            |a, pos| a.desktop_toast_position = pos,
+            cx,
+        );
+        let toast_dur_ctrl = self.popup_duration_select(
+            "alcor-desk-toast-dur",
+            alcor.desktop_toast_duration_ms,
+            false,
+            |a, ms| a.desktop_toast_duration_ms = ms,
+            cx,
+        );
+        let toast_fs_lbl = label("components.alcor.popup.suppressFullscreen");
+        let toast_fs_switch = self.switch(
+            "alcor-desk-toast-fs",
+            toast_fs_lbl.clone(),
+            alcor.desktop_toast_suppress_in_fullscreen,
+            false,
+            |this, v, window, cx| {
+                this.send_alcor_update(|a| a.desktop_toast_suppress_in_fullscreen = v, window, cx);
+            },
+            window,
+            cx,
+        );
+        let desk_toast_card = SectionCard::new(
+            self.editor_card(
+                Some(toast_title.clone()),
+                vec![
+                    self.editor_row(
+                        label("components.alcor.popup.posLabel"),
+                        Some(label("components.alcor.popup.descDesktop")),
+                        vec![toast_pos_ctrl],
+                    ),
+                    self.editor_row(
+                        label("components.alcor.lockkeys.duration"),
+                        None,
+                        vec![toast_dur_ctrl],
+                    ),
+                    self.editor_row(toast_fs_lbl, None, vec![toast_fs_switch]),
+                ],
+            ),
+            [toast_title],
+        );
+
+        // 4. Hotkeys (toggle monitor + trigger mode + cycle presets + cycle style, always enabled)
         let hotkeys_title = label("components.alcor.replay.hotkeys");
         let toggle_hk_lbl = label("components.alcor.desk.toggleHotkey");
+        let hk_mode_lbl = label("components.alcor.desk.hotkeyModeTitle");
+        let hk_mode_desc = label("components.alcor.desk.hotkeyModeDesc");
         let cycle_hk_lbl = label("components.alcor.presets.cycleHotkeyTitle");
         let cycle_hk_desc = label("components.alcor.presets.cycleHotkeyDesc");
         let style_hk_lbl = label("components.alcor.minimal.styleCycleTitle");
         let style_hk_desc = label("components.alcor.minimal.styleCycleDesc");
-        let desk_hk_err = self
-            .alcor_hotkey_conflict(AlcorHotkeySlot::DesktopToggle, &alcor.gamebar_hotkey)
-            .or_else(|| {
-                self.alcor_hotkey_conflict(
-                    AlcorHotkeySlot::DeskPresetCycle,
-                    &alcor.desktop_preset_hotkey,
-                )
-            })
-            .or_else(|| {
-                self.alcor_hotkey_conflict(
-                    AlcorHotkeySlot::DeskStyleCycle,
-                    &alcor.desktop_style_cycle_hotkey,
-                )
-            });
+        let toggle_hk_err =
+            self.alcor_hotkey_conflict(AlcorHotkeySlot::DesktopToggle, &alcor.gamebar_hotkey);
+        let cycle_hk_err = self.alcor_hotkey_conflict(
+            AlcorHotkeySlot::DeskPresetCycle,
+            &alcor.desktop_preset_hotkey,
+        );
+        let style_hk_err = self.alcor_hotkey_conflict(
+            AlcorHotkeySlot::DeskStyleCycle,
+            &alcor.desktop_style_cycle_hotkey,
+        );
         let toggle_hk_ctrls = self.alcor_hotkey_controls(
             "alcor-hk-desk",
             AlcorHotkeySlot::DesktopToggle,
             &alcor.gamebar_hotkey,
             false,
             window,
+            cx,
+        );
+        let hk_mode_opts = [
+            crate::settings::DesktopHotkeyMode::Toggle,
+            crate::settings::DesktopHotkeyMode::Hold,
+        ];
+        let hk_mode_labels = vec![
+            label("components.alcor.desk.hotkeyModeToggle"),
+            label("components.alcor.desk.hotkeyModeHold"),
+        ];
+        let hk_mode_sel = hk_mode_opts
+            .iter()
+            .position(|m| *m == alcor.desktop_hotkey_mode)
+            .or(Some(0));
+        let hk_mode_ctrl = self.select(
+            "alcor-desk-hk-mode",
+            hk_mode_lbl.clone(),
+            hk_mode_labels,
+            hk_mode_sel,
+            alcor.gamebar_hotkey.trim().is_empty(),
+            move |this, idx, window, cx| {
+                let mode = hk_mode_opts[idx];
+                this.send_alcor_update(|a| a.desktop_hotkey_mode = mode, window, cx);
+            },
             cx,
         );
         let cycle_hk_ctrls = self.alcor_hotkey_controls(
@@ -1584,58 +1733,59 @@ impl Desktop {
             window,
             cx,
         );
-        let hk_body = div()
-            .flex()
-            .flex_col()
-            .gap(px(2.))
-            .child(labeled_row(
-                false,
-                false,
-                toggle_hk_lbl.clone(),
-                label("components.alcor.desk.toggleHotkeyDesc"),
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .children(toggle_hk_ctrls)
-                    .into_any_element(),
-            ))
-            .child(labeled_row(
-                true,
-                false,
-                cycle_hk_lbl.clone(),
-                cycle_hk_desc,
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .children(cycle_hk_ctrls)
-                    .into_any_element(),
-            ))
-            .child(labeled_row(
-                true,
-                false,
-                style_hk_lbl.clone(),
-                style_hk_desc,
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .children(style_hk_ctrls)
-                    .into_any_element(),
-            ))
-            .into_any_element();
-        let hk_card = SectionCard::new(
-            self.setting_card(
-                "alcor-desk-hotkey-card",
-                self.glyph("KeyboardIcon"),
-                hotkeys_title.clone(),
-                None,
-                desk_hk_err,
-                Vec::new(),
-                Some(hk_body),
+        let hk_rows = vec![
+            div()
+                .flex()
+                .flex_col()
+                .child(self.editor_row(
+                    toggle_hk_lbl.clone(),
+                    Some(label("components.alcor.desk.toggleHotkeyDesc")),
+                    toggle_hk_ctrls,
+                ))
+                .when_some(toggle_hk_err, |d, err| {
+                    d.child(div().px(px(16.)).pb(px(8.)).child(amber_warning_text(err)))
+                })
+                .into_any_element(),
+            self.editor_row_dimmed(
+                hk_mode_lbl.clone(),
+                Some(hk_mode_desc),
+                alcor.gamebar_hotkey.trim().is_empty(),
+                vec![div().w(px(158.)).flex_shrink_0().child(hk_mode_ctrl).into_any_element()],
             ),
-            [hotkeys_title, toggle_hk_lbl, cycle_hk_lbl, style_hk_lbl],
+            div()
+                .flex()
+                .flex_col()
+                .child(self.editor_row(
+                    cycle_hk_lbl.clone(),
+                    Some(cycle_hk_desc),
+                    cycle_hk_ctrls,
+                ))
+                .when_some(cycle_hk_err, |d, err| {
+                    d.child(div().px(px(16.)).pb(px(8.)).child(amber_warning_text(err)))
+                })
+                .into_any_element(),
+            div()
+                .flex()
+                .flex_col()
+                .child(self.editor_row(
+                    style_hk_lbl.clone(),
+                    Some(style_hk_desc),
+                    style_hk_ctrls,
+                ))
+                .when_some(style_hk_err, |d, err| {
+                    d.child(div().px(px(16.)).pb(px(8.)).child(amber_warning_text(err)))
+                })
+                .into_any_element(),
+        ];
+        let hk_card = SectionCard::new(
+            self.editor_card(Some(hotkeys_title.clone()), hk_rows),
+            [
+                hotkeys_title,
+                toggle_hk_lbl,
+                hk_mode_lbl,
+                cycle_hk_lbl,
+                style_hk_lbl,
+            ],
         );
 
         // Unified order: Style -> Presets -> Canvas -> Appearance -> Popup -> Hotkeys
@@ -1647,6 +1797,141 @@ impl Desktop {
             desk_toast_card,
             hk_card,
         ]
+    }
+
+    /// Alcor's real Desktop Monitor cards exposed for the standalone Monitor Editor tabs.
+    pub(in crate::frontend) fn alcor_desktop_editor_cards(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AlcorDesktopEditorCards {
+        let monitor = &self.held.settings.desktop_monitor;
+        let desk_off = !monitor.enabled;
+        let is_minimal = self.held.settings.alcor.desktop_minimal_mode;
+        let pure_transparent = if is_minimal {
+            self.held.settings.alcor.desktop_minimal_transparent
+        } else {
+            self.held.settings.alcor.desktop_transparent
+        };
+        let cur_desk_op = if is_minimal {
+            self.held.settings.alcor.desktop_minimal_opacity.clamp(5, 100)
+        } else {
+            monitor.opacity.clamp(5, 100)
+        };
+        let opacity = self.slider(
+            "components-desktop-opacity",
+            f32::from(cur_desk_op),
+            5.0,
+            100.0,
+            1.0,
+            150.0,
+            format!("{cur_desk_op}%"),
+            desk_off || pure_transparent,
+            move |this, val, _, cx| {
+                let op = val.round().clamp(5.0, 100.0) as u8;
+                if is_minimal {
+                    this.held.settings.settings.alcor.desktop_minimal_opacity = op;
+                } else {
+                    this.held.settings.settings.desktop_monitor.opacity = op;
+                }
+                this.sync_desk_monitor(cx);
+                this.notify_editor(cx);
+            },
+            move |this, val, window, cx| {
+                let op = val.round().clamp(5.0, 100.0) as u8;
+                if is_minimal {
+                    this.send_alcor_update(|a| a.desktop_minimal_opacity = op, window, cx);
+                } else {
+                    this.desk_look(
+                        crate::settings::DesktopMonitorPatch {
+                            opacity: Some(op),
+                            ..Default::default()
+                        },
+                        window,
+                        cx,
+                    );
+                }
+            },
+            cx,
+        );
+        let mut cards = self
+            .alcor_desktop_extra_cards(opacity, window, cx)
+            .into_iter()
+            .map(|c| c.element);
+        AlcorDesktopEditorCards {
+            mode: cards.next().unwrap_or_else(|| div().into_any_element()),
+            presets: cards.next().unwrap_or_else(|| div().into_any_element()),
+            designer: cards.next().unwrap_or_else(|| div().into_any_element()),
+            appearance: cards.next().unwrap_or_else(|| div().into_any_element()),
+            toast: cards.next().unwrap_or_else(|| div().into_any_element()),
+            hotkeys: cards.next().unwrap_or_else(|| div().into_any_element()),
+        }
+    }
+
+    /// Alcor's Taskbar Monitor mouse interaction controls for the standalone Monitor Editor,
+    /// rendered as a unified flush editor_card with switches (zero icon indent).
+    pub(in crate::frontend) fn alcor_taskbar_interaction_element(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let alcor = &self.held.settings.alcor;
+        let hover_lbl = label("components.alcor.interaction.disableHover");
+        let left_lbl = label("components.alcor.interaction.disableLeft");
+        let right_lbl = label("components.alcor.interaction.disableRight");
+        let hover_sw = self.switch(
+            "alcor-tb-disable-hover",
+            hover_lbl.clone(),
+            alcor.taskbar_disable_hover_panel,
+            false,
+            |this, v, window, cx| {
+                this.send_alcor_update(|a| a.taskbar_disable_hover_panel = v, window, cx);
+            },
+            window,
+            cx,
+        );
+        let left_sw = self.switch(
+            "alcor-tb-disable-left",
+            left_lbl.clone(),
+            alcor.taskbar_disable_left_click,
+            false,
+            |this, v, window, cx| {
+                this.send_alcor_update(|a| a.taskbar_disable_left_click = v, window, cx);
+            },
+            window,
+            cx,
+        );
+        let right_sw = self.switch(
+            "alcor-tb-disable-right",
+            right_lbl.clone(),
+            alcor.taskbar_disable_right_click,
+            false,
+            |this, v, window, cx| {
+                this.send_alcor_update(|a| a.taskbar_disable_right_click = v, window, cx);
+            },
+            window,
+            cx,
+        );
+        self.editor_card(
+            Some(label("components.alcor.interaction.title")),
+            vec![
+                self.editor_row(
+                    hover_lbl,
+                    Some(label("components.alcor.interaction.disableHoverDesc")),
+                    vec![hover_sw],
+                ),
+                self.editor_row(
+                    left_lbl,
+                    Some(label("components.alcor.interaction.disableLeftDesc")),
+                    vec![left_sw],
+                ),
+                self.editor_row(
+                    right_lbl,
+                    Some(label("components.alcor.interaction.disableRightDesc")),
+                    vec![right_sw],
+                ),
+            ],
+        )
     }
 
     /// Live ordering preview strip for Taskbar Monitor readings.
@@ -1667,7 +1952,8 @@ impl Desktop {
                 Tone::Plain,
             )
             .on_click(cx.listener(move |this, _, window, cx| {
-                this.arrange_readings(monitor, Vec::new(), window, cx);
+                let positions = crate::frontend::monitors::DeviceOrder::saved(&[], &[]);
+                this.arrange_readings(monitor, Vec::new(), positions, window, cx);
             }))
             .into_any_element();
 
@@ -1854,11 +2140,14 @@ impl Desktop {
         );
 
         let title = label("components.alcor.popup.title");
-        let desc = if click_mode.is_some() {
-            label("components.alcor.popup.descWithClick")
-        } else {
-            label("components.alcor.popup.desc")
-        };
+        let desc = label(match id {
+            "alcor-desk-toast" => "components.alcor.popup.descDesktop",
+            "alcor-lockkeys-toast" => "components.alcor.popup.descLockKeys",
+            "alcor-replay-toast" => "components.alcor.popup.descReplay",
+            "alcor-hwalert-toast" => "components.alcor.popup.descHwAlert",
+            "alcor-power-drain-toast" => "components.alcor.popup.descPowerDrain",
+            _ => "components.alcor.popup.descScreenshot",
+        });
 
         let p = self.nav.palette;
         let inline_field = |field_label: String, ctrl: AnyElement| -> AnyElement {
@@ -2293,7 +2582,7 @@ impl Desktop {
                 "alcor-media-enabled",
                 "PlayIcon",
                 label("components.alcor.media.title"),
-                None,
+                Some(label("components.alcor.media.desc")),
                 m.enabled,
                 false,
                 |a, v| a.media.enabled = v,
@@ -2411,48 +2700,101 @@ impl Desktop {
             )
             .disabled(hover_off),
             SectionCard::new(
-                self.setting_card(
-                    "alcor-media-interactions",
-                    self.glyph("PointerIcon"),
-                    label("components.alcor.interaction.title"),
-                    Some(label("components.alcor.interaction.mediaDesc").into_any_element()),
-                    None,
-                    Vec::new(),
-                    Some(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(6.))
-                            .child(self.alcor_desc_check_row(
-                                "alcor-media-disable-hover",
-                                label("components.alcor.interaction.disableHover"),
-                                label("components.alcor.interaction.mediaDisableHoverDesc"),
-                                m.disable_hover_flyout,
-                                !m.enabled,
-                                |a, v| a.media.disable_hover_flyout = v,
+                {
+                    let hover_lbl = label("components.alcor.interaction.disableHover");
+                    let left_lbl = label("components.alcor.interaction.disableLeftMedia");
+                    let right_lbl = label("components.alcor.interaction.disableRight");
+                    let hover_sw = self.switch(
+                        "alcor-media-disable-hover",
+                        hover_lbl.clone(),
+                        m.disable_hover_flyout,
+                        !m.enabled,
+                        |this, v, window, cx| {
+                            this.send_alcor_update(|a| a.media.disable_hover_flyout = v, window, cx);
+                        },
+                        window,
+                        cx,
+                    );
+                    let left_sw = self.switch(
+                        "alcor-media-disable-left",
+                        left_lbl.clone(),
+                        m.disable_left_click_switch,
+                        !m.enabled,
+                        |this, v, window, cx| {
+                            this.send_alcor_update(
+                                |a| a.media.disable_left_click_switch = v,
+                                window,
                                 cx,
-                            ))
-                            .child(self.alcor_desc_check_row(
-                                "alcor-media-disable-left",
-                                label("components.alcor.interaction.disableLeftMedia"),
-                                label("components.alcor.interaction.mediaDisableLeftDesc"),
-                                m.disable_left_click_switch,
-                                !m.enabled,
-                                |a, v| a.media.disable_left_click_switch = v,
+                            );
+                        },
+                        window,
+                        cx,
+                    );
+                    let right_sw = self.switch(
+                        "alcor-media-disable-right",
+                        right_lbl.clone(),
+                        m.disable_right_click_panel,
+                        !m.enabled,
+                        |this, v, window, cx| {
+                            this.send_alcor_update(
+                                |a| a.media.disable_right_click_panel = v,
+                                window,
                                 cx,
-                            ))
-                            .child(self.alcor_desc_check_row(
-                                "alcor-media-disable-right",
-                                label("components.alcor.interaction.disableRight"),
-                                label("components.alcor.interaction.mediaDisableRightDesc"),
-                                m.disable_right_click_panel,
-                                !m.enabled,
-                                |a, v| a.media.disable_right_click_panel = v,
-                                cx,
-                            ))
-                            .into_any_element(),
-                    ),
-                ),
+                            );
+                        },
+                        window,
+                        cx,
+                    );
+                    let p = self.nav.palette;
+                    self.setting_card(
+                        "alcor-media-interactions",
+                        self.glyph("PointerIcon"),
+                        label("components.alcor.interaction.title"),
+                        Some(label("components.alcor.interaction.mediaDesc").into_any_element()),
+                        None,
+                        Vec::new(),
+                        Some(
+                            div()
+                                .mt(px(4.))
+                                .rounded(px(6.))
+                                .border_1()
+                                .border_color(p.stroke)
+                                .bg(p.background)
+                                .flex()
+                                .flex_col()
+                                .child(self.editor_row(
+                                    hover_lbl,
+                                    Some(label("components.alcor.interaction.mediaDisableHoverDesc")),
+                                    vec![hover_sw],
+                                ))
+                                .child(
+                                    div()
+                                        .border_t_1()
+                                        .border_color(p.stroke)
+                                        .child(self.editor_row(
+                                            left_lbl,
+                                            Some(label(
+                                                "components.alcor.interaction.mediaDisableLeftDesc",
+                                            )),
+                                            vec![left_sw],
+                                        )),
+                                )
+                                .child(
+                                    div()
+                                        .border_t_1()
+                                        .border_color(p.stroke)
+                                        .child(self.editor_row(
+                                            right_lbl,
+                                            Some(label(
+                                                "components.alcor.interaction.mediaDisableRightDesc",
+                                            )),
+                                            vec![right_sw],
+                                        )),
+                                )
+                                .into_any_element(),
+                        ),
+                    )
+                },
                 [
                     label("components.alcor.interaction.title"),
                     label("components.alcor.interaction.disableHover"),
@@ -2793,16 +3135,21 @@ impl Desktop {
             .into_any_element();
 
         let replay_title = label("components.alcor.replay.title");
+        let replay_desc = if hw_supported {
+            label("components.alcor.replay.desc")
+        } else {
+            encoder_desc.clone()
+        };
         let status_card = SectionCard::new(
             self.setting(
                 "alcor-replay-status",
                 self.glyph("ChartIcon"),
                 replay_title.clone(),
-                Some(encoder_desc.clone().into_any_element()),
+                Some(replay_desc.clone().into_any_element()),
                 None,
                 vec![self.state_pill(pill_text, pill_tone), toggle_btn, save_btn],
             ),
-            [replay_title, encoder_desc],
+            [replay_title, replay_desc],
         );
 
         let auto_game_title = label("components.alcor.replay.autoGameTitle");
@@ -2993,24 +3340,6 @@ impl Desktop {
             cx,
         );
 
-        let sys_audio_lbl = label("components.alcor.record.systemAudio");
-        let sys_audio_cb = self.alcor_check_item(
-            "alcor-replay-sys-audio",
-            sys_audio_lbl.clone(),
-            rep.capture_system_audio,
-            params_locked,
-            |a, v| a.replay.capture_system_audio = v,
-            cx,
-        );
-        let mic_lbl = label("components.alcor.replay.mixMic");
-        let mic_cb = self.alcor_check_item(
-            "alcor-replay-mic",
-            mic_lbl.clone(),
-            rep.capture_mic,
-            params_locked,
-            |a, v| a.replay.capture_mic = v,
-            cx,
-        );
         let cursor_lbl = label("components.alcor.record.captureCursor");
         let cursor_cb = self.alcor_check_item(
             "alcor-replay-cursor",
@@ -3059,16 +3388,7 @@ impl Desktop {
                     )
                     .child(rep_mon_ctrl),
             )
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap_x(px(14.))
-                    .gap_y(px(6.))
-                    .child(sys_audio_cb)
-                    .child(mic_cb)
-                    .child(cursor_cb),
-            )
+            .child(div().flex().items_start().child(cursor_cb))
             .into_any_element();
 
         let quality_title = label("components.alcor.replay.quality");
@@ -3077,18 +3397,17 @@ impl Desktop {
                 "alcor-replay-quality-card",
                 self.glyph("GaugeIcon"),
                 quality_title.clone(),
-                None,
+                Some(encoder_desc.clone().into_any_element()),
                 None,
                 quality_ctrls,
                 Some(quality_sub),
             ),
             [
                 quality_title,
+                encoder_desc,
                 res_lbl,
                 br_lbl,
                 rep_mon_lbl,
-                sys_audio_lbl,
-                mic_lbl,
                 cursor_lbl,
             ],
         )
@@ -3104,9 +3423,9 @@ impl Desktop {
             600.0,
             5.0,
             165.0,
-            62.0,
+            66.0,
             crate::frontend::widgets::SliderInputMode::Standard,
-            format!("{dur_cur} s"),
+            tr!("components.alcor.replay.durationValue", secs = dur_cur),
             params_locked,
             |this, val, _, cx| {
                 this.held.settings.settings.alcor.replay.duration_secs =
@@ -3254,6 +3573,447 @@ impl Desktop {
             [color_title, "HDR".into()],
         )
         .disabled(params_locked);
+
+        // ── Audio Settings (Unified Oversized Collapsible Card) ──────────────
+        let audio_title = label("components.alcor.audio.title");
+        let audio_desc = label("components.alcor.audio.desc");
+        let sys_audio_lbl = label("components.alcor.record.systemAudio");
+        let mic_lbl = label("components.alcor.replay.mixMic");
+        let gate_lbl = label("components.alcor.audio.noiseGate");
+        let duck_lbl = label("components.alcor.audio.ducking");
+        let dual_lbl = label("components.alcor.audio.dualTracks");
+        let audio_terms = vec![
+            audio_title.clone(),
+            audio_desc.clone(),
+            sys_audio_lbl.clone(),
+            mic_lbl.clone(),
+            gate_lbl.clone(),
+            duck_lbl.clone(),
+            dual_lbl.clone(),
+            label("components.alcor.audio.sysDevice"),
+            label("components.alcor.audio.micDevice"),
+        ];
+        let audio_found = self.section_search_finds("components", &audio_terms, cx);
+        let audio_open = self.overlay.audio_settings_expanded || audio_found;
+        let audio_body: AnyElement = if audio_open {
+            let (render_devs, capture_devs) = cached_audio_endpoints();
+            let mut render_ids: Vec<String> = vec![String::new()];
+            let mut render_names: Vec<String> = vec![label("components.alcor.audio.defaultOutput")];
+            for dev in &render_devs {
+                render_ids.push(dev.id.clone());
+                render_names.push(dev.name.clone());
+            }
+            if !rep.system_audio_device_id.is_empty()
+                && !render_ids.iter().any(|id| id == &rep.system_audio_device_id)
+            {
+                render_ids.push(rep.system_audio_device_id.clone());
+                render_names.push(label("components.alcor.screenshot.monDisconnected"));
+            }
+            let render_sel = render_ids
+                .iter()
+                .position(|id| id == &rep.system_audio_device_id)
+                .or(Some(0));
+            let render_ids_cb = render_ids.clone();
+            let sys_dev_select = self.select(
+                "alcor-audio-sys-dev",
+                label("components.alcor.audio.sysDevice"),
+                render_names,
+                render_sel,
+                params_locked || !rep.capture_system_audio,
+                move |this, idx, window, cx| {
+                    if let Some(id) = render_ids_cb.get(idx).cloned() {
+                        this.send_alcor_update(|a| a.replay.system_audio_device_id = id, window, cx);
+                    }
+                },
+                cx,
+            );
+
+            let mut mic_ids: Vec<String> = vec![String::new()];
+            let mut mic_names: Vec<String> = vec![label("components.alcor.audio.defaultMic")];
+            for dev in &capture_devs {
+                mic_ids.push(dev.id.clone());
+                mic_names.push(dev.name.clone());
+            }
+            if !rep.mic_device_id.is_empty() && !mic_ids.iter().any(|id| id == &rep.mic_device_id) {
+                mic_ids.push(rep.mic_device_id.clone());
+                mic_names.push(label("components.alcor.screenshot.monDisconnected"));
+            }
+            let mic_sel = mic_ids
+                .iter()
+                .position(|id| id == &rep.mic_device_id)
+                .or(Some(0));
+            let mic_ids_cb = mic_ids.clone();
+            let mic_dev_select = self.select(
+                "alcor-audio-mic-dev",
+                label("components.alcor.audio.micDevice"),
+                mic_names,
+                mic_sel,
+                params_locked || !rep.capture_mic,
+                move |this, idx, window, cx| {
+                    if let Some(id) = mic_ids_cb.get(idx).cloned() {
+                        this.send_alcor_update(|a| a.replay.mic_device_id = id, window, cx);
+                    }
+                },
+                cx,
+            );
+
+            let sys_vol_cur = rep.system_audio_volume_pct.min(150);
+            let sys_vol_slider = self.slider_ex(
+                "alcor-audio-sys-vol",
+                f32::from(sys_vol_cur),
+                0.0,
+                150.0,
+                5.0,
+                148.0,
+                54.0,
+                crate::frontend::widgets::SliderInputMode::Standard,
+                format!("{sys_vol_cur}%"),
+                replay_off || !rep.capture_system_audio,
+                |this, val, _, cx| {
+                    let v = (val.round() as u16).min(150);
+                    this.held.settings.settings.alcor.replay.system_audio_volume_pct = v;
+                    let r = &this.held.settings.alcor.replay;
+                    alcor_replay::audio::set_live_audio_params(
+                        v,
+                        r.mic_gain_pct,
+                        r.mic_noise_gate_enabled,
+                        r.mic_noise_gate_pct,
+                        r.mic_ducking_enabled,
+                        r.mic_ducking_target_pct,
+                    );
+                    cx.notify();
+                },
+                |this, val, window, cx| {
+                    let v = (val.round() as u16).min(150);
+                    this.send_alcor_update(|a| a.replay.system_audio_volume_pct = v, window, cx);
+                },
+                cx,
+            );
+
+            let mic_gain_cur = rep.mic_gain_pct.min(200);
+            let mic_gain_slider = self.slider_ex(
+                "alcor-audio-mic-gain",
+                f32::from(mic_gain_cur),
+                0.0,
+                200.0,
+                5.0,
+                148.0,
+                54.0,
+                crate::frontend::widgets::SliderInputMode::Standard,
+                format!("{mic_gain_cur}%"),
+                replay_off || !rep.capture_mic,
+                |this, val, _, cx| {
+                    let v = (val.round() as u16).min(200);
+                    this.held.settings.settings.alcor.replay.mic_gain_pct = v;
+                    let r = &this.held.settings.alcor.replay;
+                    alcor_replay::audio::set_live_audio_params(
+                        r.system_audio_volume_pct,
+                        v,
+                        r.mic_noise_gate_enabled,
+                        r.mic_noise_gate_pct,
+                        r.mic_ducking_enabled,
+                        r.mic_ducking_target_pct,
+                    );
+                    cx.notify();
+                },
+                |this, val, window, cx| {
+                    let v = (val.round() as u16).min(200);
+                    this.send_alcor_update(|a| a.replay.mic_gain_pct = v, window, cx);
+                },
+                cx,
+            );
+
+            let gate_cur = rep.mic_noise_gate_pct.clamp(10, 80);
+            let gate_disabled = replay_off || !rep.capture_mic;
+            let gate_slider = self.slider_ex(
+                "alcor-audio-gate-pct",
+                f32::from(gate_cur),
+                10.0,
+                80.0,
+                5.0,
+                148.0,
+                54.0,
+                crate::frontend::widgets::SliderInputMode::Standard,
+                format!("{gate_cur}%"),
+                gate_disabled || !rep.mic_noise_gate_enabled,
+                |this, val, _, cx| {
+                    let v = (val.round() as u8).clamp(10, 80);
+                    this.held.settings.settings.alcor.replay.mic_noise_gate_pct = v;
+                    let r = &this.held.settings.alcor.replay;
+                    alcor_replay::audio::set_live_audio_params(
+                        r.system_audio_volume_pct,
+                        r.mic_gain_pct,
+                        r.mic_noise_gate_enabled,
+                        v,
+                        r.mic_ducking_enabled,
+                        r.mic_ducking_target_pct,
+                    );
+                    cx.notify();
+                },
+                |this, val, window, cx| {
+                    let v = (val.round() as u8).clamp(10, 80);
+                    this.send_alcor_update(|a| a.replay.mic_noise_gate_pct = v, window, cx);
+                },
+                cx,
+            );
+
+            let both_sources = rep.capture_system_audio && rep.capture_mic;
+            let duck_disabled = replay_off || !both_sources || rep.dual_audio_tracks;
+            let duck_cur = rep.mic_ducking_target_pct.clamp(10, 80);
+            let duck_slider = self.slider_ex(
+                "alcor-audio-duck-pct",
+                f32::from(duck_cur),
+                10.0,
+                80.0,
+                5.0,
+                148.0,
+                54.0,
+                crate::frontend::widgets::SliderInputMode::Standard,
+                format!("{duck_cur}%"),
+                duck_disabled || !rep.mic_ducking_enabled,
+                |this, val, _, cx| {
+                    let v = (val.round() as u8).clamp(10, 80);
+                    this.held.settings.settings.alcor.replay.mic_ducking_target_pct = v;
+                    let r = &this.held.settings.alcor.replay;
+                    alcor_replay::audio::set_live_audio_params(
+                        r.system_audio_volume_pct,
+                        r.mic_gain_pct,
+                        r.mic_noise_gate_enabled,
+                        r.mic_noise_gate_pct,
+                        r.mic_ducking_enabled,
+                        v,
+                    );
+                    cx.notify();
+                },
+                |this, val, window, cx| {
+                    let v = (val.round() as u8).clamp(10, 80);
+                    this.send_alcor_update(|a| a.replay.mic_ducking_target_pct = v, window, cx);
+                },
+                cx,
+            );
+
+            let sys_audio_cb = self.alcor_check_item(
+                "alcor-replay-sys-audio",
+                sys_audio_lbl.clone(),
+                rep.capture_system_audio,
+                params_locked,
+                |a, v| a.replay.capture_system_audio = v,
+                cx,
+            );
+            let mic_cb = self.alcor_check_item(
+                "alcor-replay-mic",
+                mic_lbl.clone(),
+                rep.capture_mic,
+                params_locked,
+                |a, v| a.replay.capture_mic = v,
+                cx,
+            );
+            let gate_cb = self.alcor_check_item(
+                "alcor-audio-gate-en",
+                gate_lbl.clone(),
+                rep.mic_noise_gate_enabled,
+                gate_disabled,
+                |a, v| a.replay.mic_noise_gate_enabled = v,
+                cx,
+            );
+            let duck_cb = self.alcor_check_item(
+                "alcor-audio-duck-en",
+                duck_lbl.clone(),
+                rep.mic_ducking_enabled,
+                duck_disabled,
+                |a, v| a.replay.mic_ducking_enabled = v,
+                cx,
+            );
+            let dual_cb = self.alcor_check_item(
+                "alcor-audio-dual-tracks",
+                dual_lbl.clone(),
+                rep.dual_audio_tracks,
+                params_locked || !both_sources,
+                |a, v| a.replay.dual_audio_tracks = v,
+                cx,
+            );
+
+            let sub_row = |top: bool, dim: bool, left: AnyElement, right: AnyElement| {
+                div()
+                    .w_full()
+                    .py(px(6.))
+                    .when(top, |d| d.border_t_1().border_color(p.stroke))
+                    .when(dim, |d| d.opacity(0.48))
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(10.))
+                    .child(left)
+                    .child(right)
+            };
+
+            div()
+                .pt(px(10.))
+                .pl(px(super::settings::BODY_INDENT))
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .child(sub_row(
+                    false,
+                    params_locked,
+                    sys_audio_cb,
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(sys_dev_select)
+                        .into_any_element(),
+                ))
+                .child(sub_row(
+                    false,
+                    replay_off || !rep.capture_system_audio,
+                    div()
+                        .pl(px(24.))
+                        .text_size(theme::font(12.5))
+                        .text_color(p.muted)
+                        .child(label("components.alcor.audio.sysVolume"))
+                        .into_any_element(),
+                    sys_vol_slider,
+                ))
+                .child(sub_row(
+                    true,
+                    params_locked,
+                    mic_cb,
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(mic_dev_select)
+                        .into_any_element(),
+                ))
+                .child(sub_row(
+                    false,
+                    replay_off || !rep.capture_mic,
+                    div()
+                        .pl(px(24.))
+                        .text_size(theme::font(12.5))
+                        .text_color(p.muted)
+                        .child(label("components.alcor.audio.micGain"))
+                        .into_any_element(),
+                    mic_gain_slider,
+                ))
+                .child(sub_row(
+                    true,
+                    gate_disabled,
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.))
+                        .child(gate_cb)
+                        .child(
+                            div()
+                                .pl(px(24.))
+                                .text_size(theme::font(11.5))
+                                .text_color(p.muted)
+                                .child(label("components.alcor.audio.noiseGateDesc")),
+                        )
+                        .into_any_element(),
+                    gate_slider,
+                ))
+                .child(sub_row(
+                    true,
+                    duck_disabled,
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.))
+                        .child(duck_cb)
+                        .child(
+                            div()
+                                .pl(px(24.))
+                                .text_size(theme::font(11.5))
+                                .text_color(p.muted)
+                                .child(if rep.dual_audio_tracks {
+                                    label("components.alcor.audio.duckingDisabledByDual")
+                                } else {
+                                    label("components.alcor.audio.duckingDesc")
+                                }),
+                        )
+                        .into_any_element(),
+                    duck_slider,
+                ))
+                .child(sub_row(
+                    true,
+                    params_locked || !both_sources,
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.))
+                        .child(dual_cb)
+                        .child(
+                            div()
+                                .pl(px(24.))
+                                .text_size(theme::font(11.5))
+                                .text_color(p.muted)
+                                .child(label("components.alcor.audio.dualTracksDesc")),
+                        )
+                        .into_any_element(),
+                    div().into_any_element(),
+                ))
+                .into_any_element()
+        } else {
+            div().into_any_element()
+        };
+
+        let mut audio_controls: Vec<AnyElement> = Vec::new();
+        if !audio_found {
+            let toggle_id = SharedString::from("alcor-replay-audio-toggle");
+            audio_controls.push(
+                self.btn_small(
+                    toggle_id.clone(),
+                    label(if audio_open {
+                        "common.collapse"
+                    } else {
+                        "common.expand"
+                    }),
+                    None,
+                    Tone::Ghost,
+                )
+                .aria_expanded(audio_open)
+                .child(self.moving_icon(
+                    &toggle_id,
+                    if audio_open { "ChevronUp" } else { "ChevronDown" },
+                    Some(p.ink),
+                    Some(px(12.)),
+                ))
+                .child(self.icon_probe(&toggle_id))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.overlay.audio_settings_expanded = !this.overlay.audio_settings_expanded;
+                    cx.notify();
+                }))
+                .into_any_element(),
+            );
+        }
+        let audio_folded = super::section_rail::folding(
+            "alcor-replay-audio-fold".into(),
+            audio_open,
+            0,
+            0.,
+            audio_body,
+            window,
+            cx,
+        );
+        let audio_card = SectionCard::new(
+            self.setting_frame(
+                "alcor-replay-audio",
+                self.glyph("Volume2Icon"),
+                audio_title,
+                Some(audio_desc.into_any_element()),
+                None,
+                audio_controls,
+                audio_folded,
+            ),
+            audio_terms,
+        )
+        .disabled(replay_off);
 
         let p = self.nav.palette;
         let export_path = if rep.export_dir.trim().is_empty() {
@@ -3459,14 +4219,21 @@ impl Desktop {
             cx,
         );
 
-        let hk_row = |label_txt: String, ctrls: Vec<AnyElement>| {
+        let hk_row = |label_txt: String, ctrls: Vec<AnyElement>, conflict: Option<String>| {
             div()
                 .flex()
-                .items_center()
-                .justify_between()
-                .gap(px(12.))
-                .child(div().text_color(p.ink).child(label_txt))
-                .child(div().flex().items_center().gap(px(8.)).children(ctrls))
+                .flex_col()
+                .gap(px(2.))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(12.))
+                        .child(div().text_color(p.ink).child(label_txt))
+                        .child(div().flex().items_center().gap(px(8.)).children(ctrls)),
+                )
+                .when_some(conflict, |d, err| d.child(amber_warning_text(err)))
         };
         let hk_rec_toggle_ctrls = self.alcor_hotkey_controls(
             "alcor-hk-rec-tog",
@@ -3500,37 +4267,48 @@ impl Desktop {
             window,
             cx,
         );
+        let hk_mic_mute_ctrls = self.alcor_hotkey_controls(
+            "alcor-hk-mic-mute",
+            AlcorHotkeySlot::MicMute,
+            &rep.mic_mute_hotkey,
+            replay_off,
+            window,
+            cx,
+        );
         let hotkeys_title = label("components.alcor.replay.hotkeys");
         let hk_rec_toggle_lbl = label("components.alcor.record.hkToggle");
         let hk_rec_pause_lbl = label("components.alcor.record.hkPause");
         let hk_toggle_lbl = label("components.alcor.replay.hkToggle");
         let hk_save_lbl = label("components.alcor.replay.hkSave");
-        let replay_hk_err = self
-            .alcor_hotkey_conflict(AlcorHotkeySlot::RecordToggle, &rep.record_hotkey_toggle)
-            .or_else(|| {
-                self.alcor_hotkey_conflict(AlcorHotkeySlot::RecordPause, &rep.record_hotkey_pause)
-            })
-            .or_else(|| {
-                self.alcor_hotkey_conflict(AlcorHotkeySlot::ReplayToggle, &rep.hotkey_toggle)
-            })
-            .or_else(|| self.alcor_hotkey_conflict(AlcorHotkeySlot::ReplaySave, &rep.hotkey_save));
+        let hk_mic_mute_lbl = label("components.alcor.audio.micMuteHk");
+        let err_rec_tog =
+            self.alcor_hotkey_conflict(AlcorHotkeySlot::RecordToggle, &rep.record_hotkey_toggle);
+        let err_rec_pause =
+            self.alcor_hotkey_conflict(AlcorHotkeySlot::RecordPause, &rep.record_hotkey_pause);
+        let err_rep_tog =
+            self.alcor_hotkey_conflict(AlcorHotkeySlot::ReplayToggle, &rep.hotkey_toggle);
+        let err_rep_save =
+            self.alcor_hotkey_conflict(AlcorHotkeySlot::ReplaySave, &rep.hotkey_save);
+        let err_mic_mute =
+            self.alcor_hotkey_conflict(AlcorHotkeySlot::MicMute, &rep.mic_mute_hotkey);
         let hotkeys_card = SectionCard::new(
             self.setting_card(
                 "alcor-replay-hotkeys",
                 self.glyph("KeyboardIcon"),
                 hotkeys_title.clone(),
                 None,
-                replay_hk_err,
+                None,
                 Vec::new(),
                 Some(
                     div()
                         .flex()
                         .flex_col()
                         .gap(px(8.))
-                        .child(hk_row(hk_rec_toggle_lbl.clone(), hk_rec_toggle_ctrls))
-                        .child(hk_row(hk_rec_pause_lbl.clone(), hk_rec_pause_ctrls))
-                        .child(hk_row(hk_toggle_lbl.clone(), hk_toggle_ctrls))
-                        .child(hk_row(hk_save_lbl.clone(), hk_save_ctrls))
+                        .child(hk_row(hk_rec_toggle_lbl.clone(), hk_rec_toggle_ctrls, err_rec_tog))
+                        .child(hk_row(hk_rec_pause_lbl.clone(), hk_rec_pause_ctrls, err_rec_pause))
+                        .child(hk_row(hk_toggle_lbl.clone(), hk_toggle_ctrls, err_rep_tog))
+                        .child(hk_row(hk_save_lbl.clone(), hk_save_ctrls, err_rep_save))
+                        .child(hk_row(hk_mic_mute_lbl.clone(), hk_mic_mute_ctrls, err_mic_mute))
                         .into_any_element(),
                 ),
             ),
@@ -3540,22 +4318,26 @@ impl Desktop {
                 hk_rec_pause_lbl,
                 hk_toggle_lbl,
                 hk_save_lbl,
+                hk_mic_mute_lbl,
             ],
         )
         .disabled(replay_off);
 
-        vec![
-            record_card,
-            status_card,
-            auto_game_card,
-            quality_card,
+        let mut cards = vec![record_card, status_card];
+        if self.held.settings.alcor.game_features_shown_elsewhere() {
+            cards.push(auto_game_card);
+        }
+        cards.extend([
             dur_card,
             buf_card,
+            quality_card,
             color_card,
+            audio_card,
             dirs_card,
             toast_card,
             hotkeys_card,
-        ]
+        ]);
+        cards
     }
 
     /// Quick Screenshot settings cards (zero idle overhead; works on AC & DC).
@@ -3590,12 +4372,12 @@ impl Desktop {
             None
         };
         let hk_card = SectionCard::new(
-            self.setting(
+            self.setting_card(
                 "alcor-shot-hotkey",
                 self.glyph("KeyboardIcon"),
                 hk_title.clone(),
                 Some(hk_desc.clone().into_any_element()),
-                shot_hk_err,
+                None,
                 self.alcor_hotkey_controls(
                     "alcor-hk-shot",
                     AlcorHotkeySlot::Screenshot,
@@ -3604,6 +4386,7 @@ impl Desktop {
                     window,
                     cx,
                 ),
+                shot_hk_err.map(amber_warning_text),
             ),
             [hk_title, hk_desc],
         )

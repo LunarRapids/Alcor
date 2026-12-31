@@ -51,7 +51,9 @@ impl Desktop {
             ));
         let head = self.details_head(
             tile.into_any_element(),
-            tr!("processes.selection.count", count = rows.len()),
+            div()
+                .child(tr!("processes.selection.count", count = rows.len()))
+                .into_any_element(),
             Some(
                 div()
                     .mt(px(2.))

@@ -7,7 +7,9 @@
   "welcome": {
     "title": "Welcome to Alcor",
     "body": "Alcor is a modern task manager for Windows. It shows processes, performance, services, startup apps and network connections, and keeps a history of resource usage. The next few steps set up the essentials. Every step can be skipped, and everything can be changed later in Settings.",
-    "language": "Display language"
+    "language": "Display language",
+    "intro": "<b>Alcor is free and open source.</b> It can end processes, control services and obtain administrator rights, so download it only from these two official sources.",
+    "only": "{site} is the only official website, with no other domains or distribution partners."
   },
   "portable": {
     "title": "This is the portable version",
@@ -131,14 +133,16 @@
   "features": {
     "title": "Core Features",
     "body": "Explore Alcor's built-in monitoring, taskbar widgets, and hardware instant replay below:",
-    "desktopHint": "Floating performance overlay with custom placement and live game FPS display.",
+    "desktopHint": "Floating hardware overlay with Bento, Minimal Grid, and Minimal Strip modes.",
     "mediaTitle": "Taskbar player",
     "mediaHint": "Shows the playing track with marquee scrolling and an interactive seekbar.",
-    "taskbarHint": "Displays live system metrics directly on the Windows taskbar.",
+    "taskbarHint": "Live system metrics on the Windows taskbar with customizable styles and ordering.",
     "lockKeysTitle": "Lock-key alerts",
     "lockKeysHint": "Shows status notifications when Caps, Num, or Scroll Lock toggles.",
     "screenshotTitle": "Quick screenshot",
     "screenshotHint": "Zero idle overhead; captures a lossless PNG instantly when the hotkey is pressed.",
+    "gameTitle": "Game features",
+    "gameHint": "Optionally enable FPS overlay, RTSS sampling, per-game presets/power plans, and game stutter trace.",
     "rtssTitle": "RTSS high-precision FPS sampling",
     "rtssHintReady": "RTSS detected. Enable to unlock Frametime, 0.1% Low, and Graphics API in the desktop monitor.",
     "rtssHintMissing": "RTSS not found. Once installed, enable it in Settings → Permissions & system.",

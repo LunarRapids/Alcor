@@ -169,6 +169,7 @@ impl Desktop {
             device,
             bits,
             &self.held.settings.thresholds,
+            None,
         );
         let main = &summary.main;
         let (figure, unit, second) = match main.parts.as_slice() {
@@ -194,7 +195,9 @@ impl Desktop {
             (None, None) => Vec::new(),
         };
         let write = |value: f64| match device {
-            Device::Cpu | Device::Gpu | Device::Battery => format!("{}%", theme::cpu(value)),
+            Device::Cpu | Device::Gpu | Device::Npu | Device::Battery => {
+                format!("{}%", theme::cpu(value))
+            }
             Device::Memory => theme::memory(value),
             Device::Disk => theme::bytes(value, true),
             Device::Network => theme::network(value, bits),
@@ -300,10 +303,11 @@ impl Desktop {
         let Some(snapshot) = self.snapshot.as_deref() else {
             return;
         };
-        let members = snapshot
-            .processes
-            .iter()
-            .filter(|p| p.pid > 0 && model::application_key(p) == key)
+        let app_keys = model::AppKeys::of(&snapshot.processes);
+        let members = app_keys
+            .members(&snapshot.processes, key)
+            .into_iter()
+            .filter(|p| p.pid > 0)
             .collect::<Vec<_>>();
         if members.is_empty() {
             return;
@@ -420,6 +424,7 @@ impl Flyout {
             Device::Cpu => ("CpuIcon", p.cpu),
             Device::Memory => ("MemoryIcon", p.memory),
             Device::Gpu => ("GpuIcon", p.gpu),
+            Device::Npu => ("NpuIcon", p.npu),
             Device::Disk => ("DiskIcon", p.io),
             Device::Network => ("NetworkIcon", p.network),
             Device::Battery => ("BatteryIcon", p.battery),
@@ -553,7 +558,7 @@ impl Flyout {
             );
         let pair = device.pair();
         let heads: Vec<String> = match device {
-            Device::Cpu | Device::Memory | Device::Gpu => {
+            Device::Cpu | Device::Memory | Device::Gpu | Device::Npu => {
                 vec![label(&format!("common.resource.{}", device.key()))]
             }
             Device::Battery => vec![label("components.taskbar.detail.powerLoad")],

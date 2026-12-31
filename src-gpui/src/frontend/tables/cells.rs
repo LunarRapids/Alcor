@@ -64,6 +64,7 @@ impl NameFacts {
             model::RowKind::ConnectionGroup { count, .. } => *count,
             _ => proc_count,
         };
+        let app_counts = row.app_section_counts();
         let primary = row.primary_process();
         let startup = row.startup_info();
         let (key, title, detail, title_layout, detail_layout) = match saved {
@@ -109,18 +110,20 @@ impl NameFacts {
             title_layout,
             detail_layout,
             efficiency_count,
-            all_suspended,
+            all_suspended: all_suspended && row.window().is_none(),
             suspended: primary.is_some_and(|p| p.suspended),
             kernel: primary.is_some_and(|p| !p.counters_pending && p.path.is_none())
                 && proc_count <= 1,
             icon_id: row_icon_id(row, owners),
             members,
             member_count: match members {
+                _ if app_counts.is_some() => totals::processes(members).into(),
                 0 => SharedString::new_static("0"),
                 1 => SharedString::new_static("1"),
                 _ => members.to_string().into(),
             },
             entry_count: match row.entry_count() {
+                Some(c) if app_counts.is_some() => totals::entries(c).into(),
                 None => SharedString::new_static("null"),
                 Some(0) => SharedString::new_static("0"),
                 Some(c) => c.to_string().into(),
@@ -232,17 +235,13 @@ impl CellSpec {
             | CellKind::ServiceState
             | CellKind::ConnectionState
             | CellKind::Protocol => return spec,
-            CellKind::Mono | CellKind::MonoDim | CellKind::Port | CellKind::PortDim => {
+            CellKind::Mono | CellKind::Port => {
                 spec.font_family = Some(style.key.mono_font.clone());
                 spec.font_size = style.key.small_font;
                 spec.truncate = true;
                 spec.hint_area = HintArea::Text;
-                if matches!(field.kind, CellKind::MonoDim | CellKind::PortDim) {
-                    spec.color = Some(p.faint);
-                }
             }
-            CellKind::Dim
-            | CellKind::ServicePid
+            CellKind::ServicePid
             | CellKind::StartupLocation
             | CellKind::StartupTrigger
             | CellKind::ProcessText
@@ -316,9 +315,9 @@ impl CellSpec {
     }
 
     fn cell(&self, pool: cell_text::ShapePoolHandle) -> cell_text::CellText {
-        let mut cell = cell_text::cell_text(self.text.clone(), self.font_size, px(CELL_PADDING))
-            .end(self.end)
-            .with_pool(pool);
+        let mut cell =
+            cell_text::cell_text(self.text.clone(), self.font_size, px(CELL_PADDING), pool)
+                .end(self.end);
         if let Some(color) = self.color {
             cell = cell.color(color);
         }
@@ -391,7 +390,7 @@ impl CellValues {
         }
     }
 
-    fn clear_values(&mut self) {
+    pub(super) fn clear_values(&mut self) {
         Self::bump_gen(&mut self.value_gen);
         let cap_limit = self.row_count.saturating_mul(2).max(64);
         for column in &mut self.columns {
@@ -874,7 +873,7 @@ pub(in crate::frontend) fn row_icon_id(
             .then(|| owners.and_then(|o| o.get(&conn.pid)).and_then(|o| o.icon))
             .flatten(),
         model::RowKind::ConnectionGroup { icon, .. } => *icon,
-        model::RowKind::Service(_) => None,
+        model::RowKind::Service(_) | model::RowKind::Window { .. } => None,
     }
 }
 /// A small outlined label, with the shared tag style.
@@ -1792,6 +1791,7 @@ mod tests {
             label: String::new(),
             track: Track::Fixed(100.),
             end: true,
+            scale: None,
         }
     }
 
@@ -2008,7 +2008,7 @@ mod tests {
             );
             let port = CellSpec::of(
                 &conn,
-                &field("localPort", CellKind::PortDim),
+                &field("localPort", CellKind::Port),
                 false,
                 false,
                 style,
@@ -2016,7 +2016,6 @@ mod tests {
             );
             assert_eq!(port.font_family.as_ref(), Some(&style.key.mono_font));
             assert!(port.truncate);
-            assert_eq!(port.color, Some(style.palette.faint));
             assert_eq!(port.hint_area, HintArea::Text);
             let svc = Row::service(
                 Arc::new(ServiceInfo {

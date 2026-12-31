@@ -44,6 +44,34 @@
       "screenshot": "Quick screenshot",
       "record": "Start or stop recording",
       "replay": "Save instant replay"
+    },
+    "show": {
+      "title": "Show tray icon",
+      "desc": "When off, Alcor keeps running in the background; sampling, history and rules carry on.",
+      "exits": "Hiding the icon doesn't affect sampling, history or rules. Closing the window exits Alcor instead of leaving it in the background.",
+      "onlyRelaunch": "The global shortcut, the taskbar monitor and the desktop monitor are all off: once the window is closed, only starting Alcor again opens it."
+    },
+    "hide": {
+      "title": "Hide the tray icon?",
+      "confirm": "Hide icon",
+      "body": "Once hidden, reopen the window by launching Alcor again. Background sampling and rules continue running as usual.",
+      "toast": "Tray icon hidden. You can show it again anytime on the Components page."
+    },
+    "closeQuit": {
+      "title": "Exit Alcor?",
+      "body": {
+        "both": "The taskbar monitor and desktop monitor will close with Alcor. Keep running turns on “Keep running in the background when closed”.",
+        "taskbar": "The taskbar monitor will close with Alcor. Keep running turns on “Keep running in the background when closed”.",
+        "desktop": "The desktop monitor will close with Alcor. Keep running turns on “Keep running in the background when closed”."
+      },
+      "keep": "Keep running",
+      "quit": "Exit anyway",
+      "dontAsk": "Don't ask again"
+    },
+    "metric": {
+      "title": "Metric to show",
+      "desc": "Trend, Share and Number change color at the thresholds for this metric.",
+      "runner": "Higher values make the runner faster. It turns amber at 70% memory usage and red at 90%."
     }
   },
   "metrics": {
@@ -59,7 +87,8 @@
       "board": "Motherboard",
       "battery": "Battery",
       "time": "Time",
-      "other": "Other"
+      "other": "Other",
+      "npu": "NPU"
     },
     "all": {
       "disk": "Smart disk display",
@@ -200,7 +229,8 @@
     "battery": {
       "name": "Battery",
       "short": "Batt",
-      "option": "Charge level"
+      "option": "Charge level",
+      "tag": "Charge"
     },
     "batteryPower": {
       "name": "Battery power",
@@ -231,11 +261,17 @@
     },
     "read": "R",
     "write": "W",
-    "onDevice": "{device} {metric}"
+    "onDevice": "{device} {metric}",
+    "npu": {
+      "short": "NPU",
+      "option": "Utilization",
+      "tag": "Load",
+      "name": "NPU"
+    }
   },
   "desktop": {
     "title": "Desktop monitor",
-    "desc": "Shows the chosen readings in a small window on the desktop. Double-click it to open Alcor, or right-click it to open the menu.",
+    "desc": "Live hardware readings in a floating desktop window.",
     "layout": {
       "title": "Layout",
       "desc": "A panel stacks the device groups vertically; a strip lines them up horizontally and wraps between groups when space runs out.",
@@ -246,14 +282,18 @@
       "title": "Style",
       "list": "List",
       "curves": "Curves",
-      "gauges": "Gauges"
+      "gauges": "Gauges",
+      "tiles": "Tiles",
+      "matrix": "Matrix",
+      "classic": "Classic"
     },
     "grouping": {
       "title": "Grouping",
       "desc": "How the List and Curves styles set each device’s readings apart.",
       "cards": "Cards",
       "stripes": "Color strips",
-      "rules": "Dividers"
+      "rules": "Dividers",
+      "plain": "None"
     },
     "topmost": {
       "title": "Always on top"
@@ -279,12 +319,60 @@
       "list": "List panel",
       "curves": "Curves panel",
       "gauges": "Gauges panel",
-      "strip": "Strip"
+      "strip": "Strip",
+      "tiles": "Tiles panel",
+      "matrix": "Matrix panel"
+    },
+    "color": {
+      "title": "Value color",
+      "desc": "Value color in normal state; changes by thresholds when exceeded.",
+      "default": "Monochrome",
+      "custom": "Custom",
+      "pick": "Color"
+    },
+    "background": {
+      "title": "Background opacity",
+      "fixed": "Alcor is running with opaque windows, so this has no effect."
+    },
+    "zoom": {
+      "title": "Zoom"
+    },
+    "width": {
+      "title": "Width",
+      "brief": "Brief",
+      "full": "Full",
+      "double": "Two columns"
+    },
+    "graph": {
+      "title": "Graph",
+      "desc": "What tiles show with their values. A change here applies to every group; click a tile in the preview to choose another for it.",
+      "curve": "Curve",
+      "side": "Side curve",
+      "bar": "Bar",
+      "ring": "Ring",
+      "none": "None"
+    },
+    "devices": {
+      "swap": "Swap the two readings"
+    },
+    "card": {
+      "title": "Reading card on hover",
+      "desc": "While the pointer rests on a group of readings, shows an overview of its device and the busiest apps beside it. Not shown while “Click-through” is on."
+    },
+    "arrange": {
+      "title": "Arrangement",
+      "lead": "One leads",
+      "side": "Side by side",
+      "lines": "One per line",
+      "auto": "Auto"
+    },
+    "corner": {
+      "title": "Rounded corners"
     }
   },
   "taskbar": {
     "title": "Taskbar monitor",
-    "desc": "Shows the chosen readings on the taskbar. A click shows or hides the window; a right-click opens a panel to change the style and the readings shown.",
+    "desc": "Live hardware readings on the Windows taskbar.",
     "place": {
       "title": "Position",
       "desc": "Always stays on the opposite side from the taskbar player; changing either automatically swaps the other.",
@@ -310,7 +398,8 @@
     },
     "panel": {
       "settings": "Component settings…",
-      "hide": "Turn off taskbar monitor"
+      "hide": "Turn off taskbar monitor",
+      "adjust": "Adjust position"
     },
     "rows": {
       "title": "Rows",
@@ -322,7 +411,9 @@
       "title": "Value color",
       "desc": "Values in Labels match the taskbar text or use each device's color; high values still turn amber, and critical ones red.",
       "ink": "Plain",
-      "tone": "Colored"
+      "tone": "Colored",
+      "custom": "Custom",
+      "pick": "Color"
     },
     "size": {
       "title": "Text size",
@@ -341,7 +432,8 @@
       "desc": "How the taskbar monitor writes its values; the desktop monitor is not affected.",
       "standard": {
         "title": "Standard",
-        "desc": "As on the desktop monitor"
+        "desc": "As on the desktop monitor",
+        "deskDesc": "Default full units and standard precision."
       },
       "compact": {
         "title": "Compact",
@@ -368,7 +460,8 @@
         "desc": "Decimal places of percents, temperatures, power and rates; Auto matches the desktop monitor.",
         "auto": "Auto",
         "none": "0",
-        "one": "1"
+        "one": "1",
+        "even": "Even"
       },
       "percent": {
         "title": "Percent sign",
@@ -388,7 +481,12 @@
         "megabytes": "At least {unit}",
         "whole": "Whole numbers",
         "tenths": "1 decimal",
-        "bare": "No % sign"
+        "bare": "No % sign",
+        "even": "three figures"
+      },
+      "even": {
+        "title": "Even",
+        "desc": "Rates with three figures, so that they stay about as wide"
       }
     },
     "name": {
@@ -442,7 +540,8 @@
       "networkUnavailable": "Per-process network traffic data is unavailable.",
       "more": "More actions",
       "performance": "Open in Performance",
-      "history": "View history"
+      "history": "View history",
+      "npuUnavailable": "Per-process NPU usage is unavailable."
     },
     "swap": {
       "label": "Swap the order",
@@ -471,6 +570,36 @@
         "other": "Not enough room: {count} readings are not shown and appear as +{count} on the taskbar."
       },
       "unknown": "Once the taskbar monitor shows, the farthest point that still shows every reading is marked here."
+    },
+    "labelColor": {
+      "title": "Label color",
+      "system": "Monochrome",
+      "device": "Colored",
+      "custom": "Custom",
+      "pick": "Color"
+    },
+    "fontWeight": {
+      "title": "Font weight",
+      "standard": "Standard",
+      "bold": "Bold"
+    },
+    "adjust": {
+      "title": "Adjust the taskbar monitor's position",
+      "fromTray": "From the tray",
+      "fromStart": "From the taskbar's left edge",
+      "fromTop": "From the taskbar's top",
+      "hint": "Drag the monitor to move it; it snaps to the edge and to the farthest point that shows every reading. Clicking elsewhere also finishes.",
+      "done": "Done"
+    },
+    "card": {
+      "title": "Reading card on hover",
+      "desc": "While the pointer rests on a reading, shows an overview of its device and the busiest apps; on “+N”, lists the readings not shown."
+    },
+    "plate": {
+      "title": "Background",
+      "none": "None",
+      "card": "Card",
+      "capsule": "Capsule"
     }
   },
   "planned": {
@@ -595,7 +724,11 @@
       "batCharging": "Charging",
       "batDischarging": "Discharging",
       "batFull": "Full",
-      "batPlugged": "Plugged in"
+      "batPlugged": "Plugged in",
+      "hotkeyModeTitle": "Hotkey trigger mode",
+      "hotkeyModeDesc": "Press once to toggle visibility, or hold to show and release to hide.",
+      "hotkeyModeToggle": "Press to toggle",
+      "hotkeyModeHold": "Hold to peek, release to hide"
     },
     "presets": {
       "title": "Monitor presets",
@@ -648,6 +781,7 @@
       "unsavedDiscard": "Discard",
       "unsavedSave": "Save & close",
       "canvasHint": "Cards snap to the grid and push aside overlaps automatically. Press Esc or Cancel to discard changes.",
+      "canvasHintEmbedded": "Cards snap to the grid and push aside overlaps automatically. Save to the current preset when finished.",
       "paletteTitle": "Add module",
       "tabCurve": "All curves",
       "tabGroup": "Groups",
@@ -757,7 +891,13 @@
       "posBottomCenter": "Bottom center",
       "posBottomLeft": "Bottom left",
       "posBottomRight": "Bottom right",
-      "suppressFullscreen": "Hide in fullscreen"
+      "suppressFullscreen": "Hide in fullscreen",
+      "descDesktop": "Customize position, duration, and fullscreen visibility for Desktop Monitor status toasts.",
+      "descLockKeys": "Customize position, duration, and fullscreen visibility for Lock Keys HUD toasts.",
+      "descReplay": "Customize position, duration, fullscreen visibility, and click-to-reveal for Recording & Replay toasts.",
+      "descScreenshot": "Customize position, duration, fullscreen visibility, and click-to-reveal for Quick Screenshot toasts.",
+      "descHwAlert": "Customize position, duration, and fullscreen visibility for hardware overheat & high-RAM alerts.",
+      "descPowerDrain": "Customize position, duration, and fullscreen visibility for on-battery high-drain process alerts."
     },
     "clock": {
       "showSeconds": "Show seconds"
@@ -811,7 +951,7 @@
       "panelFlyout": "Hover card",
       "panelPlace": "Position",
       "panelDisplay": "Display options",
-      "panelSettings": "Component settings...",
+      "panelSettings": "Component settings…",
       "panelHide": "Turn off taskbar player",
       "displayDesc": "Falls back to the main display's taskbar when the selected display is unavailable or has no taskbar.",
       "offsetTrayDesc": "The space between the player and the tray, to make room for widgets other apps place on the taskbar; measured at 100% scale.",
@@ -824,11 +964,12 @@
       "audioMuted": "Muted",
       "audioVolume": "Media volume",
       "audioOutput": "Output",
-      "audioDefaultDevice": "Current output"
+      "audioDefaultDevice": "Current output",
+      "desc": "Show currently playing media and playback controls on the taskbar."
     },
     "lockkeys": {
       "title": "Lock key indicator",
-      "desc": "Shows a status popup when toggling Caps, Num, Scroll, or Insert Lock",
+      "desc": "Show a status HUD when toggling Caps Lock, Num Lock, Scroll Lock, or Insert.",
       "duration": "Duration"
     },
     "color": {
@@ -868,7 +1009,7 @@
       "save": "Save replay",
       "autoGameTitle": "Auto-start & stop with games",
       "autoGameDesc": "Starts automatically when a game is detected and stops on exit, following Power & Battery policies on DC.",
-      "quality": "Video, audio & display",
+      "quality": "Quality & Display",
       "resolution": "Resolution",
       "resNative": "Native",
       "fps": "Frame rate",
@@ -879,7 +1020,7 @@
       "apply": "Apply",
       "duration": "Replay length",
       "secondsUnit": "s",
-      "durationDesc": "10–1800 s supported, est. buffer ~{size}",
+      "durationDesc": "Supports 15–600 s; estimated buffer ~{size}",
       "bufferMode": "Buffer mode",
       "bufferAuto": "Auto",
       "bufferRam": "RAM ring",
@@ -905,7 +1046,9 @@
       "change": "Change",
       "hotkeys": "Hotkeys",
       "hkToggle": "Toggle instant replay",
-      "hkSave": "Save instant replay"
+      "hkSave": "Save instant replay",
+      "desc": "Buffer recent screen video and audio in the background to save on demand.",
+      "durationValue": "{secs} s"
     },
     "rtss": {
       "title": "RTSS high-precision FPS sampling",
@@ -975,6 +1118,7 @@
       "stripPreview": "Single-row strip live preview",
       "stripSubtitle": "Drag groups vertically below to adjust left-to-right strip order; click a group to pick or reorder metrics on the right.",
       "stripHint": "Press Esc or click Cancel to discard changes.",
+      "stripHintEmbedded": "Drag group rows vertically to reorder. Save to the current preset when finished.",
       "stripGroupCount": "{count} groups active",
       "stripOrderTitle": "Group order",
       "stripOrderDirection": "↑ Top to bottom = left to right on strip ↓",
@@ -982,6 +1126,243 @@
       "stripLibraryTitle": "Groups & metrics",
       "stripInactive": "Not added",
       "stripCount": "{count} items"
+    },
+    "audio": {
+      "title": "Audio settings",
+      "desc": "Configure output and mic devices, recording levels, noise gate, ducking, and dual tracks.",
+      "sysDevice": "System output device",
+      "defaultOutput": "System default output",
+      "sysVolume": "System audio recording volume",
+      "micDevice": "Microphone device",
+      "defaultMic": "System default microphone",
+      "micGain": "Microphone input gain",
+      "noiseGate": "Noise gate",
+      "noiseGateDesc": "Attenuate background noise and keystrokes below the threshold.",
+      "ducking": "Auto voice ducking",
+      "duckingDesc": "Lower system audio to the target level while speaking and restore afterward.",
+      "duckingDisabledByDual": "Unavailable while dual audio tracks are enabled.",
+      "dualTracks": "Save dual audio tracks",
+      "dualTracksDesc": "Write system audio and microphone to separate AAC tracks in the MP4.",
+      "micMuteHk": "Mute / unmute recording microphone"
+    },
+    "editor": {
+      "openBtn": "Edit…",
+      "openTaskbarBtn": "Edit…",
+      "showToggle": "Show monitor",
+      "doneBtn": "Done",
+      "liveHint": "Live preview",
+      "tabLook": "Look & Spacing",
+      "tabHotkeys": "Popups & Hotkeys",
+      "tabTaskbarStyle": "Style & Format",
+      "tabTaskbarInteract": "Look & Input"
     }
+  },
+  "editor": {
+    "edit": "Edit…",
+    "editDesktop": "Edit layout & look…",
+    "editTaskbar": "Edit style & position…",
+    "statusOn": "On",
+    "statusOff": "Off",
+    "cpuCurve": "CPU curve",
+    "save": "Save",
+    "saveAs": "Save as…",
+    "unsavedTitle": "Unsaved changes",
+    "unsavedBody": "Save your changes before closing? Discarding restores the last saved state.",
+    "saveAndClose": "Save & close",
+    "discardAndClose": "Discard & close",
+    "keepEditing": "Keep editing",
+    "shows": "{style} · {names}",
+    "showsMore": {
+      "one": "{style} · {names} and more ({count} item)",
+      "other": "{style} · {names} and more ({count} items)"
+    },
+    "at": "{monitor} › {tab}",
+    "openAt": "Open in editor",
+    "show": "Show",
+    "nothing": "No readings shown",
+    "remove": "Remove",
+    "empty": "No devices are shown. Add one below.",
+    "add": "Add a device",
+    "device": {
+      "names": "Names",
+      "hidden": "Not shown",
+      "device": "Device",
+      "single": "Standard",
+      "double": "Double"
+    },
+    "look": {
+      "size": "Size",
+      "colors": "Color and opacity",
+      "text": "Text"
+    },
+    "place": {
+      "end": "Side",
+      "drag": "Drag on the taskbar",
+      "adjust": "Adjust position"
+    },
+    "stage": {
+      "zoomed": "Zoom {zoom}%",
+      "width": "Actual size · width {width}",
+      "actual": "Actual size",
+      "night": "Dark glow",
+      "day": "Dot grid",
+      "white": "Light glow",
+      "taskbar": "Taskbar · {display}",
+      "click": "Click to change, drag to move",
+      "gap": "Between groups: {width} px"
+    },
+    "title": {
+      "desktop": "Edit desktop monitor",
+      "taskbar": "Edit taskbar monitor"
+    },
+    "sheet": {
+      "home": "Common settings",
+      "layout": "Layout & Designer",
+      "appearance": "Appearance",
+      "shape": "Shape",
+      "text": "Text and color",
+      "order": "Order and groups",
+      "window": "Window & Hotkeys",
+      "place": "Position",
+      "taskbarStyleContent": "Style & Content",
+      "taskbarLookFormat": "Look & Format",
+      "taskbarPlaceInteract": "Position & Input",
+      "barShape": "Layout & Shape"
+    },
+    "set": {
+      "title": "Presets",
+      "daily": "Everyday",
+      "gaming": "Gaming",
+      "temperatures": "Temperatures",
+      "network": "Network",
+      "everything": "Everything"
+    },
+    "said": {
+      "removed": "Removed “{name}”",
+      "set": "Now showing “{name}”",
+      "parted": "Separated",
+      "joined": "Joined to the previous group",
+      "grouped": "Regrouped",
+      "plain": "The style is back as it comes",
+      "kept": "Saved as “{name}”",
+      "look": "Now in “{name}”",
+      "dropped": "Deleted “{name}”"
+    },
+    "card": {
+      "earlier": "Move earlier",
+      "later": "Move later",
+      "name": "Name",
+      "more": "More",
+      "less": "Less",
+      "alone": "Give it its own group",
+      "split": "Split up",
+      "join": "Join the previous group",
+      "color": "Color",
+      "own": "Set here",
+      "asRest": "Use the setting of the whole monitor",
+      "unit": "Show the unit",
+      "raised": "Show in the top corner",
+      "whole": "Whole group"
+    },
+    "undo": "Undo",
+    "redo": "Redo",
+    "hints": {
+      "title": "Tips",
+      "step": "{at} / {count}",
+      "skip": "Skip",
+      "next": "Next",
+      "done": "Got it",
+      "reading": {
+        "title": "Click a reading to change it",
+        "text": "A card opens beside it where you can rename it, move it or remove it."
+      },
+      "gap": {
+        "title": "Drag a gap to change the spacing",
+        "text": "Hold between two groups and drag: the space between all of them changes together."
+      },
+      "more": {
+        "title": "The rest is here",
+        "text": "Click a tab to switch. Each page stays as you left it. Rest the pointer on a tab to see what is set there."
+      },
+      "group": {
+        "title": "Drag to rearrange and group",
+        "text": "Hold a group’s handle or its empty part to drag all of it. Drag one reading into another group, or out into its own."
+      }
+    },
+    "drag": {
+      "move": "Move here",
+      "alone": "Its own group",
+      "into": "Add to “{name}”",
+      "off": "Release to remove",
+      "where": "Drag beside a reading or between groups"
+    },
+    "group": {
+      "count": "Readings: {count}",
+      "add": "Add a reading",
+      "note": "Readings in one box stand together. Drag to rearrange.",
+      "unshown": "Not shown: click to add, or drag it up",
+      "new": "Drag here for a group of its own",
+      "summary": "Groups: {groups}, readings: {count}",
+      "by": {
+        "device": "By device",
+        "use": "By use"
+      }
+    },
+    "tone": {
+      "usual": "Device color",
+      "cyan": "Cyan",
+      "violet": "Violet",
+      "pink": "Pink",
+      "amber": "Amber",
+      "green": "Green",
+      "blue": "Blue",
+      "any": "Another color"
+    },
+    "own": {
+      "title": "My styles",
+      "name": "My style {number}",
+      "made": "Changed from the style as it comes",
+      "plain": "Restore default",
+      "keep": "Save as my style",
+      "full": "No room for more than {most}",
+      "drop": "Delete “{name}”"
+    }
+  },
+  "spacing": {
+    "title": "Spacing",
+    "overall": "Overall",
+    "desc": "Choosing one also resets the gaps you adjusted individually.",
+    "compact": "Compact",
+    "standard": "Standard",
+    "loose": "Loose",
+    "each": "Individual gaps",
+    "adjusted": "Adjusted: {count}",
+    "edge": "Edges",
+    "ends": "Both ends",
+    "groups": "Between groups",
+    "inside": "Inside cards",
+    "within": "Between readings",
+    "name": "Name to value",
+    "unit": "Value to unit",
+    "rows": "Between rows",
+    "align": {
+      "title": "Alignment",
+      "auto": "Auto",
+      "left": "Left",
+      "center": "Center",
+      "right": "Right"
+    },
+    "separator": {
+      "title": "Separator",
+      "none": "None",
+      "line": "Line",
+      "dot": "Dot"
+    }
+  },
+  "group": {
+    "rates": "Rates",
+    "load": "Load",
+    "two": "{one} and {two}",
+    "other": "Other"
   }
 }

@@ -7,6 +7,7 @@ use std::path::Path;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+pub mod memory;
 mod startup;
 pub use startup::{startup_native, startup_phase, startup_query};
 
@@ -37,6 +38,11 @@ pub fn code(value: u32) -> String {
         0x2000_0108 => "unsafe installer staging path",
         0x2000_0109 => "unsupported legacy installation layout",
         0x2000_010a => "driver device disabled",
+        0x2000_010b => "registered driver image missing",
+        0x2000_010c => "PawnIO driver store image missing",
+        0x2000_010d => "PawnIO device failed to load (Code 39)",
+        0x2000_010e => "conflicting PawnIO installation records",
+        0x2000_010f => "newer PawnIO installation registered",
         0x2000_0110 => "foreign driver (service type)",
         0x2000_0111 => "foreign driver (driver path)",
         0x2000_0112 => "foreign driver (third-party location)",
@@ -110,14 +116,6 @@ fn unsafe_path_name(value: u32) -> Option<&'static str> {
         0x2000_0029 => "unsafe protected directory entry (owner)",
         0x2000_002a => "unsafe protected directory entry (reparse point)",
         0x2000_002b => "unsafe protected directory entry (permissions)",
-        0x2000_002c => "unsafe legacy runtime directory (writable)",
-        0x2000_002d => "unsafe legacy runtime directory (owner)",
-        0x2000_002e => "unsafe legacy runtime directory (reparse point)",
-        0x2000_002f => "unsafe legacy runtime directory (permissions)",
-        0x2000_0030 => "unsafe legacy runtime entry (writable)",
-        0x2000_0031 => "unsafe legacy runtime entry (owner)",
-        0x2000_0032 => "unsafe legacy runtime entry (reparse point)",
-        0x2000_0033 => "unsafe legacy runtime entry (permissions)",
         _ => return None,
     })
 }
@@ -292,13 +290,13 @@ static WARNINGS: Mutex<Option<RateLimit>> = Mutex::new(None);
 
 /// Opt-in timings for native sampling calls. Only fixed stage names are logged.
 pub(crate) fn sample_phase<T>(phase: &'static str, sample: impl FnOnce() -> T) -> T {
-    if !log::log_enabled!(target: "alcor_sampling", log::Level::Trace) {
+    if !log::log_enabled!(target: "argus_sampling", log::Level::Trace) {
         return sample();
     }
-    log::trace!(target: "alcor_sampling", "phase={phase}; begin");
+    log::trace!(target: "argus_sampling", "phase={phase}; begin");
     let started = Instant::now();
     let result = sample();
-    log::trace!(target: "alcor_sampling", "phase={phase}; elapsed_us={}", started.elapsed().as_micros());
+    log::trace!(target: "argus_sampling", "phase={phase}; elapsed_us={}", started.elapsed().as_micros());
     result
 }
 
@@ -448,9 +446,7 @@ pub fn failure(text: &str) -> Cow<'static, str> {
 }
 
 /// The Win32 code as Rust ("(os error 5)"), windows-rs and the interface
-/// (`os_message`, "(0x80070005)") print it, or as earlier versions showed it
-/// after the system's sentence ("Access is denied. (5)", "拒绝访问。（5）"),
-/// also inside a longer message.
+/// (`os_message`, "(0x80070005)") print it, also inside a longer message.
 fn os_error(text: &str) -> Option<u32> {
     let rust = text.match_indices("os error ").find_map(|(at, _)| {
         if joined(text, at) {
@@ -462,30 +458,6 @@ fn os_error(text: &str) -> Option<u32> {
             .ok()
     });
     rust.or_else(|| hresults(text).find_map(|h| (h >> 16 == 0x8007).then_some(h & 0xffff)))
-        .or_else(|| sentence_code(text))
-}
-
-/// A decimal code in parentheses right after a full stop: system error
-/// texts end with one ("." or "。"), so a number in parentheses elsewhere in
-/// a sentence ("step (5) of …") is not taken for a code.
-fn sentence_code(text: &str) -> Option<u32> {
-    text.char_indices().find_map(|(at, c)| {
-        let close = match c {
-            '(' => ')',
-            '（' => '）',
-            _ => return None,
-        };
-        let stop = text[..at].trim_end().chars().next_back()?;
-        if stop != '.' && stop != '。' {
-            return None;
-        }
-        let rest = &text[at + c.len_utf8()..];
-        let (digits, _) = rest.split_once(close)?;
-        // Win32 codes have at most five digits; HRESULTs are hex and found above.
-        ((1..=5).contains(&digits.len()) && digits.bytes().all(|b| b.is_ascii_digit()))
-            .then(|| digits.parse().ok())
-            .flatten()
-    })
 }
 
 /// Failure HRESULTs: exactly eight hex digits with the top bit set, so that
@@ -643,8 +615,8 @@ mod tests {
     #[test]
     fn numeric_and_chained_failures_keep_codes_without_free_form_messages() {
         for value in [
-            5, 109, 121, 232, 233, 1813, 0x80004005, 0x20000106, 0x20000110, 0x20000111,
-            0x20000112, 0x20000113, 0xc0000022,
+            5, 109, 121, 232, 233, 1813, 0x80004005, 0x20000106, 0x2000010b, 0x20000110,
+            0x20000111, 0x20000112, 0x20000113, 0xc0000022,
         ] {
             let output = code(value);
             assert!(output.contains(&format!("0x{value:08x}")));
@@ -804,21 +776,14 @@ mod tests {
                 "pipe closed (os error 233)",
             ),
             ("没有注册类 (0x80040154)", "hresult 0x80040154"),
-            // The service's error text: the system's words, then the code once.
-            ("管道已结束。（109）", "pipe closed (os error 109)"),
-            (
-                "The pipe has been ended. (109)",
-                "pipe closed (os error 109)",
-            ),
-            ("拒绝访问。（5）", "access denied (os error 5)"),
             ("未指定的错误（0x80004005）", "hresult 0x80004005"),
-            // Inside a longer message, as the task manager replacement words it.
+            // Inside a longer message.
             (
-                r"C:\Users\x\y: Access is denied. (5). Security software may block it.",
+                r"C:\Users\x\y: Access is denied. (0x80070005). Security software may block it.",
                 "access denied (os error 5)",
             ),
             (
-                "自检失败：拒绝访问。（5）。可能被安全软件拦截。",
+                "自检失败：拒绝访问。（0x80070005）。可能被安全软件拦截。",
                 "access denied (os error 5)",
             ),
         ] {
@@ -836,11 +801,10 @@ mod tests {
             ("build 26300.9711 failed with 0x1234", "operation failed"),
             ("id ab0x80070005", "operation failed"),
             ("cmos error 5", "operation failed"),
-            // Only a code right after the system's full stop counts.
-            ("(5)", "operation failed"),
+            // Nor is a number in parentheses.
             ("step (5) of the setup", "operation failed"),
             ("第（2）步失败", "operation failed"),
-            ("Done. (2026112)", "operation failed"),
+            ("Done. (5)", "operation failed"),
         ] {
             assert_eq!(failure(text), class, "{text}");
         }

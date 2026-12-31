@@ -27,7 +27,8 @@
     "sharedMemory": "使用共享内存",
     "battery": "电池",
     "designed": "设计容量 {capacity}",
-    "health": "健康度 {percent}%"
+    "health": "健康度 {percent}%",
+    "tipsDismiss": "不再显示操作提示"
   },
   "exited": {
     "title": "进程已退出"
@@ -141,5 +142,6 @@
     "unconfirmed": "无法确认",
     "unconfirmedHint": "文件带有数字签名，但此计算机缺少确认其证书所需的上级证书，Alcor 不会联网获取。",
     "checking": "正在校验…"
-  }
+  },
+  "inBrackets": "（{text}）"
 }

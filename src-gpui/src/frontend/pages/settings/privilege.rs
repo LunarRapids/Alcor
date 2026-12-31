@@ -718,7 +718,11 @@ impl Desktop {
             }))
             .into_any_element()
         });
-        let mut rtss_ctrls = vec![self.state_pill(status_line.clone(), status_tone), site_btn];
+        let mut rtss_ctrls = Vec::new();
+        if rtss.enabled {
+            rtss_ctrls.push(self.state_pill(status_line.clone(), status_tone));
+        }
+        rtss_ctrls.push(site_btn);
         if let Some(btn) = rtss_redetect {
             rtss_ctrls.push(btn);
         }
@@ -851,11 +855,7 @@ impl Desktop {
                 title.clone(),
                 Some(desc_block),
                 None,
-                vec![
-                    self.state_pill(status_lbl.clone(), status_tone),
-                    copy_btn,
-                    switch,
-                ],
+                vec![copy_btn, switch],
             ),
             [
                 title,

@@ -8,7 +8,7 @@ use gpui_kit::base::ElementExt;
 use gpui_kit::component::ActiveTheme;
 
 /// Device list geometry (the interface's `.dev` rows).
-pub(super) const ROW_HEIGHT: f32 = 58.;
+pub(super) const ROW_HEIGHT: f32 = 66.;
 pub(super) const ROW_PADDING_LEFT: f32 = 12.;
 pub(super) const ROW_PADDING: f32 = 8.;
 pub(super) const PREVIEW_WIDTH: f32 = 76.;
@@ -30,57 +30,21 @@ const CARD_HORIZONTAL_PADDING: f32 = 40.;
 /// captions inside the frames: `@container perf (max-height: 640px)`.
 const SHORT_CARD: f32 = 640.;
 
-/// The selection marker follows the actual wrapped names, including when
-/// the rail is resized or the user changes the base font size.
-pub(super) fn row_height(title: &str, width: Pixels, window: &Window, cx: &App) -> Pixels {
-    type StyleSig = (u32, u32, u32, SharedString);
-    type HeightCache = (Option<StyleSig>, HashMap<(String, u32), Pixels>);
-    thread_local! {
-        static HEIGHTS: RefCell<HeightCache> = RefCell::new((None, HashMap::new()));
-    }
-    let size = theme::font(13.);
-    let sig = (
-        f32::from(size).to_bits(),
-        f32::from(window.rem_size()).to_bits(),
-        window.scale_factor().to_bits(),
-        cx.theme().font_family.clone(),
-    );
-    let width_bits = f32::from(width).to_bits();
-    if let Some(cached) = HEIGHTS.with(|cache| {
-        let mut cache = cache.borrow_mut();
-        if cache.0.as_ref() != Some(&sig) {
-            cache.0 = Some(sig.clone());
-            cache.1.clear();
-        }
-        cache
-            .1
-            .iter()
-            .find(|((name, w), _)| *w == width_bits && name == title)
-            .map(|(_, &height)| height)
-    }) {
-        return cached;
-    }
+/// Single-line row height (title + optional single-line model + reading),
+/// so narrowing the rail truncates cleanly without ever expanding row height.
+pub(super) fn row_height(has_model: bool, window: &Window) -> Pixels {
     let line_height = |size: Pixels| {
         window.pixel_snap(theme::line_height().to_pixels(size.into(), window.rem_size()))
     };
-    let title_line = line_height(size);
-    let run = theme::text_run(title, theme::LABEL_WEIGHT, cx);
-    let height = window
-        .text_system()
-        .shape_text(title.to_owned().into(), size, &[run], Some(width), None)
-        .map_or(title_line, |lines| {
-            lines.iter().map(|line| line.size(title_line).height).sum()
-        });
-    let result =
-        px(ROW_HEIGHT).max(height + line_height(theme::font(12.)) + px(2. * ROW_PADDING + 2.));
-    HEIGHTS.with(|cache| {
-        let mut cache = cache.borrow_mut();
-        if cache.1.len() >= 64 {
-            cache.1.clear();
-        }
-        cache.1.insert((title.to_owned(), width_bits), result);
-    });
-    result
+    let title_line = line_height(theme::font(13.));
+    let model_line = if has_model {
+        line_height(theme::font(11.))
+    } else {
+        px(0.)
+    };
+    let sub_line = line_height(theme::font(12.));
+    let min_h = if has_model { px(ROW_HEIGHT) } else { px(58.) };
+    min_h.max(title_line + model_line + sub_line + px(2. * ROW_PADDING + 2.))
 }
 
 #[derive(Clone)]
@@ -124,7 +88,7 @@ pub(in crate::frontend::pages::performance) fn available_devices(
         Device {
             id: "memory".into(),
             title: label("common.resource.memory"),
-            model: theme::memory(snapshot.system.mem_total as f64),
+            model: super::memory::memory_model(snapshot),
             color: p.memory,
             kind: "memory",
             index: 0,
@@ -403,6 +367,44 @@ impl Desktop {
             .map(|index| devices[index].stable.clone())
             .collect::<Vec<_>>();
         self.save_device_order(&keys);
+    }
+
+    /// The stable keys of the devices listed without their names.
+    pub(super) fn nameless_devices(&self) -> HashSet<String> {
+        self.prefs
+            .get::<Vec<String>>("performance.namelessDevices", Vec::new())
+            .into_iter()
+            .collect()
+    }
+
+    fn save_nameless_devices(&mut self, nameless: &HashSet<String>) {
+        let mut keys = nameless.iter().cloned().collect::<Vec<_>>();
+        keys.sort();
+        self.prefs.set("performance.namelessDevices", keys);
+    }
+
+    /// Shows a device's name in the list or leaves it out.
+    pub(in crate::frontend) fn set_device_name_hidden(&mut self, change: &Value) {
+        let Some(key) = change["key"].as_str() else {
+            return;
+        };
+        let mut nameless = self.nameless_devices();
+        let changed = if boolean(change, "hidden") {
+            nameless.insert(key.to_owned())
+        } else {
+            nameless.remove(key)
+        };
+        if changed {
+            self.save_nameless_devices(&nameless);
+        }
+        if let Some(menu) = change.get("menu") {
+            let items = if boolean(menu, "picker") {
+                self.device_picker_items()
+            } else {
+                self.device_menu_items(menu["target"].as_str(), false)
+            };
+            self.update_popup(items);
+        }
     }
 
     /// Which of `devices` the list shows.
@@ -949,7 +951,10 @@ impl Desktop {
             .zip(&presence)
             .map(|(device, presence)| {
                 if *presence > 0. {
-                    row_height(&device.title, title_width, window, cx)
+                    let trimmed = device.model.trim();
+                    let has_model =
+                        !trimmed.is_empty() && !trimmed.eq_ignore_ascii_case(device.title.trim());
+                    row_height(has_model, window)
                 } else {
                     px(0.)
                 }
@@ -1122,6 +1127,11 @@ impl Desktop {
                 )
             };
             let current = selected_index == index;
+            let model_line = {
+                let trimmed = device.model.trim();
+                (!trimmed.is_empty() && !trimmed.eq_ignore_ascii_case(device.title.trim()))
+                    .then(|| trimmed.to_owned())
+            };
             let text = div()
                 .w(title_width)
                 .flex_shrink_0()
@@ -1130,8 +1140,18 @@ impl Desktop {
                 .child(
                     div()
                         .font_weight(theme::LABEL_WEIGHT)
+                        .truncate()
                         .child(device.title.clone()),
                 )
+                .when_some(model_line, |d, model| {
+                    d.child(
+                        div()
+                            .text_size(theme::font(11.))
+                            .text_color(p.faint)
+                            .truncate()
+                            .child(model),
+                    )
+                })
                 .child(
                     div()
                         .text_size(theme::font(12.))

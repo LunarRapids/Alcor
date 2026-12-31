@@ -80,6 +80,7 @@ impl DesignerItemBlock {
 struct DesignerDrag {
     mod_id: String,
     mode: DesignerDragMode,
+    is_touch: bool,
     start_pointer: Point<Pixels>,
     start_scroll: Point<Pixels>,
     orig_x: u8,
@@ -94,6 +95,22 @@ struct DesignerDrag {
     target_h: u8,
     delta_x: f32,
     delta_y: f32,
+}
+
+fn is_fps_desk_module(m: &DeskModule) -> bool {
+    matches!(
+        &m.kind,
+        DeskModuleKind::Group { cat, .. } if cat.eq_ignore_ascii_case("fps")
+    ) || matches!(
+        &m.kind,
+        DeskModuleKind::Curve { metric } | DeskModuleKind::Kpi { metric }
+            if metric.eq_ignore_ascii_case("fps")
+                || metric.eq_ignore_ascii_case("fps_1p_low")
+                || metric.eq_ignore_ascii_case("fps_01p_low")
+                || metric.eq_ignore_ascii_case("fps_avg")
+                || metric.eq_ignore_ascii_case("frametime")
+                || metric.eq_ignore_ascii_case("rtss_api")
+    )
 }
 
 #[derive(Clone)]
@@ -156,6 +173,197 @@ fn strip_cat_icon_name(cat: &str) -> &'static str {
     }
 }
 
+/// Formats a real live local reading from the latest hardware snapshot, falling back
+/// smoothly to a clean sample value only when that sensor/reading is unavailable.
+pub(super) fn live_metric_reading(
+    snap: Option<&alcor_core::Snapshot>,
+    mk: &str,
+    clock_sec: bool,
+) -> String {
+    let base = mk.split_once(':').map_or(mk, |(b, _)| b);
+    let dev_idx: usize = mk
+        .split_once(':')
+        .and_then(|(_, rest)| rest.parse().ok())
+        .unwrap_or(0);
+    if base.eq_ignore_ascii_case("clock") {
+        let now_s = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        if let Ok(dt) = time::OffsetDateTime::from_unix_timestamp(now_s) {
+            let off = time::UtcOffset::local_offset_at(dt).unwrap_or(time::UtcOffset::UTC);
+            let l = dt.to_offset(off);
+            return if clock_sec {
+                format!("{:02}:{:02}:{:02}", l.hour(), l.minute(), l.second())
+            } else {
+                format!("{:02}:{:02}", l.hour(), l.minute())
+            };
+        }
+    }
+    if let Some(s) = snap {
+        let hw = &s.hardware;
+        let sys = &s.system;
+        match base {
+            "cpu" => return format!("{:.0}%", sys.cpu.clamp(0.0, 100.0)),
+            "cpuTemperature" => {
+                if let Some(t) = hw
+                    .cpu_sensors
+                    .as_ref()
+                    .and_then(|cs| cs.package_celsius.or(cs.control_celsius))
+                {
+                    return format!("{:.0} °C", t);
+                }
+            }
+            "cpuClock" => {
+                if let Some(mhz) = hw.cpu_mhz.filter(|&c| c > 0) {
+                    return format!("{:.2} GHz", mhz as f64 / 1000.0);
+                }
+            }
+            "cpuPower" => {
+                if let Some(w) = hw
+                    .cpu_sensors
+                    .as_ref()
+                    .and_then(|cs| cs.package_watts)
+                    .or(hw.power.package)
+                {
+                    return format!("{:.0} W", w);
+                }
+            }
+            "memory" => {
+                if sys.mem_total > 0 {
+                    let pct = (sys.mem_used as f64 / sys.mem_total as f64) * 100.0;
+                    return format!("{:.0}%", pct.clamp(0.0, 100.0));
+                }
+            }
+            "memoryUsed" => {
+                if sys.mem_used > 0 {
+                    return format!("{:.1} GB", sys.mem_used as f64 / (1024.0 * 1024.0 * 1024.0));
+                }
+            }
+            "memoryTemperature" => {
+                if let Some(t) = hw.memory_sensors.as_ref().and_then(|ms| ms.hottest_celsius()) {
+                    return format!("{:.0} °C", t);
+                }
+            }
+            "gpu" | "gpuTemperature" | "gpuHotspot" | "gpuMemoryTemperature" | "gpuMemory"
+            | "gpuClock" | "gpuPower" | "gpuFan" => {
+                if let Some(g) = hw.gpus.get(dev_idx).or_else(|| hw.gpus.first()) {
+                    match base {
+                        "gpu" => return format!("{:.0}%", g.util.clamp(0.0, 100.0)),
+                        "gpuTemperature" => {
+                            if let Some(t) = g.temperature {
+                                return format!("{:.0} °C", t);
+                            }
+                        }
+                        "gpuHotspot" => {
+                            if let Some(t) = g.details.as_deref().and_then(|d| d.hotspot_c) {
+                                return format!("▲ {:.0} °C", t);
+                            }
+                        }
+                        "gpuMemoryTemperature" => {
+                            if let Some(t) = g.details.as_deref().and_then(|d| d.memory_c) {
+                                return format!("◆ {:.0} °C", t);
+                            }
+                        }
+                        "gpuMemory" => {
+                            if g.dedicated_used > 0 {
+                                return format!(
+                                    "{:.1} GB",
+                                    g.dedicated_used as f64 / (1024.0 * 1024.0 * 1024.0)
+                                );
+                            }
+                        }
+                        "gpuClock" => {
+                            if let Some(c) = g.clock_mhz.filter(|&c| c > 0.0) {
+                                return format!("{:.0} MHz", c);
+                            }
+                        }
+                        "gpuPower" => {
+                            if let Some(w) = g.board_power.filter(|&w| w.is_finite() && w >= 0.0) {
+                                return format!("{:.0} W", w);
+                            }
+                        }
+                        "gpuFan" => {
+                            if let Some(rpm) = g.fan_rpm.filter(|&r| r > 0) {
+                                return format!("{rpm} RPM");
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            "disk" => {
+                let r: u64 = hw.disks.iter().filter_map(|d| d.read).sum();
+                let w: u64 = hw.disks.iter().filter_map(|d| d.write).sum();
+                return format!(
+                    "R {:.0} W {:.0} MB/s",
+                    r as f64 / 1_000_000.0,
+                    w as f64 / 1_000_000.0
+                );
+            }
+            "diskActive" => {
+                let act = hw
+                    .disks
+                    .iter()
+                    .filter_map(|d| d.active)
+                    .fold(0.0f32, f32::max);
+                return format!("{:.0}%", act.clamp(0.0, 100.0));
+            }
+            "diskTemperature" => {
+                if let Some(t) = hw
+                    .disks
+                    .iter()
+                    .filter_map(|d| d.temperature)
+                    .fold(None, |acc: Option<f32>, v| Some(acc.map_or(v, |a| a.max(v))))
+                {
+                    return format!("{:.0} °C", t);
+                }
+            }
+            "network" => {
+                let rx: u64 = hw.nics.iter().map(|n| n.rx).sum();
+                let tx: u64 = hw.nics.iter().map(|n| n.tx).sum();
+                return format!(
+                    "↓ {:.1} ↑ {:.1} MB/s",
+                    rx as f64 / 1_000_000.0,
+                    tx as f64 / 1_000_000.0
+                );
+            }
+            "boardFan" => {
+                if let Some(rpm) = hw
+                    .cpu_sensors
+                    .as_ref()
+                    .and_then(|cs| {
+                        cs.board_fans
+                            .iter()
+                            .map(|f| f.rpm)
+                            .filter(|&r| r.is_finite() && r > 0.0)
+                            .reduce(f32::max)
+                    })
+                {
+                    return format!("{:.0} RPM", rpm);
+                }
+            }
+            "battery" => {
+                if let Some(b) = hw.batteries.first() {
+                    return format!("{:.0}%", b.percent);
+                }
+            }
+            "batteryPower" => {
+                if let Some(mw) = hw.batteries.first().and_then(|b| b.rate) {
+                    return format!("{:.1} W", mw as f64 / 1000.0);
+                }
+            }
+            "batteryRemaining" => {
+                if let Some(secs) = hw.batteries.first().and_then(|b| b.remaining).filter(|&v| v > 0) {
+                    return format!("◷ {}:{:02}", secs / 3600, (secs % 3600) / 60);
+                }
+            }
+            _ => {}
+        }
+    }
+    strip_metric_sample(base, clock_sec).to_owned()
+}
+
 fn strip_metric_sample(mk: &str, clock_sec: bool) -> &'static str {
     match mk {
         "cpu" => "38%",
@@ -210,6 +418,7 @@ struct DeskDesignerSnapshot {
     rtss_avg: bool,
     rtss_api: bool,
     fps_order: Vec<String>,
+    minimal_mode: bool,
     minimal_form: MinimalLayoutForm,
     strip_groups: Vec<MinimalStripGroup>,
     strip_separator: bool,
@@ -333,6 +542,7 @@ fn count_group_rows(
             | Metric::GpuClock
             | Metric::GpuPower
             | Metric::GpuFan => "gpu",
+            Metric::Npu => "npu",
             Metric::Memory | Metric::MemoryUsed | Metric::MemoryTemperature => "memory",
             Metric::Disk | Metric::DiskActive | Metric::DiskTemperature => "disk",
             Metric::Network => "network",
@@ -395,21 +605,31 @@ type StripMetricBounds =
 #[derive(Clone)]
 pub(in crate::frontend) struct DeskDesignerState {
     pub modules: Vec<DeskModule>,
-    draft_metrics: Vec<Reading>,
-    draft_order: Vec<Metric>,
-    draft_show_fps: bool,
-    draft_show_low_fps: bool,
-    draft_rtss_frametime: bool,
-    draft_rtss_low_01: bool,
-    draft_rtss_avg: bool,
-    draft_rtss_api: bool,
-    draft_fps_order: Vec<String>,
+    /// Saved FPS modules hidden while Game Features are off; only re-preserved
+    /// on save if the user left the layout untouched (or reset to default).
+    hidden_fps_modules: Vec<DeskModule>,
+    hidden_fps_modules_anchor: Option<Vec<DeskModule>>,
+    /// Saved FPS strip group hidden while Game Features are off; only re-preserved
+    /// on save if the user left strip groups untouched (or reset to default).
+    hidden_fps_strip_group: Option<MinimalStripGroup>,
+    hidden_fps_strip_anchor: Option<Vec<MinimalStripGroup>>,
+    show_fps_modules: bool,
+    pub(in crate::frontend) draft_metrics: Vec<Reading>,
+    pub(in crate::frontend) draft_order: Vec<Metric>,
+    pub(in crate::frontend) draft_show_fps: bool,
+    pub(in crate::frontend) draft_show_low_fps: bool,
+    pub(in crate::frontend) draft_rtss_frametime: bool,
+    pub(in crate::frontend) draft_rtss_low_01: bool,
+    pub(in crate::frontend) draft_rtss_avg: bool,
+    pub(in crate::frontend) draft_rtss_api: bool,
+    pub(in crate::frontend) draft_fps_order: Vec<String>,
     expanded_group: Option<String>,
     collapsed_palette_cats: std::collections::HashSet<String>,
     gpu_keys: Vec<String>,
     main_gpu_key: String,
     initial: DeskDesignerSnapshot,
     undo_stack: Vec<DeskDesignerSnapshot>,
+    redo_stack: Vec<DeskDesignerSnapshot>,
     pub palette_tab: DesignerPaletteTab,
     drag: Option<DesignerDrag>,
     next_id: usize,
@@ -426,17 +646,20 @@ pub(in crate::frontend) struct DeskDesignerState {
     /// Canvas zoom factor (`0.5..=1.5`, default `1.0`).
     zoom: f32,
     /// True when opened while Desktop Monitor is in Minimal Mode.
-    minimal_mode: bool,
-    minimal_form: MinimalLayoutForm,
-    strip_groups: Vec<MinimalStripGroup>,
-    strip_separator: bool,
-    draft_clock_show_seconds: bool,
+    pub(in crate::frontend) minimal_mode: bool,
+    pub(in crate::frontend) minimal_form: MinimalLayoutForm,
+    pub(in crate::frontend) strip_groups: Vec<MinimalStripGroup>,
+    pub(in crate::frontend) strip_separator: bool,
+    pub(in crate::frontend) draft_clock_show_seconds: bool,
     strip_selected_idx: usize,
     strip_expanded_cat: Option<String>,
     strip_tile_bounds: StripTileBounds,
     strip_metric_bounds: StripMetricBounds,
     strip_group_drag: Option<StripGroupLiveDrag>,
     strip_metric_drag: Option<StripMetricLiveDrag>,
+    embedded_origin: std::rc::Rc<std::cell::Cell<(f32, f32)>>,
+    live_rev: std::cell::Cell<u64>,
+    last_synced_rev: u64,
 }
 
 impl DeskDesignerState {
@@ -461,11 +684,13 @@ impl DeskDesignerState {
         strip_groups: Vec<MinimalStripGroup>,
         strip_separator: bool,
         draft_clock_show_seconds: bool,
+        show_fps_modules: bool,
     ) -> Self {
-        let mut modules = if initial_mods.is_empty() {
-            desk_template_modules("classic")
-        } else {
+        let from_saved = !initial_mods.is_empty();
+        let mut modules = if from_saved {
             initial_mods.to_vec()
+        } else {
+            desk_template_modules("classic")
         };
         let main_gpu_idx = gpu_keys
             .iter()
@@ -501,6 +726,18 @@ impl DeskDesignerState {
             }
         }
         sanitize_desk_modules(&mut modules);
+        let mut hidden_fps_modules = Vec::new();
+        if !show_fps_modules {
+            let mut visible = Vec::with_capacity(modules.len());
+            for m in modules {
+                if is_fps_desk_module(&m) {
+                    hidden_fps_modules.push(m);
+                } else {
+                    visible.push(m);
+                }
+            }
+            modules = visible;
+        }
         enforce_desk_group_min_sizes(&mut modules, |cat| {
             count_group_rows(
                 cat,
@@ -516,6 +753,8 @@ impl DeskDesignerState {
                 &main_gpu_key,
             )
         });
+        let hidden_fps_modules_anchor =
+            (!hidden_fps_modules.is_empty()).then(|| modules.clone());
         let draft_fps_order = normalize_fps_order(&draft_fps_order);
         let next_id = modules.len() + 10;
         let mut strip_groups = if strip_groups.is_empty() {
@@ -553,6 +792,20 @@ impl DeskDesignerState {
                 }
             }
         }
+        let mut hidden_fps_strip_group = None;
+        if !show_fps_modules {
+            let mut visible_strip = Vec::with_capacity(strip_groups.len());
+            for g in strip_groups {
+                if g.cat.eq_ignore_ascii_case("fps") {
+                    hidden_fps_strip_group = Some(g);
+                } else {
+                    visible_strip.push(g);
+                }
+            }
+            strip_groups = visible_strip;
+        }
+        let hidden_fps_strip_anchor =
+            hidden_fps_strip_group.is_some().then(|| strip_groups.clone());
         let strip_expanded_cat = strip_groups.first().map(|g| g.cat.clone());
         let initial = DeskDesignerSnapshot {
             modules: modules.clone(),
@@ -565,6 +818,7 @@ impl DeskDesignerState {
             rtss_avg: draft_rtss_avg,
             rtss_api: draft_rtss_api,
             fps_order: draft_fps_order.clone(),
+            minimal_mode,
             minimal_form,
             strip_groups: strip_groups.clone(),
             strip_separator,
@@ -573,6 +827,11 @@ impl DeskDesignerState {
         set_designer_dirty(false);
         Self {
             modules,
+            hidden_fps_modules,
+            hidden_fps_modules_anchor,
+            hidden_fps_strip_group,
+            hidden_fps_strip_anchor,
+            show_fps_modules,
             draft_metrics,
             draft_order,
             draft_show_fps,
@@ -588,6 +847,7 @@ impl DeskDesignerState {
             main_gpu_key,
             initial,
             undo_stack: Vec::new(),
+            redo_stack: Vec::new(),
             palette_tab: DesignerPaletteTab::Curve,
             drag: None,
             next_id,
@@ -613,6 +873,9 @@ impl DeskDesignerState {
             strip_metric_bounds: std::rc::Rc::new(std::cell::RefCell::new(Vec::new())),
             strip_group_drag: None,
             strip_metric_drag: None,
+            embedded_origin: std::rc::Rc::new(std::cell::Cell::new((0.0, 0.0))),
+            live_rev: std::cell::Cell::new(0),
+            last_synced_rev: 0,
         }
     }
 
@@ -628,6 +891,7 @@ impl DeskDesignerState {
             rtss_avg: self.draft_rtss_avg,
             rtss_api: self.draft_rtss_api,
             fps_order: self.draft_fps_order.clone(),
+            minimal_mode: self.minimal_mode,
             minimal_form: self.minimal_form,
             strip_groups: self.strip_groups.clone(),
             strip_separator: self.strip_separator,
@@ -682,26 +946,33 @@ impl DeskDesignerState {
             self.undo_stack.remove(0);
         }
         self.undo_stack.push(snap);
+        self.redo_stack.clear();
     }
 
-    fn undo(&mut self) -> bool {
-        let Some(prev) = self.undo_stack.pop() else {
-            return false;
-        };
-        self.modules = prev.modules;
-        self.draft_metrics = prev.metrics;
-        self.draft_order = prev.order;
-        self.draft_show_fps = prev.show_fps;
-        self.draft_show_low_fps = prev.show_low_fps;
-        self.draft_rtss_frametime = prev.rtss_frametime;
-        self.draft_rtss_low_01 = prev.rtss_low_01;
-        self.draft_rtss_avg = prev.rtss_avg;
-        self.draft_rtss_api = prev.rtss_api;
-        self.draft_fps_order = prev.fps_order;
-        self.minimal_form = prev.minimal_form;
-        self.strip_groups = prev.strip_groups;
-        self.strip_separator = prev.strip_separator;
-        self.draft_clock_show_seconds = prev.clock_show_seconds;
+    pub(in crate::frontend) fn can_undo(&self) -> bool {
+        !self.undo_stack.is_empty()
+    }
+
+    pub(in crate::frontend) fn can_redo(&self) -> bool {
+        !self.redo_stack.is_empty()
+    }
+
+    fn apply_snapshot(&mut self, snap: DeskDesignerSnapshot) {
+        self.modules = snap.modules;
+        self.draft_metrics = snap.metrics;
+        self.draft_order = snap.order;
+        self.draft_show_fps = snap.show_fps;
+        self.draft_show_low_fps = snap.show_low_fps;
+        self.draft_rtss_frametime = snap.rtss_frametime;
+        self.draft_rtss_low_01 = snap.rtss_low_01;
+        self.draft_rtss_avg = snap.rtss_avg;
+        self.draft_rtss_api = snap.rtss_api;
+        self.draft_fps_order = snap.fps_order;
+        self.minimal_mode = snap.minimal_mode;
+        self.minimal_form = snap.minimal_form;
+        self.strip_groups = snap.strip_groups;
+        self.strip_separator = snap.strip_separator;
+        self.draft_clock_show_seconds = snap.clock_show_seconds;
         if self.strip_selected_idx >= self.strip_groups.len() {
             self.strip_selected_idx = self.strip_groups.len().saturating_sub(1);
         }
@@ -709,6 +980,31 @@ impl DeskDesignerState {
         self.strip_group_drag = None;
         self.strip_metric_drag = None;
         self.sync_dirty();
+    }
+
+    fn undo(&mut self) -> bool {
+        let Some(prev) = self.undo_stack.pop() else {
+            return false;
+        };
+        let cur = self.snapshot();
+        if self.redo_stack.len() >= 30 {
+            self.redo_stack.remove(0);
+        }
+        self.redo_stack.push(cur);
+        self.apply_snapshot(prev);
+        true
+    }
+
+    fn redo(&mut self) -> bool {
+        let Some(next) = self.redo_stack.pop() else {
+            return false;
+        };
+        let cur = self.snapshot();
+        if self.undo_stack.len() >= 30 {
+            self.undo_stack.remove(0);
+        }
+        self.undo_stack.push(cur);
+        self.apply_snapshot(next);
         true
     }
 
@@ -716,8 +1012,39 @@ impl DeskDesignerState {
         self.snapshot() != self.initial
     }
 
+    pub(in crate::frontend) fn dismiss_modals(&mut self) -> bool {
+        if self.save_as_open || self.confirm_discard {
+            self.save_as_open = false;
+            self.save_as_input = None;
+            self.save_as_error = None;
+            self.confirm_discard = false;
+            true
+        } else {
+            false
+        }
+    }
+
     fn sync_dirty(&self) {
         set_designer_dirty(self.is_dirty());
+        self.live_rev.set(self.live_rev.get().wrapping_add(1));
+    }
+
+    pub(in crate::frontend) fn take_live_sync_needed(&mut self) -> bool {
+        let rev = self.live_rev.get();
+        if rev != self.last_synced_rev {
+            self.last_synced_rev = rev;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn push_undo_snapshot(&mut self, snap: DeskDesignerSnapshot) {
+        if self.undo_stack.len() >= 30 {
+            self.undo_stack.remove(0);
+        }
+        self.undo_stack.push(snap);
+        self.redo_stack.clear();
     }
 }
 
@@ -1223,6 +1550,25 @@ impl Desktop {
     }
 
     /// Opens the dedicated Bento Layout Designer panel. Always allowed; if the
+    /// Ensures the designer state is initialized for embedded editing inside the
+    /// standalone Monitor Editor window (and re-syncs when mode changes cleanly).
+    pub(in crate::frontend) fn ensure_desk_designer_open(&mut self, cx: &mut Context<Self>) {
+        let a = &self.held.settings.alcor;
+        let show_fps = a.game_features_enabled;
+        let needs_init = match self.monitors.desk_designer.as_ref() {
+            None => true,
+            Some(ds) => {
+                !ds.is_dirty()
+                    && (ds.minimal_mode != a.desktop_minimal_mode
+                        || ds.minimal_form != a.desktop_minimal_form
+                        || ds.show_fps_modules != show_fps)
+            }
+        };
+        if needs_init {
+            self.open_desk_designer(cx);
+        }
+    }
+
     /// Desktop Monitor floating window is currently running, it pauses cleanly
     /// while the designer is open and restores automatically on close/save.
     pub(in crate::frontend) fn open_desk_designer(&mut self, cx: &mut Context<Self>) {
@@ -1286,13 +1632,14 @@ impl Desktop {
             a.desktop_minimal_strip_groups.clone(),
             a.desktop_minimal_strip_separator,
             a.desktop_clock_show_seconds,
+            a.game_features_enabled,
         );
         self.monitors.desk_designer = Some(state);
         self.sync_monitors(None, cx);
         cx.notify();
     }
 
-    fn open_designer_save_as(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(in crate::frontend) fn open_designer_save_as(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let input = cx.new(|cx| InputState::new(window, cx));
         input.update(cx, |s, cx| s.focus(window, cx));
         cx.subscribe_in(
@@ -1312,6 +1659,7 @@ impl Desktop {
             ds.save_as_input = Some(input);
             ds.save_as_error = None;
         }
+        self.notify_editor(cx);
         cx.notify();
     }
 
@@ -1342,6 +1690,7 @@ impl Desktop {
         });
 
         let mut test_settings = self.held.settings.settings.clone();
+        test_settings.alcor.desktop_minimal_mode = is_minimal;
         let save_res = if is_minimal {
             test_settings.alcor.desktop_minimal_form = min_form;
             test_settings.alcor.desktop_minimal_modules = candidate_mods;
@@ -1381,6 +1730,10 @@ impl Desktop {
                         window,
                         cx,
                     );
+                    if self.editor.desktop_window().is_some() {
+                        self.open_desk_designer(cx);
+                        self.mark_editor_saved(crate::frontend::monitors::Monitor::Desktop);
+                    }
                     self.finish_designer_pending(pending, window, cx);
                 }
             }
@@ -1388,22 +1741,37 @@ impl Desktop {
                 if let Some(ds) = self.monitors.desk_designer.as_mut() {
                     ds.save_as_error = Some(label("components.alcor.presets.errEmpty"));
                 }
+                self.notify_editor(cx);
                 cx.notify();
             }
             Err(_) => {
                 if let Some(ds) = self.monitors.desk_designer.as_mut() {
                     ds.save_as_error = Some(label("components.alcor.presets.errDuplicate"));
                 }
+                self.notify_editor(cx);
                 cx.notify();
             }
         }
     }
 
-    /// Undoes the most recent layout or metric edit (`Ctrl+Z` or Undo button).
+    /// Undoes the most recent layout or metric edit (`Ctrl+Z` or top-right Undo).
     pub(in crate::frontend) fn undo_desk_designer(&mut self, cx: &mut Context<Self>) {
         if let Some(ds) = self.monitors.desk_designer.as_mut()
             && ds.undo()
         {
+            self.sync_desk_monitor(cx);
+            self.notify_editor(cx);
+            cx.notify();
+        }
+    }
+
+    /// Redoes the most recently undone layout or metric edit (`Ctrl+Y` or top-right Redo).
+    pub(in crate::frontend) fn redo_desk_designer(&mut self, cx: &mut Context<Self>) {
+        if let Some(ds) = self.monitors.desk_designer.as_mut()
+            && ds.redo()
+        {
+            self.sync_desk_monitor(cx);
+            self.notify_editor(cx);
             cx.notify();
         }
     }
@@ -1548,11 +1916,129 @@ impl Desktop {
         }
     }
 
+    fn update_bento_drag(
+        &mut self,
+        pos: Point<Pixels>,
+        step_x: f32,
+        step_y: f32,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(ds) = self.monitors.desk_designer.as_mut() else {
+            return;
+        };
+        if ds.drag.is_none() {
+            return;
+        }
+        // Auto-scroll canvas when dragging near any of the 4 viewport edges.
+        let vp = ds.canvas_scroll.bounds();
+        if vp.size.width > px(0.) && vp.size.height > px(0.) {
+            let edge = px(38.);
+            let nudge = px(18.);
+            let cur = ds.canvas_scroll.offset();
+            let max_off = ds.canvas_scroll.max_offset();
+            let mut next = cur;
+            if pos.x > vp.right() - edge {
+                next.x = (next.x - nudge).max(-max_off.x);
+            } else if pos.x < vp.left() + edge {
+                next.x = (next.x + nudge).min(px(0.));
+            }
+            if pos.y > vp.bottom() - edge {
+                next.y = (next.y - nudge).max(-max_off.y);
+            } else if pos.y < vp.top() + edge {
+                next.y = (next.y + nudge).min(px(0.));
+            }
+            if next != cur {
+                ds.canvas_scroll.set_offset(next);
+            }
+        }
+        let cur_scroll = ds.canvas_scroll.offset();
+        let Some(drag) = ds.drag.as_mut() else {
+            return;
+        };
+        let dx = f32::from((pos.x - drag.start_pointer.x) - (cur_scroll.x - drag.start_scroll.x));
+        let dy = f32::from((pos.y - drag.start_pointer.y) - (cur_scroll.y - drag.start_scroll.y));
+        drag.delta_x = dx;
+        drag.delta_y = dy;
+        match drag.mode {
+            DesignerDragMode::Move => {
+                let raw_x = drag.orig_x as f32 + dx / step_x;
+                let raw_y = drag.orig_y as f32 + dy / step_y;
+                let max_x = DESK_GRID_MAX_COLS.saturating_sub(drag.orig_w) as f32;
+                let max_y = DESK_GRID_MAX_ROWS.saturating_sub(drag.orig_h) as f32;
+                drag.target_x = raw_x.round().clamp(0.0, max_x) as u8;
+                drag.target_y = raw_y.round().clamp(0.0, max_y) as u8;
+            }
+            DesignerDragMode::Resize => {
+                let raw_w = drag.orig_w as f32 + dx / step_x;
+                let raw_h = drag.orig_h as f32 + dy / step_y;
+                let max_w = DESK_GRID_MAX_COLS
+                    .saturating_sub(drag.orig_x)
+                    .min(DESK_GRID_MAX_W)
+                    .max(drag.min_w) as f32;
+                let max_h = DESK_GRID_MAX_ROWS
+                    .saturating_sub(drag.orig_y)
+                    .min(DESK_GRID_MAX_H)
+                    .max(drag.min_h) as f32;
+                drag.target_w = raw_w.round().clamp(drag.min_w as f32, max_w) as u8;
+                drag.target_h = raw_h.round().clamp(drag.min_h as f32, max_h) as u8;
+            }
+        }
+        cx.notify();
+    }
+
+    fn commit_bento_drag(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(ds) = self.monitors.desk_designer.as_mut() else {
+            return false;
+        };
+        let Some(drag) = ds.drag.take() else {
+            return false;
+        };
+        let moved = drag.target_x != drag.orig_x
+            || drag.target_y != drag.orig_y
+            || drag.target_w != drag.orig_w
+            || drag.target_h != drag.orig_h;
+        if moved {
+            ds.push_undo();
+            if let Some(m) = ds.modules.iter_mut().find(|m| m.id == drag.mod_id) {
+                m.x = drag.target_x;
+                m.y = drag.target_y;
+                m.w = drag.target_w;
+                m.h = drag.target_h;
+            }
+            resolve_desk_collisions(&mut ds.modules, Some(&drag.mod_id));
+            ds.sync_dirty();
+        }
+        cx.notify();
+        true
+    }
+
+    fn cancel_bento_drag(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(ds) = self.monitors.desk_designer.as_mut() else {
+            return false;
+        };
+        if ds.drag.take().is_some() {
+            cx.notify();
+            return true;
+        }
+        false
+    }
+
     fn commit_desk_designer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.commit_desk_designer_ex(false, window, cx);
+    }
+
+    pub(in crate::frontend) fn commit_desk_designer_ex(
+        &mut self,
+        keep_open: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let rtss_live = self.designer_rtss_live();
         if let Some(mut ds) = self.monitors.desk_designer.take() {
             set_designer_dirty(false);
             let pending = ds.pending.take();
+            let saved_zoom = ds.zoom;
+            let saved_tab = ds.palette_tab;
             sanitize_desk_modules(&mut ds.modules);
             enforce_desk_group_min_sizes(&mut ds.modules, |cat| {
                 count_group_rows(
@@ -1569,10 +2055,27 @@ impl Desktop {
                     &ds.main_gpu_key,
                 )
             });
-            let next_mods = ds.modules;
+            let mut next_mods = ds.modules;
+            if !ds.hidden_fps_modules.is_empty()
+                && ds
+                    .hidden_fps_modules_anchor
+                    .as_ref()
+                    .is_some_and(|anchor| anchor == &next_mods)
+            {
+                next_mods.extend(ds.hidden_fps_modules);
+                resolve_desk_collisions(&mut next_mods, None);
+            }
             let is_minimal = ds.minimal_mode;
             let min_form = ds.minimal_form;
-            let strip_groups = ds.strip_groups;
+            let mut strip_groups = ds.strip_groups;
+            if let Some(hidden_fps_strip) = ds.hidden_fps_strip_group
+                && ds
+                    .hidden_fps_strip_anchor
+                    .as_ref()
+                    .is_some_and(|anchor| anchor == &strip_groups)
+            {
+                strip_groups.push(hidden_fps_strip);
+            }
             let strip_sep = ds.strip_separator;
             let show_fps = ds.draft_show_fps;
             let show_low_fps = ds.draft_show_low_fps;
@@ -1587,6 +2090,7 @@ impl Desktop {
             let next_order = ds.draft_order;
             self.send_alcor_update(
                 move |a| {
+                    a.desktop_minimal_mode = is_minimal;
                     if is_minimal {
                         a.desktop_minimal_modules = next_mods;
                         a.desktop_minimal_form = min_form;
@@ -1618,6 +2122,13 @@ impl Desktop {
                 window,
                 cx,
             );
+            if keep_open {
+                self.open_desk_designer(cx);
+                if let Some(reopened) = self.monitors.desk_designer.as_mut() {
+                    reopened.zoom = saved_zoom;
+                    reopened.palette_tab = saved_tab;
+                }
+            }
             self.finish_designer_pending(pending, window, cx);
         }
     }
@@ -1635,6 +2146,25 @@ impl Desktop {
     /// Renders the full-window Bento Layout Designer overlay when open.
     pub(in crate::frontend) fn desk_designer_overlay(
         &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        self.desk_designer_render(false, window, cx)
+    }
+
+    /// Renders the real Bento / Minimal Grid / Minimal Strip Designer embedded
+    /// directly inside the standalone Monitor Editor window (no modal scrim).
+    pub(in crate::frontend) fn desk_designer_embedded(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        self.desk_designer_render(true, window, cx)
+    }
+
+    fn desk_designer_render(
+        &self,
+        embedded: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
@@ -1701,11 +2231,14 @@ impl Desktop {
         } else {
             hsla(220. / 360., 0.20, 0.35, 0.09)
         };
+        let show_fps_cards = self.held.settings.alcor.game_features_enabled;
         let dragging_id = state.drag.as_ref().map(|d| d.mod_id.as_str());
         for r in 0..visible_rows {
             for c in 0..visible_cols {
                 let covered = state.modules.iter().any(|m| {
-                    if dragging_id == Some(m.id.as_str()) {
+                    if dragging_id == Some(m.id.as_str())
+                        || (!show_fps_cards && is_fps_desk_module(m))
+                    {
                         return false;
                     }
                     c >= m.x && c < m.x.saturating_add(m.w) && r >= m.y && r < m.y.saturating_add(m.h)
@@ -1752,6 +2285,7 @@ impl Desktop {
         let mod_cards: Vec<AnyElement> = state
             .modules
             .iter()
+            .filter(|m| show_fps_cards || !is_fps_desk_module(m))
             .map(|m| {
                 let dragging_this = state.drag.as_ref().filter(|d| d.mod_id == m.id);
                 let base_x = m.x as f32 * step_x;
@@ -1954,14 +2488,12 @@ impl Desktop {
                         }
                     }
                     DeskModuleKind::Kpi { metric } => {
-                        let (_, _, unit) = designer_metric_info(metric);
-                        let sample = if metric.eq_ignore_ascii_case("clock")
-                            && state.draft_clock_show_seconds
-                        {
-                            "14:32:08".into()
-                        } else {
-                            designer_kpi_sample(metric, unit)
-                        };
+                        let (_, _, _unit) = designer_metric_info(metric);
+                        let sample = live_metric_reading(
+                            self.snapshot.as_deref(),
+                            metric,
+                            state.draft_clock_show_seconds,
+                        );
                         div()
                             .flex_1()
                             .pr(px(14.))
@@ -2066,6 +2598,12 @@ impl Desktop {
                         .into_any_element()
                 });
 
+                let id_move_touch = m.id.clone();
+                let id_resize_touch = m.id.clone();
+                let has_cols_pill = group_cols.is_some();
+                let touch_owner_card = cx.entity().downgrade();
+                let touch_owner_rsz = cx.entity().downgrade();
+
                 div()
                     .id(SharedString::from(format!("designer-mod-{}", m.id)))
                     .absolute()
@@ -2099,6 +2637,7 @@ impl Desktop {
                                 ds.drag = Some(DesignerDrag {
                                     mod_id: id_move.clone(),
                                     mode: DesignerDragMode::Move,
+                                    is_touch: false,
                                     start_pointer: ev.position,
                                     start_scroll,
                                     orig_x: mx,
@@ -2220,18 +2759,20 @@ impl Desktop {
                                 }),
                             ),
                     )
-                    // Subtle resize corner grip (bottom-right)
+                    // Subtle resize corner grip (bottom-right, mouse + touch)
                     .child(
                         div()
                             .id(SharedString::from(format!("designer-rsz-{}", m.id)))
                             .absolute()
-                            .bottom(px(2.))
-                            .right(px(3.))
-                            .size(px(15.))
+                            .bottom(px(1.))
+                            .right(px(2.))
+                            .size(px(20.))
                             .rounded(px(4.))
                             .flex()
-                            .items_center()
-                            .justify_center()
+                            .items_end()
+                            .justify_end()
+                            .pb(px(1.))
+                            .pr(px(2.))
                             .text_size(px(9.))
                             .text_color(p.muted.opacity(0.55))
                             .hover(move |s| s.text_color(p.accent))
@@ -2246,6 +2787,7 @@ impl Desktop {
                                         ds.drag = Some(DesignerDrag {
                                             mod_id: id_resize.clone(),
                                             mode: DesignerDragMode::Resize,
+                                            is_touch: false,
                                             start_pointer: ev.position,
                                             start_scroll,
                                             orig_x: mx,
@@ -2264,7 +2806,148 @@ impl Desktop {
                                         cx.notify();
                                     }
                                 }),
+                            )
+                            .child(
+                                canvas(
+                                    |bounds, _, _| bounds,
+                                    move |bounds, _, window, _| {
+                                        let owner = touch_owner_rsz.clone();
+                                        let id_t = id_resize_touch.clone();
+                                        window.on_mouse_event(
+                                            move |ev: &TouchDragEvent, phase, window, cx| {
+                                                if phase == DispatchPhase::Bubble
+                                                    && ev.phase == TouchPhase::Started
+                                                    && !window.default_prevented()
+                                                    && bounds.contains(&ev.position)
+                                                {
+                                                    let mut claimed = false;
+                                                    let _ = owner.update(cx, |this, cx| {
+                                                        if let Some(ds) =
+                                                            this.monitors.desk_designer.as_mut()
+                                                        {
+                                                            let vp = ds.canvas_scroll.bounds();
+                                                            if vp.size.width > px(0.)
+                                                                && !vp.contains(&ev.position)
+                                                            {
+                                                                return;
+                                                            }
+                                                            let start_scroll =
+                                                                ds.canvas_scroll.offset();
+                                                            ds.drag = Some(DesignerDrag {
+                                                                mod_id: id_t.clone(),
+                                                                mode: DesignerDragMode::Resize,
+                                                                is_touch: true,
+                                                                start_pointer: ev.position,
+                                                                start_scroll,
+                                                                orig_x: mx,
+                                                                orig_y: my,
+                                                                orig_w: mw,
+                                                                orig_h: mh,
+                                                                min_w: mod_min_w,
+                                                                min_h: mod_min_h,
+                                                                target_x: mx,
+                                                                target_y: my,
+                                                                target_w: mw,
+                                                                target_h: mh,
+                                                                delta_x: 0.0,
+                                                                delta_y: 0.0,
+                                                            });
+                                                            claimed = true;
+                                                            cx.notify();
+                                                        }
+                                                    });
+                                                    if claimed {
+                                                        window.prevent_default();
+                                                        cx.stop_propagation();
+                                                    }
+                                                }
+                                            },
+                                        );
+                                    },
+                                )
+                                .absolute()
+                                .inset_0(),
                             ),
+                    )
+                    // Top-layer coordinate-based touch drag detector for Bento card body
+                    // (uses bounds.contains without a blocking hitbox so child clicks stay intact)
+                    .child(
+                        canvas(
+                            |bounds, _, _| bounds,
+                            move |bounds, _, window, _| {
+                                let owner = touch_owner_card.clone();
+                                let id_t = id_move_touch.clone();
+                                window.on_mouse_event(
+                                    move |ev: &TouchDragEvent, phase, window, cx| {
+                                        if phase == DispatchPhase::Bubble
+                                            && ev.phase == TouchPhase::Started
+                                            && !window.default_prevented()
+                                            && bounds.contains(&ev.position)
+                                        {
+                                            let px_x = f32::from(ev.position.x);
+                                            let px_y = f32::from(ev.position.y);
+                                            let right = f32::from(bounds.right());
+                                            let top_b = f32::from(bounds.top());
+                                            let bottom = f32::from(bounds.bottom());
+                                            // Leave top-right delete/cols controls and bottom-right resize grip untouched.
+                                            if px_x >= right - 26.0 && px_y <= top_b + 26.0 {
+                                                return;
+                                            }
+                                            if has_cols_pill
+                                                && px_x >= right - 72.0
+                                                && px_y <= top_b + 26.0
+                                            {
+                                                return;
+                                            }
+                                            if px_x >= right - 24.0 && px_y >= bottom - 24.0 {
+                                                return;
+                                            }
+                                            let mut claimed = false;
+                                            let _ = owner.update(cx, |this, cx| {
+                                                if let Some(ds) =
+                                                    this.monitors.desk_designer.as_mut()
+                                                {
+                                                    let vp = ds.canvas_scroll.bounds();
+                                                    if vp.size.width > px(0.)
+                                                        && !vp.contains(&ev.position)
+                                                    {
+                                                        return;
+                                                    }
+                                                    let start_scroll = ds.canvas_scroll.offset();
+                                                    ds.drag = Some(DesignerDrag {
+                                                        mod_id: id_t.clone(),
+                                                        mode: DesignerDragMode::Move,
+                                                        is_touch: true,
+                                                        start_pointer: ev.position,
+                                                        start_scroll,
+                                                        orig_x: mx,
+                                                        orig_y: my,
+                                                        orig_w: mw,
+                                                        orig_h: mh,
+                                                        min_w: mod_min_w,
+                                                        min_h: mod_min_h,
+                                                        target_x: mx,
+                                                        target_y: my,
+                                                        target_w: mw,
+                                                        target_h: mh,
+                                                        delta_x: 0.0,
+                                                        delta_y: 0.0,
+                                                    });
+                                                    claimed = true;
+                                                    cx.notify();
+                                                }
+                                            });
+                                            if claimed {
+                                                window.prevent_default();
+                                                cx.stop_propagation();
+                                            }
+                                        }
+                                    },
+                                );
+                            },
+                        )
+                        .absolute()
+                        .inset_0(),
                     )
                     .into_any_element()
             })
@@ -2349,11 +3032,13 @@ impl Desktop {
                     label("components.metrics.group.network"),
                     String::new(),
                 ));
-                dynamic_groups.push((
-                    "fps".to_string(),
-                    label("components.metrics.fpsGroup"),
-                    String::new(),
-                ));
+                if self.held.settings.alcor.game_features_enabled {
+                    dynamic_groups.push((
+                        "fps".to_string(),
+                        label("components.metrics.fpsGroup"),
+                        String::new(),
+                    ));
+                }
                 let has_checked_bat = state.draft_metrics.iter().any(|r| {
                     matches!(
                         r.metric,
@@ -2690,10 +3375,15 @@ impl Desktop {
                                 }
                                 let total_m = row.metrics.len();
                                 let can_reorder = row_idx == 0 && total_m > 1;
+                                let positions = crate::frontend::monitors::DeviceOrder::saved(
+                                    &state.draft_order,
+                                    &state.draft_metrics,
+                                );
                                 for (m_idx, &metric) in row.metrics.iter().enumerate() {
                                     let (_, on, next_texts) = self.toggled(
                                         &state.draft_metrics,
                                         &state.draft_order,
+                                        &positions,
                                         row,
                                         metric,
                                     );
@@ -3042,12 +3732,14 @@ impl Desktop {
                     label("components.metrics.group.network"),
                     None,
                 ));
-                sections.push((
-                    "fps".to_string(),
-                    "fps".to_string(),
-                    label("components.metrics.fpsGroup"),
-                    None,
-                ));
+                if self.held.settings.alcor.game_features_enabled {
+                    sections.push((
+                        "fps".to_string(),
+                        "fps".to_string(),
+                        label("components.metrics.fpsGroup"),
+                        None,
+                    ));
+                }
                 if has_battery {
                     sections.push((
                         "battery".to_string(),
@@ -3348,18 +4040,140 @@ impl Desktop {
         };
 
         let is_dragging = state.drag.is_some();
+        let dirty = state.is_dirty();
+
+        let mode_switcher: Option<AnyElement> = embedded.then(|| {
+            let cur_idx = if !state.minimal_mode {
+                0usize
+            } else if state.minimal_form == MinimalLayoutForm::Grid {
+                1usize
+            } else {
+                2usize
+            };
+            let modes = [
+                (0usize, label("components.alcor.minimal.styleStandard")),
+                (1usize, label("components.alcor.minimal.styleGrid")),
+                (2usize, label("components.alcor.minimal.styleStrip")),
+            ];
+            div()
+                .flex()
+                .items_center()
+                .p(px(2.))
+                .gap(px(2.))
+                .rounded(px(7.))
+                .bg(p.layer_strong)
+                .border_1()
+                .border_color(p.stroke)
+                .children(modes.into_iter().map(|(idx, text)| {
+                    let sel = idx == cur_idx;
+                    div()
+                        .id(SharedString::from(format!("designer-emb-mode-{idx}")))
+                        .px(px(11.))
+                        .py(px(4.))
+                        .rounded(px(5.))
+                        .border_1()
+                        .border_color(if sel {
+                            p.accent
+                        } else {
+                            hsla(0., 0., 0., 0.)
+                        })
+                        .bg(if sel {
+                            p.accent.opacity(if dark_app { 0.24 } else { 0.14 })
+                        } else {
+                            hsla(0., 0., 0., 0.)
+                        })
+                        .text_size(theme::font(12.))
+                        .font_weight(if sel {
+                            FontWeight::SEMIBOLD
+                        } else {
+                            FontWeight::NORMAL
+                        })
+                        .text_color(if sel { p.accent } else { p.muted })
+                        .cursor_pointer()
+                        .hover(move |s| {
+                            if sel {
+                                s
+                            } else {
+                                s.bg(p.hover).text_color(p.ink)
+                            }
+                        })
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if idx == cur_idx {
+                                return;
+                            }
+                            let (min_mode, min_form) = match idx {
+                                0 => (false, MinimalLayoutForm::Grid),
+                                1 => (true, MinimalLayoutForm::Grid),
+                                _ => (true, MinimalLayoutForm::Strip),
+                            };
+                            let fallback_mods = if min_mode {
+                                this.held.settings.alcor.desktop_minimal_modules.clone()
+                            } else {
+                                this.held.settings.alcor.desktop_modules.clone()
+                            };
+                            if let Some(ds) = this.monitors.desk_designer.as_mut() {
+                                ds.push_undo();
+                                let switching_minimal = ds.minimal_mode != min_mode;
+                                ds.minimal_mode = min_mode;
+                                if min_mode {
+                                    ds.minimal_form = min_form;
+                                }
+                                if switching_minimal {
+                                    ds.modules = if fallback_mods.is_empty() {
+                                        if min_mode {
+                                            crate::settings::default_minimal_grid_modules()
+                                        } else {
+                                            desk_template_modules("classic")
+                                        }
+                                    } else {
+                                        fallback_mods
+                                    };
+                                    sanitize_desk_modules(&mut ds.modules);
+                                    ds.hidden_fps_modules.clear();
+                                    ds.hidden_fps_modules_anchor = None;
+                                    if !ds.show_fps_modules {
+                                        let mut visible = Vec::with_capacity(ds.modules.len());
+                                        for m in std::mem::take(&mut ds.modules) {
+                                            if is_fps_desk_module(&m) {
+                                                ds.hidden_fps_modules.push(m);
+                                            } else {
+                                                visible.push(m);
+                                            }
+                                        }
+                                        ds.modules = visible;
+                                        if !ds.hidden_fps_modules.is_empty() {
+                                            ds.hidden_fps_modules_anchor = Some(ds.modules.clone());
+                                        }
+                                    }
+                                }
+                                ds.sync_dirty();
+                            }
+                            this.sync_desk_monitor(cx);
+                            this.notify_editor(cx);
+                            cx.notify();
+                        }))
+                        .child(text)
+                }))
+                .into_any_element()
+        });
 
         let dialog = div()
             .id("desk-designer-dialog")
             .occlude()
-            .w(px(980.))
-            .max_w(relative(0.96))
-            .h(px(660.))
-            .max_h(relative(0.92))
-            .rounded(px(14.))
-            .border_1()
-            .border_color(p.stroke_strong)
-            .bg(widgets::solid(p.background))
+            .map(|d| {
+                if embedded {
+                    d.size_full().bg(p.background)
+                } else {
+                    d.w(px(980.))
+                        .max_w(relative(0.96))
+                        .h(px(660.))
+                        .max_h(relative(0.92))
+                        .rounded(px(14.))
+                        .border_1()
+                        .border_color(p.stroke_strong)
+                        .bg(widgets::solid(p.background))
+                }
+            })
             .flex()
             .flex_col()
             .overflow_hidden()
@@ -3369,94 +4183,21 @@ impl Desktop {
                     cx.stop_propagation();
                     return;
                 }
-                let Some(ds) = this.monitors.desk_designer.as_mut() else {
-                    return;
-                };
-                if ds.drag.is_none() {
+                if this
+                    .monitors
+                    .desk_designer
+                    .as_ref()
+                    .and_then(|ds| ds.drag.as_ref())
+                    .is_none_or(|d| d.is_touch)
+                {
                     return;
                 }
                 // If left button was released outside the dialog, finish drag immediately instead of sticking!
                 if ev.pressed_button != Some(MouseButton::Left) {
-                    if let Some(drag) = ds.drag.take() {
-                        let moved = drag.target_x != drag.orig_x
-                            || drag.target_y != drag.orig_y
-                            || drag.target_w != drag.orig_w
-                            || drag.target_h != drag.orig_h;
-                        if moved {
-                            ds.push_undo();
-                            if let Some(m) = ds.modules.iter_mut().find(|m| m.id == drag.mod_id) {
-                                m.x = drag.target_x;
-                                m.y = drag.target_y;
-                                m.w = drag.target_w;
-                                m.h = drag.target_h;
-                            }
-                            resolve_desk_collisions(&mut ds.modules, Some(&drag.mod_id));
-                            ds.sync_dirty();
-                        }
-                        cx.notify();
-                    }
+                    this.commit_bento_drag(cx);
                     return;
                 }
-                // Auto-scroll canvas when dragging near any of the 4 viewport edges.
-                let vp = ds.canvas_scroll.bounds();
-                if vp.size.width > px(0.) && vp.size.height > px(0.) {
-                    let edge = px(38.);
-                    let nudge = px(18.);
-                    let cur = ds.canvas_scroll.offset();
-                    let max_off = ds.canvas_scroll.max_offset();
-                    let mut next = cur;
-                    if ev.position.x > vp.right() - edge {
-                        next.x = (next.x - nudge).max(-max_off.x);
-                    } else if ev.position.x < vp.left() + edge {
-                        next.x = (next.x + nudge).min(px(0.));
-                    }
-                    if ev.position.y > vp.bottom() - edge {
-                        next.y = (next.y - nudge).max(-max_off.y);
-                    } else if ev.position.y < vp.top() + edge {
-                        next.y = (next.y + nudge).min(px(0.));
-                    }
-                    if next != cur {
-                        ds.canvas_scroll.set_offset(next);
-                    }
-                }
-                let cur_scroll = ds.canvas_scroll.offset();
-                let Some(drag) = ds.drag.as_mut() else {
-                    return;
-                };
-                // Compensate for any viewport scroll delta since drag start so card stays under pointer.
-                let dx = f32::from(
-                    (ev.position.x - drag.start_pointer.x) - (cur_scroll.x - drag.start_scroll.x),
-                );
-                let dy = f32::from(
-                    (ev.position.y - drag.start_pointer.y) - (cur_scroll.y - drag.start_scroll.y),
-                );
-                drag.delta_x = dx;
-                drag.delta_y = dy;
-                match drag.mode {
-                    DesignerDragMode::Move => {
-                        let raw_x = drag.orig_x as f32 + dx / step_x;
-                        let raw_y = drag.orig_y as f32 + dy / step_y;
-                        let max_x = DESK_GRID_MAX_COLS.saturating_sub(drag.orig_w) as f32;
-                        let max_y = DESK_GRID_MAX_ROWS.saturating_sub(drag.orig_h) as f32;
-                        drag.target_x = raw_x.round().clamp(0.0, max_x) as u8;
-                        drag.target_y = raw_y.round().clamp(0.0, max_y) as u8;
-                    }
-                    DesignerDragMode::Resize => {
-                        let raw_w = drag.orig_w as f32 + dx / step_x;
-                        let raw_h = drag.orig_h as f32 + dy / step_y;
-                        let max_w = DESK_GRID_MAX_COLS
-                            .saturating_sub(drag.orig_x)
-                            .min(DESK_GRID_MAX_W)
-                            .max(drag.min_w) as f32;
-                        let max_h = DESK_GRID_MAX_ROWS
-                            .saturating_sub(drag.orig_y)
-                            .min(DESK_GRID_MAX_H)
-                            .max(drag.min_h) as f32;
-                        drag.target_w = raw_w.round().clamp(drag.min_w as f32, max_w) as u8;
-                        drag.target_h = raw_h.round().clamp(drag.min_h as f32, max_h) as u8;
-                    }
-                }
-                cx.notify();
+                this.update_bento_drag(ev.position, step_x, step_y, cx);
             }))
             .on_mouse_up(
                 MouseButton::Left,
@@ -3465,144 +4206,206 @@ impl Desktop {
                         cx.stop_propagation();
                         return;
                     }
-                    let Some(ds) = this.monitors.desk_designer.as_mut() else {
-                        return;
-                    };
-                    if let Some(drag) = ds.drag.take() {
-                        let moved = drag.target_x != drag.orig_x
-                            || drag.target_y != drag.orig_y
-                            || drag.target_w != drag.orig_w
-                            || drag.target_h != drag.orig_h;
-                        if moved {
-                            ds.push_undo();
-                            if let Some(m) = ds.modules.iter_mut().find(|m| m.id == drag.mod_id) {
-                                m.x = drag.target_x;
-                                m.y = drag.target_y;
-                                m.w = drag.target_w;
-                                m.h = drag.target_h;
-                            }
-                            resolve_desk_collisions(&mut ds.modules, Some(&drag.mod_id));
-                            ds.sync_dirty();
-                        }
-                        cx.notify();
+                    if this
+                        .monitors
+                        .desk_designer
+                        .as_ref()
+                        .and_then(|ds| ds.drag.as_ref())
+                        .is_some_and(|d| !d.is_touch)
+                    {
+                        this.commit_bento_drag(cx);
                     }
                 }),
             )
-            // Header — explicit top corner radius so child bg never pokes outside dialog corners
-            .child(
-                div()
-                    .rounded_t(px(13.))
-                    .px(px(16.))
-                    .py(px(12.))
-                    .border_b_1()
-                    .border_color(p.stroke)
-                    .bg(p.layer)
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(12.))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .gap(px(4.))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(8.))
-                                    .child(
-                                        div()
-                                            .text_size(theme::font(15.))
-                                            .line_height(px(21.))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(p.ink)
-                                            .child(label("components.alcor.designer.title")),
+            // Global capture-phase touch drag handler for Bento Move & Resize
+            .child({
+                let touch_owner = cx.entity().downgrade();
+                canvas(
+                    |_, _, _| {},
+                    move |_, _, window, _| {
+                        let owner = touch_owner.clone();
+                        window.on_mouse_event(move |ev: &TouchDragEvent, phase, window, cx| {
+                            if phase != DispatchPhase::Capture {
+                                return;
+                            }
+                            let _ = owner.update(cx, |this, cx| {
+                                if this
+                                    .monitors
+                                    .desk_designer
+                                    .as_ref()
+                                    .and_then(|ds| ds.drag.as_ref())
+                                    .is_none_or(|d| !d.is_touch)
+                                {
+                                    return;
+                                }
+                                match ev.phase {
+                                    TouchPhase::Moved => {
+                                        window.prevent_default();
+                                        cx.stop_propagation();
+                                        this.update_bento_drag(ev.position, step_x, step_y, cx);
+                                    }
+                                    TouchPhase::Ended => {
+                                        window.prevent_default();
+                                        cx.stop_propagation();
+                                        this.commit_bento_drag(cx);
+                                    }
+                                    TouchPhase::Cancelled => {
+                                        this.cancel_bento_drag(cx);
+                                    }
+                                    TouchPhase::Started => {}
+                                }
+                            });
+                        });
+                    },
+                )
+                .absolute()
+                .size_0()
+            })
+            // Header — only shown in legacy modal overlay; in the standalone Monitor Editor,
+            // mode switcher & preset badge blend into the single compact toolbar below and
+            // Save / Save As live uniformly in the window titlebar.
+            .when(!embedded, |d| {
+                d.child(
+                    div()
+                        .rounded_t(px(13.))
+                        .px(px(16.))
+                        .py(px(12.))
+                        .border_b_1()
+                        .border_color(p.stroke)
+                        .bg(p.layer)
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(12.))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .gap(px(4.))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_wrap()
+                                        .items_center()
+                                        .gap(px(8.))
+                                        .child(
+                                            div()
+                                                .text_size(theme::font(15.))
+                                                .line_height(px(21.))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(p.ink)
+                                                .child(label("components.alcor.designer.title")),
+                                        )
+                                        .child(
+                                            div()
+                                                .px(px(7.))
+                                                .py(px(2.))
+                                                .rounded(px(4.))
+                                                .border_1()
+                                                .border_color(p.stroke)
+                                                .bg(p.layer)
+                                                .text_size(theme::font(11.5))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(p.muted)
+                                                .child(state.editing_preset_name.clone()),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(theme::font(12.))
+                                        .line_height(px(18.))
+                                        .text_color(p.muted)
+                                        .child(label(
+                                            if state.minimal_mode
+                                                && state.minimal_form == MinimalLayoutForm::Strip
+                                            {
+                                                "components.alcor.minimal.stripSubtitle"
+                                            } else {
+                                                "components.alcor.designer.subtitle"
+                                            },
+                                        )),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.))
+                                .flex_shrink_0()
+                                .child(
+                                    self.btn_small(
+                                        "designer-cancel",
+                                        label("components.alcor.designer.cancel"),
+                                        None,
+                                        Tone::Plain,
                                     )
-                                    .child(
-                                        div()
-                                            .px(px(7.))
-                                            .py(px(2.))
-                                            .rounded(px(4.))
-                                            .border_1()
-                                            .border_color(p.stroke)
-                                            .bg(p.layer)
-                                            .text_size(theme::font(11.5))
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(p.muted)
-                                            .child(state.editing_preset_name.clone()),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .text_size(theme::font(12.))
-                                    .line_height(px(18.))
-                                    .text_color(p.muted)
-                                    .child(label(
-                                        if state.minimal_mode
-                                            && state.minimal_form == MinimalLayoutForm::Strip
-                                        {
-                                            "components.alcor.minimal.stripSubtitle"
-                                        } else {
-                                            "components.alcor.designer.subtitle"
-                                        },
-                                    )),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(8.))
-                            .flex_shrink_0()
-                            .child(
-                                self.btn_small(
-                                    "designer-cancel",
-                                    label("components.alcor.designer.cancel"),
-                                    None,
-                                    Tone::Plain,
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.request_close_desk_designer(cx);
+                                    })),
                                 )
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.request_close_desk_designer(cx);
-                                })),
-                            )
-                            .child(
-                                self.btn_small(
-                                    "designer-save-as",
-                                    label("components.alcor.designer.saveAsPreset"),
-                                    None,
-                                    Tone::Plain,
+                                .child(
+                                    self.btn_small(
+                                        "designer-save-as",
+                                        label("components.alcor.designer.saveAsPreset"),
+                                        None,
+                                        Tone::Plain,
+                                    )
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.open_designer_save_as(window, cx);
+                                    })),
                                 )
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.open_designer_save_as(window, cx);
-                                })),
-                            )
-                            .child(
-                                self.btn_small(
-                                    "designer-save",
-                                    label("components.alcor.designer.saveCurrentPreset"),
-                                    None,
-                                    Tone::Accent,
-                                )
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.commit_desk_designer(window, cx);
-                                })),
-                            ),
-                    ),
-            )
-            // Action bar (hint + single Reset to Default action; preset buttons removed)
+                                .child(
+                                    self.btn_small(
+                                        "designer-save",
+                                        label("components.alcor.designer.saveCurrentPreset"),
+                                        None,
+                                        Tone::Accent,
+                                    )
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.commit_desk_designer_ex(false, window, cx);
+                                    })),
+                                ),
+                        ),
+                )
+            })
+            // Single blended toolbar — fixed 44px height across all 3 modes so switching
+            // between Standard / Grid / Strip never shifts vertical layout.
             .child(
                 div()
+                    .h(px(44.))
+                    .flex_shrink_0()
                     .px(px(16.))
-                    .py(px(8.))
                     .border_b_1()
                     .border_color(p.stroke)
+                    .bg(p.background)
                     .flex()
                     .items_center()
                     .justify_between()
                     .gap(px(10.))
-                    .child(
+                    .child(if embedded {
+                        div()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .children(mode_switcher)
+                            .child(
+                                div()
+                                    .px(px(8.))
+                                    .py(px(2.))
+                                    .rounded(px(5.))
+                                    .border_1()
+                                    .border_color(p.stroke)
+                                    .bg(p.layer)
+                                    .text_size(theme::font(11.5))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(p.muted)
+                                    .truncate()
+                                    .child(state.editing_preset_name.clone()),
+                            )
+                            .into_any_element()
+                    } else {
                         div()
                             .min_w_0()
                             .text_size(theme::font(12.))
@@ -3616,8 +4419,9 @@ impl Desktop {
                                 } else {
                                     "components.alcor.designer.canvasHint"
                                 },
-                            )),
-                    )
+                            ))
+                            .into_any_element()
+                    })
                     .child(
                         div()
                             .flex_shrink_0()
@@ -3756,20 +4560,22 @@ impl Desktop {
                                         },
                                     ),
                             )
-                            .child({
+                            .when(!embedded, |d| {
                                 let can_undo = !state.undo_stack.is_empty();
-                                self.btn_small(
-                                    "designer-undo",
-                                    label("components.alcor.designer.undo"),
-                                    None,
-                                    Tone::Plain,
+                                d.child(
+                                    self.btn_small(
+                                        "designer-undo",
+                                        label("components.alcor.designer.undo"),
+                                        None,
+                                        Tone::Plain,
+                                    )
+                                    .when(!can_undo, |b| b.disabled(true).opacity(0.45).cursor_default())
+                                    .when(can_undo, |b| {
+                                        b.cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
+                                            this.undo_desk_designer(cx);
+                                        }))
+                                    }),
                                 )
-                                .when(!can_undo, |b| b.disabled(true).opacity(0.45).cursor_default())
-                                .when(can_undo, |b| {
-                                    b.cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
-                                        this.undo_desk_designer(cx);
-                                    }))
-                                })
                             })
                             .child(
                                 self.btn_small(
@@ -3784,7 +4590,24 @@ impl Desktop {
                                     }) {
                                         if let Some(ds) = this.monitors.desk_designer.as_mut() {
                                             ds.push_undo();
-                                            ds.strip_groups = default_minimal_strip_groups();
+                                            let mut groups = default_minimal_strip_groups();
+                                            ds.hidden_fps_strip_group = None;
+                                            ds.hidden_fps_strip_anchor = None;
+                                            if !this.held.settings.alcor.game_features_enabled {
+                                                let mut visible = Vec::with_capacity(groups.len());
+                                                for g in groups {
+                                                    if g.cat.eq_ignore_ascii_case("fps") {
+                                                        ds.hidden_fps_strip_group = Some(g);
+                                                    } else {
+                                                        visible.push(g);
+                                                    }
+                                                }
+                                                groups = visible;
+                                                if ds.hidden_fps_strip_group.is_some() {
+                                                    ds.hidden_fps_strip_anchor = Some(groups.clone());
+                                                }
+                                            }
+                                            ds.strip_groups = groups;
                                             ds.strip_separator = true;
                                             ds.strip_selected_idx = 0;
                                             ds.strip_expanded_cat =
@@ -3826,12 +4649,28 @@ impl Desktop {
                                             }
                                         }
                                     }
+                                    let mut hidden_fps = Vec::new();
+                                    if !this.held.settings.alcor.game_features_enabled {
+                                        let mut visible = Vec::with_capacity(next.len());
+                                        for m in next {
+                                            if is_fps_desk_module(&m) {
+                                                hidden_fps.push(m);
+                                            } else {
+                                                visible.push(m);
+                                            }
+                                        }
+                                        next = visible;
+                                    }
                                     enforce_desk_group_min_sizes(&mut next, |cat| {
                                         this.designer_group_row_count(cat, rtss_now)
                                     });
+                                    let hidden_anchor =
+                                        (!hidden_fps.is_empty()).then(|| next.clone());
                                     if let Some(ds) = this.monitors.desk_designer.as_mut() {
                                         ds.push_undo();
                                         ds.modules = next;
+                                        ds.hidden_fps_modules = hidden_fps;
+                                        ds.hidden_fps_modules_anchor = hidden_anchor;
                                         ds.drag = None;
                                         ds.canvas_scroll.set_offset(point(px(0.), px(0.)));
                                         ds.sync_dirty();
@@ -3852,16 +4691,16 @@ impl Desktop {
                     .child(
                         div()
                             .relative()
-                            .rounded_bl(px(13.))
+                            .when(!embedded, |d| d.rounded_bl(px(13.)))
                             .flex_1()
                             .min_w_0()
                             .min_h_0()
                             .overflow_hidden()
-                            .bg(if dark_app {
-                                hsla(224. / 360., 0.28, 0.08, 1.0)
-                            } else {
-                                hsla(214. / 360., 0.25, 0.94, 1.0)
-                            })
+                            .child(crate::frontend::monitor_editor::backdrop(
+                                self.stage_backdrop(),
+                                px(0.),
+                                dark_app,
+                            ))
                             .on_scroll(cx.listener(|this, ev: &ScrollEvent, _, cx| {
                                 if ev.modifiers.control
                                     && let Some(ds) = this.monitors.desk_designer.as_mut()
@@ -4094,107 +4933,9 @@ impl Desktop {
                 .into_any_element()
         });
 
-        let save_as_modal: Option<AnyElement> =
-            if state.save_as_open
-                && let Some(ref input) = state.save_as_input
-            {
-                Some(
-                    div()
-                        .id("designer-save-as-scrim")
-                        .occlude()
-                        .absolute()
-                        .inset_0()
-                        .bg(hsla(0., 0., 0., 0.45))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .child(
-                            div()
-                                .w(px(380.))
-                                .p(px(20.))
-                                .rounded(px(12.))
-                                .border_1()
-                                .border_color(p.stroke_strong)
-                                .bg(widgets::solid(p.background))
-                                .flex()
-                                .flex_col()
-                                .gap(px(12.))
-                                .child(
-                                    div()
-                                        .text_size(theme::font(15.))
-                                        .line_height(px(21.))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(p.ink)
-                                        .child(label("components.alcor.presets.saveAsTitle")),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(theme::font(12.5))
-                                        .line_height(px(18.))
-                                        .text_color(p.muted)
-                                        .child(label("components.alcor.presets.saveAsDesc")),
-                                )
-                                .child(self.text_field(
-                                    input,
-                                    widgets::input(input),
-                                    crate::frontend::widgets::Field::Boxed,
-                                    label("components.alcor.presets.namePlaceholder").into(),
-                                    true,
-                                    window,
-                                    cx,
-                                ))
-                                .when_some(state.save_as_error.clone(), |d, err| {
-                                    d.child(
-                                        div()
-                                            .text_size(theme::font(12.))
-                                            .text_color(p.danger)
-                                            .child(err),
-                                    )
-                                })
-                                .child(
-                                    div()
-                                        .pt(px(4.))
-                                        .flex()
-                                        .items_center()
-                                        .justify_end()
-                                        .gap(px(8.))
-                                        .child(
-                                            self.btn_small(
-                                                "designer-save-as-cancel",
-                                                label("common.cancel"),
-                                                None,
-                                                Tone::Plain,
-                                            )
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                if let Some(ds) =
-                                                    this.monitors.desk_designer.as_mut()
-                                                {
-                                                    ds.save_as_open = false;
-                                                    ds.save_as_input = None;
-                                                    ds.save_as_error = None;
-                                                    cx.notify();
-                                                }
-                                            })),
-                                        )
-                                        .child(
-                                            self.btn_small(
-                                                "designer-save-as-ok",
-                                                label("components.alcor.presets.saveAsConfirm"),
-                                                None,
-                                                Tone::Accent,
-                                            )
-                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                this.commit_designer_save_as(window, cx);
-                                            })),
-                                        ),
-                                ),
-                        )
-                        .into_any_element(),
-                )
-            } else {
-                None
-            };
+        let save_as_modal: Option<AnyElement> = (!embedded)
+            .then(|| self.desk_designer_save_as_modal(window, cx))
+            .flatten();
 
         let lifted_bg = if dark_app {
             hsla(222. / 360., 0.24, 0.21, 0.98)
@@ -4206,13 +4947,19 @@ impl Desktop {
         } else {
             hsla(214. / 360., 0.28, 0.93, 1.0)
         };
+        let (emb_ox, emb_oy) = if embedded {
+            state.embedded_origin.get()
+        } else {
+            (0.0, 0.0)
+        };
         let lifted_strip_overlay: Option<AnyElement> =
             if let Some(ref dg) = state.strip_group_drag
                 && dg.active
                 && let Some(grp) = state.strip_groups.get(dg.idx)
             {
                 let accent = designer_cat_color(&grp.cat);
-                let ghost_top = (dg.cur_y - dg.offset_y).max(8.0);
+                let ghost_left = (dg.fixed_left - emb_ox).max(0.0);
+                let ghost_top = (dg.cur_y - dg.offset_y - emb_oy).max(4.0);
                 let clock_sec = state.draft_clock_show_seconds;
                 let tags: Vec<AnyElement> = grp
                     .metrics
@@ -4228,14 +4975,14 @@ impl Desktop {
                             .text_size(theme::font(11.5))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(p.ink)
-                            .child(strip_metric_sample(mk, clock_sec))
+                            .child(live_metric_reading(self.snapshot.as_deref(), mk, clock_sec))
                             .into_any_element()
                     })
                     .collect();
                 Some(
                     div()
                         .absolute()
-                        .left(px(dg.fixed_left))
+                        .left(px(ghost_left))
                         .top(px(ghost_top))
                         .w(px(dg.width))
                         .min_h(px(dg.height))
@@ -4295,12 +5042,13 @@ impl Desktop {
             } else if let Some(ref md) = state.strip_metric_drag
                 && md.active
             {
-                let ghost_top = (md.cur_y - md.offset_y).max(8.0);
+                let ghost_left = (md.fixed_left - emb_ox).max(0.0);
+                let ghost_top = (md.cur_y - md.offset_y - emb_oy).max(4.0);
                 let clock_sec = state.draft_clock_show_seconds;
                 Some(
                     div()
                         .absolute()
-                        .left(px(md.fixed_left))
+                        .left(px(ghost_left))
                         .top(px(ghost_top))
                         .w(px(md.width))
                         .h(px(md.height))
@@ -4341,13 +5089,75 @@ impl Desktop {
                                 .flex_shrink_0()
                                 .text_size(theme::font(11.))
                                 .text_color(p.muted)
-                                .child(strip_metric_sample(&md.metric_key, clock_sec)),
+                                .child(live_metric_reading(
+                                    self.snapshot.as_deref(),
+                                    &md.metric_key,
+                                    clock_sec,
+                                )),
                         )
                         .into_any_element(),
                 )
             } else {
                 None
             };
+
+        if embedded {
+            let emb_origin_store = state.embedded_origin.clone();
+            let root = div()
+                .id("desk-designer-embedded")
+                .relative()
+                .size_full()
+                .child(
+                    canvas(
+                        move |bounds, _, _| {
+                            emb_origin_store.set((
+                                f32::from(bounds.origin.x),
+                                f32::from(bounds.origin.y),
+                            ));
+                        },
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .inset_0(),
+                )
+                .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
+                    let _ = this.handle_strip_drag_move(ev, cx);
+                }))
+                .on_mouse_up(
+                    MouseButton::Left,
+                    cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                        if this.handle_strip_drag_up(cx) {
+                            return;
+                        }
+                        if let Some(ds) = this.monitors.desk_designer.as_mut()
+                            && let Some(drag) = ds.drag.take()
+                        {
+                            let moved = drag.target_x != drag.orig_x
+                                || drag.target_y != drag.orig_y
+                                || drag.target_w != drag.orig_w
+                                || drag.target_h != drag.orig_h;
+                            if moved {
+                                ds.push_undo();
+                                if let Some(m) = ds.modules.iter_mut().find(|m| m.id == drag.mod_id)
+                                {
+                                    m.x = drag.target_x;
+                                    m.y = drag.target_y;
+                                    m.w = drag.target_w;
+                                    m.h = drag.target_h;
+                                }
+                                resolve_desk_collisions(&mut ds.modules, Some(&drag.mod_id));
+                                ds.sync_dirty();
+                            }
+                            cx.notify();
+                        }
+                    }),
+                )
+                .child(dialog)
+                .children(lifted_strip_overlay)
+                .children(confirm_modal)
+                .children(save_as_modal);
+            return Some(root.into_any_element());
+        }
 
         let scrim = div()
             .id("desk-designer-scrim")
@@ -4413,6 +5223,123 @@ impl Desktop {
         Some(deferred(scrim).with_priority(10).into_any_element())
     }
 
+    /// Full-window "Save As New Preset" modal overlay, mounted at the `MonitorEditor`
+    /// window root when embedded so its scrim dims the titlebar and tab bar cleanly.
+    pub(in crate::frontend) fn desk_designer_save_as_modal(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let state = self.monitors.desk_designer.as_ref()?;
+        if !state.save_as_open {
+            return None;
+        }
+        let input = state.save_as_input.as_ref()?;
+        let p = self.nav.palette;
+        let scrim = hsla(0., 0., 0., if p.dark { 0.56 } else { 0.42 });
+        let shadow = BoxShadow {
+            color: hsla(0., 0., 0., if p.dark { 0.55 } else { 0.18 }),
+            offset: point(px(0.), px(12.)),
+            blur_radius: px(28.),
+            spread_radius: px(-4.),
+            inset: false,
+        };
+        Some(
+            div()
+                .id("designer-save-as-scrim")
+                .occlude()
+                .absolute()
+                .inset_0()
+                .bg(scrim)
+                .flex()
+                .items_center()
+                .justify_center()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(
+                    div()
+                        .w(px(380.))
+                        .max_w(relative(0.9))
+                        .p(px(20.))
+                        .rounded(px(12.))
+                        .border_1()
+                        .border_color(p.stroke_strong)
+                        .bg(widgets::solid(p.background))
+                        .shadow(vec![shadow])
+                        .flex()
+                        .flex_col()
+                        .gap(px(12.))
+                        .child(
+                            div()
+                                .text_size(theme::font(15.))
+                                .line_height(px(21.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(p.ink)
+                                .child(label("components.alcor.presets.saveAsTitle")),
+                        )
+                        .child(
+                            div()
+                                .text_size(theme::font(12.5))
+                                .line_height(px(18.))
+                                .text_color(p.muted)
+                                .child(label("components.alcor.presets.saveAsDesc")),
+                        )
+                        .child(self.text_field(
+                            input,
+                            widgets::input(input),
+                            label("components.alcor.presets.namePlaceholder").into(),
+                            true,
+                            window,
+                            cx,
+                        ))
+                        .when_some(state.save_as_error.clone(), |d, err| {
+                            d.child(
+                                div()
+                                    .text_size(theme::font(12.))
+                                    .text_color(p.danger)
+                                    .child(err),
+                            )
+                        })
+                        .child(
+                            div()
+                                .pt(px(4.))
+                                .flex()
+                                .items_center()
+                                .justify_end()
+                                .gap(px(8.))
+                                .child(
+                                    self.btn_small(
+                                        "designer-save-as-cancel",
+                                        label("common.cancel"),
+                                        None,
+                                        Tone::Plain,
+                                    )
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        if let Some(ds) = this.monitors.desk_designer.as_mut() {
+                                            ds.save_as_open = false;
+                                            ds.save_as_input = None;
+                                            ds.save_as_error = None;
+                                        }
+                                        this.notify_editor(cx);
+                                        cx.notify();
+                                    })),
+                                )
+                                .child(
+                                    self.btn_small(
+                                        "designer-save-as-ok",
+                                        label("components.alcor.presets.saveAsConfirm"),
+                                        None,
+                                        Tone::Accent,
+                                    )
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.commit_designer_save_as(window, cx);
+                                    })),
+                                ),
+                        ),
+                )
+                .into_any_element(),
+        )
+    }
+
     fn handle_strip_drag_move(&mut self, ev: &MouseMoveEvent, cx: &mut Context<Self>) -> bool {
         let Some(ds) = self.monitors.desk_designer.as_mut() else {
             return false;
@@ -4420,10 +5347,7 @@ impl Desktop {
         if let Some(mut dg) = ds.strip_group_drag.take() {
             if ev.pressed_button != Some(MouseButton::Left) {
                 if dg.active && ds.snapshot() != dg.snapshot_before {
-                    if ds.undo_stack.len() >= 30 {
-                        ds.undo_stack.remove(0);
-                    }
-                    ds.undo_stack.push(dg.snapshot_before);
+                    ds.push_undo_snapshot(dg.snapshot_before);
                     ds.sync_dirty();
                 }
                 cx.notify();
@@ -4469,6 +5393,7 @@ impl Desktop {
                     ds.strip_groups.insert(target, item);
                     dg.idx = target;
                     ds.strip_selected_idx = target;
+                    ds.live_rev.set(ds.live_rev.get().wrapping_add(1));
                 }
                 ds.strip_group_drag = Some(dg);
                 cx.notify();
@@ -4480,10 +5405,7 @@ impl Desktop {
         if let Some(mut md) = ds.strip_metric_drag.take() {
             if ev.pressed_button != Some(MouseButton::Left) {
                 if md.active && ds.snapshot() != md.snapshot_before {
-                    if ds.undo_stack.len() >= 30 {
-                        ds.undo_stack.remove(0);
-                    }
-                    ds.undo_stack.push(md.snapshot_before);
+                    ds.push_undo_snapshot(md.snapshot_before);
                     ds.sync_dirty();
                 }
                 cx.notify();
@@ -4531,6 +5453,7 @@ impl Desktop {
                     let item = g.metrics.remove(md.metric_idx);
                     g.metrics.insert(target, item);
                     md.metric_idx = target;
+                    ds.live_rev.set(ds.live_rev.get().wrapping_add(1));
                 }
                 ds.strip_metric_drag = Some(md);
                 cx.notify();
@@ -4551,10 +5474,7 @@ impl Desktop {
                 ds.strip_selected_idx = dg.idx;
                 ds.strip_expanded_cat = Some(dg.cat);
             } else if ds.snapshot() != dg.snapshot_before {
-                if ds.undo_stack.len() >= 30 {
-                    ds.undo_stack.remove(0);
-                }
-                ds.undo_stack.push(dg.snapshot_before);
+                ds.push_undo_snapshot(dg.snapshot_before);
                 ds.sync_dirty();
             }
             cx.notify();
@@ -4589,10 +5509,7 @@ impl Desktop {
                     }
                 }
             } else if ds.snapshot() != md.snapshot_before {
-                if ds.undo_stack.len() >= 30 {
-                    ds.undo_stack.remove(0);
-                }
-                ds.undo_stack.push(md.snapshot_before);
+                ds.push_undo_snapshot(md.snapshot_before);
                 ds.sync_dirty();
             }
             cx.notify();
@@ -4746,7 +5663,7 @@ impl Desktop {
                         .text_size(theme::font(12.5))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(p.ink)
-                        .child(strip_metric_sample(mk, clock_sec))
+                        .child(live_metric_reading(self.snapshot.as_deref(), mk, clock_sec))
                         .into_any_element()
                 })
                 .collect();
@@ -4835,7 +5752,7 @@ impl Desktop {
                         .text_size(theme::font(11.5))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(p.ink)
-                        .child(strip_metric_sample(mk, clock_sec))
+                        .child(live_metric_reading(self.snapshot.as_deref(), mk, clock_sec))
                         .into_any_element()
                 })
                 .collect();
@@ -4912,10 +5829,8 @@ impl Desktop {
                     )
                     .child(
                         canvas(
-                            |bounds, window, _| {
-                                window.insert_hitbox(bounds, gpui_kit::HitboxBehavior::Normal)
-                            },
-                            move |_, hitbox, window, _| {
+                            |bounds, _, _| bounds,
+                            move |bounds, _, window, _| {
                                 let owner = touch_owner.clone();
                                 let cat_t = grp_cat_touch.clone();
                                 let title_t = grp_title_touch.clone();
@@ -4923,22 +5838,27 @@ impl Desktop {
                                     move |ev: &TouchDragEvent, phase, window, cx| match ev.phase {
                                         TouchPhase::Started if phase == DispatchPhase::Bubble => {
                                             if !window.default_prevented()
-                                                && hitbox.is_hovered(window)
+                                                && bounds.contains(&ev.position)
                                             {
                                                 let right_guard = if total_grps > 1 {
-                                                    f32::from(hitbox.bounds.right()) - 34.0
+                                                    f32::from(bounds.right()) - 34.0
                                                 } else {
                                                     f32::MAX
                                                 };
                                                 if f32::from(ev.position.x) >= right_guard {
                                                     return;
                                                 }
-                                                window.prevent_default();
-                                                cx.stop_propagation();
+                                                let mut claimed = false;
                                                 let _ = owner.update(cx, |this, cx| {
                                                     if let Some(ds) =
                                                         this.monitors.desk_designer.as_mut()
                                                     {
+                                                        let vp = ds.strip_list_scroll.bounds();
+                                                        if vp.size.width > px(0.)
+                                                            && !vp.contains(&ev.position)
+                                                        {
+                                                            return;
+                                                        }
                                                         let b = ds
                                                             .strip_tile_bounds
                                                             .borrow()
@@ -4980,9 +5900,14 @@ impl Desktop {
                                                                 active: false,
                                                                 snapshot_before: snap,
                                                             });
+                                                        claimed = true;
                                                         cx.notify();
                                                     }
                                                 });
+                                                if claimed {
+                                                    window.prevent_default();
+                                                    cx.stop_propagation();
+                                                }
                                             }
                                         }
                                         TouchPhase::Moved if phase == DispatchPhase::Capture => {
@@ -5042,10 +5967,7 @@ impl Desktop {
                                                     && let Some(dg) = ds.strip_group_drag.take()
                                                 {
                                                     if ds.snapshot() != dg.snapshot_before {
-                                                        if ds.undo_stack.len() >= 30 {
-                                                            ds.undo_stack.remove(0);
-                                                        }
-                                                        ds.undo_stack.push(dg.snapshot_before);
+                                                        ds.push_undo_snapshot(dg.snapshot_before);
                                                         ds.sync_dirty();
                                                     }
                                                     cx.notify();
@@ -5158,7 +6080,9 @@ impl Desktop {
         if crate::frontend::monitors::offered_anywhere(self.snapshot.as_deref(), Metric::BoardFan) {
             all_cats.push("board".into());
         }
-        all_cats.push("fps".into());
+        if self.held.settings.alcor.game_features_enabled {
+            all_cats.push("fps".into());
+        }
         if has_battery {
             all_cats.push("battery".into());
         }
@@ -5290,7 +6214,7 @@ impl Desktop {
                                 .flex_shrink_0()
                                 .text_size(theme::font(11.))
                                 .text_color(p.muted)
-                                .child(strip_metric_sample(mk, clock_sec)),
+                                .child(live_metric_reading(self.snapshot.as_deref(), mk, clock_sec)),
                         );
 
                     if let (Some(gi), Some(pos)) =
@@ -5357,13 +6281,8 @@ impl Desktop {
                             )
                             .child(
                                 canvas(
-                                    |bounds, window, _| {
-                                        window.insert_hitbox(
-                                            bounds,
-                                            gpui_kit::HitboxBehavior::Normal,
-                                        )
-                                    },
-                                    move |_, hitbox, window, _| {
+                                    |bounds, _, _| bounds,
+                                    move |bounds, _, window, _| {
                                         let owner = metric_touch_owner.clone();
                                         let cat_t = cat_t.clone();
                                         let mk_t = mk_t.clone();
@@ -5376,7 +6295,9 @@ impl Desktop {
                                                     if phase == DispatchPhase::Bubble =>
                                                 {
                                                     if !window.default_prevented()
-                                                        && hitbox.is_hovered(window)
+                                                        && bounds.contains(&ev.position)
+                                                        && f32::from(ev.position.x)
+                                                            > f32::from(bounds.left()) + 30.0
                                                     {
                                                         window.prevent_default();
                                                         cx.stop_propagation();
@@ -5805,20 +6726,25 @@ impl Desktop {
             .flex()
             .child(
                 div()
-                    .rounded_bl(px(13.))
+                    .relative()
                     .flex_1()
                     .min_w_0()
-                    .p(px(18.))
-                    .bg(if dark_app {
-                        hsla(224. / 360., 0.28, 0.08, 1.0)
-                    } else {
-                        hsla(214. / 360., 0.25, 0.94, 1.0)
-                    })
-                    .flex()
-                    .flex_col()
-                    .gap(px(14.))
+                    .overflow_hidden()
+                    .child(crate::frontend::monitor_editor::backdrop(
+                        self.stage_backdrop(),
+                        px(0.),
+                        dark_app,
+                    ))
                     .child(
                         div()
+                            .relative()
+                            .size_full()
+                            .p(px(18.))
+                            .flex()
+                            .flex_col()
+                            .gap(px(14.))
+                            .child(
+                                div()
                             .flex()
                             .items_center()
                             .justify_between()
@@ -5985,10 +6911,10 @@ impl Desktop {
                                     ),
                             ),
                     ),
+                ),
             )
             .child(
                 div()
-                    .rounded_br(px(13.))
                     .w(px(310.))
                     .flex_shrink_0()
                     .border_l_1()

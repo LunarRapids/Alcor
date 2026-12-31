@@ -19,6 +19,7 @@ mod gdi_icon;
 pub(crate) mod hotkey;
 pub(crate) mod main_wndproc;
 pub(crate) use main_wndproc::set_desk_designer_dirty;
+mod pixels;
 pub(crate) mod session_power;
 mod taskbar;
 mod taskbar_draw;
@@ -51,13 +52,15 @@ use crate::tray_anchor;
 pub(crate) use alcor_view_logic::taskbar_layout::Target as TaskbarTarget;
 pub use foreground::{
     dismiss_on_foreground, follow_visibility, hide_main, open_url, resync_visibility, show_main,
-    started_hidden, toggle_main, window_state,
+    show_main_at_page, started_hidden, toggle_main, window_state,
 };
 pub(crate) use foreground::{ignored_pointer, ignores_pointer};
 pub(crate) use gdi_icon::{TaskbarGroup, TaskbarLook, clear_preview_painter};
-pub use gdi_icon::{taskbar_color, taskbar_preview};
+pub use gdi_icon::{taskbar_color, taskbar_gaps, taskbar_preview};
 pub use main_wndproc::{mark_right_press, right_press, sample_anchor, tray_hover};
+pub(crate) use taskbar::{Adjust as TaskbarAdjust, Adjusted as TaskbarAdjusted};
 pub(crate) use taskbar_draw::default_family as taskbar_default_family;
+pub(crate) use taskbar_draw::text_image;
 pub(crate) use tray_anchor::Anchor;
 
 use foreground::unhook_foreground;
@@ -155,6 +158,13 @@ pub(crate) fn hwnd_of(window: &gpui_kit::gpui::Window) -> HWND {
     }
 }
 
+/// The window's title on the desktop, by which tests tell windows apart.
+pub(crate) fn window_title(window: &gpui_kit::gpui::Window) -> String {
+    let mut title = [0u16; 256];
+    let length = unsafe { GetWindowTextW(hwnd_of(window), &mut title) };
+    String::from_utf16_lossy(&title[..length.max(0) as usize])
+}
+
 /// Raw HWND value of the main Alcor window, or `0` when unavailable.
 pub(crate) fn main_hwnd_raw() -> isize {
     RUNTIME
@@ -163,6 +173,19 @@ pub(crate) fn main_hwnd_raw() -> isize {
         .and_then(|host| host.get_window("main"))
         .and_then(|win| win.hwnd().ok())
         .map_or(0, |hwnd| hwnd.0 as isize)
+}
+
+/// Tells DWM whether a window's native frame/titlebar should use dark mode.
+pub(crate) fn dark_frame(hwnd: HWND, dark: bool) {
+    let dark = windows::core::BOOL::from(dark);
+    unsafe {
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_USE_IMMERSIVE_DARK_MODE,
+            (&raw const dark).cast(),
+            size_of_val(&dark) as u32,
+        );
+    }
 }
 
 pub(crate) fn round_corners(hwnd: HWND) {
@@ -402,12 +425,6 @@ pub fn apply_language(app: &Host) {
     app.emit(HostEvent::LanguageChanged);
 }
 
-fn tray_usage(load: u8, memory: f64) -> (String, u8) {
-    let memory = memory.round().clamp(0., 100.) as u8;
-    let usage = alcor_core::tr!("tray.tooltip", cpu = load, memory = memory);
-    (format!("{}\n{usage}", app_title()), memory)
-}
-
 pub fn build_tray(app: &Host) -> anyhow::Result<()> {
     if app.exit_code().is_some() {
         return Ok(());
@@ -431,10 +448,10 @@ pub fn build_tray(app: &Host) -> anyhow::Result<()> {
         _ => true,
     };
     alcor_core::qos::set_tray_live_readings(tray_needs_live);
-    apply_thresholds(&settings.thresholds);
     apply_thresholds_enabled(settings.alcor.thresholds_enabled);
     let initial = tray::Update {
         title: app_title(),
+        hidden: settings.tray_icon == crate::settings::TrayIcon::Hidden,
         look: settings.tray_icon,
         tip: !settings.tray_card,
         light: taskbar_light(),
@@ -447,6 +464,13 @@ pub fn build_tray(app: &Host) -> anyhow::Result<()> {
                 alcor_core::diagnostics::io(error),
             )
         })?;
+    worker.thresholds(&settings.thresholds);
+    worker.style(
+        settings.tray_icon != crate::settings::TrayIcon::Hidden,
+        settings.tray_icon,
+        settings.tray_metric,
+        !settings.tray_card,
+    );
     worker.badge(RUNTIME.update.lock().unwrap().is_some() || alcor_runtime::is_replay_active());
     *slot = Some(Arc::new(worker));
     drop(slot);
@@ -568,6 +592,33 @@ pub fn taskbar_reach() -> Option<taskbar::Reach> {
         monitor.wake();
     }
     reach
+}
+
+/// Asks something of the taskbar monitor being moved along the taskbar by
+/// hand: to begin, move or end (`HostEvent::TaskbarAdjust` follows).
+pub fn taskbar_adjust(ask: TaskbarAdjust) {
+    if let Some(monitor) = RUNTIME.taskbar.lock().unwrap().as_ref() {
+        monitor.adjust(ask);
+    }
+}
+
+/// The taskbar monitor being moved along the taskbar, as last laid out;
+/// none while it is not being moved.
+pub fn taskbar_adjusted() -> Option<TaskbarAdjusted> {
+    taskbar::adjusted()
+}
+
+/// Where `monitor` sits on its taskbar: its chosen place, or the taskbar's usual one.
+pub fn taskbar_place(monitor: &TaskbarMonitor) -> crate::settings::TaskbarPlace {
+    monitor
+        .place
+        .unwrap_or_else(|| taskbar_usual_place(&monitor.display))
+}
+
+/// Where the monitor sits on the taskbar of `display` while no place was chosen.
+pub fn taskbar_usual_place(display: &str) -> crate::settings::TaskbarPlace {
+    let test = std::env::args().any(|arg| arg == "--test");
+    taskbar::usual_place(display, test)
 }
 
 /// New readings for the taskbar monitor, one group per metric it shows.
@@ -784,20 +835,20 @@ pub fn sampling_state(hwnd: HWND) -> WindowState {
     }
 }
 
-/// The limits the tray icon colours the CPU load by, as the settings last
-/// said (`apply_thresholds`).
-static TRAY_LIMITS: Mutex<Thresholds> = Mutex::new(Thresholds(std::collections::BTreeMap::new()));
 /// Whether threshold alert coloring is enabled for the tray icon.
 static TRAY_LIMITS_ENABLED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(true);
-/// How long the tray's CPU load has been past its limits, for a hold.
-static TRAY_HEAT: std::sync::LazyLock<Mutex<alcor_view_logic::heat::Heat>> =
-    std::sync::LazyLock::new(Default::default);
+
+pub(super) fn tray_limits_enabled() -> bool {
+    TRAY_LIMITS_ENABLED.load(std::sync::atomic::Ordering::Relaxed)
+}
 
 /// The limits that colour the readings, as saved: the tray icon follows
 /// them with its next sample (the monitors follow the interface's copy).
 pub fn apply_thresholds(thresholds: &Thresholds) {
-    *TRAY_LIMITS.lock().unwrap() = thresholds.clone();
+    if let Some(worker) = RUNTIME.tray.lock().unwrap().clone() {
+        worker.thresholds(thresholds);
+    }
 }
 
 /// Master switch for threshold alert coloring on the tray icon.
@@ -805,47 +856,14 @@ pub fn apply_thresholds_enabled(enabled: bool) {
     TRAY_LIMITS_ENABLED.store(enabled, std::sync::atomic::Ordering::Relaxed);
 }
 
-/// What the tray shows of a sample's CPU load at `now`: its whole percent,
-/// and how it stands against the CPU's `limits`, held in `heat` as they say
-/// (0 normal, 1 high, 2 critical). The load is measured as the monitors
-/// measure the CPU's, to the precision of its limits.
-fn tray_cpu(
-    cpu: f64,
-    limits: &Thresholds,
-    heat: &mut alcor_view_logic::heat::Heat,
-    now: Instant,
-) -> (u8, u8) {
-    use alcor_view_logic::heat::{Bounds, HIGH, Level};
-    use alcor_view_logic::monitor_projection::measured;
-    let load = cpu.clamp(0., 100.);
-    let level = Bounds::of(Metric::Cpu, limits, Some(HIGH)).map_or(0, |bounds| {
-        match heat.settle("cpu", Some(measured(load, &bounds)), &bounds, now) {
-            Level::Normal => 0,
-            Level::High => 1,
-            Level::Critical => 2,
-        }
-    });
-    (load.round() as u8, level)
-}
-
-/// A new sample for the tray: its tooltip, CPU load and memory use.
-pub fn set_tray_reading(cpu: f64, memory: f64) {
+/// A new sample for the tray icon and the CPU/memory tooltip.
+pub fn set_tray_reading(snapshot: &alcor_core::Snapshot) {
     if !alcor_core::qos::tray_live_readings() {
         return;
     }
     if let Some(worker) = RUNTIME.tray.lock().unwrap().clone() {
-        let (load, level) = if TRAY_LIMITS_ENABLED.load(std::sync::atomic::Ordering::Relaxed) {
-            tray_cpu(
-                cpu,
-                &TRAY_LIMITS.lock().unwrap(),
-                &mut TRAY_HEAT.lock().unwrap(),
-                Instant::now(),
-            )
-        } else {
-            (cpu.clamp(0., 100.).round() as u8, 0)
-        };
-        let (text, memory) = tray_usage(load, memory);
-        worker.reading(&text, load, level, memory);
+        let sample = tray::Sample::from(snapshot);
+        worker.reading(&sample.title(), sample);
     }
 }
 
@@ -865,7 +883,12 @@ pub fn apply_tray(settings: &Settings) {
         app.app().sampler.send(crate::sampler::Control::Refresh);
     }
     if let Some(worker) = RUNTIME.tray.lock().unwrap().clone() {
-        worker.style(settings.tray_icon, !settings.tray_card);
+        worker.style(
+            settings.tray_icon != crate::settings::TrayIcon::Hidden,
+            settings.tray_icon,
+            settings.tray_metric,
+            !settings.tray_card,
+        );
     }
     if !settings.tray_card
         && RUNTIME.card_open.swap(false, Ordering::Relaxed)
@@ -915,60 +938,6 @@ pub fn sync_tray_badge() {
     let show = RUNTIME.update.lock().unwrap().is_some() || alcor_runtime::is_replay_active();
     if let Some(worker) = RUNTIME.tray.lock().unwrap().clone() {
         worker.badge(show);
-    }
-}
-
-#[cfg(test)]
-mod tray_level_tests {
-    use super::tray_cpu;
-    use crate::settings::Thresholds;
-    use alcor_core::monitors::Limit;
-    use alcor_view_logic::heat::Heat;
-    use std::time::Instant;
-
-    #[test]
-    fn tooltip_percentages_match_the_icon_at_half_values() {
-        let (load, _) = tray_cpu(
-            80.5,
-            &Thresholds::default(),
-            &mut Heat::default(),
-            Instant::now(),
-        );
-        let expected = alcor_core::tr!("tray.tooltip", cpu = "81", memory = "63");
-        let (text, memory) = super::tray_usage(load, 62.5);
-        assert_eq!((load, memory), (81, 63));
-        assert!(text.ends_with(&expected));
-    }
-
-    /// CPU samples are widened from f32 before threshold comparison.
-    #[test]
-    fn the_tray_measures_the_load_as_the_monitors_do() {
-        let shown = |high: f64, load: f32| {
-            let limit = Limit {
-                high: Some(high),
-                ..Default::default()
-            };
-            let thresholds = Thresholds([("cpu".to_owned(), limit)].into());
-            tray_cpu(
-                f64::from(load),
-                &thresholds,
-                &mut Heat::default(),
-                Instant::now(),
-            )
-        };
-        for (high, load, expected) in [
-            (80.2, 80.3, (80, 1)),
-            (79.9, 79.8, (80, 0)),
-            (80.5, 80.4, (80, 0)),
-            // 80.449997: 80.4.
-            (80.5, 80.45, (80, 0)),
-            (80.5, 80.46, (80, 1)),
-            (80.5, 80.6, (81, 1)),
-            (80., 79.6, (80, 1)),
-            (80., 79.4, (79, 0)),
-        ] {
-            assert_eq!(shown(high, load), expected, "{load} against {high}");
-        }
     }
 }
 

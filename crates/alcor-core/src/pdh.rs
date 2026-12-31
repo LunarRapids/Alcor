@@ -4,23 +4,32 @@
 
 use windows::Win32::System::Performance::{
     PDH_FMT, PDH_FMT_COUNTERVALUE_ITEM_W, PDH_FMT_DOUBLE, PDH_HCOUNTER, PDH_HQUERY, PDH_MORE_DATA,
-    PdhAddEnglishCounterW, PdhCloseQuery, PdhCollectQueryData, PdhGetFormattedCounterArrayW,
-    PdhOpenQueryW,
+    PDH_RAW_COUNTER_ITEM_W, PdhAddEnglishCounterW, PdhCloseQuery, PdhCollectQueryData,
+    PdhGetFormattedCounterArrayW, PdhGetRawCounterArrayW, PdhOpenQueryW,
 };
-use windows::core::PCWSTR;
+use windows::core::{PCWSTR, PWSTR};
 
 use crate::util::AlignedBuf;
 
 // pdh.h; this scaling flag is omitted from the generated Windows bindings.
 const PDH_FMT_NOCAP100: PDH_FMT = PDH_FMT(0x0000_8000);
 const MIN_BUFFER_BYTES: usize = 256 * 1024;
+const MAX_BUFFER_BYTES: usize = 64 * 1024 * 1024;
 /// Spans multiple complete sample ticks across shared counters (`GPU Engine` + up
 /// to three `GPU Process Memory` counters, or `SensorTracker`'s six counters) so
 /// a small counter never shrinks the buffer below its sibling counter's size.
 const SHRINK_WINDOW_READS: u8 = 16;
 
+fn try_prepare_buffer(buf: &mut AlignedBuf, needed: usize) -> Option<bool> {
+    if needed > MAX_BUFFER_BYTES {
+        return None;
+    }
+    buf.try_fit_windowed(needed, MIN_BUFFER_BYTES, SHRINK_WINDOW_READS)
+}
+
+#[cfg(test)]
 fn prepare_buffer(buf: &mut AlignedBuf, needed: usize) -> bool {
-    buf.fit_windowed(needed, MIN_BUFFER_BYTES, SHRINK_WINDOW_READS)
+    try_prepare_buffer(buf, needed).unwrap_or(false)
 }
 
 pub(crate) struct Query(PDH_HQUERY);
@@ -151,6 +160,48 @@ pub(crate) fn each_value(
     formatted_array(counter, buf, PDH_FMT_DOUBLE, |_| true, f)
 }
 
+/// Calls `f` with every instance's raw `FirstValue` (`None` when the counter
+/// status is not valid/new), returning false if PDH did not return the array.
+pub(crate) fn each_raw(
+    counter: PDH_HCOUNTER,
+    buf: &mut AlignedBuf,
+    mut f: impl FnMut(&str, Option<i64>),
+) -> bool {
+    let (mut size, mut count) = (0u32, 0u32);
+    let status = unsafe { PdhGetRawCounterArrayW(counter, &mut size, &mut count, None) };
+    if status == 0 && size == 0 && count == 0 {
+        return true;
+    }
+    if status != PDH_MORE_DATA || size == 0 {
+        return false;
+    }
+    if try_prepare_buffer(buf, size as usize).is_none() {
+        return false;
+    }
+    let items = buf.as_mut_ptr().cast::<PDH_RAW_COUNTER_ITEM_W>();
+    if unsafe { PdhGetRawCounterArrayW(counter, &mut size, &mut count, Some(items)) } != 0 {
+        return false;
+    }
+    let mut name = String::with_capacity(64);
+    for i in 0..count as usize {
+        let item = unsafe { &*items.add(i) };
+        let value = (item.RawValue.CStatus <= 1).then_some(item.RawValue.FirstValue);
+        decode_instance_name(item.szName, &mut name);
+        f(&name, value);
+    }
+    true
+}
+
+fn decode_instance_name(wide_ptr: PWSTR, out: &mut String) {
+    out.clear();
+    let wide = unsafe { wide_ptr.as_wide() };
+    if wide.iter().all(|&c| c < 0x80) {
+        out.extend(wide.iter().map(|&c| c as u8 as char));
+    } else {
+        out.extend(char::decode_utf16(wide.iter().copied()).map(|c| c.unwrap_or('\u{FFFD}')));
+    }
+}
+
 fn formatted_array(
     counter: PDH_HCOUNTER,
     buf: &mut AlignedBuf,
@@ -168,7 +219,9 @@ fn formatted_array(
         return false;
     }
     // The items are followed by the instance name strings they point into.
-    prepare_buffer(buf, size as usize);
+    if try_prepare_buffer(buf, size as usize).is_none() {
+        return false;
+    }
     let items = buf.as_mut_ptr().cast::<PDH_FMT_COUNTERVALUE_ITEM_W>();
     if unsafe { PdhGetFormattedCounterArrayW(counter, format, &mut size, &mut count, Some(items)) }
         != 0
@@ -187,13 +240,7 @@ fn formatted_array(
         if !keep(value) {
             continue;
         }
-        name.clear();
-        let wide = unsafe { item.szName.as_wide() };
-        if wide.iter().all(|&c| c < 0x80) {
-            name.extend(wide.iter().map(|&c| c as u8 as char));
-        } else {
-            name.extend(char::decode_utf16(wide.iter().copied()).map(|c| c.unwrap_or('\u{FFFD}')));
-        }
+        decode_instance_name(item.szName, &mut name);
         f(&name, value);
     }
     true

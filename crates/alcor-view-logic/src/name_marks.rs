@@ -24,11 +24,6 @@ pub const X86: &str = "nameMarks.x86";
 /// default).
 pub const ELEVATED: &str = "nameMarks.elevated";
 
-/// The preference that marks programs that are not signed or whose signature
-/// does not verify (`bool`, on by default). It also has the programs checked
-/// in the background.
-pub const SIGNATURE: &str = "nameMarks.signature";
-
 /// The preference that marks processes running in efficiency mode (`bool`, on
 /// by default).
 pub const EFFICIENCY: &str = "nameMarks.efficiency";
@@ -41,16 +36,21 @@ pub const AUDIO: &str = "nameMarks.audio";
 /// by Windows Firewall (`bool`, on by default).
 pub const NETWORK: &str = "nameMarks.network";
 
+/// The preference that marks programs that are not signed or whose signature
+/// does not verify (`bool`, on by default). It also has the programs checked
+/// in the background.
+pub const SIGNATURE: &str = "nameMarks.signature";
+
 /// The marks shown, as the settings choose them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Shown {
     pub hung: bool,
     pub signature: bool,
+    pub x86: bool,
+    pub elevated: bool,
     pub efficiency: bool,
     pub audio: bool,
     pub network: bool,
-    pub x86: bool,
-    pub elevated: bool,
 }
 
 impl Default for Shown {
@@ -58,11 +58,11 @@ impl Default for Shown {
         Self {
             hung: true,
             signature: true,
+            x86: true,
+            elevated: true,
             efficiency: true,
             audio: true,
             network: true,
-            x86: true,
-            elevated: true,
         }
     }
 }
@@ -74,11 +74,11 @@ impl Shown {
         Self {
             hung: prefs.get(HUNG, all.hung),
             signature: prefs.get(SIGNATURE, all.signature),
+            x86: prefs.get(X86, all.x86),
+            elevated: prefs.get(ELEVATED, all.elevated),
             efficiency: prefs.get(EFFICIENCY, all.efficiency),
             audio: prefs.get(AUDIO, all.audio),
             network: prefs.get(NETWORK, all.network),
-            x86: prefs.get(X86, all.x86),
-            elevated: prefs.get(ELEVATED, all.elevated),
         }
     }
 }
@@ -338,11 +338,11 @@ mod tests {
             Shown {
                 hung: true,
                 signature: true,
+                x86: true,
+                elevated: true,
                 efficiency: true,
                 audio: true,
                 network: true,
-                x86: true,
-                elevated: true
             }
         );
     }

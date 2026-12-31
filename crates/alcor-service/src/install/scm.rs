@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use alcor_core::tr;
 use windows::Win32::System::Registry::HKEY_LOCAL_MACHINE;
 use windows::Win32::System::Services::*;
 use windows::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject};
@@ -17,15 +18,12 @@ pub(super) trait ScmControl {
     fn running(&mut self) -> Result<bool>;
     fn stop(&mut self) -> Result<()>;
     /// Starts the service. It runs the image the registration names, so a
-    /// failure recovery restart the SCM had queued starts that one too: every
-    /// caller points the registration at the image it wants before it stops
-    /// anything (`change`), or replaces the image in place under a name that
-    /// never changes (`swap`).
+    /// failure recovery restart the SCM had queued starts that one too: an
+    /// update replaces the image in place under a name that never changes
+    /// (`swap`).
     fn start(&mut self) -> Result<()>;
     /// Registers the service, naming `image`.
     fn create(&mut self, image: &Path) -> Result<()>;
-    /// Makes the registration name `image`.
-    fn point(&mut self, image: &Path) -> Result<()>;
     /// Writes the SCM failure actions (`write_failure_actions`) to the
     /// registration an update keeps.
     fn set_failure_actions(&mut self);
@@ -68,7 +66,7 @@ pub(super) fn query(service: &Service) -> Result<SERVICE_STATUS_PROCESS> {
 
 /// Refuse an unrelated same-name service, even when an administrator invokes
 /// the helper. Only the service's executable in our pinned protected folder
-/// qualifies, under its name or one an earlier version gave it.
+/// qualifies.
 pub(super) fn binary(service: &Service, dir: &Path) -> Result<PathBuf> {
     // The configuration of a registration whose key is gone cannot be read
     // (2): `ORPHANED` says why.
@@ -101,9 +99,7 @@ pub(super) fn binary(service: &Service, dir: &Path) -> Result<PathBuf> {
         .file_name()
         .and_then(|s| s.to_str())
         .ok_or(FOREIGN_SERVICE)?;
-    let named = filename.eq_ignore_ascii_case(IMAGE)
-        || (filename.starts_with("alcor-service-") && filename.ends_with(".exe"));
-    if path.parent() != Some(dir) || !named {
+    if path.parent() != Some(dir) || !filename.eq_ignore_ascii_case(IMAGE) {
         return Err(FOREIGN_SERVICE);
     }
     Ok(path)
@@ -163,10 +159,10 @@ const DENIED_WAIT: Duration = Duration::from_secs(30);
 const DENIED_RETRY: Duration = Duration::from_secs(2);
 
 pub(super) fn start(service: &Service) -> Result<()> {
-    // Running counts as started: the callers point the registration at the
-    // image they want before they get here, so whatever is up runs that image,
-    // whether this call, an earlier attempt of the caller or an SCM restart
-    // queued for a failure started it.
+    // Running counts as started: the callers put the image they want in place
+    // and stop what ran before they get here, so whatever is up runs that
+    // image, whether this call, an earlier attempt of the caller or an SCM
+    // restart queued for a failure started it.
     if query(service)?.dwCurrentState == SERVICE_RUNNING {
         return Ok(());
     }
@@ -258,58 +254,8 @@ pub(super) fn stop(service: &Service) -> Result<()> {
     Ok(())
 }
 
-const SERVICE_DISPLAY_NAME: &str = if cfg!(debug_assertions) {
-    "Alcor Privileged Service (Dev)"
-} else {
-    "Alcor Privileged Service"
-};
-const SERVICE_DESCRIPTION: &str = "Provides on-demand kernel hardware sensors, zero-injection FPS telemetry, and protected system management operations for Alcor.";
-
-fn write_description(service: &Service) {
-    let mut desc_text = wide(SERVICE_DESCRIPTION);
-    let desc = SERVICE_DESCRIPTIONW {
-        lpDescription: PWSTR(desc_text.as_mut_ptr()),
-    };
-    unsafe {
-        let _ = ChangeServiceConfig2W(
-            service.0,
-            SERVICE_CONFIG_DESCRIPTION,
-            Some((&desc as *const SERVICE_DESCRIPTIONW).cast()),
-        );
-    }
-}
-
 fn command(path: &Path) -> Vec<u16> {
     wide(&format!("\"{}\" {}", path.display(), crate::SERVICE_ARG))
-}
-
-fn set_binary(service: &Service, path: &Path) -> Result<()> {
-    write_failure_actions(service);
-    let display_name = wide(SERVICE_DISPLAY_NAME);
-    let result = crate::util::file_stage(
-        "service ChangeServiceConfigW",
-        path,
-        unsafe {
-            ChangeServiceConfigW(
-                service.0,
-                SERVICE_WIN32_OWN_PROCESS,
-                SERVICE_START_TYPE(SERVICE_NO_CHANGE),
-                SERVICE_ERROR(SERVICE_NO_CHANGE),
-                PCWSTR(command(path).as_ptr()),
-                None,
-                None,
-                None,
-                None,
-                None,
-                PCWSTR(display_name.as_ptr()),
-            )
-        }
-        .map_err(win),
-    );
-    if result.is_ok() {
-        write_description(service);
-    }
-    result
 }
 
 /// Lets the SCM restart the service after an unexpected exit, three times with
@@ -463,13 +409,19 @@ impl ScmControl for Machine<'_> {
     }
 
     fn create(&mut self, image: &Path) -> Result<()> {
-        let display_name = wide(SERVICE_DISPLAY_NAME);
         let service = Service(
             unsafe {
                 CreateServiceW(
                     self.manager.0,
                     PCWSTR(wide(crate::SERVICE_NAME).as_ptr()),
-                    PCWSTR(display_name.as_ptr()),
+                    PCWSTR(
+                        wide(&if cfg!(debug_assertions) {
+                            tr!("service.displayNameDev")
+                        } else {
+                            tr!("service.displayName")
+                        })
+                        .as_ptr(),
+                    ),
                     SERVICE_ALL_ACCESS,
                     SERVICE_WIN32_OWN_PROCESS,
                     SERVICE_AUTO_START,
@@ -490,14 +442,20 @@ impl ScmControl for Machine<'_> {
                 )
             })?,
         );
-        write_description(&service);
+        let mut desc_text = wide(&tr!("service.description"));
+        let desc = SERVICE_DESCRIPTIONW {
+            lpDescription: PWSTR(desc_text.as_mut_ptr()),
+        };
+        unsafe {
+            let _ = ChangeServiceConfig2W(
+                service.0,
+                SERVICE_CONFIG_DESCRIPTION,
+                Some((&desc as *const SERVICE_DESCRIPTIONW).cast()),
+            );
+        }
         write_failure_actions(&service);
         self.service = Some(service);
         Ok(())
-    }
-
-    fn point(&mut self, image: &Path) -> Result<()> {
-        set_binary(self.service()?, image)
     }
 
     fn set_failure_actions(&mut self) {

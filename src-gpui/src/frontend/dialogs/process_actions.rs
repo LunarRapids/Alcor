@@ -475,11 +475,14 @@ impl Desktop {
                 name: name.clone(),
                 enabled: true,
                 priority,
+                io_priority: None,
+                memory_priority: None,
                 efficiency: if process.as_ref().is_some_and(|p| p.efficiency) {
                     Some(true)
                 } else {
                     None
                 },
+                cores: None,
                 affinity: None,
                 affinity_apply_running: false,
             };

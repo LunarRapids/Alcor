@@ -11,6 +11,8 @@ use std::collections::HashMap;
 /// this weight. Requesting 600 selects YaHei UI Bold for Chinese text.
 pub const LABEL_WEIGHT: FontWeight = FontWeight::MEDIUM;
 
+pub(in crate::frontend) const SELECTED_TINT: f32 = 0.15;
+
 #[derive(Clone, Copy)]
 #[cfg_attr(test, derive(Default))]
 pub struct Palette {

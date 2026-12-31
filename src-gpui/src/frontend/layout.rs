@@ -12,7 +12,7 @@ use gpui_kit::component::ActiveTheme;
 pub(in crate::frontend) const NAV_WIDTH: f32 = 184.;
 const NAV_MIN_WIDTH: f32 = 150.;
 const NAV_MAX_WIDTH: f32 = 320.;
-const NAV_RAIL: f32 = 48.;
+pub(in crate::frontend) const NAV_RAIL: f32 = 48.;
 /// The narrowest page beside the side navigation: a narrower window moves
 /// the navigation to the top for as long as it stays that narrow.
 const MIN_PAGE_CONTENT_WIDTH: f32 = 160.;
@@ -131,6 +131,8 @@ impl Desktop {
             frame.update(cx, |_, cx| cx.notify());
         }
         self.restyle_monitors(cx);
+        self.restyle_editor(cx);
+        self.restyle_rules(cx);
         cx.notify();
     }
     /// A saved or dragged navigation width within its limits.
@@ -437,7 +439,8 @@ impl Desktop {
         let top_nav_scroll = if top
             && !morphing
             && (f32::from(window.viewport_size().height) < COMPACT_TOP_NAV_HEIGHT
-                || self.compact_process_toolbar(window))
+                || self.compact_process_toolbar(window)
+                || self.nav.toolbar_fit.borrow().level >= OWN_ROW)
         {
             Some(top_tabs.handle.clone())
         } else {
@@ -1193,6 +1196,7 @@ impl Desktop {
                 };
                 row.children(before)
                     .child(self.segments("process-view", views, cx))
+                    .child(self.featured_button(cx))
                     .child(self.visibility_controls(cx))
                     .child(self.muted_filter_button(cx))
                     .child(self.blocked_filter_button(cx))
@@ -1221,6 +1225,7 @@ impl Desktop {
                     .collect();
                 row.child(self.segments("connection-view", views, cx))
                     .child(self.visibility_controls(cx))
+                    .child(self.connection_listen_filter_button(cx))
                     .child(self.connection_blocked_filter_button(cx))
             }
             _ => row.child(self.page_controls(compact, window, cx)),
@@ -1276,6 +1281,22 @@ impl Desktop {
             cx,
         )
         .accessibility_label(label("processes.audio.filterBlocked"))
+        .tooltip(move |window, cx| widgets::tooltip(tip.clone(), window, cx))
+        .into_any_element()
+    }
+    /// Toggles showing only local listening (`LISTEN`) ports on the Connections page.
+    fn connection_listen_filter_button(&self, cx: &mut Context<Self>) -> AnyElement {
+        let enabled = self.net_lists.connection_filter_listen;
+        let tip = label("connections.filter.listenOnlyTip");
+        self.tool_button(
+            "connection-filter-listen",
+            String::new(),
+            Some("NetworkIcon"),
+            FrontendAction::ToggleConnectionFilterListen,
+            enabled,
+            cx,
+        )
+        .accessibility_label(label("connections.filter.listenOnlyTip"))
         .tooltip(move |window, cx| widgets::tooltip(tip.clone(), window, cx))
         .into_any_element()
     }
@@ -2351,9 +2372,13 @@ impl Desktop {
                                             .clamp(200., 440.);
                                     cx.notify();
                                 } else if kind == "nav" {
-                                    this.nav.nav_width = Self::clamp_nav_width(
-                                        *start + f32::from(event.position.x - origin.x),
-                                    );
+                                    let raw = *start + f32::from(event.position.x - origin.x);
+                                    if raw < (NAV_MIN_WIDTH + NAV_RAIL) * 0.5 {
+                                        this.nav.nav_expanded = false;
+                                    } else {
+                                        this.nav.nav_expanded = true;
+                                        this.nav.nav_width = Self::clamp_nav_width(raw);
+                                    }
                                     cx.notify();
                                 }
                             }
@@ -2390,6 +2415,7 @@ impl Desktop {
             } else if kind == "perf-sidebar" {
                 self.prefs.set("perfSideWidth", self.perf.sidebar_width);
             } else if kind == "nav" {
+                self.prefs.set("navExpanded", self.nav.nav_expanded);
                 self.prefs.set("navWidth", self.nav.nav_width);
             }
         }
@@ -2434,8 +2460,13 @@ impl Desktop {
                     (*start + f32::from(event.position.x - origin.x)).clamp(200., 440.);
                 cx.notify();
             } else if kind == "nav" {
-                self.nav.nav_width =
-                    Self::clamp_nav_width(*start + f32::from(event.position.x - origin.x));
+                let raw = *start + f32::from(event.position.x - origin.x);
+                if raw < (NAV_MIN_WIDTH + NAV_RAIL) * 0.5 {
+                    self.nav.nav_expanded = false;
+                } else {
+                    self.nav.nav_expanded = true;
+                    self.nav.nav_width = Self::clamp_nav_width(raw);
+                }
                 cx.notify();
             }
         }

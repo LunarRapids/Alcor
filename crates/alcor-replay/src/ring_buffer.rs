@@ -718,6 +718,7 @@ fn write_segment_file(path: &Path, seg: &ReplaySegment) -> std::io::Result<()> {
         f.write_all(&a.qpc_us.to_le_bytes())?;
         f.write_all(&a.sample_rate.to_le_bytes())?;
         f.write_all(&a.channels.to_le_bytes())?;
+        f.write_all(&[a.track])?;
         f.write_all(&a.silent_frames.to_le_bytes())?;
         f.write_all(&(a.pcm_f32.len() as u32).to_le_bytes())?;
         if !a.pcm_f32.is_empty() {
@@ -802,6 +803,8 @@ fn read_segment_from_file(file: fs::File) -> std::io::Result<ReplaySegment> {
         let sample_rate = u32::from_le_bytes(buf4);
         f.read_exact(&mut buf2)?;
         let channels = u16::from_le_bytes(buf2);
+        f.read_exact(&mut buf1)?;
+        let track = buf1[0];
         f.read_exact(&mut buf4)?;
         let silent_frames = u32::from_le_bytes(buf4);
         f.read_exact(&mut buf4)?;
@@ -825,6 +828,7 @@ fn read_segment_from_file(file: fs::File) -> std::io::Result<ReplaySegment> {
             qpc_us,
             sample_rate,
             channels,
+            track,
             pcm_f32,
             silent_frames,
         });

@@ -760,7 +760,7 @@ fn with_flyout_ctx<R>(f: impl FnOnce(&mut FlyoutCtx) -> R) -> Option<R> {
 }
 
 fn run_media_flyout_thread(smtc: Arc<SmtcController>, bridge: Arc<FlyoutBridge>) {
-    let Some(painter) = Painter::new(12, "") else {
+    let Some(painter) = Painter::new(12, "", 0) else {
         return;
     };
     let hinst: HINSTANCE = unsafe { GetModuleHandleW(None).unwrap_or_default().into() };
@@ -935,7 +935,7 @@ fn run_media_ui_thread(
 ) {
     // Keep normal thread priority and ZERO COM/D3D11/WS_POPUP on this thread so the
     // Shell_TrayWnd child window never starves or destabilizes explorer.exe's input queue.
-    let Some(painter) = Painter::new(12, "") else {
+    let Some(painter) = Painter::new(12, "", 0) else {
         return;
     };
 

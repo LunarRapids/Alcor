@@ -1213,7 +1213,7 @@ fn load_wevtapi() -> Option<&'static WevtApi> {
 /// Queries recent critical/error Windows System events (Kernel-Power 41, EventLog 6008,
 /// BugCheck 1001, Display 4101 TDR, WHEA-Logger, disk/stornvme) via dynamic `wevtapi.dll`.
 #[cfg(windows)]
-pub fn query_recent_windows_fault_events(since_ms: u64) -> Vec<WindowsFaultEvent> {
+pub(crate) fn query_system_event_xmls(xpath: &str, max_events: usize) -> Vec<String> {
     use windows::core::PCWSTR;
 
     const EVT_QUERY_CHANNEL_PATH: u32 = 0x1;
@@ -1224,12 +1224,11 @@ pub fn query_recent_windows_fault_events(since_ms: u64) -> Vec<WindowsFaultEvent
     let Some(api) = load_wevtapi() else {
         return out;
     };
+    let cap = max_events.clamp(1, 200);
+    let ch_w: Vec<u16> = "System".encode_utf16().chain(Some(0)).collect();
+    let q_w: Vec<u16> = xpath.encode_utf16().chain(Some(0)).collect();
 
     unsafe {
-        let xpath = "*[System[(EventID=41 or EventID=6008 or EventID=1001 or EventID=4101 or EventID=18 or EventID=19 or EventID=129 or EventID=153 or Level=1 or Level=2)]]";
-        let ch_w: Vec<u16> = "System".encode_utf16().chain(Some(0)).collect();
-        let q_w: Vec<u16> = xpath.encode_utf16().chain(Some(0)).collect();
-
         let hq = (api.evt_query)(
             0,
             PCWSTR(ch_w.as_ptr()),
@@ -1239,14 +1238,25 @@ pub fn query_recent_windows_fault_events(since_ms: u64) -> Vec<WindowsFaultEvent
         if hq == 0 {
             return out;
         }
-
         let mut handles = [0isize; 24];
-        let mut xml_buf = vec![0u16; 4096];
-        let max_results = 24usize;
-        let mut returned = 0u32;
-        if (api.evt_next)(hq, handles.len() as u32, handles.as_mut_ptr(), 2000, 0, &mut returned)
-            != 0
-        {
+        let mut xml_buf = vec![0u16; 8192];
+        for _batch in 0..10 {
+            if out.len() >= cap {
+                break;
+            }
+            let mut returned = 0u32;
+            if (api.evt_next)(
+                hq,
+                handles.len() as u32,
+                handles.as_mut_ptr(),
+                2000,
+                0,
+                &mut returned,
+            ) == 0
+                || returned == 0
+            {
+                break;
+            }
             for &eh in &handles[..(returned as usize).min(handles.len())] {
                 if eh == 0 {
                     continue;
@@ -1263,21 +1273,36 @@ pub fn query_recent_windows_fault_events(since_ms: u64) -> Vec<WindowsFaultEvent
                     &mut props,
                 );
                 let _ = (api.evt_close)(eh);
-                if ok != 0 && used >= 4 {
+                if ok != 0 && used >= 4 && out.len() < cap {
                     let words = (used as usize / 2).min(xml_buf.len());
-                    let xml = String::from_utf16_lossy(&xml_buf[..words]);
-                    if let Some(ev) = parse_event_xml(&xml, "System") {
-                        if since_ms == 0 || ev.ts_ms == 0 || ev.ts_ms >= since_ms {
-                            out.push(ev);
-                            if out.len() >= max_results {
-                                break;
-                            }
-                        }
-                    }
+                    out.push(String::from_utf16_lossy(&xml_buf[..words]));
                 }
             }
         }
         let _ = (api.evt_close)(hq);
+    }
+    out
+}
+
+#[cfg(not(windows))]
+pub(crate) fn query_system_event_xmls(_xpath: &str, _max_events: usize) -> Vec<String> {
+    Vec::new()
+}
+
+#[cfg(windows)]
+pub fn query_recent_windows_fault_events(since_ms: u64) -> Vec<WindowsFaultEvent> {
+    let xpath = "*[System[(EventID=41 or EventID=6008 or EventID=1001 or EventID=4101 or EventID=18 or EventID=19 or EventID=129 or EventID=153 or Level=1 or Level=2 or (Level<=3 and (Provider[@Name='Display'] or Provider[@Name='nvlddmkm'] or Provider[@Name='amdwddmg'] or Provider[@Name='Microsoft-Windows-USB-USBHUB3'] or Provider[@Name='USBXHCI'] or Provider[@Name='BTHUSB'] or Provider[@Name='BTHPORT'])))]]";
+    let xmls = query_system_event_xmls(xpath, 32);
+    let mut out = Vec::new();
+    for xml in xmls {
+        if let Some(ev) = parse_event_xml(&xml, "System") {
+            if since_ms == 0 || ev.ts_ms == 0 || ev.ts_ms >= since_ms {
+                out.push(ev);
+                if out.len() >= 28 {
+                    break;
+                }
+            }
+        }
     }
     out
 }
@@ -1299,7 +1324,7 @@ pub fn query_recent_windows_fault_events_limited(
     const EVT_QUERY_REVERSE_DIRECTION: u32 = 0x200;
     const EVT_RENDER_EVENT_XML: u32 = 1;
     let channel = "System";
-    let query = "*[System[(EventID=41 or EventID=1001 or EventID=6008 or EventID=4101 or EventID=129 or EventID=153 or EventID=17 or EventID=18 or EventID=19 or EventID=20)]]";
+    let query = "*[System[(EventID=41 or EventID=1001 or EventID=6008 or EventID=4101 or EventID=129 or EventID=153 or EventID=17 or EventID=18 or EventID=19 or EventID=20 or (Level<=3 and (Provider[@Name='Display'] or Provider[@Name='nvlddmkm'] or Provider[@Name='amdwddmg'] or Provider[@Name='Microsoft-Windows-USB-USBHUB3'] or Provider[@Name='USBXHCI'] or Provider[@Name='BTHUSB'] or Provider[@Name='BTHPORT'])))]]";
     let ch_w: Vec<u16> = channel.encode_utf16().chain(std::iter::once(0)).collect();
     let q_w: Vec<u16> = query.encode_utf16().chain(std::iter::once(0)).collect();
 
@@ -1403,11 +1428,30 @@ fn parse_event_xml(xml: &str, channel: &str) -> Option<WindowsFaultEvent> {
         .unwrap_or_default();
     let ts_ms = parse_iso_utc_ms(&time_str).unwrap_or(0);
 
+    let first_data = extract_tag_text(xml, "Data")
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
     let summary = match (provider.as_str(), event_id) {
         (p, 41) if p.contains("Kernel-Power") => alcor_core::i18n::text("faultTrace.evPower41"),
         (_, 6008) => alcor_core::i18n::text("faultTrace.evEvent6008"),
         (_, 1001) => alcor_core::tr!("faultTrace.evBugcheck", provider = provider.as_str()),
-        (_, 4101) => alcor_core::i18n::text("faultTrace.evTdr4101"),
+        (_, 4101) => {
+            if let Some(drv) = first_data.as_deref() {
+                format!("{} ({drv})", alcor_core::i18n::text("faultTrace.evTdr4101"))
+            } else {
+                alcor_core::i18n::text("faultTrace.evTdr4101")
+            }
+        }
+        (p, _) if p.contains("USB") || p.eq_ignore_ascii_case("USBXHCI") => {
+            alcor_core::tr!("faultTrace.evUsb", provider = provider.as_str(), id = event_id)
+        }
+        (p, _) if p.eq_ignore_ascii_case("BTHUSB") || p.eq_ignore_ascii_case("BTHPORT") => {
+            alcor_core::tr!(
+                "faultTrace.evBluetooth",
+                provider = provider.as_str(),
+                id = event_id
+            )
+        }
         (p, 18 | 19) if p.contains("WHEA") => {
             alcor_core::tr!("faultTrace.evWhea", provider = provider.as_str(), id = event_id)
         }
@@ -1427,6 +1471,14 @@ fn parse_event_xml(xml: &str, channel: &str) -> Option<WindowsFaultEvent> {
     })
 }
 
+pub(crate) fn extract_attr_pub(xml: &str, prefix: &str) -> Option<String> {
+    extract_attr(xml, prefix)
+}
+
+pub(crate) fn extract_tag_text_pub(xml: &str, tag: &str) -> Option<String> {
+    extract_tag_text(xml, tag)
+}
+
 fn extract_attr(xml: &str, prefix: &str) -> Option<String> {
     let start = xml.find(prefix)? + prefix.len();
     let quote = prefix.chars().last()?;
@@ -1437,10 +1489,18 @@ fn extract_attr(xml: &str, prefix: &str) -> Option<String> {
 fn extract_tag_text(xml: &str, tag: &str) -> Option<String> {
     let open = format!("<{tag}");
     let start_tag = xml.find(&open)?;
-    let gt = xml[start_tag..].find('>')? + start_tag + 1;
+    let rel_gt = xml[start_tag..].find('>')?;
+    if xml[start_tag..start_tag + rel_gt].trim_end().ends_with('/') {
+        return None;
+    }
+    let gt = start_tag + rel_gt + 1;
     let close = format!("</{tag}>");
     let end = xml[gt..].find(&close)?;
     Some(xml[gt..gt + end].trim().to_string())
+}
+
+pub(crate) fn parse_iso_utc_ms_pub(s: &str) -> Option<u64> {
+    parse_iso_utc_ms(s)
 }
 
 fn parse_iso_utc_ms(s: &str) -> Option<u64> {

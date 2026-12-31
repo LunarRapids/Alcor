@@ -1,5 +1,6 @@
 //! Application services separated from rendering and platform window lifecycle.
 pub mod automation;
+pub mod battery_health;
 pub mod channel;
 pub mod commands;
 pub mod config;
@@ -14,6 +15,7 @@ pub mod read_marker;
 pub mod reveal;
 pub mod sampler;
 pub mod settings;
+pub mod sleep_diag;
 mod staging;
 pub mod stutter_trace;
 pub mod tasks;

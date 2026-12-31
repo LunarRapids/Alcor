@@ -32,7 +32,7 @@ impl RunMasks {
                 mask.bounds.clear();
                 mask.ink.clear();
                 *key = None;
-                let Some(layout) = painter.text(&run.text, run.size, run.value) else {
+                let Some(layout) = painter.text(&run.text, run.size as f32, run.value) else {
                     continue;
                 };
                 let origin = [run.x as f32, run.baseline as f32];
@@ -67,22 +67,9 @@ pub(super) struct Mask {
 }
 
 impl Mask {
-    pub(super) fn record(
-        &mut self,
-        rect: RECT,
-        samples: &[u8],
-        stride: usize,
-        [wr, wg, wb]: [u16; 3],
-    ) {
+    pub(super) fn record(&mut self, rect: RECT, samples: &[u8]) {
         self.bounds.push(rect);
-        if stride == 3 {
-            self.ink
-                .extend(samples.as_chunks::<3>().0.iter().map(|&[r, g, b]| {
-                    ((wr * u16::from(r) + wg * u16::from(g) + wb * u16::from(b) + 128) >> 8) as u8
-                }));
-        } else {
-            self.ink.extend_from_slice(samples);
-        }
+        self.ink.extend_from_slice(samples);
     }
 
     pub(super) fn paint(
@@ -93,7 +80,7 @@ impl Mask {
         color: Rgb,
         alpha: f32,
     ) {
-        let height = pixels.len() as i32 / width.max(1);
+        let height = pixels.len() as i32 / width;
         let brightness = color_brightness(color);
         let contrast = light_on_dark_contrast(painter.contrast, brightness);
         let mut offset = 0;

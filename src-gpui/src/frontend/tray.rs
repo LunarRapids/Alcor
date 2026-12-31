@@ -17,6 +17,7 @@
 //! A card that follows the pointer along a monitor glides from beside one
 //! reading to beside the next (`Glide`), and a card of another device fades
 //! its content in on the way; without window motion it moves at once.
+mod adjust;
 mod detail;
 mod media;
 mod monitor;
@@ -44,6 +45,9 @@ pub(in crate::frontend) enum Kind {
     /// A reading of the taskbar monitor, while the pointer rests on it
     /// (`detail`).
     Detail,
+    /// The strip over the taskbar monitor while it is moved along the
+    /// taskbar (`adjust`).
+    Adjust,
 }
 
 impl Kind {
@@ -54,6 +58,7 @@ impl Kind {
             Kind::Monitor => 380.,
             Kind::Media => 360.,
             Kind::Detail => 320.,
+            Kind::Adjust => 420.,
         }
     }
     /// The height before the content was first laid out.
@@ -65,6 +70,7 @@ impl Kind {
             Kind::Media => 320.,
             Kind::Cut => 120.,
             Kind::Detail => 440.,
+            Kind::Adjust => 84.,
         }
     }
     fn index(self) -> usize {
@@ -200,6 +206,8 @@ pub(in crate::frontend) struct Readings {
     /// The reading of the taskbar monitor the pointer rests on
     /// (`Kind::Detail`).
     detail: Option<detail::Detail>,
+    /// The taskbar monitor being moved (`Kind::Adjust`).
+    adjust: Option<crate::shell::TaskbarAdjusted>,
 }
 
 /// What the flyouts can ask of the desktop.
@@ -294,7 +302,7 @@ pub(in crate::frontend) struct Flyout {
     placed: f32,
     /// Each kind's height as last laid out: a flyout opens at it, so it
     /// usually needs no second placement.
-    heights: [Option<f32>; 6],
+    heights: [Option<f32>; 7],
     /// The list of the card of readings left out, where it is taller than
     /// the card has room for (`cut_card`); from the top each time it opens.
     cut_scroll: ScrollHandle,
@@ -306,6 +314,8 @@ pub(in crate::frontend) struct Flyout {
     /// processes' key; and where each application's row lies, for its menu.
     detail_menu: Option<String>,
     detail_rows: Rc<RefCell<HashMap<String, Bounds<Pixels>>>>,
+    adjust_keep: Option<bool>,
+    adjust_watch: Option<isize>,
     /// Laid out off screen once after the window was made, so the first
     /// panel finds its text shaped, its glyphs drawn and its height known.
     priming: bool,
@@ -342,6 +352,7 @@ impl Flyout {
         // A panel goes when another window takes the foreground.
         let activation = cx.observe_window_activation(window, |this: &mut Self, window, cx| {
             if !this.kind.card()
+                && this.kind != Kind::Adjust
                 && this.activate
                 && !this.passive
                 && !window.is_window_active()
@@ -376,12 +387,14 @@ impl Flyout {
             passive: true,
             measured: Rc::new(Cell::new(0.)),
             placed: 0.,
-            heights: [None; 6],
+            heights: [None; 7],
             cut_scroll: ScrollHandle::new(),
             glide: None,
             refill: None,
             detail_menu: None,
             detail_rows: Rc::default(),
+            adjust_keep: None,
+            adjust_watch: None,
             priming: false,
             focus: cx.focus_handle(),
             _activation: activation,
@@ -424,6 +437,9 @@ impl Flyout {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if kind != Kind::Adjust {
+            self.leave_adjust(cx);
+        }
         self.kind = kind;
         self.anchor = anchor;
         self.readings = readings;
@@ -612,6 +628,7 @@ impl Flyout {
 
     /// Fades out and hides the window.
     pub(in crate::frontend) fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.leave_adjust(cx);
         // A drag the panel had begun ends with it, arranging nothing.
         self.order.drop_lift();
         if matches!(
@@ -638,6 +655,7 @@ impl Flyout {
         self.refill = None;
         crate::shell::set_card_open(false);
         crate::shell::flyout::dismiss_on_foreground(None);
+        self.adjust_watch = None;
         crate::shell::flyout::set_alpha(self.hwnd, Some(0));
         let hwnd = self.hwnd;
         // Shown again before the deferred steps ran: without a fade, a right
@@ -1632,6 +1650,7 @@ impl Render for Flyout {
             Kind::Media => self.media_panel(p, cx),
             Kind::Cut => self.cut_card(p, window),
             Kind::Detail => self.detail_card(p, window, cx),
+            Kind::Adjust => self.adjust_strip(p, cx),
         };
         let content = match self.refilled() {
             Some(shown) => content.opacity(shown),
@@ -1647,6 +1666,7 @@ impl Render for Flyout {
                 .as_ref()
                 .map(detail::Detail::title)
                 .unwrap_or_default(),
+            Kind::Adjust => label("components.taskbar.adjust.title"),
             Kind::Card | Kind::Panel => label("components.panel.label"),
         };
         div()
@@ -1655,6 +1675,9 @@ impl Render for Flyout {
             .aria_label(name)
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if this.kind == Kind::Adjust && this.adjust_key(event, window, cx) {
+                    return;
+                }
                 if event.keystroke.key == "escape" {
                     this.close(window, cx);
                 }
@@ -1916,6 +1939,7 @@ impl Desktop {
             menu,
             cut: Vec::new(),
             detail: None,
+            adjust: None,
         }
     }
 
@@ -2039,7 +2063,7 @@ impl Desktop {
         let readings = match kind {
             Kind::Card => self.tray_readings(false),
             Kind::Panel => self.tray_readings(true),
-            Kind::Monitor | Kind::Media | Kind::Detail => Readings::default(),
+            Kind::Monitor | Kind::Media | Kind::Detail | Kind::Adjust => Readings::default(),
             Kind::Cut => self.cut_readings(),
         };
         self.show_tray(kind, anchor, readings, window, cx);
@@ -2134,6 +2158,7 @@ impl Desktop {
         self.close_tray(Some(Kind::Panel), cx);
         self.close_tray(Some(Kind::Monitor), cx);
         self.close_tray(Some(Kind::Media), cx);
+        self.close_tray(Some(Kind::Adjust), cx);
     }
 
     /// The pointer rests on the tray icon, or left it.
@@ -2282,6 +2307,9 @@ impl Desktop {
             return;
         }
         let kind = flyout.kind;
+        if kind == Kind::Adjust {
+            return;
+        }
         // A reading's list holds still while one of its menus is open.
         if kind == Kind::Detail && flyout.detail_menu.is_some() {
             return;

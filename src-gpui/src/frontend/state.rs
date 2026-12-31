@@ -27,6 +27,7 @@ pub(in crate::frontend) struct ProcessPageState {
     pub query: String,
     pub queries: HashMap<Page, String>,
     pub search: Entity<InputState>,
+    pub search_suggest: search_suggest::SearchSuggestState,
     pub composing: Option<type_search::ComposedSearch>,
     pub expanded: HashSet<String>,
     pub tree_expanded: HashSet<String>,
@@ -34,6 +35,7 @@ pub(in crate::frontend) struct ProcessPageState {
     /// Folded user groups of the process list (`collapsedUsers`).
     pub user_folds: HashSet<String>,
     pub rows: Arc<Vec<Row>>,
+    pub app_counts: model::AppCounts,
     pub rows_epoch: u64,
     /// The latest sample arrived while the main process table was hidden.
     pub rows_deferred: bool,
@@ -48,11 +50,16 @@ pub(in crate::frontend) struct ProcessPageState {
     pub selected: HashMap<Page, String>,
     /// Process rows picked together with the selected one (`picks`).
     pub picks: alcor_view_logic::selection::Picks,
+    /// A row that can still receive the second press of a double click.
+    pub details_hold: Option<row_click::DetailsHold>,
     pub last_select: Option<(String, Instant)>,
     /// Pending click on the selected process row that will deselect it unless a
     /// second click makes it a double-click (`Desktop::deselect_later`).
     pub deselect_due: Option<Task<()>>,
     pub details_mode: DetailsMode,
+    /// The row whose details were asked for while the pane is hidden: the
+    /// pane shows while it stays selected, without changing the saved mode.
+    pub details_peek: Option<String>,
     /// Temporary one-shot details pane reveal (e.g. crosshair window pick or explicit
     /// "View details") that never overwrites the user's saved `details_mode = Closed`.
     pub details_ephemeral: bool,
@@ -87,12 +94,31 @@ pub(in crate::frontend) struct ProcessPageState {
     pub firewall_enabled: bool,
 }
 
+impl ProcessPageState {
+    /// Whether the search box narrows the list: it names at least one active
+    /// term (`a|b`, `pid:100`), not just separators, spaces, or incomplete `field:`.
+    pub fn searching(&self) -> bool {
+        !alcor_view_logic::search_filter::is_blank(
+            alcor_view_logic::search_filter::SearchScope::Processes,
+            &self.query,
+        )
+    }
+
+    /// Same check scoped to a specific list page.
+    pub fn searching_in(&self, page: Page) -> bool {
+        alcor_view_logic::search_filter::SearchScope::for_page(page)
+            .is_some_and(|scope| !alcor_view_logic::search_filter::is_blank(scope, &self.query))
+    }
+}
+
 /// Secondary list pages state: services, startup entries, and network connections.
 pub(in crate::frontend) struct NetworkListState {
     pub services: Option<lists::ServiceList>,
     pub startup: Option<Arc<Vec<Arc<alcor_core::startup::StartupItem>>>>,
     /// Connection list as last read, shared with row builds off the UI thread.
     pub connections: Option<Arc<Vec<Arc<alcor_core::connections::Connection>>>>,
+    /// Precomputed `(listen, established, udp)` counts for the Network page footer.
+    pub connection_counts: (usize, usize, usize),
     /// Reads of the connection list that changed it.
     pub connections_read: u64,
     /// Owners of the connections in the current snapshot, and how often they changed.
@@ -106,6 +132,8 @@ pub(in crate::frontend) struct NetworkListState {
     pub connection_folds: HashSet<String>,
     /// Toolbar toggle on Connections page: show only connections of firewall-blocked apps.
     pub connection_filter_blocked: bool,
+    /// Toolbar toggle on Connections page: show only local listening (`LISTEN`) ports.
+    pub connection_filter_listen: bool,
     /// Network page rows as last built, shown or not.
     pub connection_rows: Option<lists::ConnectionRows>,
     /// Latest connection build; stale builds are dropped.
@@ -171,6 +199,8 @@ pub(in crate::frontend) struct ChartRuntime {
     pub page_shift: Rc<Cell<Point<Pixels>>>,
     /// Details pane drawn motion, shared with its charts (`details_pane`).
     pub pane_motion: Rc<RefCell<charts::PaneMotion>>,
+    /// How opaque the details pane is drawn, shared with its charts.
+    pub pane_fade: Rc<fade::PaneFade>,
     /// Shared entrance slide for device content and separately painted plots.
     pub slide: Option<charts::DeviceSlide>,
     /// Whether charts being built draw captions inside the frame (short performance card).
@@ -193,6 +223,7 @@ pub(in crate::frontend) struct TableChromeState {
     pub filters: HashMap<&'static str, String>,
     pub pointer_in_table: bool,
     pub held_order: bool,
+    pub startup_order: tables::StartupOrder,
     /// The row to bring into view, how, and whether by gliding there, once
     /// the table shows the selection (`Desktop::bring_into_view`).
     pub reveal: Option<(String, ScrollStrategy, bool)>,
@@ -223,6 +254,8 @@ pub(in crate::frontend) struct NavigationChromeState {
     pub render_count: Rc<Cell<u64>>,
     pub regions: regions::Regions,
     pub nav_top: bool,
+    pub side_nav: SideNav,
+    pub side_width: f32,
     pub nav_expanded: bool,
     pub nav_width: f32,
     pub mark: Cell<widgets::NavMark>,
@@ -253,7 +286,7 @@ pub(in crate::frontend) struct NavigationChromeState {
     pub gesture_origin: Cell<Option<Point<Pixels>>>,
     pub system_motion: Option<bool>,
     pub ticks: u64,
-    pub located: Option<(String, Instant)>,
+    pub located: Option<pages::section_rail::Located>,
     /// Whether the settings card of the marks beside names shows its switches.
     pub name_marks_open: bool,
     pub focus_rule: Option<(String, Instant)>,
@@ -272,6 +305,7 @@ pub(in crate::frontend) enum AlcorHotkeySlot {
     DeskStyleCycle,
     RecordToggle,
     RecordPause,
+    MicMute,
     ReplayToggle,
     ReplaySave,
     Screenshot,
@@ -344,6 +378,7 @@ pub(in crate::frontend) struct OverlayModalState {
     /// Whether start-up noticed an older privileged service to offer updating once visible.
     pub offer_service: bool,
     pub administrator_announced: bool,
+    pub core_picker: Option<dialogs::CorePicker>,
     pub order_drag: RefCell<Option<flip::Drag>>,
     pub order_flips: flip::Flips,
     pub forms: HashMap<String, Entity<InputState>>,
@@ -360,6 +395,7 @@ pub(in crate::frontend) struct OverlayModalState {
     >,
     pub spin: Option<widgets::Spin>,
     pub spin_hover: Option<(&'static str, bool)>,
+    pub color_picker: Option<ColorPickerState>,
     pub hotkey: widgets::HotkeyCard,
     /// Active Alcor hotkey capture target while waiting for keyboard press.
     pub alcor_hotkey_recording: Option<AlcorHotkeySlot>,
@@ -397,6 +433,13 @@ pub(in crate::frontend) struct OverlayModalState {
     pub data_storage_expanded: bool,
     pub data_storage_scanning: bool,
     pub data_storage_report: Option<alcor_app::data_storage::DataStorageReport>,
+    /// Unified oversized collapsible card fold states (default false = collapsed).
+    pub game_features_expanded: bool,
+    pub audio_settings_expanded: bool,
+    pub thresholds_expanded: bool,
+    pub ai_access_expanded: bool,
+    /// Wallpaper brightness dot (`0` = dark, `1` = mid, `2` = light) in monitor designer / editor.
+    pub designer_wallpaper_tone: u8,
     /// Live local preview value while dragging external window opacity in Process Inspector `(hwnd, pct)`.
     pub inspector_win_opacity_preview: Option<(isize, u8)>,
     /// Optimistic topmost toggle preview `(hwnd, topmost, set_at)` while async SetWindowPos completes.
@@ -430,13 +473,44 @@ pub(in crate::frontend) struct OverlayModalState {
     pub fonts: FontCatalog,
 }
 
+/// Which monitor colour field is being edited in the colour picker popover.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::frontend) enum ColorTarget {
+    DesktopValue,
+    TaskbarLabel,
+    TaskbarValue,
+    /// The reading whose card is open in the editor.
+    Reading,
+}
+
+/// Active mouse drag inside the colour picker popover.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::frontend) enum ColorDrag {
+    Sv,
+    Hue,
+}
+
+/// Open state and HSV working coordinates of the colour picker popover.
+#[derive(Debug, Clone, Copy)]
+pub(in crate::frontend) struct ColorPickerState {
+    pub target: ColorTarget,
+    pub hue: f32,
+    pub sat: f32,
+    pub val: f32,
+    pub drag: Option<ColorDrag>,
+    /// Whether the hex field has a user edit not yet submitted.
+    pub hex_dirty: bool,
+}
+
 /// The installed font families the font dialog lists, read off the
 /// interface's thread (`system_fonts::installed_families`) each time it opens;
 /// the last list shows meanwhile, if it was read in the same language.
 #[derive(Default)]
 pub(in crate::frontend) struct FontCatalog {
+    /// Display names of the saved choices before the picker is opened.
+    pub names: RefCell<HashMap<String, (alcor_core::i18n::Revision, String)>>,
     pub families: Option<(
-        alcor_core::i18n::Locale,
+        alcor_core::i18n::Revision,
         Rc<Vec<alcor_view_logic::fonts::Family>>,
     )>,
     pub reading: Option<Task<()>>,

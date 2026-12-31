@@ -6,7 +6,7 @@
 //! dotless `ı` stays apart from `I`. Search folds both to a plain `i`, so a
 //! query matches whichever of the four letters the text uses.
 //!
-//! A search box may name several terms at once (`alcor|claude`, [`Query`]).
+//! A search box may name several terms at once (`ar|claude`, [`Query`]).
 
 /// `text` in lower case, with the Turkish `İ` and `ı` folded to `i`.
 pub fn fold(text: &str) -> String {
@@ -39,6 +39,11 @@ pub fn contains(haystack: &str, needle: &str) -> bool {
     fold(haystack).contains(needle)
 }
 
+/// What a search box asks for: one or more terms separated by `|`, each
+/// trimmed and folded with [`fold`]. A text is found when it contains any of
+/// them, so `ar|claude` finds both Alcor and Claude. Empty terms (`a||b`, a
+/// trailing `|` while typing) are left out; a query without terms finds
+/// everything.
 /// Checks whether decimal `pid` starts with `prefix` without heap allocation.
 pub fn pid_starts_with(mut pid: u32, prefix: &str) -> bool {
     let mut buf = [0u8; 10];
@@ -61,11 +66,6 @@ pub fn is_blank(text: &str) -> bool {
     text.split('|').all(|term| term.trim().is_empty())
 }
 
-/// What a search box asks for: one or more terms separated by `|`, each
-/// trimmed and folded with [`fold`]. A text is found when it contains any of
-/// them, so `alcor|claude` finds both Alcor and Claude. Empty terms (`a||b`, a
-/// trailing `|` while typing) are left out; a query without terms finds
-/// everything.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Query {
     terms: Vec<String>,
@@ -142,7 +142,9 @@ mod tests {
         assert!(query.finds("Alcor.exe"));
         assert!(query.finds("CLAUDE.EXE"));
         assert!(!query.finds("code.exe"));
+        // One term is a plain search, as before.
         assert_eq!(Query::parse("svchost").terms(), ["svchost"]);
+        // Repeated terms count once; only separators and spaces mean no terms.
         assert_eq!(Query::parse("a|A").terms(), ["a"]);
         for blank in ["", "  ", "|", " | | "] {
             let query = Query::parse(blank);

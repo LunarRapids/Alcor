@@ -78,6 +78,7 @@ pub enum Control {
         rows: alcor_core::ExtraCounters,
         fill: bool,
     },
+    SetProcessUserNames(bool),
     SetPaused(bool),
     /// Power transitions also stop rules and the independent sensor clock.
     Standby(bool),
@@ -307,6 +308,13 @@ impl Sampler {
                             schedule.restart(cadence(state, paused, interval, minimized, tray));
                             continue;
                         }
+                        Ok(Control::SetProcessUserNames(enabled)) => {
+                            collector.set_process_user_names_with(
+                                enabled,
+                                alcor_service::process_user_names,
+                            );
+                            continue;
+                        }
                         Ok(Control::Standby(sleeping)) => {
                             standby = sleeping;
                             if sleeping {
@@ -507,7 +515,7 @@ impl Sampler {
                         continue;
                     }
                     if !snapshot.processes.is_empty() {
-                        rules.observe(&snapshot.processes);
+                        rules.observe(&snapshot.processes, &snapshot.hardware.cpu);
                     }
                     let sweep_interval = if background {
                         Duration::from_secs(60)

@@ -395,8 +395,8 @@ impl Desktop {
             .child(update_card)
             .child(whats_new_card)
             .child(onboarding_card)
-            .child(repo_card)
             .child(log_card)
+            .child(repo_card)
             .child(credits_card)
             .child(quit_row);
 

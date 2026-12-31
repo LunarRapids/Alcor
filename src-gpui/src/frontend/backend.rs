@@ -131,11 +131,34 @@ impl Desktop {
                         meta,
                     },
                 );
-                cx.spawn_in(window, async move |this, cx| {
-                    let result = task.await;
-                    let _ = this.update_in(cx, |this, window, cx| {
-                        this.complete(id, result, window, cx);
-                    });
+                // Bind completion to the originating window first, but fall back to the
+                // main window if the originating child window (e.g. MonitorEditor) closed
+                // before the background command finished — preventing `Answer::Settings`
+                // from permanently leaking in `self.pending` and stalling future updates.
+                let target_window = window.window_handle();
+                let fallback_window = self.main_window;
+                cx.spawn(async move |this, cx| {
+                    let mut result = Some(task.await);
+                    let deliver = |handle: gpui_kit::gpui::AnyWindowHandle,
+                                   result: &mut Option<Result<AppReply, HostActionError>>,
+                                   cx: &mut gpui_kit::gpui::AsyncApp| {
+                        let _ = handle.update(cx, |_, window, cx| {
+                            if let Some(res) = result.take() {
+                                let _ = this.update(cx, |this, cx| {
+                                    this.complete(id, res, window, cx);
+                                });
+                            }
+                        });
+                    };
+                    deliver(target_window, &mut result, cx);
+                    if result.is_some() && fallback_window != target_window {
+                        deliver(fallback_window, &mut result, cx);
+                    }
+                    if result.is_some() {
+                        let _ = this.update(cx, |this, _| {
+                            this.pending.remove(&id);
+                        });
+                    }
                 })
                 .detach();
             }
@@ -350,6 +373,8 @@ impl Desktop {
                 if settings {
                     self.send_queued_monitor_changes(window, cx);
                     self.sync_monitors(Some(window), cx);
+                    self.notify_editor(cx);
+                    self.notify_rules(cx);
                 }
                 self.command_completed(&pending.command, &pending.meta, &reply, window, cx);
                 if self.nav.page == Page::Network {
@@ -421,9 +446,12 @@ impl Desktop {
                     changed = true;
                     self.set_theme(dark, window, cx);
                 }
+                HostEvent::TaskbarAdjust => self.taskbar_adjusted(window, cx),
                 HostEvent::LanguageChanged => {
                     changed = true;
                     self.restyle_monitors(cx);
+                    self.restyle_editor(cx);
+                    self.restyle_rules(cx);
                 }
                 HostEvent::Blur => {
                     self.set_control_paused(false, window, cx);
@@ -559,6 +587,8 @@ impl Desktop {
                             self.user_grouping(),
                             self.process.user_folds.clone(),
                             self.process.filter_muted || self.process.filter_blocked,
+                            self.featured_filter(),
+                            self.type_grouping(),
                         )
                     });
                     let leak_filter = self.leak_filter();
@@ -573,7 +603,7 @@ impl Desktop {
                             let users = model::UserGroups::grouping(&snapshot.sessions, options.9);
                             let empty_folds = HashSet::new();
                             let filtering = options.11;
-                            model::process_rows(
+                            model::process_listing(
                                 &snapshot,
                                 model::ProcessOptions {
                                     mode: options.0,
@@ -589,6 +619,8 @@ impl Desktop {
                                     },
                                     hosted: &options.7,
                                     visibility: options.8.as_ref(),
+                                    featured: options.12.as_ref(),
+                                    type_grouping: options.13,
                                     users: users.as_ref(),
                                     user_folds: if filtering {
                                         &empty_folds
@@ -692,6 +724,8 @@ impl Desktop {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.notify_rules(cx);
+        self.notify_editor(cx);
         let status_only = matches!(
             self.nav.page,
             Page::Services | Page::Startup | Page::Network | Page::Components | Page::System
@@ -746,7 +780,7 @@ impl Desktop {
         &mut self,
         snapshot: Arc<alcor_core::Snapshot>,
         leaks: super::leaks::LeakAnnotations,
-        rows: Option<Vec<Row>>,
+        rows: Option<model::ProcessListing>,
         open: Option<tables::WidthRows>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -1232,10 +1266,12 @@ impl Desktop {
         let shows_details = matches!(
             action,
             FrontendAction::Page(_)
+                | FrontendAction::PageInPlace(_)
                 | FrontendAction::Select(_)
                 | FrontendAction::Pick(_)
                 | FrontendAction::Details(_)
         );
+        let slides = !matches!(action, FrontendAction::PageInPlace(_));
         match action {
             FrontendAction::Sort(key) => {
                 // A column of another page's table orders nothing here.
@@ -1249,14 +1285,17 @@ impl Desktop {
                 self.set_sort(tables::Sort { key, descending });
                 self.rebuild_rows(false, cx);
             }
-            FrontendAction::Page(page) => {
+            FrontendAction::Page(page) | FrontendAction::PageInPlace(page) => {
                 if self.nav.page != page && self.intercept_designer_page_switch(page, cx) {
                     return;
                 }
                 if self.nav.page != page {
                     self.nav.page_epoch = self.nav.page_epoch.wrapping_add(1);
-                    self.nav.page_direction =
-                        (page.index() as f32 - self.nav.page.index() as f32).signum();
+                    self.nav.page_direction = if slides {
+                        (page.index() as f32 - self.nav.page.index() as f32).signum()
+                    } else {
+                        0.0
+                    };
                     self.nav.page_switched = Instant::now();
                     self.nav.page_enter_pending = true;
                     self.overlay.drop_select();
@@ -1270,6 +1309,7 @@ impl Desktop {
                 self.process
                     .queries
                     .insert(self.nav.page, self.process.query.clone());
+                self.process.search_suggest.reset();
                 self.nav.page = page;
                 self.table_chrome.table = self
                     .table_chrome
@@ -1647,6 +1687,25 @@ impl Desktop {
                 }
                 self.rebuild_rows(false, cx);
             }
+            FrontendAction::MonitorFormat(monitor, format) => {
+                self.choose_format(monitor, format, window, cx);
+            }
+            FrontendAction::EditMonitor(monitor) => self.turn_editor(monitor, window, cx),
+            FrontendAction::ResourcePercentage(column, percent) => {
+                let mut prefs = columns::Preferences::load(&self.prefs);
+                let previous = prefs.resources;
+                prefs.resources.set_percentage(column, percent);
+                if prefs.resources != previous {
+                    self.set_process_columns(prefs, cx);
+                }
+            }
+            FrontendAction::HideProcessColumn(key) => self.show_process_column(&key, false, cx),
+            FrontendAction::Feature(names, keep) => self.set_featured_names(&names, keep, cx),
+            FrontendAction::FeaturedOnly(only) => self.set_featured_only(only, window, cx),
+            FrontendAction::LocateSetting(section, item) => {
+                self.locate_setting(section, item, window, cx);
+            }
+            FrontendAction::SetDeviceNameHidden(value) => self.set_device_name_hidden(&value),
             FrontendAction::ToggleProcessFilterBlocked => {
                 self.process.filter_blocked = !self.process.filter_blocked;
                 if self.process.filter_blocked {
@@ -1660,6 +1719,11 @@ impl Desktop {
                 if self.net_lists.connection_filter_blocked {
                     self.refresh_blocked_apps();
                 }
+                self.rebuild_rows(false, cx);
+            }
+            FrontendAction::ToggleConnectionFilterListen => {
+                self.net_lists.connection_filter_listen =
+                    !self.net_lists.connection_filter_listen;
                 self.rebuild_rows(false, cx);
             }
             FrontendAction::ToggleProcessMute {

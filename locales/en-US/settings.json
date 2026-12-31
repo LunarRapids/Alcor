@@ -13,7 +13,8 @@
     "data": "Data and history",
     "ai": "AI access",
     "rules": "Rules",
-    "update": "Updates"
+    "update": "Updates",
+    "transfer": "Import and export"
   },
   "toggle": {
     "on": "On",
@@ -63,7 +64,8 @@
     "autostart": {
       "title": "Start when signing in to Windows",
       "desc": "Starts quietly in the system tray.",
-      "error": "Couldn't change the startup setting: {error}"
+      "error": "Couldn't change the startup setting: {error}",
+      "portableNote": "The portable build writes this executable's path to startup; turn this off before moving or deleting it."
     },
     "startPage": {
       "title": "Default page",
@@ -78,7 +80,8 @@
     "closeToTray": {
       "title": "Keep in the system tray when closed",
       "desc": "While hidden, widgets and rules keep working.",
-      "error": "Couldn't save the setting: {error}"
+      "error": "Couldn't save the setting: {error}",
+      "off": "Closing the window exits Alcor; the taskbar monitor, desktop monitor, history and rules stop with it."
     }
   },
   "shortcuts": {
@@ -167,7 +170,9 @@
       "gripText": "Reorder the lanes",
       "reading": "Drag a reading onto the chart",
       "readingText": "Overlay it on a lane, or add a lane"
-    }
+    },
+    "conflictBadge": "Conflict",
+    "globalDeskHold": "Desktop Monitor (hold to peek)"
   },
   "hotkey": {
     "title": "Show or hide Alcor",
@@ -237,7 +242,8 @@
     "install": {
       "title": "Enable the privileged service?",
       "body": "Once it's installed, the current Windows account can use the background service, without asking for permission again, to:\n· end, suspend or resume processes of any user (except critical system processes) and set their priority, I/O priority, memory priority and efficiency mode;\n· start, stop and delete any Windows service and change its startup type, including services of security software and Windows Update;\n· close any IPv4 TCP connection, and see every process's file locks, network traffic, and disk reads and writes;\n· query disk identity, SMART attributes, and health logs using fixed read-only commands;\n· read CPU sensor data and motherboard fan speeds through fixed modules when PawnIO is installed.\n\nOther programs running as a standard user under this account can use these operations too, which effectively gives the account some administrator rights. Install it only on an account that you use yourself. The service starts with Windows. Installing requires administrator permission; the service can be uninstalled in Settings later.",
-      "action": "Install and enable"
+      "action": "Install and enable",
+      "portableWarning": "You are running the portable build, which has no Windows uninstall entry. Installing registers an auto-start service under Program Files\\Alcor Privileged; uninstall the service or use “Clean up system components” in Settings before deleting this file. The installer is recommended for daily use."
     },
     "uninstall": {
       "title": "Uninstall the privileged service?",
@@ -246,7 +252,11 @@
       "bodyOther": "The background service is stopped and removed. The configuration another program made for Task Manager entry points stays unchanged. Actions on system processes and services are then limited by Alcor's current permissions. Uninstalling requires administrator permission.",
       "bodyUnknown": "If Alcor has replaced Task Manager, Windows Task Manager is restored first, then the background service is stopped and removed. Actions on system processes and services are then limited by Alcor's current permissions. Uninstalling requires administrator permission.",
       "confirm": "Uninstall service",
-      "action": "Uninstall"
+      "action": "Uninstall",
+      "leadRestore": "Windows Task Manager is restored first, then the background service is stopped and removed.",
+      "leadNative": "The background service is stopped and removed.",
+      "leadOther": "The background service is stopped and removed; another program's Task Manager configuration stays unchanged.",
+      "leadUnknown": "If Alcor has replaced Task Manager, Windows Task Manager is restored first, then the background service is stopped and removed."
     },
     "start": "Start service",
     "update": "Update service",
@@ -265,14 +275,17 @@
       "body": "The authorization record is lost, so the account that the service was authorized for can't be confirmed. Repairing reinstalls the service files and authorizes the service for the current Windows account; an enabled Task Manager replacement is first restored to Windows Task Manager.",
       "confirm": "Repair and enable",
       "action": "Repair service"
-    }
+    },
+    "devClientMismatch": "The development service couldn’t verify this build. If each rebuild prompts for an update, restart start.bat, then update the service once in the new window.",
+    "manualUpdate": "Update manually"
   },
   "taskManager": {
     "title": "Replace Task Manager",
     "desc": "Makes Ctrl+Shift+Esc and other Task Manager shortcuts open Alcor.",
     "confirm": {
       "title": "Replace Task Manager?",
-      "body": "Ctrl+Shift+Esc and other ways of opening Task Manager will open Alcor. The change applies to the whole PC; other accounts still open Windows Task Manager. Turning it on requires administrator permission. If Alcor fails to start, it attempts to open the built-in Task Manager. Keep the standalone recovery tool so the change can be undone if the interface or the service can't run."
+      "body": "Ctrl+Shift+Esc and other ways of opening Task Manager will open Alcor. The change applies to the whole PC; other accounts still open Windows Task Manager. Turning it on requires administrator permission. If Alcor fails to start, it attempts to open the built-in Task Manager. Keep the standalone recovery tool so the change can be undone if the interface or the service can't run.",
+      "portableWarning": "You are running the portable build, which has no Windows uninstall entry. Do not delete this executable or the Alcor Privileged folder while replacement is active, or Task Manager shortcuts will fail to open; restore Windows Task Manager or use “Clean up system components” first."
     },
     "enable": "Enable replacement",
     "restore": "Restore Windows Task Manager",
@@ -321,7 +334,8 @@
     "acceleration": {
       "title": "Hardware acceleration",
       "desc": "When off, the CPU draws the interface instead of the GPU, and CPU usage rises.",
-      "error": "Couldn't change hardware acceleration: {error}"
+      "error": "Couldn't change hardware acceleration: {error}",
+      "recovery": "The previous startup stopped while drawing the interface. Alcor is using the CPU for this session. If this recurs, turn off hardware acceleration."
     },
     "gpu": {
       "title": "Rendering GPU",
@@ -330,6 +344,10 @@
       "numbered": "{name} #{index}",
       "unavailable": "{name} (unavailable)",
       "error": "Couldn't change the rendering GPU: {error}"
+    },
+    "taskManager": {
+      "title": "Fade in from Task Manager shortcuts",
+      "desc": "Fade the window in when Ctrl+Shift+Esc, the taskbar menu or another Task Manager shortcut opens Alcor. When off, the window appears at once, even while the system is slow."
     }
   },
   "data": {
@@ -346,7 +364,8 @@
     "background": {
       "title": "Background sampling interval",
       "desc": "Refresh interval while minimized or hidden in the system tray.",
-      "error": "Couldn't save the refresh rate: {error}"
+      "error": "Couldn't save the refresh rate: {error}",
+      "fastHint": "Intervals shorter than 5 seconds increase background CPU usage and power draw."
     },
     "releaseHidden": {
       "title": "Free memory when hidden",
@@ -399,10 +418,13 @@
       "itemDesc": {
         "replayCache": "Instant replay ring segments and temporary capture files",
         "faultTrace": "Rolling hardware telemetry and pre-crash incident locks",
-        "stutterTrace": "In-game frame-time stutter and driver latency captures",
+        "stutterTrace": "System hang, driver latency, and gaming stutter snapshots",
         "signatures": "Cached digital signature verification results",
         "logs": "Diagnostic runtime logs for troubleshooting",
         "config": "Settings, monitor presets, process rules, and game lists"
+      },
+      "items": {
+        "stutterTrace": "Stutter trace records"
       }
     },
     "byteUnit": {
@@ -466,7 +488,9 @@
         "processes20": "About 20",
         "processes40": "About 40",
         "processes0": "All active processes",
-        "estimate": "With this selection, a full day of recording takes about {size}."
+        "estimate": "With this selection, a full day of recording takes about {size}.",
+        "npus": "NPU",
+        "npusDesc": "NPU utilization by device and process"
       },
       "limit": {
         "title": "Retention limits",
@@ -514,7 +538,12 @@
         "pause": "Recording pauses during the move and resumes afterwards.",
         "moveAndChange": "Move and change",
         "changeOnly": "Change location",
-        "moved": "The history location has been changed."
+        "moved": "The history location has been changed.",
+        "pick": "Choose a folder for the history",
+        "leftBehind": {
+          "one": "The history location has been changed. {count} file could not be deleted from the previous location and can be deleted manually: {dir}",
+          "other": "The history location has been changed. {count} files could not be deleted from the previous location and can be deleted manually: {dir}"
+        }
       },
       "part": "{name} {size}",
       "parts": {
@@ -545,7 +574,8 @@
       "label": "Efficiency mode for {name}",
       "keep": "Keep efficiency mode",
       "on": "Efficiency mode on",
-      "off": "Efficiency mode off"
+      "off": "Efficiency mode off",
+      "desc": "Saves power and lowers the CPU priority, unless one is chosen above."
     },
     "affinity": {
       "label": "CPU affinity for {name}",
@@ -581,7 +611,45 @@
         "other": "Couldn't apply to {count} processes; check the privileged service status, then save the rules again"
       },
       "separator": ". ",
-      "sentence": "{parts}."
+      "sentence": "{parts}.",
+      "limited": {
+        "one": "{count} process kept to other cores by something else",
+        "other": "{count} processes kept to other cores by something else"
+      }
+    },
+    "window": "Process rules",
+    "none": "No rules yet.",
+    "count": {
+      "one": "{count} rule, {enabled} on.",
+      "other": "{count} rules, {enabled} on."
+    },
+    "manage": "Manage rules…",
+    "filter": "Filter rules",
+    "noMatch": "No matching rules.",
+    "keep": "No change",
+    "cpu": "CPU priority",
+    "io": "When lower, its disk reads and writes give way to other programs.",
+    "memory": "When lower, its memory is reclaimed sooner when memory runs short.",
+    "cores": {
+      "custom": "Custom",
+      "missing": "This processor doesn't have the cores this rule asks for, so they aren't applied.",
+      "elsewhere": "These cores were chosen on another processor and don't apply here. Choose them again."
+    },
+    "brief": {
+      "priority": "Priority: {level}",
+      "io": "I/O: {level}",
+      "memory": "Memory: {level}",
+      "none": "Nothing set",
+      "off": "Off"
+    },
+    "shared": "Many programs share {name}. This rule reaches every process with that name.",
+    "note": "A rule applies each time its program starts and, once changed, to processes already running. Turning it off or deleting it doesn't undo what it did; restarting the program does.",
+    "removed": "Deleted the rule for {name}.",
+    "programs": {
+      "hint": "Choose a running program or type a name. A rule goes by the executable's name and reaches every process that has it.",
+      "placeholder": "Program name or path, e.g. chrome.exe",
+      "none": "No matching programs.",
+      "ruled": "Has a rule"
     }
   },
   "update": {
@@ -632,7 +700,9 @@
       "desc": "GitHub proxies are run by third parties and can see this PC's IP address and the files it downloads. Installers must pass signature and version checks.",
       "auto": "Automatic (GitHub, official mirror, then proxies)",
       "direct": "GitHub only",
-      "proxy": "GitHub proxy only"
+      "proxy": "GitHub proxy only",
+      "mirrorOnly": "Get updates only from the official Alcor mirror. If it is unavailable, try again later or switch sources.",
+      "official": "Official mirror only"
     },
     "proxy": {
       "label": "GitHub proxy",
@@ -652,7 +722,9 @@
     },
     "notify": {
       "title": "Notify me when an update is available",
-      "desc": "While the window is hidden in the system tray or not in front, a Windows notification announces new versions. Click it to see what's new. When off, only the window shows the notice."
+      "desc": "While the window is hidden in the system tray or not in front, a Windows notification announces new versions. Click it to see what's new. When off, only the window shows the notice.",
+      "manual": "Automatic update checks are off: new versions are announced only after Check for updates is clicked.",
+      "trayHidden": "The tray icon is hidden: new versions are announced in the window once it opens."
     }
   },
   "about": {
@@ -698,7 +770,8 @@
       "desc": "Join the QQ group {group} to report problems, suggest features or share experiences with other users (in Chinese).",
       "join": "Join QQ group",
       "copy": "Copy group number",
-      "number": "group number"
+      "number": "group number",
+      "groupTitle": "QQ group (Chinese)"
     },
     "channel": {
       "title": "Telegram channel",
@@ -748,7 +821,13 @@
       "refresh": "Foreground refresh interval",
       "paused": "Sampling paused",
       "sensorReadings": "Sensor state in snapshot",
-      "row": "{name}: {value}"
+      "row": "{name}: {value}",
+      "board": "Motherboard and BIOS"
+    },
+    "discord": {
+      "title": "Official Discord server",
+      "join": "Join server",
+      "link": "Discord invite link"
     }
   },
   "sensors": {
@@ -759,7 +838,17 @@
     "installPrompt": "PawnIO driver not detected. Install PawnIO first to enable kernel temperature and power readings.",
     "redetect": "Re-detect",
     "driver": "PawnIO website",
-    "preparing": "Preparing the driver. Complete the administrator prompt if shown; the first installation downloads a package."
+    "preparing": "Preparing the driver. Complete the administrator prompt if shown; the first installation downloads a package.",
+    "resume": "PawnIO setup is incomplete. Other apps may also lose sensor readings. After restarting Windows, turn on kernel sensors again.",
+    "repair": "Repair driver",
+    "needService": "Install the privileged service first, then turn this on.",
+    "driverUnavailable": "PawnIO driver unavailable or inaccessible. Click “Repair driver” to recheck, reinstall, or start it.",
+    "moduleRejected": "PawnIO rejected the sensor module. Click “Repair driver” to check or update the official driver.",
+    "portableConfirm": {
+      "title": "Enable kernel sensors in portable build?",
+      "body": "Enabling kernel sensors installs the shared system driver PawnIO when needed. Because other hardware monitors may share it, turning this off or deleting the portable file will not remove PawnIO; uninstall it separately from Windows Settings → Apps if no longer needed.",
+      "confirm": "Continue"
+    }
   },
   "administrator": {
     "development": "Persistent administrator authorization is unavailable with development hot reload. Use a release build.",
@@ -774,7 +863,12 @@
     "currentStandard": "Current process: standard permissions",
     "restart": "Alcor restarts after switching, keeping settings and history.",
     "afterOnboarding": "Continue setup after authorizing. Alcor restarts with the selected permissions when setup finishes.",
-    "standardAccount": "This account has no administrator identity, so automatic administrator startup is unavailable. The privileged service can perform supported administrative actions."
+    "standardAccount": "This account has no administrator identity, so automatic administrator startup is unavailable. The privileged service can perform supported administrative actions.",
+    "portableConfirm": {
+      "title": "Enable running as administrator in portable build?",
+      "body": "This registers a persistent Task Scheduler entry and keeps a protected copy under Program Files\\Alcor Privileged. The portable build has no Windows uninstall entry; turn this off or use “Clean up system components” before moving or deleting this file. The installer is recommended for daily use.",
+      "confirm": "Enable anyway"
+    }
   },
   "appearance": {
     "scaleTitle": "Interface scale",
@@ -800,9 +894,9 @@
     }
   },
   "ai": {
-    "title": "AI Assistant Access (MCP)",
-    "desc": "Connect local AI assistants to read live hardware and diagnostic data, or assist with configuration based on the options below.",
-    "scope": "Command lines, window titles, account names, network connections and addresses are omitted; user folders appear as environment variables.",
+    "title": "Allow AI client access",
+    "desc": "Local AI clients can query processes, performance, services, startup items and hardware sensors over MCP. Read-only by default; control actions require checking the permissions below.",
+    "scope": "Command lines, account names, network connections and addresses are omitted; user folders appear as environment variables.",
     "guide": "Guide",
     "error": "Couldn't save the setting: {error}",
     "state": {
@@ -814,7 +908,7 @@
     "status": {
       "title": "Access status",
       "off": "Off; AI clients cannot connect.",
-      "waiting": "Waiting for AI client",
+      "waiting": "Waiting for an AI client to connect.",
       "last": "Last access: {client}, {time}",
       "unknownClient": "AI client",
       "failed": "Couldn't create the local pipe (error {code}). Turn the setting off and on again to retry."
@@ -906,7 +1000,8 @@
     "gamePlanBackendWin11": "Win11 power mode",
     "overlayEfficiency": "Best power efficiency",
     "overlayBalanced": "Balanced",
-    "overlayPerformance": "Best performance"
+    "overlayPerformance": "Best performance",
+    "gamePlanDescWithBackend": "{desc} ({backend})"
   },
   "telemetryApi": {
     "title": "Local telemetry shared memory API",
@@ -954,5 +1049,141 @@
     "network": "Network state",
     "networkDesc": "Marks programs with live network traffic or blocked from the network.",
     "summary": "{on} of {total} on"
+  },
+  "gameFeatures": {
+    "title": "Gaming features",
+    "desc": "Enable FPS monitoring, game presets, game replay, game power plans, and game stutter tracking.",
+    "modeOff": "Off",
+    "modeHere": "Show here only",
+    "modeAll": "Show everywhere",
+    "descOff": "All gaming features are disabled and hidden across the app.",
+    "descHere": "Gaming features stay active while entries across pages and process menus are hidden; manage them here.",
+    "descAll": "Gaming features are active and shown across Desktop Monitor, Replay, Power, Stutter Trace, and process menus.",
+    "detailBtn": "Details",
+    "stutterMasterOffHint": "Enable the master switch under System → Stutter Trace to take effect."
+  },
+  "errorHelp": "How to fix",
+  "transfer": {
+    "title": "Configuration file",
+    "desc": "Export settings and interface preferences to a file to import on another computer or after reinstalling. Alcor restarts after importing.",
+    "excluded": "Excludes history and machine-specific items (startup at sign-in, permissions, AI access, GPU, folders and window positions).",
+    "export": "Export…",
+    "import": "Import…",
+    "filter": "Alcor configuration",
+    "fileStem": "Alcor-config",
+    "exported": "Exported configuration file.",
+    "confirm": {
+      "title": "Import configuration",
+      "body": "This replaces the current settings and interface preferences, and restarts Alcor.\n\nExported from Alcor {version}, {time}",
+      "action": "Import and restart"
+    },
+    "error": {
+      "export": "Could not export configuration file: {error}",
+      "read": "Could not read configuration file: {error}",
+      "tooLarge": "The configuration file exceeds 4 MiB and cannot be imported.",
+      "notConfig": "The selected file is not an Alcor configuration file.",
+      "newerVersion": "This configuration file was exported by a newer version of Alcor. Update Alcor first.",
+      "corrupt": "The configuration file is damaged and cannot be imported.",
+      "apply": "Could not import configuration: {error}",
+      "restart": "Configuration imported, but Alcor could not restart: {error}"
+    }
+  },
+  "confirmEnd": {
+    "title": "Confirm before ending a task"
+  },
+  "portable": {
+    "useInstaller": "Get installer"
+  },
+  "portableCleanup": {
+    "title": "Remove portable build",
+    "desc": "Before deleting the standalone executable, restore Task Manager, uninstall the privileged service, and remove the scheduled task and startup entry in one step.",
+    "activeSummary": "Currently active: {items}. Clean these up before deleting the file to avoid leftover services or broken Task Manager shortcuts.",
+    "cleanSummary": "No system-level components are active. You can quit and delete the executable directly.",
+    "open": "Clean up system components",
+    "dialogTitle": "Clean up portable system components",
+    "dialogLead": "Active system items will be restored and removed in safe order (a single administrator prompt appears if needed):",
+    "sharedScope": "The Task Manager replacement and the privileged service apply to the whole PC, so they are removed even if another account or an installed Alcor turned them on. Running as administrator and starting at sign-in are cleaned up for this account only.",
+    "statusWillRestore": "Will restore Windows Task Manager",
+    "statusWillUninstall": "Will stop and remove service and protected files",
+    "statusWillRemove": "Will remove",
+    "statusDeletePending": "Waiting for Windows to finish removal",
+    "statusNotEnabled": "Not enabled",
+    "statusChecking": "Checking…",
+    "statusUnknown": "Couldn't check",
+    "pawnioNote": "The shared PawnIO driver is not removed here; if no other software uses it, uninstall it separately in Windows Settings → Apps.",
+    "openApps": "Open Apps settings",
+    "deleteData": "Also delete settings, history, and diagnostic logs",
+    "deleteDataHint": "Removes this account's configuration and history folders permanently.",
+    "run": "Clean up",
+    "running": "Cleaning up system components; approve the administrator prompt if shown…",
+    "doneTitle": "System components cleaned up",
+    "doneBody": "You can now quit Alcor and delete the portable executable.",
+    "doneDeletePending": "The privileged service is marked for removal and will finish clearing once programs inspecting it close or Windows restarts. You can now quit and delete the portable executable.",
+    "doneCopyLocked": "The service, scheduled task, and Task Manager replacement have been removed; the protected copy currently running is scheduled for deletion on the next Windows restart. You can now quit and delete the portable executable.",
+    "doneDataLeft": "Some files in these data folders are still in use and can be deleted after quitting Alcor: {paths}",
+    "nothingToClean": "No system components need cleanup. You can quit and delete the executable directly.",
+    "uncertain": "Some system components couldn't be checked. Run the cleanup before deleting the file; it checks them again and removes any that are still active.",
+    "revealAndQuit": "Show file & quit",
+    "quitOnly": "Quit Alcor",
+    "failed": "Cleanup failed: {error}"
+  },
+  "hardwareSupport": {
+    "title": "Hardware support",
+    "none": "No unsupported hardware found.",
+    "found": "Not supported yet: {items}",
+    "idle": "Unsupported processors, motherboards and memory can be identified once the kernel sensors are connected.",
+    "disks": "Disks are checked when their details page is opened.",
+    "view": "View",
+    "submit": "Submit hardware data",
+    "table": "The extended sensors of this processor are not supported yet ({version}). Power limits, supply rails and memory clocks are missing; other readings are not affected.",
+    "tableModel": "The extended sensors ({version}) were checked on other processor models only; this model is not supported yet. Power limits, supply rails and memory clocks are missing; other readings are not affected.",
+    "vendor": "Processors from this vendor are not supported yet. Readings such as temperature and voltage are unavailable.",
+    "module": "Readings such as temperature and voltage are unavailable on Hygon processors: the PawnIO driver module they need currently supports AMD processors only.",
+    "family": "This processor family is not supported yet. Readings such as temperature and voltage are unavailable.",
+    "sockets": "Systems with more than one processor are not supported yet. Readings such as temperature and voltage are unavailable.",
+    "boardChip": "The sensor chip of this motherboard is not supported yet ({id}). Motherboard fan speeds are missing; other readings are not affected.",
+    "memory": "The memory controller of this platform is not supported yet ({kind}). Memory timings are missing; other readings are not affected.",
+    "disk": "This SSD model is not supported yet ({model}). Figures such as remaining life and total data read and written are missing; the SMART attributes are still shown.",
+    "usbBridge": "The bridge chip of this USB disk is not supported yet ({id}). The health information of the drive cannot be read.",
+    "intro": "This is the whole report. It has no serial numbers, account names or paths. Alcor uploads nothing: copy the report and paste it into the GitHub form.",
+    "load": "Sample again under high load: the report keeps both sets, and values at idle and under load are easier to check.",
+    "sampling": "Sampling…",
+    "resample": "Sample again",
+    "copy": "Copy report",
+    "open": "Open the GitHub form",
+    "report": "Hardware support report",
+    "updateService": "The privileged service is not the same version as Alcor. Update the service in Settings → Permissions first.",
+    "updateArgus": "A newer version is available and may already support this hardware. Update Alcor first.",
+    "sampleMissing": "The report has no raw sensor data. It can still be submitted.",
+    "sampleBusy": "Wait 10 seconds between samples, then try again.",
+    "clear": "Clear samples",
+    "kept": "Raw samples in this report: {groups}. Frames per sample: {frames}.",
+    "retryFailed": "Sampling failed. The report still includes the previous raw data.",
+    "recopy": "The report changed. Review it and copy it again.",
+    "feedback": "Report incorrect readings",
+    "metric": "Reading",
+    "life": "Remaining life",
+    "notProvided": "Not provided by device",
+    "primary": "Primary issue",
+    "copyOpen": "Copy and open form",
+    "paste": "Review the report below and paste it into “Hardware support report” on GitHub. Crop screenshots to the readings and hide serial numbers.",
+    "diskCompare": "Compare remaining life and total reads and writes at the same time. Include units.",
+    "ec": "An embedded controller manages the fans. Include the computer model, manufacturer’s tool and fan speeds in the form.",
+    "x99": "The current module cannot access X99 timing registers. Sampling again adds no data.",
+    "firmwareMismatch": "This fan controller firmware is not supported yet.",
+    "noInputs": "No enabled fan inputs detected.",
+    "readFailed": "Read failed. Try again later.",
+    "sizeUnknown": "Table size unknown. Submit the report without the raw table. No need to sample again.",
+    "quality": "Samples {groups} · frames {frames} · usable for power comparison {usable}",
+    "pasteReading": "Paste the report into “Incorrect value” on GitHub and add a reference value and diagnostic logs. Crop screenshots to the readings and hide serial numbers.",
+    "busBusy": "The hardware bus is busy. Pause other monitoring tools, wait 10 seconds and sample again."
+  },
+  "plugins": {},
+  "typeGroups": {
+    "title": "Group processes by type",
+    "desc": "In the Apps and List views, groups processes into apps, background processes and Windows processes. Automatic mode groups only when sorted by name.",
+    "auto": "Automatic",
+    "on": "Always group",
+    "off": "Never group"
   }
 }

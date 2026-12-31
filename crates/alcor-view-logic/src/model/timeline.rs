@@ -5,7 +5,7 @@ use alcor_core::hardware::Hardware;
 
 use super::process_rows::split_scope;
 use super::user_groups::UserGroups;
-use super::{application_key, disk_rate, identity};
+use super::{AppKeys, disk_rate, identity};
 
 pub const CPU_TEMPERATURE_SERIES: &str = "derived.cpuTemperature";
 
@@ -48,6 +48,7 @@ pub enum SeriesKey {
     TotalsDisk,
     TotalsNetwork,
     TotalsGpu,
+    TotalsNpu,
     TotalsBatteryPower,
     CpuTemperature,
     /// The hottest memory module's.
@@ -143,6 +144,7 @@ impl SeriesKey {
             "totals.disk" => Some(Self::TotalsDisk),
             "totals.network" => Some(Self::TotalsNetwork),
             "totals.gpu" => Some(Self::TotalsGpu),
+            "totals.npu" => Some(Self::TotalsNpu),
             "totals.batteryPower" => Some(Self::TotalsBatteryPower),
             "derived.cpuTemperature" => Some(Self::CpuTemperature),
             "derived.memoryTemperature" => Some(Self::MemoryTemperature),
@@ -280,17 +282,34 @@ pub struct Timeline {
     tick: u64,
 }
 
+/// Grouping inputs tracked per process; any change triggers an `AppKeys`
+/// recomputation for the timeline.
+#[derive(Default, PartialEq, Eq)]
+struct ProcessOrigin {
+    path_len: usize,
+    has_web_view: bool,
+    web_view_host: Option<(u32, alcor_core::ProcessBirthMs)>,
+    has_app_id: bool,
+    has_package: bool,
+    package_apps: Option<u16>,
+    in_apps: bool,
+    detaches_from_parent: bool,
+    console_host_pid: Option<u32>,
+    windows_core: bool,
+    non_aggregatable: bool,
+}
+
 /// Rolling CPU and memory of one process or app, aligned with the end of `Timeline::times`.
 #[derive(Default)]
 pub(super) struct Usage {
     /// Newest last; NaN marks an unknown sample.
     cpu: VecDeque<f64>,
     mem: VecDeque<f64>,
-    /// The app a process belongs to, when it can share an app row with others.
-    /// A process without one is checked again in case its path or WebView
-    /// details arrive later.
+    /// The app row a process belongs to (`AppKeys`), worked out again when
+    /// processes start or exit or their path, WebView, package, manifest app
+    /// count, window, fixed-isolation or core-system status changes (`origin`).
     app: Option<String>,
-    origin: (usize, bool),
+    origin: ProcessOrigin,
     tick: u64,
     /// A process's session, which it keeps for life.
     session: Option<u32>,
@@ -344,9 +363,7 @@ impl Default for Timeline {
 }
 
 impl Timeline {
-    /// Capacity of the sample deques, independent of hash-table buckets and strings.
-    pub fn memory_snapshot(&self) -> serde_json::Value {
-        let shared_groups: usize = self.shared.values().map(Vec::len).sum();
+    fn sample_sizes(&self) -> (usize, usize, usize, usize, usize) {
         let histories = self.processes.values().chain(self.groups.values()).chain(
             self.shared
                 .values()
@@ -361,6 +378,25 @@ impl Timeline {
         let metric_capacity: usize = self.samples.values().map(VecDeque::capacity).sum();
         let capacity_bytes = (usage_capacity + self.times.capacity()) * size_of::<f64>()
             + metric_capacity * size_of::<(f64, Option<f64>)>();
+        (
+            usage_values,
+            usage_capacity,
+            metric_points,
+            metric_capacity,
+            capacity_bytes,
+        )
+    }
+
+    /// Stored values and capacity of the sample deques, excluding shared keys.
+    pub fn sample_memory(&self) -> (usize, usize) {
+        let (usage, _, metrics, _, bytes) = self.sample_sizes();
+        (usage + metrics, bytes)
+    }
+
+    pub fn memory_snapshot(&self) -> serde_json::Value {
+        let shared_groups: usize = self.shared.values().map(Vec::len).sum();
+        let (usage_values, usage_capacity, metric_points, metric_capacity, capacity_bytes) =
+            self.sample_sizes();
         serde_json::json!({
             "metricSeries":self.samples.len(), "metricPoints":metric_points, "metricCapacity":metric_capacity,
             "processHistories":self.processes.len(), "groupHistories":self.groups.len(), "sharedGroupHistories":shared_groups,
@@ -605,6 +641,14 @@ impl Timeline {
                 }
             }
         }
+        if let Some(v) = hw
+            .npus
+            .iter()
+            .filter_map(|n| finite_opt(n.util))
+            .reduce(f64::max)
+        {
+            push_some(SeriesKey::TotalsNpu, v);
+        }
         for npu in &hw.npus {
             if let Some(v) = finite_opt(npu.util) {
                 push_some(SeriesKey::NpuUtil(npu.id.clone()), v);
@@ -641,9 +685,6 @@ impl Timeline {
                 push_some(SeriesKey::BoardFan(fan.channel), v);
             }
         }
-        if let Some(v) = battery_power(&hw.batteries) {
-            push_some(SeriesKey::TotalsBatteryPower, v);
-        }
         if let Some(v) = disk_rate(&hw.disks) {
             push_some(SeriesKey::TotalsDisk, v);
         }
@@ -658,6 +699,9 @@ impl Timeline {
             .reduce(f64::max)
         {
             push_some(SeriesKey::TotalsGpu, v);
+        }
+        if let Some(v) = battery_power(&hw.batteries) {
+            push_some(SeriesKey::TotalsBatteryPower, v.abs());
         }
 
         self.push_usage(snapshot, now, oldest);
@@ -697,6 +741,10 @@ impl Timeline {
         }
         self.tick = self.tick.wrapping_add(1);
         let tick = self.tick;
+        // A process's app row can change as others start or exit (its
+        // same-name parent ending) and as its own or a parent's package and
+        // WebView2 details arrive (`origin`): then every row is worked out again.
+        let mut regroup = false;
         for p in &snapshot.processes {
             let usage = if let Some(key) = p.instance_key.as_deref()
                 && let Some(usage) = self.processes.get_mut(key)
@@ -713,13 +761,25 @@ impl Timeline {
             if fresh {
                 usage.session = Some(p.session_id);
             }
-            if fresh || usage.app.is_none() {
-                let origin = (p.path.as_deref().map_or(0, str::len), p.web_view.is_none());
-                if fresh || usage.origin != origin {
-                    let app = application_key(p);
-                    usage.app = (!app.starts_with("g:instance:")).then_some(app);
-                    usage.origin = origin;
-                }
+            let origin = ProcessOrigin {
+                path_len: p.path.as_deref().map_or(0, str::len),
+                has_web_view: p.web_view.is_some(),
+                web_view_host: p
+                    .web_view
+                    .as_deref()
+                    .and_then(|w| w.host_pid.zip(w.host_create_time)),
+                has_app_id: p.app_id.is_some(),
+                has_package: p.package.is_some(),
+                package_apps: p.package_apps,
+                in_apps: p.in_apps(),
+                detaches_from_parent: p.detaches_from_parent(),
+                console_host_pid: p.console_host_pid,
+                windows_core: p.windows_core,
+                non_aggregatable: p.is_non_aggregatable(),
+            };
+            if fresh || usage.origin != origin {
+                usage.origin = origin;
+                regroup = true;
             }
             let (cpu, mem) = if p.stale || p.sample_reused || p.counters_pending {
                 (f64::NAN, f64::NAN)
@@ -732,7 +792,25 @@ impl Timeline {
             };
             usage.push(cpu, mem, keep, cap_limit);
         }
+        let before = self.processes.len();
         self.processes.retain(|_, usage| usage.tick == tick);
+        regroup |= self.processes.len() != before;
+        if regroup {
+            let keys = AppKeys::of(&snapshot.processes);
+            for (index, p) in snapshot.processes.iter().enumerate() {
+                let usage = if let Some(id) = p.instance_key.as_deref() {
+                    self.processes.get_mut(id)
+                } else {
+                    self.processes.get_mut(&identity(p))
+                };
+                let key = keys.get(index);
+                if let Some(usage) = usage
+                    && usage.app.as_deref() != Some(key)
+                {
+                    usage.app = Some(key.to_owned());
+                }
+            }
+        }
         let proc_cap_limit = self.processes.len().saturating_mul(2).max(64);
         if self.processes.capacity() > proc_cap_limit {
             self.processes.shrink_to(self.processes.len().max(32));
@@ -838,6 +916,31 @@ mod tests {
     use std::sync::Arc;
 
     #[test]
+    fn gpu_detail_power_uses_adapter_id_and_preserves_idle_gaps() {
+        use alcor_core::hardware::{GpuDetails, GpuStats};
+        let mut t = Timeline::new();
+        let mut s = Snapshot::default();
+        let mut gpu = GpuStats::default();
+        Arc::make_mut(&mut gpu.info).id = "test".into();
+        s.hardware.gpus.push(gpu);
+        for (i, held) in [false, true, false].into_iter().enumerate() {
+            s.timestamp = (i as i64 + 1) * 1000;
+            s.hardware.gpus[0].details = Some(Arc::new(GpuDetails {
+                instant_watts: Some(0.),
+                average_watts: Some(18.),
+                power_held: held,
+                ..Default::default()
+            }));
+            t.push(&s, 1000.);
+        }
+        for (field, v) in [("averagePower", 18.), ("instantPower", 0.)] {
+            let key = SeriesKey::from_path(&s, &format!("hardware.gpus.0.{field}")).unwrap();
+            let values = t.points(&key).unwrap();
+            assert_eq!(values, [(1000., Some(v)), (2000., None), (3000., Some(v))]);
+        }
+    }
+
+    #[test]
     fn rolling_series_keep_the_predecessor_and_grow_for_bursts() {
         let mut timeline = Timeline::new();
         let mut snap = Snapshot {
@@ -934,5 +1037,107 @@ mod tests {
         let survivor = &timeline.processes["1:1000"];
         assert!(survivor.cpu.capacity() <= 16);
         assert!(survivor.mem.capacity() <= 16);
+    }
+
+    #[test]
+    fn battery_power_sums_rates_and_records_magnitude() {
+        use alcor_core::hardware::BatteryStats;
+
+        let bat = |rate: Option<i32>| BatteryStats {
+            rate,
+            ..Default::default()
+        };
+        assert_eq!(battery_power(&[]), None);
+        assert_eq!(battery_power(&[bat(None)]), None);
+        assert_eq!(battery_power(&[bat(Some(-14500))]), Some(-14.5));
+        assert_eq!(
+            battery_power(&[bat(Some(-9200)), bat(Some(-5300))]),
+            Some(-14.5)
+        );
+        assert_eq!(battery_power(&[bat(Some(45000)), bat(None)]), None);
+        assert_eq!(
+            battery_power(&[bat(Some(45000)), bat(Some(-5000))]),
+            Some(40.0)
+        );
+        assert_eq!(battery_power(&[bat(Some(0))]), Some(0.0));
+
+        let mut timeline = Timeline::new();
+        for (at, rates) in [
+            (1, vec![Some(-12500), Some(-2500)]),
+            (2, vec![Some(40000)]),
+            (3, vec![Some(0)]),
+            (4, vec![None]),
+        ] {
+            timeline.push(
+                &Snapshot {
+                    timestamp: at,
+                    hardware: Hardware {
+                        batteries: rates.into_iter().map(bat).collect(),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+                1000.,
+            );
+        }
+        assert_eq!(
+            timeline.points(&SeriesKey::TotalsBatteryPower).unwrap(),
+            [
+                (1., Some(15.0)),
+                (2., Some(40.0)),
+                (3., Some(0.0)),
+                (4., None),
+            ]
+        );
+    }
+
+    #[test]
+    fn opening_an_app_window_detaches_a_childs_timeline_from_its_launcher() {
+        let mut timeline = Timeline::new();
+        let launcher = ProcessRow {
+            pid: 10,
+            create_time: ProcessBirthMs(1_000),
+            instance_key: Some(Arc::from("10:1000")),
+            name: Arc::from("launcher.exe"),
+            cpu: 2.0,
+            private_ws: 1_000,
+            ..Default::default()
+        };
+        let mut child = ProcessRow {
+            pid: 20,
+            ppid: 10,
+            create_time: ProcessBirthMs(2_000),
+            instance_key: Some(Arc::from("20:2000")),
+            name: Arc::from("client.exe"),
+            cpu: 5.0,
+            private_ws: 4_000,
+            ..Default::default()
+        };
+        timeline.push(
+            &Snapshot {
+                timestamp: 1_000,
+                processes: vec![launcher.clone(), child.clone()],
+                ..Default::default()
+            },
+            1_000.0,
+        );
+        assert_eq!(
+            timeline.processes["20:2000"].app.as_deref(),
+            Some("g:tree:10:1000")
+        );
+
+        child.app_window = true;
+        timeline.push(
+            &Snapshot {
+                timestamp: 2_000,
+                processes: vec![launcher, child],
+                ..Default::default()
+            },
+            1_000.0,
+        );
+        assert_eq!(
+            timeline.processes["20:2000"].app.as_deref(),
+            Some("g:tree:20:2000")
+        );
     }
 }

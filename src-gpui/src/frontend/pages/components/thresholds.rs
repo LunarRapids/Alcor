@@ -305,33 +305,90 @@ impl Desktop {
         }
         let title = label("components.thresholds.title");
         let desc = label("components.thresholds.desc");
+        let metric_terms: Vec<String> = self
+            .limited_metrics()
+            .into_iter()
+            .flat_map(|metric| {
+                let (device, option) = reading_names(metric);
+                [
+                    label(&format!("components.metric.{}.name", metric_key(metric))),
+                    format!("{device} {option}"),
+                ]
+            })
+            .collect();
+        let found = self.section_search_finds("components", &metric_terms, cx);
+        let open = self.overlay.thresholds_expanded || found;
         let toggle = self.toggle(
             "thresholds-enabled",
             &title,
             enabled,
             false,
             move |this, v, window, cx| {
+                if v {
+                    this.overlay.thresholds_expanded = true;
+                }
                 this.send_alcor_update(|a| a.thresholds_enabled = v, window, cx);
             },
             window,
             cx,
         );
-        let body = Some(self.threshold_table(enabled, window, cx));
-        let metric_terms = Metric::LIMITED.iter().flat_map(|&metric| {
-            let (device, option) = reading_names(metric);
-            [
-                label(&format!("components.metric.{}.name", metric_key(metric))),
-                format!("{device} {option}"),
-            ]
-        });
-        let card = self.setting_card(
+        let p = self.nav.palette;
+        let mut header_controls = vec![toggle];
+        if !found {
+            let toggle_id = SharedString::from("thresholds-collapse-toggle");
+            header_controls.push(
+                self.btn_small(
+                    toggle_id.clone(),
+                    label(if open {
+                        "common.collapse"
+                    } else {
+                        "common.expand"
+                    }),
+                    None,
+                    crate::frontend::widgets::Tone::Ghost,
+                )
+                .aria_expanded(open)
+                .child(self.moving_icon(
+                    &toggle_id,
+                    if open { "ChevronUp" } else { "ChevronDown" },
+                    Some(p.ink),
+                    Some(px(12.)),
+                ))
+                .child(self.icon_probe(&toggle_id))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.overlay.thresholds_expanded = !this.overlay.thresholds_expanded;
+                    cx.notify();
+                }))
+                .into_any_element(),
+            );
+        }
+        let table_body = if open {
+            div()
+                .pt(px(10.))
+                .pl(px(BODY_INDENT))
+                .when(!enabled, |d| d.opacity(0.5))
+                .child(self.threshold_table(enabled, window, cx))
+                .into_any_element()
+        } else {
+            div().into_any_element()
+        };
+        let folded_table = super::super::section_rail::folding(
+            "thresholds-table-fold".into(),
+            open,
+            0,
+            0.,
+            table_body,
+            window,
+            cx,
+        );
+        let card = self.setting_frame(
             "thresholds",
             self.glyph("WarningIcon"),
             title.clone(),
             Some(desc.clone().into_any_element()),
             None,
-            vec![toggle],
-            body,
+            header_controls,
+            folded_table,
         );
         // Hardware Overheat & High RAM Proactive Alerts (Option B: decoupled independent thresholds)
         let hwa = self.held.settings.alcor.hardware_alert.clone();
@@ -511,12 +568,16 @@ impl Desktop {
 
     fn limited_metrics(&self) -> Vec<Metric> {
         let settings = &self.held.settings;
+        let game_on = settings.alcor.game_features_shown_elsewhere();
         let chosen = |readings: &[Reading], metric: Metric| {
             readings.iter().any(|reading| reading.metric == metric)
         };
         Metric::LIMITED
             .into_iter()
             .filter(|&metric| {
+                if metric == Metric::Frametime && !game_on {
+                    return false;
+                }
                 offered_anywhere(self.snapshot.as_deref(), metric)
                     || self.set_limit(metric) != Limit::default()
                     || chosen(&settings.desktop_monitor.metrics, metric)
@@ -1269,7 +1330,6 @@ impl Desktop {
         let field = self.text_field(
             &input,
             widgets::input(&input).disabled(!field_enabled),
-            Field::Boxed,
             placeholder.into(),
             field_enabled,
             window,

@@ -225,15 +225,16 @@ impl Desktop {
         if key.starts_with("g:") {
             // An app row inside a user's group stands for that user's processes.
             let (app, group) = model::split_scope(key);
+            let app_keys = model::AppKeys::of(processes);
             let users = group.map(|_| model::UserGroups::new(&snapshot.sessions));
-            let mut members: Vec<&alcor_core::ProcessRow> = processes
-                .iter()
+            let mut members: Vec<&alcor_core::ProcessRow> = app_keys
+                .members(processes, app)
+                .into_iter()
                 .filter(|p| {
-                    model::application_key(p) == app
-                        && users
-                            .as_ref()
-                            .zip(group)
-                            .is_none_or(|(users, group)| users.id_of(p) == group)
+                    users
+                        .as_ref()
+                        .zip(group)
+                        .is_none_or(|(users, group)| users.id_of(p) == group)
                 })
                 .collect();
             members.sort_by_key(|p| p.create_time.0);
@@ -267,7 +268,7 @@ impl Desktop {
         let shown = columns::Preferences::load(&self.prefs);
         crate::commands::set_signature_checks(
             self.host.app(),
-            shown.shows_signatures()
+            shown.shows(columns::ProcessColumn::Signature)
                 || alcor_view_logic::name_marks::Shown::load(&self.prefs).signature,
         );
         let rows = if shown.needs_extra_counters() {
@@ -609,7 +610,7 @@ impl Desktop {
         };
         let info = self.held.details.get(key);
         let mono = theme::mono_font();
-        let mut subtitle = div().mt(px(2.)).text_color(p.muted).child(if picked.group {
+        let name_line = if picked.group {
             format!(
                 "{} {}",
                 process.name,
@@ -625,9 +626,13 @@ impl Desktop {
             format!("{} {role}", process.name)
         } else {
             process.name.to_string()
-        });
+        };
+        let mut subtitle = div()
+            .mt(px(2.))
+            .text_color(p.muted)
+            .child(selectable_ordered("details-name", name_line, 2));
         if let Some(company) = process.company.as_deref().filter(|c| !c.is_empty()) {
-            subtitle = subtitle.child(company.to_owned());
+            subtitle = subtitle.child(selectable_ordered("details-company", company, 3));
         }
         let inspector = (!picked.group && process.create_time.0 > 0).then(|| {
             self.details_icon_button(
@@ -679,7 +684,7 @@ impl Desktop {
             );
         let head = self.details_head(
             self.details_process_icon(process, window, cx),
-            model::title(process),
+            selectable_ordered("details-title", model::title(process), 1),
             Some(subtitle),
             controls.into_any_element(),
         );
@@ -938,7 +943,7 @@ impl Desktop {
                                 .child(label(if muted {
                                     "processes.marks.muted"
                                 } else {
-                                    "processes.subprocess.audio"
+                                    "processes.marks.audioPlaying"
                                 })),
                         ),
                 )
@@ -1552,7 +1557,7 @@ impl Desktop {
         );
         self.details_head(
             glyph,
-            label("details.exited.title"),
+            div().child(label("details.exited.title")).into_any_element(),
             None,
             close.into_any_element(),
         )
@@ -1564,7 +1569,7 @@ impl Desktop {
     fn details_head(
         &self,
         glyph: AnyElement,
-        title: String,
+        title: AnyElement,
         subtitle: Option<Div>,
         controls: AnyElement,
     ) -> Div {
@@ -1804,10 +1809,16 @@ impl Desktop {
 
 /// Selectable plain text with a stable identity.
 fn selectable(id: &str, value: impl ToString) -> AnyElement {
+    selectable_ordered(id, value, 0)
+}
+
+/// Selectable plain text with an explicit reading order inside a contained region.
+fn selectable_ordered(id: &str, value: impl ToString, order: u64) -> AnyElement {
     SelectableText::new(
         ElementId::Name(SharedString::from(id.to_owned())),
         value.to_string(),
     )
+    .document_order(order)
     .into_any_element()
 }
 

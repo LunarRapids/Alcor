@@ -195,7 +195,6 @@ impl Desktop {
                                 .child(div().flex_1().min_w_0().child(self.text_field(
                                     input,
                                     widgets::input(input),
-                                    Field::Boxed,
                                     label(label_key).into(),
                                     true,
                                     window,
@@ -512,7 +511,6 @@ impl Desktop {
                                 .child(div().flex_1().min_w_0().child(self.text_field(
                                     input,
                                     widgets::input(input),
-                                    Field::Boxed,
                                     label("settings.gameRules.placeholder").into(),
                                     true,
                                     window,

@@ -67,7 +67,8 @@
     "csvRows": {
       "one": "{count} row",
       "other": "{count} rows"
-    }
+    },
+    "rules": "Process rules…"
   },
   "vitals": {
     "label": "Performance overview strip",
@@ -86,7 +87,20 @@
   },
   "search": {
     "processes": "Search name, PID, path or service",
-    "clear": "Clear search"
+    "clear": "Clear search",
+    "short": "Search",
+    "suggest": {
+      "fields": "Filter fields",
+      "values": "Values for {field}:",
+      "hint": "Space for AND, | for OR · Tab to complete",
+      "window": "Window title",
+      "user": "User",
+      "port": "Local or remote port",
+      "address": "Local or remote address",
+      "account": "Logon account",
+      "entry": "Entry name",
+      "frozen": "Frozen"
+    }
   },
   "viewMode": {
     "apps": {
@@ -114,7 +128,11 @@
     "holdHint": "Hold Ctrl on the Processes or Performance page to pause briefly",
     "interval": "Updates every {seconds} s",
     "version": "v{version}",
-    "versionHint": "Alcor {version} ({build})\nClick to see what’s new in this version; right-click to copy the version number"
+    "versionHint": "Alcor {version} ({build})\nClick to see what’s new in this version; right-click to copy the version number",
+    "boot": "System started",
+    "availableMemory": "Available memory",
+    "dedicated": "Dedicated GPU memory",
+    "runtime": "Battery time left"
   },
   "star": {
     "title": "Star Alcor on GitHub",

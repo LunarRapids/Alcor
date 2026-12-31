@@ -11,7 +11,7 @@ use crate::hotkey::HotkeyError;
 use crate::native_runtime::{Host, HostEvent};
 use crate::settings::{
     DesktopMonitorPatch, GraphicsAdapter, HostGraphicsPort, Language, SettingsView,
-    TaskbarMonitorPatch, Theme, ThresholdsPatch, TrayIcon, TrayMenu, Unsaved, graphics_adapter_log,
+    TaskbarMonitorPatch, Theme, ThresholdsPatch, TrayPatch, Unsaved, graphics_adapter_log,
 };
 use crate::shell::hotkey::{HotkeyChange, HotkeyFinish};
 
@@ -176,15 +176,10 @@ pub fn ai_access_status(app: &Host) -> alcor_app::automation::AccessStatus {
     crate::automation::status(app)
 }
 
-/// The tray icon's look, its hover card and what a right click opens; each
+/// The tray icon's look, metric, hover card and what a right click opens; each
 /// one given changes, and the icon follows at once.
-pub fn set_tray(
-    app: &Host,
-    icon: Option<TrayIcon>,
-    card: Option<bool>,
-    menu: Option<TrayMenu>,
-) -> Result<SettingsView, String> {
-    app_commands::set_tray(app.settings(), &HostShellPort(Some(app)), icon, card, menu)?;
+pub fn set_tray(app: &Host, patch: TrayPatch) -> Result<SettingsView, String> {
+    app_commands::set_tray_patch(app.settings(), &HostShellPort(Some(app)), patch)?;
     Ok(settings_view(app))
 }
 
@@ -210,13 +205,17 @@ pub fn set_taskbar_monitor(app: &Host, patch: TaskbarMonitorPatch) -> Result<Set
     if patch.place.is_some() || patch.display.is_some() {
         let unsaved = app.settings().change(move |s| {
             patch.clone().apply(&mut s.taskbar_monitor);
+            let monitor_place = s
+                .taskbar_monitor
+                .place
+                .unwrap_or_else(|| crate::shell::taskbar_usual_place(&s.taskbar_monitor.display));
             if alcor_app::settings::same_taskbar_display(
                 &s.taskbar_monitor.display,
                 &s.alcor.media.display,
-            ) && s.alcor.media.place == s.taskbar_monitor.place
+            ) && s.alcor.media.place == monitor_place
             {
                 s.alcor.media.place =
-                    alcor_app::settings::opposite_taskbar_place(s.taskbar_monitor.place);
+                    alcor_app::settings::opposite_taskbar_place(monitor_place);
             }
         });
         app.settings()
@@ -349,13 +348,17 @@ pub fn set_alcor_settings(
         s.alcor = alcor_clone.clone();
         // Rule 1: keep Taskbar Monitor on the opposite side of Taskbar Media Player only
         // when both are docked on the same display; across separate displays they stay independent.
+        let monitor_place = s
+            .taskbar_monitor
+            .place
+            .unwrap_or_else(|| crate::shell::taskbar_usual_place(&s.taskbar_monitor.display));
         if alcor_app::settings::same_taskbar_display(
             &s.taskbar_monitor.display,
             &s.alcor.media.display,
-        ) && s.taskbar_monitor.place == s.alcor.media.place
+        ) && monitor_place == s.alcor.media.place
         {
             s.taskbar_monitor.place =
-                alcor_app::settings::opposite_taskbar_place(s.alcor.media.place);
+                Some(alcor_app::settings::opposite_taskbar_place(s.alcor.media.place));
         }
         s.alcor.game_rules.whitelist =
             alcor_core::game_detect::normalize_exe_list(&s.alcor.game_rules.whitelist);

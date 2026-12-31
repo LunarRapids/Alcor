@@ -1,6 +1,8 @@
 //! Strongly typed host commands, request metadata, replies, and errors.
 //! `commands::execute` carries a command out.
 
+mod core_request;
+
 use std::collections::HashMap;
 
 use serde::Deserialize;
@@ -10,7 +12,7 @@ use crate::explorer::RestartError;
 use crate::hotkey::HotkeyError;
 use crate::settings::{
     AlcorSettings, DesktopMonitorPatch, GraphicsAdapter, HistoryOptionsPatch, Language,
-    SettingsView, TaskbarMonitorPatch, Theme, ThresholdsPatch, TrayIcon, TrayMenu, UpdateChannel,
+    SettingsView, TaskbarMonitorPatch, Theme, ThresholdsPatch, TrayPatch, UpdateChannel,
     UpdateRoute,
 };
 use crate::tasks::{TaskError, TaskOptions};
@@ -27,6 +29,8 @@ use alcor_core::services::{ServiceAction, ServiceInfo, StartType};
 use alcor_core::startup::StartupItem;
 use alcor_core::watch::{WatchAction, WatchView};
 use alcor_service::ServiceStatus;
+
+pub use core_request::{CoreEdit, CoreReply, CoreRequest};
 
 /// Host-level command failure, wrapping core action errors together with
 /// host-only escalation/service mismatch variants and task/hotkey/updater errors.
@@ -251,6 +255,7 @@ pub struct RequestMeta {
     /// The startup entry a `set_startup_enabled` or `delete_startup_item`
     /// request names is a scheduled task, as its ID said when it was sent.
     pub scheduled_task: bool,
+    pub startup_id: Option<String>,
     pub generation: Option<u64>,
     pub inspector_opening: Option<u64>,
     pub history_tip: Option<(i64, i64)>,
@@ -310,6 +315,7 @@ impl RequestMeta {
             connection: end("localAddress", "localPort").zip(end("remoteAddress", "remotePort")),
             // Read from a startup request's ID (`startup`), not its arguments.
             scheduled_task: false,
+            startup_id: None,
             generation: args.get("generation").and_then(Value::as_u64),
             inspector_opening: args.get("inspectorOpening").and_then(Value::as_u64),
             history_tip: args
@@ -589,11 +595,7 @@ pub enum AppCommand {
         enabled: bool,
     },
     AiAccessStatus,
-    SetTray {
-        icon: Option<TrayIcon>,
-        card: Option<bool>,
-        menu: Option<TrayMenu>,
-    },
+    SetTray(TrayPatch),
     SetDesktopMonitor(DesktopMonitorPatch),
     SetTaskbarMonitor(TaskbarMonitorPatch),
     SetAlcorSettings(AlcorSettings),
@@ -786,6 +788,7 @@ pub enum AppCommand {
         task: Option<bool>,
     },
     ProcessBatch(ProcessBatchRequest),
+    SetCores(CoreRequest),
 }
 
 /// Password-free representation stored in `Desktop::pending` for completion matching.
@@ -894,6 +897,7 @@ pub enum AppReply {
     Connections(Vec<Connection>),
     LockReport(LockReport),
     Batch(BatchReply),
+    Cores(CoreReply),
     /// Preparing the kernel sensors stopped at a PawnIO registration other
     /// software made outside the official folders: the message, and the card
     /// asks whether to replace it.
@@ -964,6 +968,7 @@ impl AppReply {
                     json!({ "payload": { "pid": item.pid }, "ok": ok, "value": value })
                 }).collect::<Vec<_>>(),
             }),
+            Self::Cores(v) => v.into_value(),
         }
     }
 
@@ -1076,6 +1081,7 @@ impl AppReply {
                 .map(Self::Connections)
                 .map_err(|_| decode_err()),
             "batch" => BatchReply::from_resolve(value).map(Self::Batch),
+            "set_cores" => CoreReply::from_resolve(command, value).map(Self::Cores),
             "rule_stats" => serde_json::from_value(value)
                 .map(Self::RuleStats)
                 .map_err(|_| decode_err()),
@@ -1134,7 +1140,7 @@ impl AppCommand {
             Self::SetCloseToTray { .. } => "set_close_to_tray",
             Self::SetAiAccess { .. } => "set_ai_access",
             Self::AiAccessStatus => "ai_access_status",
-            Self::SetTray { .. } => "set_tray",
+            Self::SetTray(_) => "set_tray",
             Self::SetDesktopMonitor(_) => "set_desktop_monitor",
             Self::SetTaskbarMonitor(_) => "set_taskbar_monitor",
             Self::SetAlcorSettings(_) => "set_alcor_settings",
@@ -1210,6 +1216,7 @@ impl AppCommand {
             Self::FindLockers { .. } => "find_lockers",
             Self::PickPath { .. } => "pick_path",
             Self::ProcessBatch(_) => "batch",
+            Self::SetCores(_) => "set_cores",
         }
     }
 
@@ -1278,11 +1285,7 @@ pub enum UiCommand {
     SetTheme {
         theme: Theme,
     },
-    SetTray {
-        icon: Option<TrayIcon>,
-        card: Option<bool>,
-        menu: Option<TrayMenu>,
-    },
+    SetTray(TrayPatch),
     SetDesktopMonitor(DesktopMonitorPatch),
     SetTaskbarMonitor(TaskbarMonitorPatch),
     #[cfg(feature = "offline")]
@@ -1379,10 +1382,7 @@ impl UiCommand {
             ),
             Self::OpenUserAccounts => (AppCommand::OpenUserAccounts, RequestMeta::default()),
             Self::SetTheme { theme } => (AppCommand::SetTheme { theme }, RequestMeta::default()),
-            Self::SetTray { icon, card, menu } => (
-                AppCommand::SetTray { icon, card, menu },
-                RequestMeta::default(),
-            ),
+            Self::SetTray(patch) => (AppCommand::SetTray(patch), RequestMeta::default()),
             Self::SetDesktopMonitor(patch) => {
                 (AppCommand::SetDesktopMonitor(patch), RequestMeta::default())
             }
@@ -1578,9 +1578,7 @@ impl AppCommand {
             Self::SetKernelSensors { enabled, replace } => {
                 json!({ "enabled": enabled, "replace": replace })
             }
-            Self::SetTray { icon, card, menu } => {
-                json!({ "icon": icon, "card": card, "menu": menu })
-            }
+            Self::SetTray(patch) => json!(patch),
             Self::SetBackgroundIntervals { minimized, tray } => {
                 json!({ "minimized": minimized, "tray": tray })
             }
@@ -1744,6 +1742,7 @@ impl AppCommand {
                 picked: None,
                 targets: Vec::new(),
             }),
+            "set_cores" => Self::SetCores(CoreRequest::default()),
             _ => {
                 return Err(HostActionError::Message(alcor_core::tr!(
                     "app.invalidRequest"

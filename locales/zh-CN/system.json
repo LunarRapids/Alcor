@@ -61,7 +61,8 @@
   "nav": {
     "hardware": "硬件信息",
     "fault": "故障追踪",
-    "stutter": "游戏卡顿追踪"
+    "stutter": "卡顿追踪",
+    "sleep": "睡眠记录"
   },
   "fault": {
     "title": "故障追踪",
@@ -87,8 +88,8 @@
     "badgeNew": "新"
   },
   "stutter": {
-    "title": "游戏卡顿追踪",
-    "desc": "游玩时在内存中记录近期帧时间与硬件占用，捕捉到明显掉帧时自动保存现场，帮助定位卡顿原因。",
+    "title": "卡顿追踪",
+    "desc": "在内存中保留近期系统状态，自动记录前台无响应、驱动延迟与驱动重置现场，也支持快捷键手动标记。",
     "statusOff": "未开启",
     "statusWaiting": "等待游戏",
     "statusTracking": "追踪中：{game}",
@@ -119,7 +120,7 @@
     "eventsTitle": "卡顿记录与导出",
     "eventsCount": "已记录 {count} 次卡顿现场",
     "exportBtn": "导出诊断包",
-    "noEvents": "暂无卡顿记录；开启后进入游戏即可自动监测，遇到卡顿可一键导出诊断包。",
+    "noEvents": "暂无卡顿记录；开启后自动监测系统异常卡顿与驱动重置，也可按快捷键随时手动标记现场。",
     "badgeManual": "手动",
     "causeUnknown": "待进一步排查",
     "causeDriverDpc": "底层驱动延迟",
@@ -129,7 +130,11 @@
     "causeGpuThrottle": "显卡降频或过热",
     "causeCpuSaturation": "处理器满载",
     "causeSep": "、",
-    "patternLine": "发现规律：{game} 常在运行第 {mins} 分钟附近卡顿，累计 {count} 次。"
+    "patternLine": "发现规律：{game} 常在运行第 {mins} 分钟附近卡顿，累计 {count} 次。",
+    "statusSystemActive": "系统监测中",
+    "gameSubTitle": "游戏卡顿追踪",
+    "gameSubDesc": "运行游戏时额外追踪逐帧帧时间掉帧、固定时间点规律与进入游戏标记。",
+    "causeWindowHung": "前台窗口无响应"
   },
   "export": {
     "modalTitle": "导出诊断包",
@@ -143,6 +148,16 @@
     "privacyNote": "导出内容会自动隐藏本机用户名与个人目录，并附带可直接发给 AI 的分析提示词。",
     "confirmBtn": "导出",
     "saveFaultTitle": "保存故障追踪诊断包",
-    "saveStutterTitle": "保存游戏卡顿诊断包"
+    "saveStutterTitle": "保存卡顿追踪诊断包"
+  },
+  "sleep": {
+    "title": "睡眠记录",
+    "desc": "按需读取系统事件日志，查看近期现代待机与传统睡眠的时长、耗电率与唤醒源。",
+    "empty": "近期系统事件日志中未找到睡眠或现代待机记录。",
+    "kindModern": "现代待机",
+    "kindClassic": "传统睡眠 (S3)",
+    "wakeSource": "唤醒源：{source}",
+    "durHm": "{hours} 小时 {mins} 分",
+    "durM": "{mins} 分钟"
   }
 }

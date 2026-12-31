@@ -6,6 +6,9 @@
 
 pub mod actions;
 pub mod app_windows;
+pub mod artwork;
+#[cfg(windows)]
+pub(crate) mod bounded_worker;
 pub mod collector;
 pub mod connections;
 #[cfg(windows)]
@@ -75,6 +78,7 @@ pub use collector::{
 pub use identity::{BirthTime, NtBirthTicks, ProcessBirthMs, UnixBirthMs};
 pub use meta::MetaStore;
 pub use process::{ExtraCounters, ProcessExtra, ProcessRow};
+pub use signatures::{Signature, SignatureStore};
 pub use system::SystemStats;
 pub use webview::{WebViewInfo, WebViewRole};
 pub use work_units::{SubprocessInfo, SubprocessRole, WorkUnit};

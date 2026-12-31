@@ -19,7 +19,8 @@
       "custom": "自定义（拖动调整）"
     },
     "resetOrder": "恢复默认顺序",
-    "restore": "恢复默认显示"
+    "restore": "恢复默认显示",
+    "names": "显示的设备名称"
   },
   "cpu": {
     "coreType": "核心类型",
@@ -275,8 +276,19 @@
       "batteryVolts": "CMOS 电池",
       "vrmCelsius": "供电温度",
       "motherboardCelsius": "主板温度",
-      "chipsetCelsius": "芯片组温度"
-    }
+      "chipsetCelsius": "芯片组温度",
+      "avsbVolts": "AVSB",
+      "vcoreVolts": "Vcore",
+      "socVolts": "CPU SoC",
+      "vddioVolts": "CPU VDDIO",
+      "dramVolts": "DRAM",
+      "cpuSocketCelsius": "CPU 插座温度",
+      "probe1Celsius": "温度探头 1",
+      "probe2Celsius": "温度探头 2",
+      "probe3Celsius": "温度探头 3",
+      "chipsetBCelsius": "芯片组 B 温度"
+    },
+    "showCoreMetrics": "显示每核指标"
   },
   "memory": {
     "sub": "{used} / {total} {unit}（{percent}%）",
@@ -535,7 +547,15 @@
       "processedBytes": "已处理字节数",
       "uncorrected": "未校正错误总数",
       "counters": "读写错误统计"
-    }
+    },
+    "ramDisk": "内存盘",
+    "vendorDriver": "此磁盘由厂商的存储驱动（{driver}）管理。部分厂商驱动处理健康查询时会影响系统稳定，因此 Alcor 只向 Windows 自带的 NVMe 驱动查询健康信息与温度。",
+    "usbLink": "USB 连接",
+    "usbSlower": "设备支持 USB 3，当前以较低速率连接。可换用 USB 3 接口或线缆。",
+    "usbSlowerPlus": "设备支持 10 Gbps 及以上的 USB 3，当前以 5 Gbps 连接。可换用支持 10 Gbps 的接口或线缆。",
+    "tunnel": "外部连接",
+    "tunnelHint": "传输模式为硬盘盒内的 PCIe 链路，实际带宽受 Thunderbolt 或 USB4 链路限制。",
+    "smartSourceBridge": "NVMe 健康日志（经 USB 桥接）"
   },
   "network": {
     "sub": "收 {rx}  发 {tx}",
@@ -567,7 +587,9 @@
       "ipv4": " IPv4 地址",
       "ipv6": " IPv6 地址",
       "mac": "物理地址"
-    }
+    },
+    "receiveLinkSpeed": "接收链路速度",
+    "sendLinkSpeed": "发送链路速度"
   },
   "throttle": {
     "label": "当前降频限制",
@@ -740,6 +762,12 @@
     "model": "型号",
     "serial": "序列号",
     "manufactured": "制造日期",
-    "wornNote": "完全充电容量已降至设计容量的 {percent}%。"
+    "wornNote": "完全充电容量已降至设计容量的 {percent}%。",
+    "acDeficitNote": "当前外接电源功率不足，电池正在辅助供电。",
+    "healthHistoryTitle": "电池健康度长期记录",
+    "healthEmpty": "每日至多记录 1 条容量快照；当前尚无历史记录，继续使用后将自动绘制健康度曲线。",
+    "healthNoData": "当前电池未提供满充容量与设计容量读数。",
+    "healthSingleSummary": "已记录首条电池健康度基准：当前健康度 {pct}%。",
+    "healthTrendSummary": "自 {fromDate} 起近 {days} 天健康度变化：{fromPct}% → {toPct}%。"
   }
 }

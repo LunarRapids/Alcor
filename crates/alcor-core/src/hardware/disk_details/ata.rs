@@ -207,6 +207,24 @@ mod tests {
     }
 
     #[test]
+    fn smart_accepts_zero_revision_sector() {
+        let mut sector = [0; 512];
+        sector[2..14].copy_from_slice(&[194, 2, 0, 73, 50, 27, 0, 0, 0, 0, 0, 0]);
+        seal(&mut sector);
+        let mut rows = attributes(&sector).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].id, 194);
+        assert_eq!(rows[0].raw[0], 27);
+
+        let mut limits = [0; 512];
+        limits[2..4].copy_from_slice(&[194, 0]);
+        seal(&mut limits);
+        thresholds(&limits, &mut rows).unwrap();
+        assert_eq!(rows[0].threshold, Some(0));
+        assert!(!rows[0].failing);
+    }
+
+    #[test]
     fn identify_swaps_words_and_keeps_legitimate_serial_zeroes() {
         let mut data = [0; 512];
         data[20..40].copy_from_slice(b"00003241            ");

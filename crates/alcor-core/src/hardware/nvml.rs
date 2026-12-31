@@ -17,6 +17,7 @@ use windows::Win32::System::Memory::{
     VirtualUnlock,
 };
 use windows::Win32::System::ProcessStatus::{EnumProcessModules, GetModuleInformation, MODULEINFO};
+use windows::Win32::System::SystemInformation::GetSystemDirectoryW;
 use windows::Win32::System::Threading::GetCurrentProcess;
 use windows::core::{PCSTR, s, w};
 mod details;
@@ -206,8 +207,47 @@ unsafe fn export<F: Copy>(module: windows::Win32::Foundation::HMODULE, name: PCS
     Some(unsafe { std::mem::transmute_copy(&f) })
 }
 
+// Two wake/display transitions faulted at the same address in this NVML
+// build (#765). A native access violation never returns an NVML error.
+pub(super) fn drivers_supported<'a>(mut versions: impl Iterator<Item = &'a str>) -> bool {
+    if versions.any(|v| v.trim() == "32.0.15.6624") {
+        crate::diagnostics::warn(
+            "gpu.nvml",
+            "Windows GPU readings only for driver 32.0.15.6624",
+        );
+        return false;
+    }
+    true
+}
+
+fn system_library_version() -> Option<String> {
+    let mut system = [0u16; 260];
+    let n = unsafe { GetSystemDirectoryW(Some(&mut system)) } as usize;
+    if n == 0 || n >= system.len() {
+        return None;
+    }
+    let mut path = String::from_utf16(&system[..n]).ok()?;
+    path.push_str(r"\nvml.dll");
+    crate::meta::version_info(&path).file_version
+}
+
+fn load_checked<T>(version: Option<&str>, load: impl FnOnce() -> Option<T>) -> Option<T> {
+    if version.is_some_and(|v| v.trim() == "8.17.15.6624") {
+        crate::diagnostics::warn("gpu.nvml", "skipping incompatible NVML 8.17.15.6624");
+        return None;
+    }
+    load()
+}
+
 impl Nvml {
     pub fn load() -> Option<Self> {
+        load_checked(
+            system_library_version().as_deref(),
+            Self::load_system_library,
+        )
+    }
+
+    fn load_system_library() -> Option<Self> {
         let library = startup_phase("nvml.load-library", || unsafe {
             LoadLibraryExW(w!("nvml.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32)
         });

@@ -59,12 +59,7 @@ impl ShellFlags {
             }
         }
         let path = self.path;
-        let read = || {
-            (
-                explorer_flag(path, w!("TaskbarAl")).unwrap_or(true),
-                widgets_shown(path),
-            )
-        };
+        let read = || (buttons_centred(path), widgets_shown(path));
         if self.watch.is_some() {
             *self.kept.get_or_insert_with(read)
         } else {
@@ -163,6 +158,15 @@ fn explorer_flag(path: PCWSTR, name: PCWSTR) -> Option<bool> {
     registry_dword(HKEY_CURRENT_USER, path, name).map(|value| value != 0)
 }
 
+/// Whether the shell centres the taskbar's buttons, as `ShellFlags` reads it.
+pub(super) fn centred() -> bool {
+    buttons_centred(ADVANCED)
+}
+
+fn buttons_centred(path: PCWSTR) -> bool {
+    explorer_flag(path, w!("TaskbarAl")).unwrap_or(true)
+}
+
 /// Whether the taskbar's setting (`TaskbarDa`, none when never changed)
 /// and the "Allow widgets" group policy (`AllowNewsAndInterests`, none when
 /// not configured) leave the widgets button showing. The policy disabled
@@ -216,7 +220,7 @@ mod tests {
     impl TestKey {
         fn new(name: &str) -> Self {
             let path = HSTRING::from(format!(
-                r"Software\AlcorTests\{name}-{}",
+                r"Software\ArgusTests\{name}-{}",
                 std::process::id()
             ));
             let mut key = HKEY::default();
@@ -264,7 +268,7 @@ mod tests {
             unsafe {
                 let _ = RegDeleteTreeW(HKEY_CURRENT_USER, &self.0);
                 // Fails while another test's key is still there.
-                let _ = RegDeleteKeyW(HKEY_CURRENT_USER, w!(r"Software\AlcorTests"));
+                let _ = RegDeleteKeyW(HKEY_CURRENT_USER, w!(r"Software\ArgusTests"));
             }
         }
     }

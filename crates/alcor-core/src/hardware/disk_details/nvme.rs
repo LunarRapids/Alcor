@@ -290,6 +290,29 @@ mod tests {
     }
 
     #[test]
+    fn the_sampler_reads_the_same_composite_temperature_and_threshold() {
+        assert_eq!(composite_kelvin(&sample()), Some(323));
+        assert_eq!(whole_celsius(323), 50);
+        for len in 0..512 {
+            assert!(composite_kelvin(&sample()[..len]).is_none());
+        }
+        assert!(composite_kelvin(&[0; 512]).is_none());
+        assert!(composite_kelvin(&[255; 512]).is_none());
+        let mut data = sample();
+        data[1..3].copy_from_slice(&0u16.to_le_bytes());
+        assert!(composite_kelvin(&data).is_none());
+
+        let mut data = [0; 4096];
+        data[24..32].copy_from_slice(b"Example ");
+        assert!(warning_kelvin(&data).is_none());
+        data[266..268].copy_from_slice(&357u16.to_le_bytes());
+        assert_eq!(warning_kelvin(&data), Some(357));
+        assert_eq!(whole_celsius(357), 84);
+        assert!(warning_kelvin(&data[..4095]).is_none());
+        assert!(warning_kelvin(&[255; 4096]).is_none());
+    }
+
+    #[test]
     fn identify_decodes_firmware_version_and_capability_bits() {
         let mut data = [0; 4096];
         data[24..32].copy_from_slice(b"Example ");

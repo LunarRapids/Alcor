@@ -1,5 +1,7 @@
 use alcor_app::commands as app_commands;
-use alcor_core::actions::{IoPriority, MemoryPriority, Priority, TreeKillReport};
+use alcor_core::actions::{
+    CoreChange, CoreLimits, IoPriority, MemoryPriority, Priority, TreeKillReport,
+};
 use alcor_core::app_windows::WindowAction;
 use alcor_core::details::ProcessDetails;
 
@@ -99,6 +101,10 @@ pub fn set_paused(state: &AppState, paused: bool) {
 /// join are sampled at once. Only the interface calls it.
 pub(crate) fn set_extra_counters(state: &AppState, rows: alcor_core::ExtraCounters, fill: bool) {
     app_commands::set_extra_counters(&state.sampler, rows, fill);
+}
+
+pub(crate) fn set_process_user_names(state: &AppState, enabled: bool) {
+    app_commands::set_process_user_names(&state.sampler, enabled);
 }
 
 /// Whether the programs that processes run have their signatures checked in
@@ -222,6 +228,25 @@ pub fn set_memory_priority(
         pid,
         create_time,
         priority,
+    )
+    .map_err(Into::into)
+}
+
+/// Returns what the process is kept to afterwards: Windows may take a change
+/// without following it.
+pub fn set_cores(
+    state: &AppState,
+    pid: u32,
+    create_time: i64,
+    change: &CoreChange,
+) -> Result<CoreLimits, crate::app_command::HostActionError> {
+    app_commands::set_cores(
+        state.elevated,
+        &state.sampler,
+        &ServicePrivilegeRouter,
+        pid,
+        create_time,
+        change,
     )
     .map_err(Into::into)
 }

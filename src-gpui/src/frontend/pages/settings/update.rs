@@ -467,7 +467,6 @@ impl Desktop {
                     .child(div().w(px(220.)).child(self.text_field(
                         &input,
                         widgets::input(&input),
-                        Field::Boxed,
                         label("settings.update.custom.label").into(),
                         true,
                         window,

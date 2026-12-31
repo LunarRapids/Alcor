@@ -33,7 +33,8 @@
     "sharedMemory": "Uses shared memory",
     "battery": "Battery",
     "designed": "Design capacity {capacity}",
-    "health": "Health {percent}%"
+    "health": "Health {percent}%",
+    "tipsDismiss": "Don't show tips again"
   },
   "exited": {
     "title": "Process has exited"
@@ -150,5 +151,6 @@
     "unconfirmed": "Can’t be confirmed",
     "unconfirmedHint": "The file has a digital signature, but this computer lacks the issuing certificates needed to confirm it. Alcor does not fetch them online.",
     "checking": "Checking…"
-  }
+  },
+  "inBrackets": " ({text})"
 }

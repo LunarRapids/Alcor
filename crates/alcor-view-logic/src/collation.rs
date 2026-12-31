@@ -1,7 +1,6 @@
 //! Locale-aware collation ordering with an injected platform provider.
 //! When no provider is configured (e.g. non-Windows targets or unit tests),
 //! collation falls back to case-insensitive UTF-8 ordering.
-use alcor_core::i18n::Locale;
 use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, OnceLock, RwLock};
@@ -10,17 +9,11 @@ use std::sync::{Arc, LazyLock, OnceLock, RwLock};
 #[derive(Clone, Default, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct SortKey(Arc<[u8]>);
 
-impl SortKey {
-    pub fn from_bytes(bytes: impl Into<Arc<[u8]>>) -> Self {
-        Self(bytes.into())
-    }
-}
-
-/// Platform provider computing locale-aware collation keys.
+/// Platform provider computing language-aware collation keys.
 pub trait CollationProvider: Send + Sync + 'static {
-    /// Returns the sort key bytes for `text` in `locale`, or `None` to fall back
-    /// to code-point ordering.
-    fn sort_key(&self, locale: &Locale, text: &str) -> Option<Arc<[u8]>>;
+    /// Returns the sort key bytes for `text` in `language` (a tag as `fr-FR`),
+    /// or `None` to fall back to code-point ordering.
+    fn sort_key(&self, language: &str, text: &str) -> Option<Arc<[u8]>>;
 }
 
 fn fallback_bytes(text: &str) -> Arc<[u8]> {
@@ -52,7 +45,7 @@ fn fallback_bytes(text: &str) -> Arc<[u8]> {
 struct FallbackCollationProvider;
 
 impl CollationProvider for FallbackCollationProvider {
-    fn sort_key(&self, _locale: &Locale, text: &str) -> Option<Arc<[u8]>> {
+    fn sort_key(&self, _language: &str, text: &str) -> Option<Arc<[u8]>> {
         Some(fallback_bytes(text))
     }
 }
@@ -71,51 +64,66 @@ fn active_provider() -> &'static dyn CollationProvider {
         .unwrap_or(&FallbackCollationProvider)
 }
 
-/// Keys of recent names by locale. Process, service and column names repeat on
-/// every refresh, so most lookups hit the cache.
+/// Keys of recent names in one language, kept in a two-generation cache so bursts of
+/// 50k+ connection names do not wipe hot process/column keys all at once.
 struct Keys {
-    locale: Option<Locale>,
-    keys: HashMap<Box<str>, SortKey>,
+    language: String,
+    current: HashMap<Box<str>, SortKey>,
+    previous: HashMap<Box<str>, SortKey>,
 }
 
 static KEYS: LazyLock<RwLock<Keys>> = LazyLock::new(|| {
     RwLock::new(Keys {
-        locale: None,
-        keys: HashMap::new(),
+        language: String::new(),
+        current: HashMap::new(),
+        previous: HashMap::new(),
     })
 });
 
-/// Cached keys before the cache starts over; far above the names of one machine.
+/// Cached keys per generation before rotating to `previous`.
 const CACHED: usize = 16_384;
 
 impl Keys {
-    fn get_cached(&self, locale: &Locale, text: &str) -> Option<SortKey> {
-        (self.locale == Some(*locale))
-            .then(|| self.keys.get(text).cloned())
+    fn get_cached(&self, language: &str, text: &str) -> Option<SortKey> {
+        // Only read-lock hit `current`; keys resting in `previous` fall
+        // through once to `key()` to promote into `current` without
+        // recomputing via the collation provider, so hot keys survive rotation.
+        (self.language == language)
+            .then(|| self.current.get(text).cloned())
             .flatten()
     }
 
-    fn key(&mut self, provider: &dyn CollationProvider, locale: &Locale, text: &str) -> SortKey {
-        if self.locale != Some(*locale) {
-            self.locale = Some(*locale);
-            self.keys.clear();
-            if self.keys.capacity() > CACHED / 4 {
-                self.keys.shrink_to(CACHED / 4);
+    fn key(&mut self, provider: &dyn CollationProvider, language: &str, text: &str) -> SortKey {
+        if self.language != language {
+            language.clone_into(&mut self.language);
+            self.current.clear();
+            self.previous.clear();
+            if self.current.capacity() > CACHED / 4 {
+                self.current.shrink_to(CACHED / 4);
+            }
+            if self.previous.capacity() > CACHED / 4 {
+                self.previous.shrink_to(CACHED / 4);
             }
         }
-        if let Some(key) = self.keys.get(text) {
+        if let Some(key) = self.current.get(text) {
             return key.clone();
         }
-        if self.keys.len() >= CACHED {
-            self.keys.clear();
-            self.keys.shrink_to(CACHED / 4);
+        if let Some((owned, key)) = self.previous.remove_entry(text) {
+            if self.current.len() >= CACHED {
+                self.previous = std::mem::take(&mut self.current);
+            }
+            self.current.insert(owned, key.clone());
+            return key;
+        }
+        if self.current.len() >= CACHED {
+            self.previous = std::mem::take(&mut self.current);
         }
         let key = SortKey(
             provider
-                .sort_key(locale, text)
+                .sort_key(language, text)
                 .unwrap_or_else(|| fallback_bytes(text)),
         );
-        self.keys.insert(text.into(), key.clone());
+        self.current.insert(text.into(), key.clone());
         key
     }
 }
@@ -129,52 +137,41 @@ fn write_keys() -> std::sync::RwLockWriteGuard<'static, Keys> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// Computes a key in `locale` using an explicit [`CollationProvider`].
-pub fn key_with(provider: &dyn CollationProvider, locale: &Locale, text: &str) -> SortKey {
+/// Computes a key in `language` using an explicit [`CollationProvider`].
+pub fn key_with(provider: &dyn CollationProvider, language: &str, text: &str) -> SortKey {
     SortKey(
         provider
-            .sort_key(locale, text)
+            .sort_key(language, text)
             .unwrap_or_else(|| fallback_bytes(text)),
     )
 }
 
-/// Compares `a` against `b` in `locale` using an explicit [`CollationProvider`].
-pub fn compare_with(
-    provider: &dyn CollationProvider,
-    locale: &Locale,
-    a: &str,
-    b: &str,
-) -> Ordering {
-    key_with(provider, locale, a).cmp(&key_with(provider, locale, b))
-}
-
-/// The key of `text` in `locale` using the active provider cache.
-pub fn key_for(locale: &Locale, text: &str) -> SortKey {
-    if let Some(cached) = read_keys().get_cached(locale, text) {
+/// The key of `text` in `language` using the active provider cache.
+pub fn key_for(language: &str, text: &str) -> SortKey {
+    if let Some(cached) = read_keys().get_cached(language, text) {
         return cached;
     }
-    write_keys().key(active_provider(), locale, text)
+    write_keys().key(active_provider(), language, text)
 }
 
 /// The key of `text` in the interface language.
 pub fn key(text: &str) -> SortKey {
-    let locale = alcor_core::i18n::locale();
-    key_for(&locale, text)
+    key_for(alcor_core::i18n::locale().tag(), text)
 }
 
 /// `a` against `b` as the interface language orders names.
 pub fn compare(a: &str, b: &str) -> Ordering {
-    let locale = alcor_core::i18n::locale();
+    let language = alcor_core::i18n::locale().tag();
     if let (Some(a_key), Some(b_key)) = {
         let cache = read_keys();
-        (cache.get_cached(&locale, a), cache.get_cached(&locale, b))
+        (cache.get_cached(language, a), cache.get_cached(language, b))
     } {
         return a_key.cmp(&b_key);
     }
     let provider = active_provider();
     let mut cache = write_keys();
-    let a = cache.key(provider, &locale, a);
-    a.cmp(&cache.key(provider, &locale, b))
+    let a = cache.key(provider, language, a);
+    a.cmp(&cache.key(provider, language, b))
 }
 
 #[cfg(test)]
@@ -184,9 +181,9 @@ mod tests {
     struct TestNumericProvider;
 
     impl CollationProvider for TestNumericProvider {
-        fn sort_key(&self, locale: &Locale, text: &str) -> Option<Arc<[u8]>> {
-            let prefix = match locale {
-                Locale::ZhCn => 1u8,
+        fn sort_key(&self, language: &str, text: &str) -> Option<Arc<[u8]>> {
+            let prefix = match language {
+                "zh-CN" => 1u8,
                 _ => 2u8,
             };
             let mut out = vec![prefix];
@@ -199,21 +196,56 @@ mod tests {
     fn fallback_provider_orders_case_insensitively() {
         let fallback = FallbackCollationProvider;
         assert_eq!(
-            key_with(&fallback, &Locale::EnUs, "Alpha"),
-            key_with(&fallback, &Locale::EnUs, "alpha")
+            key_with(&fallback, "en-US", "Alpha"),
+            key_with(&fallback, "en-US", "alpha")
         );
-        assert_eq!(
-            compare_with(&fallback, &Locale::EnUs, "alpha", "BETA"),
-            Ordering::Less
+        assert!(key_with(&fallback, "en-US", "alpha") < key_with(&fallback, "en-US", "BETA"));
+    }
+
+    #[test]
+    fn explicit_provider_receives_the_language_without_global_state() {
+        let provider = TestNumericProvider;
+        assert_ne!(
+            key_with(&provider, "zh-CN", "a"),
+            key_with(&provider, "en-US", "a")
         );
     }
 
     #[test]
-    fn explicit_provider_receives_locale_without_global_state() {
-        let provider = TestNumericProvider;
-        assert_ne!(
-            key_with(&provider, &Locale::ZhCn, "a"),
-            key_with(&provider, &Locale::EnUs, "a")
-        );
+    fn promoted_keys_from_previous_generation_survive_second_rotation() {
+        use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
+
+        struct CountingProvider(AtomicUsize);
+        impl CollationProvider for CountingProvider {
+            fn sort_key(&self, _language: &str, text: &str) -> Option<Arc<[u8]>> {
+                self.0.fetch_add(1, AtomicOrdering::Relaxed);
+                Some(fallback_bytes(text))
+            }
+        }
+
+        let provider = CountingProvider(AtomicUsize::new(0));
+        let mut cache = Keys {
+            language: "en-US".into(),
+            current: HashMap::new(),
+            previous: HashMap::new(),
+        };
+
+        // Insert a hot key and rotate it into `previous`.
+        let hot = cache.key(&provider, "en-US", "hot.exe");
+        assert_eq!(provider.0.load(AtomicOrdering::Relaxed), 1);
+        cache.previous = std::mem::take(&mut cache.current);
+
+        // `get_cached` misses on `previous` so callers fall through to `key()`,
+        // which promotes the entry into `current` without recomputing it.
+        assert!(cache.get_cached("en-US", "hot.exe").is_none());
+        assert_eq!(cache.key(&provider, "en-US", "hot.exe"), hot);
+        assert_eq!(provider.0.load(AtomicOrdering::Relaxed), 1);
+        assert_eq!(cache.get_cached("en-US", "hot.exe"), Some(hot.clone()));
+
+        // After a second rotation, the promoted key still lives in `previous`
+        // and promotes again without invoking the provider.
+        cache.previous = std::mem::take(&mut cache.current);
+        assert_eq!(cache.key(&provider, "en-US", "hot.exe"), hot);
+        assert_eq!(provider.0.load(AtomicOrdering::Relaxed), 1);
     }
 }

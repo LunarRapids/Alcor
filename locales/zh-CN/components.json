@@ -44,6 +44,34 @@
       "screenshot": "快捷截图",
       "record": "开始或停止录制",
       "replay": "保存即时回放"
+    },
+    "show": {
+      "title": "显示托盘图标",
+      "desc": "关闭后 Alcor 仍在后台运行，采样、历史记录与规则不受影响。",
+      "exits": "隐藏图标不影响采样、历史记录与规则；关闭窗口即退出 Alcor，不在后台运行。",
+      "onlyRelaunch": "全局快捷键、任务栏监控与桌面监控均未启用，关闭窗口后仅能再次启动 Alcor 打开窗口。"
+    },
+    "hide": {
+      "title": "隐藏托盘图标？",
+      "confirm": "隐藏图标",
+      "body": "隐藏后需通过重新启动 Alcor 打开窗口，后台采样与规则照常运行。",
+      "toast": "已隐藏托盘图标，可随时在组件页重新显示。"
+    },
+    "closeQuit": {
+      "title": "退出 Alcor？",
+      "body": {
+        "both": "任务栏监控与桌面监控将随 Alcor 一并关闭。选择“继续运行”会开启“关闭窗口后继续在后台运行”。",
+        "taskbar": "任务栏监控将随 Alcor 一并关闭。选择“继续运行”会开启“关闭窗口后继续在后台运行”。",
+        "desktop": "桌面监控将随 Alcor 一并关闭。选择“继续运行”会开启“关闭窗口后继续在后台运行”。"
+      },
+      "keep": "继续运行",
+      "quit": "仍然退出",
+      "dontAsk": "不再询问"
+    },
+    "metric": {
+      "title": "显示指标",
+      "desc": "走势、占比和数字按所选指标的阈值变色。",
+      "runner": "指标越高，奔跑越快。内存占用达到 70% 时变为琥珀色，达到 90% 时变为红色。"
     }
   },
   "metrics": {
@@ -59,7 +87,8 @@
       "board": "主板",
       "battery": "电池",
       "time": "时间",
-      "other": "其他"
+      "other": "其他",
+      "npu": "NPU"
     },
     "all": {
       "disk": "磁盘智能显示",
@@ -200,7 +229,8 @@
     "battery": {
       "name": "电池",
       "short": "电池",
-      "option": "电量"
+      "option": "电量",
+      "tag": "电量"
     },
     "batteryPower": {
       "name": "电池功率",
@@ -231,11 +261,17 @@
     },
     "read": "读",
     "write": "写",
-    "onDevice": "{device} {metric}"
+    "onDevice": "{device} {metric}",
+    "npu": {
+      "short": "NPU",
+      "option": "利用率",
+      "tag": "利用率",
+      "name": "NPU"
+    }
   },
   "desktop": {
     "title": "桌面监控",
-    "desc": "在桌面上以小窗口显示所选读数。双击打开 Alcor，右键单击打开菜单。",
+    "desc": "在桌面以浮窗显示实时硬件读数。",
     "layout": {
       "title": "显示方式",
       "desc": "面板按设备分组竖排；横条横向排列，宽度不足时在组之间换行。",
@@ -246,14 +282,18 @@
       "title": "样式",
       "list": "列表",
       "curves": "曲线",
-      "gauges": "仪表"
+      "gauges": "仪表",
+      "tiles": "磁贴",
+      "matrix": "矩阵",
+      "classic": "经典"
     },
     "grouping": {
       "title": "分组",
       "desc": "列表与曲线样式中区分各设备读数的方式。",
       "cards": "卡片",
       "stripes": "色条",
-      "rules": "分隔线"
+      "rules": "分隔线",
+      "plain": "无"
     },
     "topmost": {
       "title": "置顶显示"
@@ -279,12 +319,60 @@
       "list": "列表面板",
       "curves": "曲线面板",
       "gauges": "仪表面板",
-      "strip": "横条"
+      "strip": "横条",
+      "tiles": "磁贴面板",
+      "matrix": "矩阵面板"
+    },
+    "color": {
+      "title": "数值颜色",
+      "desc": "正常状态的数值颜色，超限时按阈值变色。",
+      "default": "单色",
+      "custom": "自定义",
+      "pick": "颜色"
+    },
+    "background": {
+      "title": "背景不透明度",
+      "fixed": "Alcor 当前以不透明窗口方式运行，此设置不生效。"
+    },
+    "zoom": {
+      "title": "缩放"
+    },
+    "width": {
+      "title": "宽度",
+      "brief": "精简",
+      "full": "完整",
+      "double": "双列"
+    },
+    "graph": {
+      "title": "图形",
+      "desc": "磁贴中随数值显示的图形。更改后作用于所有组；单击预览中的磁贴，可为单个组另行选择。",
+      "curve": "曲线",
+      "side": "侧边曲线",
+      "bar": "条",
+      "ring": "圆环",
+      "none": "无"
+    },
+    "devices": {
+      "swap": "交换两项读数的位置"
+    },
+    "card": {
+      "title": "悬停时显示读数卡片",
+      "desc": "指针停留在一组读数上时，在旁边显示该设备的概况与占用最高的应用。开启“鼠标穿透”后不显示。"
+    },
+    "arrange": {
+      "title": "排列方式",
+      "lead": "主次",
+      "side": "并列",
+      "lines": "逐行",
+      "auto": "自动"
+    },
+    "corner": {
+      "title": "圆角"
     }
   },
   "taskbar": {
     "title": "任务栏监控",
-    "desc": "在任务栏上显示所选读数。单击显示或隐藏窗口，右键单击打开面板，可调整样式与显示的读数。",
+    "desc": "在任务栏常驻显示实时硬件读数。",
     "place": {
       "title": "位置",
       "desc": "与任务栏播放器始终分居任务栏两侧，调整其中一项时另一项自动交换至对侧。",
@@ -310,7 +398,8 @@
     },
     "panel": {
       "settings": "组件设置…",
-      "hide": "关闭任务栏监控"
+      "hide": "关闭任务栏监控",
+      "adjust": "调整位置"
     },
     "rows": {
       "title": "行数",
@@ -322,7 +411,9 @@
       "title": "数值颜色",
       "desc": "标签样式的数值可与任务栏文字同色，也可按设备着色；数值偏高时仍变为琥珀色，严重时变为红色。",
       "ink": "单色",
-      "tone": "彩色"
+      "tone": "彩色",
+      "custom": "自定义",
+      "pick": "颜色"
     },
     "size": {
       "title": "字号",
@@ -341,7 +432,8 @@
       "desc": "任务栏监控中数值的写法，桌面监控不受影响。",
       "standard": {
         "title": "标准",
-        "desc": "与桌面监控相同"
+        "desc": "与桌面监控相同",
+        "deskDesc": "默认完整单位与标准精度显示。"
       },
       "compact": {
         "title": "紧凑",
@@ -368,7 +460,8 @@
         "desc": "百分比、温度、功耗与速率保留的小数位数；自动时与桌面监控相同。",
         "auto": "自动",
         "none": "0 位",
-        "one": "1 位"
+        "one": "1 位",
+        "even": "等宽"
       },
       "percent": {
         "title": "百分号",
@@ -388,7 +481,12 @@
         "megabytes": "至少 {unit}",
         "whole": "取整",
         "tenths": "1 位小数",
-        "bare": "不显示 %"
+        "bare": "不显示 %",
+        "even": "三位有效数字"
+      },
+      "even": {
+        "title": "等宽",
+        "desc": "速率以三位有效数字显示，长短更一致"
       }
     },
     "name": {
@@ -433,7 +531,8 @@
       "networkUnavailable": "暂无逐进程网络流量数据。",
       "more": "更多操作",
       "performance": "在性能页打开",
-      "history": "查看历史"
+      "history": "查看历史",
+      "npuUnavailable": "暂无逐进程 NPU 利用率数据。"
     },
     "swap": {
       "label": "交换上下位置",
@@ -459,6 +558,36 @@
       "farthest": "已在读数全部显示的最远位置。",
       "cut": "空余不足，{count} 项读数未显示，在任务栏上以 +{count} 标出。",
       "unknown": "任务栏监控显示后，此处标出读数全部显示的最远位置。"
+    },
+    "labelColor": {
+      "title": "标签颜色",
+      "system": "单色",
+      "device": "彩色",
+      "custom": "自定义",
+      "pick": "颜色"
+    },
+    "fontWeight": {
+      "title": "文字粗细",
+      "standard": "标准",
+      "bold": "加粗"
+    },
+    "adjust": {
+      "title": "调整任务栏监控的位置",
+      "fromTray": "距托盘",
+      "fromStart": "距任务栏左缘",
+      "fromTop": "距任务栏顶端",
+      "hint": "拖动监控调整位置，在边缘与读数全部显示的最远处吸附；单击其他位置也会完成。",
+      "done": "完成"
+    },
+    "card": {
+      "title": "悬停时显示读数卡片",
+      "desc": "指针停留在读数上时，显示该设备的概况与占用最高的应用；停留在“+N”上时，列出未显示的读数。"
+    },
+    "plate": {
+      "title": "背景",
+      "none": "无",
+      "card": "卡片",
+      "capsule": "胶囊"
     }
   },
   "planned": {
@@ -583,7 +712,11 @@
       "batCharging": "充电中",
       "batDischarging": "放电中",
       "batFull": "已充满",
-      "batPlugged": "已接通"
+      "batPlugged": "已接通",
+      "hotkeyModeTitle": "快捷键触发方式",
+      "hotkeyModeDesc": "选择按一次切换显隐，或按住显示、松手隐藏。",
+      "hotkeyModeToggle": "按一次切换显隐",
+      "hotkeyModeHold": "按住显示，松手隐藏"
     },
     "presets": {
       "title": "监控预设",
@@ -636,6 +769,7 @@
       "unsavedDiscard": "放弃修改",
       "unsavedSave": "保存并关闭",
       "canvasHint": "拖动模块自动磁吸并避让重叠；按 Esc 或单击取消可放弃修改。",
+      "canvasHintEmbedded": "拖动模块自动磁吸并避让重叠，调整完成后单击保存至当前预设。",
       "paletteTitle": "添加模块",
       "tabCurve": "全指标曲线",
       "tabGroup": "分组数字",
@@ -745,7 +879,13 @@
       "posBottomCenter": "底部居中",
       "posBottomLeft": "左下角",
       "posBottomRight": "右下角",
-      "suppressFullscreen": "全屏时隐藏"
+      "suppressFullscreen": "全屏时隐藏",
+      "descDesktop": "自定义桌面监控显隐与预设切换提示浮窗的位置、停留时长与全屏显示方式。",
+      "descLockKeys": "自定义锁定键状态提示浮窗的位置、停留时长与全屏显示方式。",
+      "descReplay": "自定义屏幕录制与即时回放保存提示浮窗的位置、停留时长、全屏显示方式与单击定位行为。",
+      "descScreenshot": "自定义快捷截图保存提示浮窗的位置、停留时长、全屏显示方式与单击定位行为。",
+      "descHwAlert": "自定义硬件超温与高内存预警浮窗的位置、停留时长与全屏显示方式。",
+      "descPowerDrain": "自定义离电高耗电进程提醒浮窗的位置、停留时长与全屏显示方式。"
     },
     "clock": {
       "showSeconds": "显示秒数"
@@ -799,7 +939,7 @@
       "panelFlyout": "悬浮卡片",
       "panelPlace": "位置",
       "panelDisplay": "显示选项",
-      "panelSettings": "组件设置...",
+      "panelSettings": "组件设置…",
       "panelHide": "关闭播放器组件",
       "displayDesc": "当所选显示器不可用或无任务栏时，自动显示在主显示器任务栏。",
       "offsetTrayDesc": "播放器与托盘之间留出的距离，可为其他程序放在任务栏上的小组件让出位置；按 100% 缩放计算。",
@@ -812,11 +952,12 @@
       "audioMuted": "已静音",
       "audioVolume": "媒体音量",
       "audioOutput": "输出设备",
-      "audioDefaultDevice": "当前输出设备"
+      "audioDefaultDevice": "当前输出设备",
+      "desc": "在任务栏显示当前播放媒体信息与控制。"
     },
     "lockkeys": {
       "title": "锁定键提示",
-      "desc": "切换大写、数字、滚动与插入键时显示状态浮窗",
+      "desc": "切换大写、数字、滚动与插入键时显示状态浮窗。",
       "duration": "停留时长"
     },
     "color": {
@@ -856,7 +997,7 @@
       "save": "保存回放",
       "autoGameTitle": "按游戏自动启停即时回放",
       "autoGameDesc": "识别到游戏时自动开启，游戏退出后自动停止；离电时按电源与续航中的策略执行。",
-      "quality": "画质、音频与显示器",
+      "quality": "画质与显示器",
       "resolution": "分辨率",
       "resNative": "原生分辨率",
       "fps": "帧率",
@@ -867,7 +1008,7 @@
       "apply": "应用",
       "duration": "回放时长",
       "secondsUnit": "秒",
-      "durationDesc": "支持 10~1800 秒，预估占用约 {size}",
+      "durationDesc": "支持 15~600 秒，预估占用约 {size}",
       "bufferMode": "缓冲方式",
       "bufferAuto": "自动",
       "bufferRam": "内存缓冲",
@@ -893,7 +1034,9 @@
       "change": "更改",
       "hotkeys": "快捷键",
       "hkToggle": "开启 / 关闭回放",
-      "hkSave": "保存即时回放"
+      "hkSave": "保存即时回放",
+      "desc": "在后台循环缓存近期屏幕画面与声音，可随时保存。",
+      "durationValue": "{secs} 秒"
     },
     "rtss": {
       "title": "RTSS 高精度帧率采样",
@@ -963,6 +1106,7 @@
       "stripPreview": "单行横条实时预览",
       "stripSubtitle": "在下方上下拖拽分组调整横条左右顺序，单击任意分组可在右侧勾选或拖拽排序指标。",
       "stripHint": "按 Esc 或单击取消可放弃本次修改。",
+      "stripHintEmbedded": "按住分组卡片上下拖动排序，调整完成后单击保存至当前预设。",
       "stripGroupCount": "已选 {count} 个分组",
       "stripOrderTitle": "分组顺序",
       "stripOrderDirection": "↑ 从上到下对应横条从左到右 ↓",
@@ -970,6 +1114,240 @@
       "stripLibraryTitle": "分组与指标",
       "stripInactive": "未添加",
       "stripCount": "{count} 项"
+    },
+    "audio": {
+      "title": "音频设置",
+      "desc": "设置输出与麦克风设备、录制音量、降噪门限、人声闪避及双音轨输出。",
+      "sysDevice": "系统输出设备",
+      "defaultOutput": "系统默认输出设备",
+      "sysVolume": "系统声音录制音量",
+      "micDevice": "麦克风设备",
+      "defaultMic": "系统默认麦克风",
+      "micGain": "麦克风输入增益",
+      "noiseGate": "降噪门限",
+      "noiseGateDesc": "过滤低于门限的环境底噪与键盘声。",
+      "ducking": "人声自动闪避",
+      "duckingDesc": "说话时将系统背景音压低至设定比例，停说后平滑恢复。",
+      "duckingDisabledByDual": "双音轨独立保存已开启，无需混音闪避。",
+      "dualTracks": "双音轨独立保存",
+      "dualTracksDesc": "同时录制系统声与麦克风时，在 MP4 中分别写入两条独立音轨。",
+      "micMuteHk": "静音 / 取消静音录制麦克风"
+    },
+    "editor": {
+      "openBtn": "编辑…",
+      "openTaskbarBtn": "编辑…",
+      "showToggle": "显示监控",
+      "doneBtn": "完成",
+      "liveHint": "实时预览",
+      "tabLook": "外形与间距",
+      "tabHotkeys": "弹窗与快捷键",
+      "tabTaskbarStyle": "样式与数字",
+      "tabTaskbarInteract": "外观与交互"
     }
+  },
+  "editor": {
+    "edit": "编辑…",
+    "editDesktop": "编辑布局与外观…",
+    "editTaskbar": "编辑样式与位置…",
+    "statusOn": "已开启",
+    "statusOff": "未开启",
+    "cpuCurve": "CPU 曲线",
+    "save": "保存",
+    "saveAs": "另存为…",
+    "unsavedTitle": "尚有未保存的更改",
+    "unsavedBody": "关闭前是否保存当前调整？放弃将自动恢复为上次保存的状态。",
+    "saveAndClose": "保存并关闭",
+    "discardAndClose": "放弃并关闭",
+    "keepEditing": "继续编辑",
+    "shows": "{style} · {names}",
+    "showsMore": "{style} · {names}等 {count} 项",
+    "at": "{monitor} › {tab}",
+    "openAt": "在编辑窗口中打开",
+    "show": "显示",
+    "nothing": "未显示读数",
+    "remove": "移除",
+    "empty": "未显示任何设备，可从下方添加。",
+    "add": "添加设备",
+    "device": {
+      "names": "名称",
+      "hidden": "不显示",
+      "device": "设备",
+      "single": "标准",
+      "double": "双倍"
+    },
+    "look": {
+      "size": "尺寸",
+      "colors": "颜色与不透明度",
+      "text": "文字"
+    },
+    "place": {
+      "end": "停靠位置",
+      "drag": "在任务栏上拖动",
+      "adjust": "调整位置"
+    },
+    "stage": {
+      "zoomed": "缩放 {zoom}%",
+      "width": "实际大小 · 宽 {width}",
+      "actual": "实际大小",
+      "night": "深色柔光",
+      "day": "点阵画布",
+      "white": "浅色柔光",
+      "taskbar": "任务栏 · {display}",
+      "click": "单击可修改，拖动可移动",
+      "gap": "组间距：{width} px"
+    },
+    "title": {
+      "desktop": "编辑桌面监控",
+      "taskbar": "编辑任务栏监控"
+    },
+    "sheet": {
+      "home": "常用设置",
+      "layout": "布局与拼装",
+      "appearance": "外观与排版",
+      "shape": "外形",
+      "text": "文字与颜色",
+      "order": "顺序与分组",
+      "window": "窗口与热键",
+      "place": "位置",
+      "taskbarStyleContent": "样式与内容",
+      "taskbarLookFormat": "外观与格式",
+      "taskbarPlaceInteract": "位置与交互",
+      "barShape": "布局外形"
+    },
+    "set": {
+      "title": "常用组合",
+      "daily": "日常",
+      "gaming": "游戏",
+      "temperatures": "温度",
+      "network": "网速",
+      "everything": "全部"
+    },
+    "said": {
+      "removed": "已移除“{name}”",
+      "set": "已换成“{name}”组合",
+      "parted": "已拆开",
+      "joined": "已并入前一组",
+      "grouped": "已重新分组",
+      "plain": "已恢复为此样式的默认设置",
+      "kept": "已存为“{name}”",
+      "look": "已换成“{name}”",
+      "dropped": "已删除“{name}”"
+    },
+    "card": {
+      "earlier": "前移",
+      "later": "后移",
+      "name": "名称",
+      "more": "更多",
+      "less": "收起",
+      "alone": "单独成组",
+      "split": "拆开",
+      "join": "并入前一组",
+      "color": "颜色",
+      "own": "单独设定",
+      "asRest": "恢复为与整体相同",
+      "unit": "显示单位",
+      "raised": "放在右上角",
+      "whole": "整组"
+    },
+    "undo": "撤销",
+    "redo": "重做",
+    "hints": {
+      "title": "操作提示",
+      "step": "{at} / {count}",
+      "skip": "跳过",
+      "next": "下一步",
+      "done": "知道了",
+      "reading": {
+        "title": "单击读数即可修改",
+        "text": "旁边会打开一张卡片，可修改名称、调整顺序或移除。"
+      },
+      "gap": {
+        "title": "拖动间隙调整间距",
+        "text": "在两组之间按住并拖动，所有组的间距会一起改变。"
+      },
+      "more": {
+        "title": "其他设置在这里",
+        "text": "单击标签切换，每一页都保持离开时的位置。指针停留在标签上可查看当前的设置。"
+      },
+      "group": {
+        "title": "拖动可重新排列与分组",
+        "text": "在组的把手或空白处按住可拖动整组；拖动一项读数，可放入其他组或单独成组。"
+      }
+    },
+    "drag": {
+      "move": "移到这里",
+      "alone": "单独成组",
+      "into": "放入“{name}”",
+      "off": "松开后移除",
+      "where": "拖到读数旁或两组之间"
+    },
+    "group": {
+      "count": "{count} 项读数",
+      "add": "添加读数",
+      "note": "同一框内的读数靠在一起显示，拖动可调整。",
+      "unshown": "未显示的读数，单击添加或拖到上方",
+      "new": "拖到这里单独成组",
+      "summary": "{groups} 组，{count} 项",
+      "by": {
+        "device": "按设备",
+        "use": "按用途"
+      }
+    },
+    "tone": {
+      "usual": "设备颜色",
+      "cyan": "青色",
+      "violet": "紫色",
+      "pink": "粉色",
+      "amber": "琥珀色",
+      "green": "绿色",
+      "blue": "蓝色",
+      "any": "其他颜色"
+    },
+    "own": {
+      "title": "我的样式",
+      "name": "我的样式 {number}",
+      "made": "已在此样式上调整",
+      "plain": "恢复默认",
+      "keep": "存为我的样式",
+      "full": "已达上限（{most} 个）",
+      "drop": "删除“{name}”"
+    }
+  },
+  "spacing": {
+    "title": "间距",
+    "overall": "整体",
+    "desc": "选择一档会同时恢复单独调整过的间距。",
+    "compact": "紧凑",
+    "standard": "标准",
+    "loose": "宽松",
+    "each": "各处间距",
+    "adjusted": "已调整 {count} 项",
+    "edge": "边缘留白",
+    "ends": "两端留白",
+    "groups": "组之间",
+    "inside": "卡片内边距",
+    "within": "读数之间",
+    "name": "名称与数值",
+    "unit": "数值与单位",
+    "rows": "行距",
+    "align": {
+      "title": "对齐",
+      "auto": "自动",
+      "left": "左",
+      "center": "居中",
+      "right": "右"
+    },
+    "separator": {
+      "title": "组间分隔",
+      "none": "无",
+      "line": "细线",
+      "dot": "圆点"
+    }
+  },
+  "group": {
+    "rates": "速率",
+    "load": "负载",
+    "two": "{one}、{two}",
+    "other": "其他"
   }
 }

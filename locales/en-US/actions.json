@@ -162,7 +162,8 @@
     "imageName": "image name",
     "commandLine": "command line",
     "details": "details",
-    "version": "version number"
+    "version": "version number",
+    "windowTitle": "window title"
   },
   "dump": {
     "writing": "Creating a memory dump file of {name}…",
@@ -262,6 +263,14 @@
           "other": "Turned off Efficiency mode for {count} processes."
         }
       }
+    },
+    "cores": {
+      "failed": "Couldn't change the cores the selected processes run on. {error}",
+      "done": "The selected processes now use these cores: {cores}.",
+      "lifted": "The selected processes can use all cores again.",
+      "undone": "The change of cores for the selected processes was undone.",
+      "held": "Another limit also applies to some of the selected processes. Cores they can actually use: {cores}.",
+      "confined": "The affinity limit of the selected processes was removed, but some can only use cores of their current processor group until they are restarted."
     }
   },
   "window": {
@@ -273,5 +282,25 @@
       "notFound": "The window has closed or the process has exited.",
       "refused": "Alcor doesn't allow controlling this window."
     }
+  },
+  "error": {
+    "accessDenied": "Access denied. Turn on the privileged service in Settings, or run Alcor as administrator.",
+    "accessDeniedPrivileged": "Windows denied the operation, even with administrator rights. Windows or security software may protect this process.",
+    "serviceOutdated": "Access denied. The privileged service version is incompatible; update the service and try again.",
+    "refused": "Alcor doesn't allow this operation on this process.",
+    "notFound": "The process has already exited.",
+    "notFoundNamed": "{name} has already exited."
+  },
+  "cores": {
+    "failed": "Couldn't change the cores {name} runs on. {error}",
+    "partial": {
+      "one": "Changed the cores of {count} process; {failed} couldn't be changed: {error}",
+      "other": "Changed the cores of {count} processes; {failed} couldn't be changed: {error}"
+    },
+    "done": "{name} now uses these cores: {cores}.",
+    "lifted": "{name} can use all cores again.",
+    "undone": "The change of cores for {name} was undone.",
+    "held": "Another limit also applies to {name}. Cores it can actually use: {cores}.",
+    "confined": "The affinity limit of {name} was removed, but it can only use cores of its current processor group until it is restarted."
   }
 }

@@ -70,7 +70,11 @@
     "frFR": "Français",
     "ruRU": "Русский",
     "trTR": "Türkçe",
-    "ptBR": "Português (Brasil)"
+    "ptBR": "Português (Brasil)",
+    "itIT": "Italiano",
+    "heIL": "עברית",
+    "ukUA": "Українська",
+    "arSA": "العربية"
   },
   "build": {
     "development": "开发版",
@@ -86,7 +90,11 @@
     "offReason": "在“设置 → 权限与系统”中开启，需安装特权服务。",
     "offTitle": "开启内核传感器后显示温度与功耗读数",
     "failingTitle": "内核传感器暂不可用",
-    "unsupportedTitle": "此硬件暂不支持该内核传感器读数"
+    "unsupportedTitle": "此硬件暂不支持该内核传感器读数",
+    "tag": "需内核传感器",
+    "offBody": "由处理器内部传感器读取，还会补充每核温度、电压与功耗限制。需安装特权服务，并授权安装 PawnIO 驱动一次。",
+    "chosenOff": "带此标记的读数在开启内核传感器前显示为“{word}”。",
+    "chosenFailing": "内核传感器暂不可用，带此标记的读数显示为“{word}”。"
   },
   "pickProgram": "选择程序…",
   "pickProgramTitle": "选择程序可执行文件",

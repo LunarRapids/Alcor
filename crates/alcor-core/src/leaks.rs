@@ -273,6 +273,7 @@ impl LeakTracker {
                 && !parent_alive
                 && !row.app_window
                 && !row.windows_process
+                && !detached_git_monitor(row)
                 && let Some(path) = &row.path
             {
                 orphans
@@ -510,6 +511,32 @@ fn observe_nonpaged_pool(
     // Lazily query Windows kernel pool tags only while a nonpaged pool leak is active.
     finding.pool_tags = top_nonpaged_pool_tags(TOP_POOL_TAGS);
     Some(finding)
+}
+
+// Git starts one monitor per repository and deliberately leaves it running.
+// Match only the daemon invocation, not other Git commands that mention it.
+fn detached_git_monitor(row: &ProcessRow) -> bool {
+    if !row.name.eq_ignore_ascii_case("git.exe") {
+        return false;
+    }
+    let Some(command) = row.facts.command_line.as_deref() else {
+        return false;
+    };
+    let command = command.trim_start();
+    let args = if let Some(quoted) = command.strip_prefix('"') {
+        quoted.split_once('"').map(|(_, rest)| rest)
+    } else {
+        command.split_once([' ', '\t']).map(|(_, rest)| rest)
+    };
+    let Some(args) = args else {
+        return false;
+    };
+    let mut words = args.split_ascii_whitespace();
+    words.next() == Some("fsmonitor--daemon")
+        && words.next() == Some("run")
+        && words
+            .take_while(|word| *word != "--")
+            .any(|word| word == "--detach")
 }
 
 fn observe_handles(series: &mut Series, now: i64, row: &ProcessRow) -> Option<Leak> {
@@ -1036,6 +1063,7 @@ mod tests {
             windows: Vec::new(),
             sessions: Vec::new(),
             process_network: false,
+            local_network: Default::default(),
         };
         assert!(to_value(&snapshot).unwrap().get("leaks").is_none());
         snapshot.leaks = tracker.findings().to_vec();

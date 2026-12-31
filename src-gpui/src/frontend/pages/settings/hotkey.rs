@@ -13,6 +13,86 @@ const HOTKEY_QUIET_MS: u64 = 1_500;
 const HOTKEY_DONE_MS: u64 = 1_600;
 
 impl Desktop {
+    /// Checks if the main Show/Hide Alcor hotkey collides with any other Alcor global hotkey.
+    pub(in crate::frontend) fn main_hotkey_alcor_conflict(&self) -> Option<String> {
+        let settings = &self.held.settings;
+        if !settings.hotkey_enabled {
+            return None;
+        }
+        let target = settings.hotkey.trim().to_ascii_lowercase();
+        if target.is_empty() {
+            return None;
+        }
+        let a = &settings.alcor;
+        let peers: [(&str, String); 11] = [
+            (&a.gamebar_hotkey, label("components.alcor.desk.toggleHotkey")),
+            (
+                &a.desktop_preset_hotkey,
+                label("components.alcor.presets.cycleHotkeyTitle"),
+            ),
+            (
+                &a.desktop_style_cycle_hotkey,
+                label("components.alcor.minimal.styleCycleTitle"),
+            ),
+            (
+                &a.replay.record_hotkey_toggle,
+                label("components.alcor.record.hkToggle"),
+            ),
+            (
+                &a.replay.record_hotkey_pause,
+                label("components.alcor.record.hkPause"),
+            ),
+            (
+                &a.replay.hotkey_toggle,
+                label("components.alcor.replay.hkToggle"),
+            ),
+            (
+                &a.replay.hotkey_save,
+                label("components.alcor.replay.hkSave"),
+            ),
+            (
+                &a.replay.mic_mute_hotkey,
+                label("components.alcor.audio.micMuteHk"),
+            ),
+            (
+                if a.screenshot.enabled {
+                    &a.screenshot.hotkey
+                } else {
+                    ""
+                },
+                label("components.alcor.screenshot.hotkeyTitle"),
+            ),
+            (
+                if a.stutter_trace.enabled {
+                    &a.stutter_trace.mark_stutter_hotkey
+                } else {
+                    ""
+                },
+                label("system.stutter.markHotkey"),
+            ),
+            (
+                if a.game_features_enabled
+                    && a.stutter_trace.enabled
+                    && a.stutter_trace.game_stutter_enabled
+                {
+                    &a.stutter_trace.mark_game_start_hotkey
+                } else {
+                    ""
+                },
+                label("system.stutter.enteredHotkey"),
+            ),
+        ];
+        for (peer_chord, peer_name) in peers {
+            if !peer_chord.trim().is_empty() && peer_chord.trim().to_ascii_lowercase() == target {
+                return Some(tr!(
+                    "components.alcor.hotkey.conflictDuplicate",
+                    other = peer_name
+                ));
+            }
+        }
+        None
+    }
+
     // ---- Hotkey card ------------------------------------------------------------
 
     /// The show/hide hotkey: the combination and a switch on top; below,
@@ -95,7 +175,11 @@ impl Desktop {
                 settings.hotkey_error,
                 Some(HotkeyError::Taken { .. } | HotkeyError::Failed { .. })
             );
-        let open = mode != HotkeyMode::Idle || card.done.is_some() || error_text.is_some();
+        let dup_conflict = self.main_hotkey_alcor_conflict();
+        let open = mode != HotkeyMode::Idle
+            || card.done.is_some()
+            || error_text.is_some()
+            || dup_conflict.is_some();
         let idle = mode == HotkeyMode::Idle;
         let head = div()
             .flex()
@@ -230,6 +314,18 @@ impl Desktop {
         }
         if let Some(error) = error_text {
             note_column = note_column.child(div().text_color(p.danger).child(error));
+        }
+        if let Some(dup) = dup_conflict {
+            let amber = hsla(36. / 360., 0.85, 0.45, 1.0);
+            note_column = note_column.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .text_color(amber)
+                    .child(icon("WarningIcon", amber).size(px(13.)))
+                    .child(dup),
+            );
         }
         if let Some(note) = note {
             note_column = note_column.child(note);

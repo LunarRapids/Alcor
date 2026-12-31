@@ -70,7 +70,11 @@
     "frFR": "Français",
     "ruRU": "Русский",
     "trTR": "Türkçe",
-    "ptBR": "Português (Brasil)"
+    "ptBR": "Português (Brasil)",
+    "itIT": "Italiano",
+    "heIL": "עברית",
+    "ukUA": "Українська",
+    "arSA": "العربية"
   },
   "build": {
     "development": "Development build",
@@ -86,7 +90,11 @@
     "offReason": "Turn on in Settings → Permissions. Requires the privileged service.",
     "offTitle": "Enable kernel sensors to read temperatures and power",
     "failingTitle": "Kernel sensors unavailable",
-    "unsupportedTitle": "Kernel sensor reading not supported on this hardware"
+    "unsupportedTitle": "Kernel sensor reading not supported on this hardware",
+    "tag": "Needs kernel sensors",
+    "offBody": "Read from sensors inside the processor, which also add per-core temperatures, voltages and power limits. Requires the privileged service and a one-time approval to install the PawnIO driver.",
+    "chosenOff": "Readings with this mark show “{word}” until kernel sensors are turned on.",
+    "chosenFailing": "Kernel sensors are unavailable; readings with this mark show “{word}”."
   },
   "pickProgram": "Browse…",
   "pickProgramTitle": "Select program executables",

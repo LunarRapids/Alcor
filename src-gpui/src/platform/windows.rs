@@ -132,6 +132,60 @@ pub(crate) fn double_click_time() -> std::time::Duration {
     let ms = unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime() };
     std::time::Duration::from_millis(u64::from(ms))
 }
+fn native(window: &Window) -> Option<windows::Win32::Foundation::HWND> {
+    let handle = HasWindowHandle::window_handle(window).ok()?;
+    match handle.as_raw() {
+        RawWindowHandle::Win32(handle) => {
+            Some(windows::Win32::Foundation::HWND(handle.hwnd.get() as _))
+        }
+        _ => None,
+    }
+}
+
+pub(crate) fn dark_frame(window: &Window, dark: bool) {
+    if let Some(hwnd) = native(window) {
+        crate::shell::dark_frame(hwnd, dark);
+    }
+}
+
+pub(crate) fn show_beneath(
+    window: &Window,
+    bounds: gpui_kit::gpui::Bounds<gpui_kit::gpui::Pixels>,
+) {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GWL_EXSTYLE, GetWindowLongPtrW, HWND_BOTTOM, SWP_NOACTIVATE, SWP_SHOWWINDOW,
+        SetWindowLongPtrW, SetWindowPos, WS_EX_NOACTIVATE,
+    };
+    if let Some(hwnd) = native(window) {
+        let bounds = bounds.to_device_pixels(window.scale_factor());
+        unsafe {
+            let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex | WS_EX_NOACTIVATE.0 as isize);
+            let _ = SetWindowPos(
+                hwnd,
+                Some(HWND_BOTTOM),
+                bounds.origin.x.0,
+                bounds.origin.y.0,
+                bounds.size.width.0,
+                bounds.size.height.0,
+                SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            );
+        }
+    }
+}
+
+pub(crate) fn double_click_distance() -> (i32, i32) {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetSystemMetrics, SM_CXDOUBLECLK, SM_CYDOUBLECLK,
+    };
+    unsafe {
+        (
+            GetSystemMetrics(SM_CXDOUBLECLK),
+            GetSystemMetrics(SM_CYDOUBLECLK),
+        )
+    }
+}
+
 pub(crate) const KERNEL_SENSORS_SUPPORTED: bool = alcor_service::driver::SUPPORTED;
 pub(crate) const INSTALLER_ARCH: &str = if cfg!(target_arch = "aarch64") {
     "arm64"

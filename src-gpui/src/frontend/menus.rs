@@ -1,4 +1,5 @@
 //! Context menu geometry, entries and keyboard/pointer interaction.
+use super::cores::CoreItem;
 use super::*;
 
 /// `.menu-item`: row height, and its padding and the gap between icon, label and hint.
@@ -1139,6 +1140,13 @@ impl Desktop {
             _ => false,
         };
         let open_owner = popup.sub.as_ref().map(|sub| sub.owner);
+        let pointed = items.iter().enumerate().find_map(|(index, item)| {
+            let at = popup.hovered == Some(entry(index)) || popup.focus_visible && focused(index);
+            match &item.cores {
+                Some(CoreItem::Choice(cores)) if at => Some(cores),
+                _ => None,
+            }
+        });
         let rows = items
             .iter()
             .enumerate()
@@ -1151,6 +1159,16 @@ impl Desktop {
                         .mx(px(-INSET))
                         .my(px(INSET))
                         .bg(p.stroke);
+                }
+                if let Some(CoreItem::Strip(layout, now)) = &item.cores {
+                    return div()
+                        .id(("menu-cores", index))
+                        .flex()
+                        .flex_shrink_0()
+                        .items_center()
+                        .h(px(ROW))
+                        .px(px(GAP))
+                        .child(super::cores::strip(layout, pointed.unwrap_or(now), p));
                 }
                 let this_entry = entry(index);
                 let owner = !sub && !item.children.is_empty();
@@ -1633,7 +1651,13 @@ impl Desktop {
             );
         }
         items.push(MenuItem::separator());
-        items.extend(Self::batch_items(&members, &args, identity_ready));
+        let cores = self.processor_layout();
+        items.extend(Self::batch_items(
+            &members,
+            &args,
+            identity_ready,
+            cores.as_ref(),
+        ));
         if !group && primary.create_time.0 > 0 {
             items.push(
                 MenuItem::new(
@@ -1657,7 +1681,10 @@ impl Desktop {
             )
             .icon("BoltIcon"),
         );
-        if !primary.name.trim().is_empty() {
+        items.push(self.featured_menu_item(&members));
+        if self.held.settings.alcor.game_features_shown_elsewhere()
+            && !primary.name.trim().is_empty()
+        {
             let lower_exe = primary.name.trim().to_ascii_lowercase();
             let gr = &self.held.settings.alcor.game_rules;
             let in_white = gr.whitelist.iter().any(|x| x.eq_ignore_ascii_case(&lower_exe));
@@ -1938,6 +1965,7 @@ impl Desktop {
         members: &[&alcor_core::ProcessRow],
         base: &Value,
         identity_ready: bool,
+        cores: Option<&Rc<alcor_view_logic::cores::Layout>>,
     ) -> Vec<MenuItem> {
         let with = |field: &str, value: Value| {
             let mut args = base.clone();
@@ -2014,6 +2042,13 @@ impl Desktop {
                         })
                         .collect(),
                 ),
+            );
+        }
+        if let Some(layout) = cores {
+            items.push(
+                super::cores::menu_page(layout, members, base)
+                    .icon("CpuIcon")
+                    .disabled(!identity_ready),
             );
         }
         items.push(
@@ -2542,7 +2577,7 @@ mod tests {
         let members = [&running, &paused, &frozen];
         let base =
             json!({"name": "Running.exe, Paused.exe, Frozen.exe", "members": members, "picked": 3});
-        let actions = Desktop::batch_items(&members, &base, true);
+        let actions = Desktop::batch_items(&members, &base, true, None);
         let mut checked = 0;
         for action in actions {
             if let FrontendAction::Dialog(kind, args) = action.action

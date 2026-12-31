@@ -1,23 +1,30 @@
 use parking_lot::Mutex;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, PROPERTYKEY, WAIT_OBJECT_0};
 use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
 use windows::Win32::Media::Audio::{
     AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
-    AUDCLNT_STREAMFLAGS_LOOPBACK, ENDPOINT_HARDWARE_SUPPORT_VOLUME, IAudioCaptureClient,
-    IAudioClient, IMMDevice, IMMDeviceEnumerator, MMDeviceEnumerator, WAVEFORMATEX,
-    WAVEFORMATEXTENSIBLE, eCapture, eCommunications, eConsole, eMultimedia, eRender,
+    AUDCLNT_STREAMFLAGS_LOOPBACK, DEVICE_STATE_ACTIVE, ENDPOINT_HARDWARE_SUPPORT_VOLUME,
+    IAudioCaptureClient, IAudioClient, IMMDevice, IMMDeviceEnumerator, MMDeviceEnumerator,
+    WAVEFORMATEX, WAVEFORMATEXTENSIBLE, eCapture, eCommunications, eConsole, eMultimedia, eRender,
 };
+use windows::Win32::System::Com::StructuredStorage::PropVariantToStringAlloc;
 use windows::Win32::System::Com::{
     CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
-    CoUninitialize,
+    CoUninitialize, STGM_READ,
 };
 use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
 use windows::Win32::System::Threading::{
     CreateEventW, SetEvent, WaitForMultipleObjects, WaitForSingleObject,
 };
-use windows::core::GUID;
+use windows::core::{GUID, HSTRING};
+
+/// `PKEY_Device_FriendlyName` `{a45c254e-df1c-4efd-8020-67d146a850e0}`, pid `14`.
+const PKEY_DEVICE_FRIENDLY_NAME: PROPERTYKEY = PROPERTYKEY {
+    fmtid: GUID::from_u128(0xa45c254e_df1c_4efd_8020_67d146a850e0),
+    pid: 14,
+};
 
 /// Canonical audio stream format fed to Media Foundation AAC encoder (guaranteed supported
 /// on every Windows 10/11 PC regardless of 5.1/7.1 spatial sound or 96/192 kHz DACs).
@@ -30,11 +37,128 @@ const WAVE_FORMAT_EXTENSIBLE: u16 = 0xFFFE;
 const KSDATAFORMAT_SUBTYPE_IEEE_FLOAT: GUID =
     GUID::from_u128(0x00000003_0000_0010_8000_00aa00389b71);
 
+/// Live lock-free audio parameters updated in real time from UI sliders and hotkeys
+/// without restarting active recording or instant replay sessions.
+static LIVE_SYS_VOL_PCT: AtomicU32 = AtomicU32::new(100);
+static LIVE_MIC_GAIN_PCT: AtomicU32 = AtomicU32::new(100);
+static LIVE_NOISE_GATE_ON: AtomicBool = AtomicBool::new(false);
+static LIVE_NOISE_GATE_PCT: AtomicU32 = AtomicU32::new(35);
+static LIVE_DUCKING_ON: AtomicBool = AtomicBool::new(false);
+static LIVE_DUCKING_TARGET_PCT: AtomicU32 = AtomicU32::new(30);
+static LIVE_MIC_MUTED: AtomicBool = AtomicBool::new(false);
+
+pub fn set_live_audio_params(
+    sys_vol_pct: u16,
+    mic_gain_pct: u16,
+    noise_gate_on: bool,
+    noise_gate_pct: u8,
+    ducking_on: bool,
+    ducking_target_pct: u8,
+) {
+    LIVE_SYS_VOL_PCT.store(u32::from(sys_vol_pct.min(150)), Ordering::Relaxed);
+    LIVE_MIC_GAIN_PCT.store(u32::from(mic_gain_pct.min(200)), Ordering::Relaxed);
+    LIVE_NOISE_GATE_ON.store(noise_gate_on, Ordering::Relaxed);
+    LIVE_NOISE_GATE_PCT.store(u32::from(noise_gate_pct.clamp(10, 80)), Ordering::Relaxed);
+    LIVE_DUCKING_ON.store(ducking_on, Ordering::Relaxed);
+    LIVE_DUCKING_TARGET_PCT.store(u32::from(ducking_target_pct.clamp(10, 80)), Ordering::Relaxed);
+}
+
+pub(crate) fn live_system_volume_pct() -> u16 {
+    LIVE_SYS_VOL_PCT.load(Ordering::Relaxed).min(150) as u16
+}
+
+pub fn is_mic_record_muted() -> bool {
+    LIVE_MIC_MUTED.load(Ordering::Acquire)
+}
+
+pub fn set_mic_record_muted(muted: bool) {
+    LIVE_MIC_MUTED.store(muted, Ordering::Release);
+}
+
+pub fn toggle_mic_record_muted() -> bool {
+    let prev = LIVE_MIC_MUTED.fetch_xor(true, Ordering::AcqRel);
+    !prev
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AudioEndpointInfo {
+    pub id: String,
+    pub name: String,
+    pub is_default: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct AudioCaptureConfig {
+    pub capture_system: bool,
+    pub system_device_id: String,
+    pub capture_mic: bool,
+    pub mic_device_id: String,
+    pub dual_audio_tracks: bool,
+}
+
+/// Lists active Windows audio render (output) endpoints on demand (zero background polling).
+pub fn list_render_devices() -> Vec<AudioEndpointInfo> {
+    list_audio_endpoints(true)
+}
+
+/// Lists active Windows audio capture (microphone) endpoints on demand (zero background polling).
+pub fn list_capture_devices() -> Vec<AudioEndpointInfo> {
+    list_audio_endpoints(false)
+}
+
+fn list_audio_endpoints(is_render: bool) -> Vec<AudioEndpointInfo> {
+    let _com = ComGuard::init_mta();
+    let mut out = Vec::new();
+    unsafe {
+        let Ok(enumerator) =
+            CoCreateInstance::<_, IMMDeviceEnumerator>(&MMDeviceEnumerator, None, CLSCTX_ALL)
+        else {
+            return out;
+        };
+        let default_id = if is_render {
+            query_default_render_id(&enumerator)
+        } else {
+            query_default_mic_id(&enumerator)
+        };
+        let flow = if is_render { eRender } else { eCapture };
+        let Ok(coll) = enumerator.EnumAudioEndpoints(flow, DEVICE_STATE_ACTIVE) else {
+            return out;
+        };
+        let count = coll.GetCount().unwrap_or(0);
+        for i in 0..count {
+            let Ok(dev) = coll.Item(i) else { continue };
+            let Some(id) = get_device_id(&dev) else { continue };
+            let name = get_device_friendly_name(&dev).unwrap_or_else(|| id.clone());
+            let is_default = default_id
+                .as_deref()
+                .is_some_and(|d| d.eq_ignore_ascii_case(&id));
+            out.push(AudioEndpointInfo {
+                id,
+                name,
+                is_default,
+            });
+        }
+    }
+    out.sort_by(|a, b| b.is_default.cmp(&a.is_default).then_with(|| a.name.cmp(&b.name)));
+    out
+}
+
+unsafe fn get_device_friendly_name(dev: &IMMDevice) -> Option<String> {
+    let store = unsafe { dev.OpenPropertyStore(STGM_READ) }.ok()?;
+    let prop = unsafe { store.GetValue(&PKEY_DEVICE_FRIENDLY_NAME) }.ok()?;
+    let pwstr = unsafe { PropVariantToStringAlloc(&prop) }.ok()?;
+    let name = unsafe { pwstr.to_string().ok() };
+    unsafe { CoTaskMemFree(Some(pwstr.0 as *const _)) };
+    name.filter(|s| !s.trim().is_empty())
+}
+
 #[derive(Debug, Clone)]
 pub struct AudioChunk {
     pub qpc_us: u64,
     pub sample_rate: u32,
     pub channels: u16,
+    /// Track index: `0` = primary/mixed/system track, `1` = independent microphone track (dual-track MP4).
+    pub track: u8,
     /// Interleaved float32 stereo 48kHz PCM samples (empty when `silent_frames > 0`)
     pub pcm_f32: Vec<f32>,
     /// Non-zero when this chunk represents pure silence without allocating a zero-filled Vec
@@ -61,11 +185,11 @@ pub struct WasapiAudioCapturer {
 }
 
 impl WasapiAudioCapturer {
-    pub fn start<F>(capture_system: bool, capture_mic: bool, on_chunk: F) -> Self
+    pub fn start<F>(cfg: AudioCaptureConfig, on_chunk: F) -> Self
     where
         F: Fn(AudioChunk) + Send + Sync + 'static,
     {
-        if !capture_system && !capture_mic {
+        if !cfg.capture_system && !cfg.capture_mic {
             return Self {
                 stop_flag: Arc::new(AtomicBool::new(true)),
                 stop_event_raw: 0,
@@ -92,10 +216,10 @@ impl WasapiAudioCapturer {
                     };
                     let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
                 }
-                if capture_system {
-                    run_wasapi_supervisor(stop_clone, stop_event_raw, capture_mic, on_chunk);
+                if cfg.capture_system {
+                    run_wasapi_supervisor(stop_clone, stop_event_raw, cfg, on_chunk);
                 } else {
-                    run_mic_only_supervisor(stop_clone, stop_event_raw, on_chunk);
+                    run_mic_only_supervisor(stop_clone, stop_event_raw, cfg.mic_device_id, on_chunk);
                 }
             })
             .ok();
@@ -178,14 +302,223 @@ unsafe fn query_default_render_id(enumerator: &IMMDeviceEnumerator) -> Option<St
     unsafe { query_default_render_device(enumerator) }.map(|(_, id)| id)
 }
 
-unsafe fn query_default_mic_id(enumerator: &IMMDeviceEnumerator) -> Option<String> {
+unsafe fn query_render_device(
+    enumerator: &IMMDeviceEnumerator,
+    preferred_id: &str,
+) -> Option<(IMMDevice, String, bool)> {
+    let pref = preferred_id.trim();
+    if !pref.is_empty() {
+        let wide = HSTRING::from(pref);
+        if let Ok(dev) = unsafe { enumerator.GetDevice(&wide) } {
+            let id = unsafe { get_device_id(&dev) }.unwrap_or_else(|| pref.to_string());
+            return Some((dev, id, true));
+        }
+    }
+    let (dev, id) = unsafe { query_default_render_device(enumerator) }?;
+    Some((dev, id, false))
+}
+
+unsafe fn query_default_mic_device(
+    enumerator: &IMMDeviceEnumerator,
+) -> Option<(IMMDevice, String)> {
+    // Prefer `eConsole` before `eCommunications` so Bluetooth headsets are not forced
+    // into low-bitrate HFP hands-free telephony mode when recording starts.
     let dev = unsafe {
         enumerator
-            .GetDefaultAudioEndpoint(eCapture, eCommunications)
-            .or_else(|_| enumerator.GetDefaultAudioEndpoint(eCapture, eConsole))
+            .GetDefaultAudioEndpoint(eCapture, eConsole)
+            .or_else(|_| enumerator.GetDefaultAudioEndpoint(eCapture, eCommunications))
     }
     .ok()?;
-    unsafe { get_device_id(&dev) }
+    let id = unsafe { get_device_id(&dev) }.unwrap_or_default();
+    Some((dev, id))
+}
+
+unsafe fn query_default_mic_id(enumerator: &IMMDeviceEnumerator) -> Option<String> {
+    unsafe { query_default_mic_device(enumerator) }.map(|(_, id)| id)
+}
+
+unsafe fn query_mic_device(
+    enumerator: &IMMDeviceEnumerator,
+    preferred_id: &str,
+) -> Option<(IMMDevice, String, bool)> {
+    let pref = preferred_id.trim();
+    if !pref.is_empty() {
+        let wide = HSTRING::from(pref);
+        if let Ok(dev) = unsafe { enumerator.GetDevice(&wide) } {
+            let id = unsafe { get_device_id(&dev) }.unwrap_or_else(|| pref.to_string());
+            return Some((dev, id, true));
+        }
+    }
+    let (dev, id) = unsafe { query_default_mic_device(enumerator) }?;
+    Some((dev, id, false))
+}
+
+/// Lightweight stateful zero-allocation DSP processor for microphone noise gate,
+/// live gain/mute, and smooth system-audio voice ducking.
+struct AudioDspState {
+    gate_gain: f32,
+    gate_hold_frames: u32,
+    duck_gain: f32,
+    duck_hold_frames: u32,
+    voice_env: f32,
+}
+
+impl Default for AudioDspState {
+    fn default() -> Self {
+        Self {
+            gate_gain: 0.0,
+            gate_hold_frames: 0,
+            duck_gain: 1.0,
+            duck_hold_frames: 0,
+            voice_env: 0.0,
+        }
+    }
+}
+
+impl AudioDspState {
+    /// Processes a stereo 48 kHz microphone buffer in-place with mute, noise gate, and gain.
+    /// Returns `true` if any audible non-zero sample remains.
+    fn process_mic_stereo(
+        &mut self,
+        mic: &mut [f32],
+        muted: bool,
+        gain: f32,
+        gate_on: bool,
+        gate_pct: u8,
+    ) -> bool {
+        if muted || gain <= 1e-4 || mic.is_empty() {
+            for s in mic.iter_mut() {
+                *s = 0.0;
+            }
+            self.voice_env *= 0.85;
+            self.gate_hold_frames = 0;
+            return false;
+        }
+        // Map 10..80% smoothly onto an RMS/peak envelope threshold (~0.002 .. 0.055)
+        let norm = (f32::from(gate_pct.clamp(10, 80)) - 10.0) / 70.0;
+        let open_thresh = 0.002 + norm * norm * 0.052;
+        let close_thresh = open_thresh * 0.65;
+        let hold_limit = (TARGET_SAMPLE_RATE as u32 * 140) / 1000;
+        let attack_step = 1.0 / ((TARGET_SAMPLE_RATE as f32) * 0.006);
+        let release_step = 1.0 / ((TARGET_SAMPLE_RATE as f32) * 0.14);
+
+        let mut any_audible = false;
+        for frame in mic.chunks_exact_mut(2) {
+            let amp = frame[0].abs().max(frame[1].abs());
+            if amp > self.voice_env {
+                self.voice_env += (amp - self.voice_env) * 0.12;
+            } else {
+                self.voice_env += (amp - self.voice_env) * 0.0025;
+            }
+
+            let g = if gate_on {
+                if self.voice_env >= open_thresh {
+                    self.gate_hold_frames = hold_limit;
+                    self.gate_gain = (self.gate_gain + attack_step).min(1.0);
+                } else if self.gate_hold_frames > 0 && self.voice_env >= close_thresh {
+                    self.gate_hold_frames -= 1;
+                    self.gate_gain = (self.gate_gain + attack_step).min(1.0);
+                } else if self.gate_hold_frames > 0 {
+                    self.gate_hold_frames -= 1;
+                } else {
+                    self.gate_gain = (self.gate_gain - release_step).max(0.0);
+                }
+                self.gate_gain
+            } else {
+                self.gate_gain = 1.0;
+                1.0
+            };
+
+            let l = soft_limit(frame[0] * g * gain);
+            let r = soft_limit(frame[1] * g * gain);
+            frame[0] = l;
+            frame[1] = r;
+            if l.abs() > 1e-5 || r.abs() > 1e-5 {
+                any_audible = true;
+            }
+        }
+        any_audible
+    }
+
+    /// Mixes system audio (`dst`) with already-processed mic samples (`mic`), applying
+    /// system volume scaling, optional smooth voice ducking, and soft limiting.
+    fn mix_into_system(
+        &mut self,
+        dst: &mut [f32],
+        mic: &[f32],
+        sys_vol: f32,
+        duck_on: bool,
+        duck_target_pct: u8,
+    ) {
+        let target = (f32::from(duck_target_pct.clamp(10, 80)) / 100.0).clamp(0.10, 0.80);
+        let duck_hold_limit = (TARGET_SAMPLE_RATE as u32 * 260) / 1000;
+        let duck_attack = 1.0 / ((TARGET_SAMPLE_RATE as f32) * 0.045);
+        let duck_release = 1.0 / ((TARGET_SAMPLE_RATE as f32) * 0.40);
+        let voice_thresh = 0.014f32;
+
+        let frames = dst.len() / 2;
+        for f in 0..frames {
+            let idx = f * 2;
+            let ml = mic.get(idx).copied().unwrap_or(0.0);
+            let mr = mic.get(idx + 1).copied().unwrap_or(0.0);
+
+            let d_gain = if duck_on {
+                let m_amp = ml.abs().max(mr.abs());
+                if m_amp >= voice_thresh {
+                    self.duck_hold_frames = duck_hold_limit;
+                    self.duck_gain = (self.duck_gain - duck_attack).max(target);
+                } else if self.duck_hold_frames > 0 {
+                    self.duck_hold_frames -= 1;
+                } else {
+                    self.duck_gain = (self.duck_gain + duck_release).min(1.0);
+                }
+                self.duck_gain
+            } else {
+                self.duck_gain = 1.0;
+                1.0
+            };
+
+            let s_scale = sys_vol * d_gain;
+            dst[idx] = soft_limit(dst[idx] * s_scale + ml);
+            dst[idx + 1] = soft_limit(dst[idx + 1] * s_scale + mr);
+        }
+    }
+}
+
+fn pull_processed_mic(
+    samples_needed: usize,
+    mic_ring: &Arc<Mutex<Vec<f32>>>,
+    dsp: &mut AudioDspState,
+    scratch: &mut Vec<f32>,
+) -> bool {
+    let muted = LIVE_MIC_MUTED.load(Ordering::Relaxed);
+    let gain = (LIVE_MIC_GAIN_PCT.load(Ordering::Relaxed) as f32) / 100.0;
+    let gate_on = LIVE_NOISE_GATE_ON.load(Ordering::Relaxed);
+    let gate_pct = LIVE_NOISE_GATE_PCT.load(Ordering::Relaxed) as u8;
+
+    scratch.clear();
+    let has_raw = {
+        let mut guard = mic_ring.lock();
+        let take = samples_needed.min(guard.len());
+        if muted || gain <= 1e-4 {
+            if take > 0 {
+                guard.drain(0..take);
+            }
+            false
+        } else if take > 0 {
+            scratch.resize(samples_needed, 0.0);
+            scratch[..take].copy_from_slice(&guard[..take]);
+            guard.drain(0..take);
+            true
+        } else {
+            false
+        }
+    };
+    if !has_raw {
+        dsp.process_mic_stereo(&mut [], true, 0.0, false, 35);
+        return false;
+    }
+    dsp.process_mic_stereo(scratch, false, gain, gate_on, gate_pct)
 }
 
 /// Supervises WASAPI loopback so switching headphones/speakers/Bluetooth/HDMI mid-session
@@ -193,18 +526,19 @@ unsafe fn query_default_mic_id(enumerator: &IMMDeviceEnumerator) -> Option<Strin
 fn run_wasapi_supervisor(
     stop: Arc<AtomicBool>,
     stop_event_raw: isize,
-    capture_mic: bool,
+    cfg: AudioCaptureConfig,
     on_chunk: Arc<dyn Fn(AudioChunk) + Send + Sync>,
 ) {
     let _com = ComGuard::init_mta();
     let mic_ring: Arc<Mutex<Vec<f32>>> = Arc::new(Mutex::new(Vec::new()));
     let mic_stop = stop.clone();
-    let mic_handle = if capture_mic {
+    let mic_dev_id = cfg.mic_device_id.clone();
+    let mic_handle = if cfg.capture_mic {
         let mic_ring_c = mic_ring.clone();
         std::thread::Builder::new()
             .name("alcor-mic".to_string())
             .spawn(move || {
-                run_mic_capture(mic_stop, stop_event_raw, mic_ring_c);
+                run_mic_capture(mic_stop, stop_event_raw, mic_dev_id, mic_ring_c);
             })
             .ok()
     } else {
@@ -212,14 +546,18 @@ fn run_wasapi_supervisor(
     };
 
     let mut last_audio_qpc_us = qpc_now_us();
+    let mut dsp = AudioDspState::default();
+    let mut mic_scratch = Vec::with_capacity(4096);
     let stop_handle = HANDLE(stop_event_raw as *mut _);
 
     while !stop.load(Ordering::Acquire) {
         let switched_cleanly = run_wasapi_session(
             &stop,
             stop_event_raw,
-            capture_mic,
+            &cfg,
             &mic_ring,
+            &mut dsp,
+            &mut mic_scratch,
             &on_chunk,
             &mut last_audio_qpc_us,
         );
@@ -235,8 +573,11 @@ fn run_wasapi_supervisor(
             emit_silence_gap(
                 &mut last_audio_qpc_us,
                 bridge_to,
-                capture_mic,
+                cfg.capture_mic,
+                cfg.dual_audio_tracks,
                 &mic_ring,
+                &mut dsp,
+                &mut mic_scratch,
                 &on_chunk,
             );
         }
@@ -257,10 +598,11 @@ fn run_wasapi_supervisor(
     }
 }
 
-/// Emits 48 kHz stereo audio solely from the default microphone when system audio is muted.
+/// Emits 48 kHz stereo audio solely from the microphone when system audio is disabled.
 fn run_mic_only_supervisor(
     stop: Arc<AtomicBool>,
     stop_event_raw: isize,
+    mic_device_id: String,
     on_chunk: Arc<dyn Fn(AudioChunk) + Send + Sync>,
 ) {
     let _com = ComGuard::init_mta();
@@ -270,12 +612,14 @@ fn run_mic_only_supervisor(
     let mic_handle = std::thread::Builder::new()
         .name("alcor-mic".to_string())
         .spawn(move || {
-            run_mic_capture(mic_stop, stop_event_raw, mic_ring_c);
+            run_mic_capture(mic_stop, stop_event_raw, mic_device_id, mic_ring_c);
         })
         .ok();
 
     let stop_handle = HANDLE(stop_event_raw as *mut _);
     let mut cursor_qpc = qpc_now_us();
+    let mut dsp = AudioDspState::default();
+    let mut mic_scratch = Vec::with_capacity(4096);
     while !stop.load(Ordering::Acquire) {
         let dormant = alcor_core::qos::is_session_locked() || !alcor_core::qos::is_display_on();
         let wait_ms = if dormant { 200 } else { 20 };
@@ -308,24 +652,14 @@ fn run_mic_only_supervisor(
             continue;
         }
         let samples_needed = frames * TARGET_CHANNELS as usize;
-        let maybe_pcm = {
-            let mut ring = mic_ring.lock();
-            if ring.is_empty() {
-                None
-            } else {
-                let mut pcm = vec![0.0f32; samples_needed];
-                let take = ring.len().min(samples_needed);
-                pcm[..take].copy_from_slice(&ring[..take]);
-                ring.drain(..take);
-                Some(pcm)
-            }
-        };
-        if let Some(pcm) = maybe_pcm {
+        let audible = pull_processed_mic(samples_needed, &mic_ring, &mut dsp, &mut mic_scratch);
+        if audible {
             on_chunk(AudioChunk {
                 qpc_us: cursor_qpc,
                 sample_rate: TARGET_SAMPLE_RATE,
                 channels: TARGET_CHANNELS,
-                pcm_f32: pcm,
+                track: 0,
+                pcm_f32: mic_scratch.clone(),
                 silent_frames: 0,
             });
         } else {
@@ -333,6 +667,7 @@ fn run_mic_only_supervisor(
                 qpc_us: cursor_qpc,
                 sample_rate: TARGET_SAMPLE_RATE,
                 channels: TARGET_CHANNELS,
+                track: 0,
                 pcm_f32: Vec::new(),
                 silent_frames: frames as u32,
             });
@@ -346,11 +681,15 @@ fn run_mic_only_supervisor(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn emit_silence_gap(
     from_qpc_us: &mut u64,
     to_qpc_us: u64,
     capture_mic: bool,
+    dual_tracks: bool,
     mic_ring: &Arc<Mutex<Vec<f32>>>,
+    dsp: &mut AudioDspState,
+    mic_scratch: &mut Vec<f32>,
     on_chunk: &Arc<dyn Fn(AudioChunk) + Send + Sync>,
 ) {
     let mut gap_us = to_qpc_us.saturating_sub(*from_qpc_us);
@@ -367,22 +706,63 @@ fn emit_silence_gap(
         if frames == 0 {
             break;
         }
-        let has_mic = capture_mic && !mic_ring.lock().is_empty();
-        if has_mic {
-            let mut pcm = vec![0.0f32; frames as usize * TARGET_CHANNELS as usize];
-            mix_from_ring(&mut pcm, mic_ring);
+        let samples_needed = frames as usize * TARGET_CHANNELS as usize;
+        if capture_mic && dual_tracks {
             on_chunk(AudioChunk {
                 qpc_us: *from_qpc_us,
                 sample_rate: TARGET_SAMPLE_RATE,
                 channels: TARGET_CHANNELS,
-                pcm_f32: pcm,
-                silent_frames: 0,
+                track: 0,
+                pcm_f32: Vec::new(),
+                silent_frames: frames,
             });
+            let audible = pull_processed_mic(samples_needed, mic_ring, dsp, mic_scratch);
+            if audible {
+                on_chunk(AudioChunk {
+                    qpc_us: *from_qpc_us,
+                    sample_rate: TARGET_SAMPLE_RATE,
+                    channels: TARGET_CHANNELS,
+                    track: 1,
+                    pcm_f32: mic_scratch.clone(),
+                    silent_frames: 0,
+                });
+            } else {
+                on_chunk(AudioChunk {
+                    qpc_us: *from_qpc_us,
+                    sample_rate: TARGET_SAMPLE_RATE,
+                    channels: TARGET_CHANNELS,
+                    track: 1,
+                    pcm_f32: Vec::new(),
+                    silent_frames: frames,
+                });
+            }
+        } else if capture_mic {
+            let audible = pull_processed_mic(samples_needed, mic_ring, dsp, mic_scratch);
+            if audible {
+                on_chunk(AudioChunk {
+                    qpc_us: *from_qpc_us,
+                    sample_rate: TARGET_SAMPLE_RATE,
+                    channels: TARGET_CHANNELS,
+                    track: 0,
+                    pcm_f32: mic_scratch.clone(),
+                    silent_frames: 0,
+                });
+            } else {
+                on_chunk(AudioChunk {
+                    qpc_us: *from_qpc_us,
+                    sample_rate: TARGET_SAMPLE_RATE,
+                    channels: TARGET_CHANNELS,
+                    track: 0,
+                    pcm_f32: Vec::new(),
+                    silent_frames: frames,
+                });
+            }
         } else {
             on_chunk(AudioChunk {
                 qpc_us: *from_qpc_us,
                 sample_rate: TARGET_SAMPLE_RATE,
                 channels: TARGET_CHANNELS,
+                track: 0,
                 pcm_f32: Vec::new(),
                 silent_frames: frames,
             });
@@ -393,14 +773,19 @@ fn emit_silence_gap(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_wasapi_session(
     stop: &Arc<AtomicBool>,
     stop_event_raw: isize,
-    capture_mic: bool,
+    cfg: &AudioCaptureConfig,
     mic_ring: &Arc<Mutex<Vec<f32>>>,
+    dsp: &mut AudioDspState,
+    mic_scratch: &mut Vec<f32>,
     on_chunk: &Arc<dyn Fn(AudioChunk) + Send + Sync>,
     last_audio_qpc_us: &mut u64,
 ) -> bool {
+    let capture_mic = cfg.capture_mic;
+    let dual_tracks = cfg.capture_mic && cfg.dual_audio_tracks;
     unsafe {
         let Ok(enumerator) =
             CoCreateInstance::<_, IMMDeviceEnumerator>(&MMDeviceEnumerator, None, CLSCTX_ALL)
@@ -408,7 +793,9 @@ fn run_wasapi_session(
             return false;
         };
 
-        let Some((render_dev, active_dev_id)) = query_default_render_device(&enumerator) else {
+        let Some((render_dev, active_dev_id, pinned_device)) =
+            query_render_device(&enumerator, &cfg.system_device_id)
+        else {
             return false;
         };
 
@@ -553,15 +940,35 @@ fn run_wasapi_session(
                     (flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32) != 0 || data_ptr.is_null();
 
                 // Extract raw PCM and normalize immediately to 48kHz stereo float32
-                let pcm_stereo_48k = if is_silent {
+                let sys_vol = (LIVE_SYS_VOL_PCT.load(Ordering::Relaxed) as f32) / 100.0;
+                let sys_muted = sys_vol <= 1e-4;
+                let duck_on = !dual_tracks && LIVE_DUCKING_ON.load(Ordering::Relaxed);
+                let duck_target_pct = LIVE_DUCKING_TARGET_PCT.load(Ordering::Relaxed) as u8;
+
+                let mut mic_track_pcm: Option<Result<Vec<f32>, u32>> = None;
+                let pcm_stereo_48k = if is_silent || sys_muted {
                     let out_frames = ((num_frames as u64 * TARGET_SAMPLE_RATE as u64)
                         / fmt_info.sample_rate.max(1) as u64)
                         as u32;
                     let _ = cap_client.ReleaseBuffer(num_frames);
-                    if capture_mic {
-                        let mut pcm = vec![0.0f32; out_frames as usize * TARGET_CHANNELS as usize];
-                        mix_from_ring(&mut pcm, mic_ring);
-                        Ok(pcm)
+                    let samples_needed = out_frames as usize * TARGET_CHANNELS as usize;
+                    if capture_mic && dual_tracks {
+                        let audible =
+                            pull_processed_mic(samples_needed, mic_ring, dsp, mic_scratch);
+                        mic_track_pcm = Some(if audible {
+                            Ok(mic_scratch.clone())
+                        } else {
+                            Err(out_frames)
+                        });
+                        Err(out_frames)
+                    } else if capture_mic {
+                        let audible =
+                            pull_processed_mic(samples_needed, mic_ring, dsp, mic_scratch);
+                        if audible {
+                            Ok(mic_scratch.clone())
+                        } else {
+                            Err(out_frames)
+                        }
                     } else {
                         Err(out_frames)
                     }
@@ -575,10 +982,27 @@ fn run_wasapi_session(
                     // floats without AUDCLNT_BUFFERFLAGS_SILENT), saving ~384 KB/s RAM & SSD I/O.
                     let total = (num_frames as usize) * (TARGET_CHANNELS as usize);
                     let src_slice = std::slice::from_raw_parts(data_ptr as *const f32, total);
-                    let digital_silence = !capture_mic && src_slice.iter().all(|&s| s.abs() < 1e-6);
+                    let digital_silence = src_slice.iter().all(|&s| s.abs() < 1e-6);
                     if digital_silence {
                         let _ = cap_client.ReleaseBuffer(num_frames);
-                        Err(num_frames)
+                        if capture_mic && dual_tracks {
+                            let audible = pull_processed_mic(total, mic_ring, dsp, mic_scratch);
+                            mic_track_pcm = Some(if audible {
+                                Ok(mic_scratch.clone())
+                            } else {
+                                Err(num_frames)
+                            });
+                            Err(num_frames)
+                        } else if capture_mic {
+                            let audible = pull_processed_mic(total, mic_ring, dsp, mic_scratch);
+                            if audible {
+                                Ok(mic_scratch.clone())
+                            } else {
+                                Err(num_frames)
+                            }
+                        } else {
+                            Err(num_frames)
+                        }
                     } else {
                         let mut pcm = src_slice.to_vec();
                         let _ = cap_client.ReleaseBuffer(num_frames);
@@ -591,8 +1015,20 @@ fn run_wasapi_session(
                                 &mut over_ceiling_streak,
                             );
                         }
-                        if capture_mic {
-                            mix_from_ring(&mut pcm, mic_ring);
+                        if capture_mic && dual_tracks {
+                            scale_system_soft(&mut pcm, sys_vol);
+                            let audible = pull_processed_mic(total, mic_ring, dsp, mic_scratch);
+                            mic_track_pcm = Some(if audible {
+                                Ok(mic_scratch.clone())
+                            } else {
+                                Err(num_frames)
+                            });
+                        } else if capture_mic {
+                            let audible = pull_processed_mic(total, mic_ring, dsp, mic_scratch);
+                            let mic_slice = if audible { mic_scratch.as_slice() } else { &[] };
+                            dsp.mix_into_system(&mut pcm, mic_slice, sys_vol, duck_on, duck_target_pct);
+                        } else if (sys_vol - 1.0).abs() > 1e-3 {
+                            scale_system_soft(&mut pcm, sys_vol);
                         }
                         Ok(pcm)
                     }
@@ -611,8 +1047,28 @@ fn run_wasapi_session(
                             &mut over_ceiling_streak,
                         );
                     }
-                    if capture_mic {
-                        mix_from_ring(&mut resampled, mic_ring);
+                    let total = resampled.len();
+                    let out_frames = (total / TARGET_CHANNELS as usize) as u32;
+                    if capture_mic && dual_tracks {
+                        scale_system_soft(&mut resampled, sys_vol);
+                        let audible = pull_processed_mic(total, mic_ring, dsp, mic_scratch);
+                        mic_track_pcm = Some(if audible {
+                            Ok(mic_scratch.clone())
+                        } else {
+                            Err(out_frames)
+                        });
+                    } else if capture_mic {
+                        let audible = pull_processed_mic(total, mic_ring, dsp, mic_scratch);
+                        let mic_slice = if audible { mic_scratch.as_slice() } else { &[] };
+                        dsp.mix_into_system(
+                            &mut resampled,
+                            mic_slice,
+                            sys_vol,
+                            duck_on,
+                            duck_target_pct,
+                        );
+                    } else if (sys_vol - 1.0).abs() > 1e-3 {
+                        scale_system_soft(&mut resampled, sys_vol);
                     }
                     Ok(resampled)
                 };
@@ -643,7 +1099,10 @@ fn run_wasapi_session(
                         last_audio_qpc_us,
                         pkt_qpc_us,
                         capture_mic,
+                        dual_tracks,
                         mic_ring,
+                        dsp,
+                        mic_scratch,
                         on_chunk,
                     );
                     *last_audio_qpc_us = pkt_qpc_us;
@@ -658,6 +1117,7 @@ fn run_wasapi_session(
                         qpc_us: chunk_qpc,
                         sample_rate: TARGET_SAMPLE_RATE,
                         channels: TARGET_CHANNELS,
+                        track: 0,
                         pcm_f32: pcm,
                         silent_frames: 0,
                     }),
@@ -665,9 +1125,30 @@ fn run_wasapi_session(
                         qpc_us: chunk_qpc,
                         sample_rate: TARGET_SAMPLE_RATE,
                         channels: TARGET_CHANNELS,
+                        track: 0,
                         pcm_f32: Vec::new(),
                         silent_frames,
                     }),
+                }
+                if let Some(mic_res) = mic_track_pcm {
+                    match mic_res {
+                        Ok(pcm) => on_chunk(AudioChunk {
+                            qpc_us: chunk_qpc,
+                            sample_rate: TARGET_SAMPLE_RATE,
+                            channels: TARGET_CHANNELS,
+                            track: 1,
+                            pcm_f32: pcm,
+                            silent_frames: 0,
+                        }),
+                        Err(silent_frames) => on_chunk(AudioChunk {
+                            qpc_us: chunk_qpc,
+                            sample_rate: TARGET_SAMPLE_RATE,
+                            channels: TARGET_CHANNELS,
+                            track: 1,
+                            pcm_f32: Vec::new(),
+                            silent_frames,
+                        }),
+                    }
                 }
                 *last_audio_qpc_us = last_audio_qpc_us.saturating_add(dur_us);
             }
@@ -690,7 +1171,10 @@ fn run_wasapi_session(
                     last_audio_qpc_us,
                     now_qpc.saturating_sub(60_000),
                     capture_mic,
+                    dual_tracks,
                     mic_ring,
+                    dsp,
+                    mic_scratch,
                     on_chunk,
                 );
             }
@@ -712,7 +1196,7 @@ fn run_wasapi_session(
                     loopback_gain = g;
                     expected_atten = a;
                 }
-                if !active_dev_id.is_empty() {
+                if !pinned_device && !active_dev_id.is_empty() {
                     if let Some(new_id) = query_default_render_id(&enumerator) {
                         if new_id != active_dev_id {
                             break;
@@ -727,11 +1211,16 @@ fn run_wasapi_session(
     }
 }
 
-fn run_mic_capture(stop: Arc<AtomicBool>, stop_event_raw: isize, ring: Arc<Mutex<Vec<f32>>>) {
+fn run_mic_capture(
+    stop: Arc<AtomicBool>,
+    stop_event_raw: isize,
+    preferred_mic_id: String,
+    ring: Arc<Mutex<Vec<f32>>>,
+) {
     let _com = ComGuard::init_mta();
     let stop_handle = HANDLE(stop_event_raw as *mut _);
     while !stop.load(Ordering::Acquire) {
-        let ok = run_mic_session(&stop, stop_event_raw, &ring);
+        let ok = run_mic_session(&stop, stop_event_raw, &preferred_mic_id, &ring);
         if stop.load(Ordering::Acquire) {
             break;
         }
@@ -749,6 +1238,7 @@ fn run_mic_capture(stop: Arc<AtomicBool>, stop_event_raw: isize, ring: Arc<Mutex
 fn run_mic_session(
     stop: &Arc<AtomicBool>,
     stop_event_raw: isize,
+    preferred_mic_id: &str,
     ring: &Arc<Mutex<Vec<f32>>>,
 ) -> bool {
     unsafe {
@@ -757,13 +1247,11 @@ fn run_mic_session(
         else {
             return false;
         };
-        let Ok(cap_dev) = enumerator
-            .GetDefaultAudioEndpoint(eCapture, eCommunications)
-            .or_else(|_| enumerator.GetDefaultAudioEndpoint(eCapture, eConsole))
+        let Some((cap_dev, active_mic_id, pinned_mic)) =
+            query_mic_device(&enumerator, preferred_mic_id)
         else {
             return false;
         };
-        let active_mic_id = get_device_id(&cap_dev).unwrap_or_default();
         let Ok(mut client) = cap_dev.Activate::<IAudioClient>(CLSCTX_ALL, None) else {
             return false;
         };
@@ -877,7 +1365,8 @@ fn run_mic_session(
             let now_mic = qpc_now_us();
             if now_mic.saturating_sub(last_mic_check_us) >= 500_000 {
                 last_mic_check_us = now_mic;
-                if !active_mic_id.is_empty()
+                if !pinned_mic
+                    && !active_mic_id.is_empty()
                     && query_default_mic_id(&enumerator)
                         .is_some_and(|new_id| new_id != active_mic_id)
                 {
@@ -917,11 +1406,13 @@ fn run_mic_session(
                     };
                 let _ = cap_client.ReleaseBuffer(num_frames);
 
+                // Low-latency watermark (~50ms target, 85ms trim ceiling) prevents multi-hour A/V drift.
                 let mut guard = ring.lock();
                 guard.append(&mut pcm);
-                let max_cap = (TARGET_SAMPLE_RATE as usize) * (TARGET_CHANNELS as usize) / 2;
-                if guard.len() > max_cap {
-                    let drop_n = guard.len() - max_cap;
+                let high_water = ((TARGET_SAMPLE_RATE as usize) * (TARGET_CHANNELS as usize) * 85) / 1000;
+                let target_water = ((TARGET_SAMPLE_RATE as usize) * (TARGET_CHANNELS as usize) * 50) / 1000;
+                if guard.len() > high_water {
+                    let drop_n = guard.len() - target_water;
                     guard.drain(0..drop_n);
                 }
             }
@@ -1117,20 +1608,43 @@ fn apply_loopback_gain_guarded(
     }
 }
 
-fn mix_from_ring(dst: &mut [f32], ring: &Arc<Mutex<Vec<f32>>>) {
-    let mut guard = ring.lock();
-    let take = dst.len().min(guard.len());
-    for i in 0..take {
-        dst[i] = (dst[i] + guard[i]).clamp(-1.0, 1.0);
+#[inline]
+fn scale_system_soft(pcm: &mut [f32], sys_vol: f32) {
+    if (sys_vol - 1.0).abs() <= 1e-3 {
+        return;
     }
-    if take > 0 {
-        guard.drain(0..take);
+    for s in pcm.iter_mut() {
+        *s = soft_limit(*s * sys_vol);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dsp_noise_gate_soft_limit_and_ducking_behave_smoothly() {
+        let mut dsp = AudioDspState::default();
+        // Faint floor below gate threshold (35% gate) should be attenuated cleanly.
+        let mut quiet = vec![0.001f32; 9600];
+        let _ = dsp.process_mic_stereo(&mut quiet, false, 1.0, true, 35);
+        assert!(quiet.last().copied().unwrap().abs() < 1e-4);
+
+        // Strong speech opens the gate and stays smoothly soft-limited even at 200% gain.
+        let mut speech = vec![0.75f32; 9600];
+        assert!(dsp.process_mic_stereo(&mut speech, false, 2.0, true, 35));
+        assert!(speech.last().copied().unwrap().abs() <= 0.99);
+
+        // Ducking lowers system volume smoothly while voice is present.
+        let mut sys = vec![0.5f32; 9600];
+        dsp.mix_into_system(&mut sys, &speech, 1.0, true, 30);
+        assert!(dsp.duck_gain <= 0.35);
+
+        // Muting produces pure zero samples.
+        let mut muted_buf = vec![0.5f32; 480];
+        assert!(!dsp.process_mic_stereo(&mut muted_buf, true, 1.0, false, 35));
+        assert!(muted_buf.iter().all(|&s| s == 0.0));
+    }
 
     #[test]
     fn audio_normalizer_handles_multichannel_and_rate_switches() {

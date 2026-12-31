@@ -45,13 +45,18 @@ pub trait PreferenceStore: Send + Sync + 'static {
 /// value an earlier version saved but never restored. Only append: a step's
 /// place is its number.
 const MIGRATIONS: [Migration; 2] = [
-    // Releases up to 0.5.0 saved the history range a click picked but always
-    // opened the page at an hour. The page restores what is saved now, which
-    // would open it at whatever was clicked last back then.
-    |_| vec![("historyRange".into(), None)],
-    // Alcor defaults the Process details / Hardware overview sidebar ("本机配置") to closed
-    // so the process table uses full width cleanly unless explicitly opened for a process.
-    |_| vec![("detailsPanel".into(), Some(Value::String("closed".into())))],
+    // Keep the retired step's position in the count saved by 0.8.0.
+    |_| Vec::new(),
+    // Releases up to 0.9.1 folded the details pane's tips under their
+    // heading; they now show until closed for good. Folded tips were tips
+    // the user no longer needed.
+    |values| {
+        let mut changes = vec![("overviewTipsExpanded".into(), None)];
+        if values.get("overviewTipsExpanded") == Some(&Value::Bool(false)) {
+            changes.push(("overviewTipsDismissed".into(), Some(Value::Bool(true))));
+        }
+        changes
+    },
 ];
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
@@ -84,9 +89,38 @@ impl Prefs {
     pub fn get<T: serde::de::DeserializeOwned>(&self, key: &str, fallback: T) -> T {
         self.values
             .get(key)
-            .cloned()
-            .and_then(|v| serde_json::from_value(v).ok())
+            .and_then(|v| T::deserialize(v).ok())
             .unwrap_or(fallback)
+    }
+
+    /// Current in-memory preference entries, including `migrations`.
+    pub fn values(&self) -> &BTreeMap<String, Value> {
+        &self.values
+    }
+
+    /// Replaces every preference in memory and queues an atomic store
+    /// replacement on the background writer thread, returning a channel that
+    /// receives the write outcome. Invalid keys are dropped.
+    pub fn replace(&mut self, mut values: BTreeMap<String, Value>) -> Receiver<io::Result<()>> {
+        values.retain(|key, _| self.store.valid_key(key));
+        self.values.clone_from(&values);
+        let (tx, rx) = mpsc::sync_channel(1);
+        if self
+            .writer
+            .send(Job::Replace(self.store.clone(), values, tx))
+            .is_err()
+        {
+            let (failed_tx, failed_rx) = mpsc::sync_channel(1);
+            let _ = failed_tx.send(Err(io::Error::other("preference writer unavailable")));
+            return failed_rx;
+        }
+        rx
+    }
+
+    /// Restores the in-memory map without writing to the store (used when a
+    /// `replace` failed on disk, leaving the store unchanged).
+    pub fn restore_in_memory(&mut self, values: BTreeMap<String, Value>) {
+        self.values = values;
     }
 
     /// Runs the steps of `MIGRATIONS` this profile has not run yet: on the
@@ -166,9 +200,18 @@ fn run_steps(values: &mut BTreeMap<String, Value>) -> Vec<Change> {
     changes
 }
 
+type ReplaceOutcome = mpsc::SyncSender<io::Result<()>>;
+
 enum Job {
     /// A value to store, or none to remove the key.
     Set(Arc<dyn PreferenceStore>, Vec<Change>, u64, Sender<bool>),
+    /// Replaces all stored preference entries with the given map, removing any
+    /// keys absent from it, and reports the outcome directly to the caller.
+    Replace(
+        Arc<dyn PreferenceStore>,
+        BTreeMap<String, Value>,
+        ReplaceOutcome,
+    ),
     /// The steps of `MIGRATIONS` the store has yet to record, decided by the
     /// count it holds when written: what was read at the start may be
     /// nothing (the read failed), or out of date by then.
@@ -182,6 +225,9 @@ struct Batch {
     /// Steps of `MIGRATIONS` may be due (`Job::Migrate`): they go first,
     /// ahead of the changes chosen since the start.
     migrate: bool,
+    /// Whole-map replacement queued by `Job::Replace`, superseding any earlier
+    /// changes or migrations for this store.
+    replace: Option<(BTreeMap<String, Value>, Vec<ReplaceOutcome>)>,
     entries: Vec<Change>,
     reports: Vec<(u64, Sender<bool>)>,
 }
@@ -210,6 +256,41 @@ fn write_batch(store: &dyn PreferenceStore, migrate: bool, entries: &[Change]) -
     store.apply(changes)
 }
 
+fn replace_batch(
+    store: &dyn PreferenceStore,
+    mut target: BTreeMap<String, Value>,
+    after: &[Change],
+) -> io::Result<()> {
+    for (key, value) in after {
+        match value {
+            Some(v) => {
+                target.insert(key.clone(), v.clone());
+            }
+            None => {
+                target.remove(key);
+            }
+        }
+    }
+    let existing = store.load()?;
+    let mut changes: Vec<Change> = existing
+        .keys()
+        .filter(|key| !target.contains_key(*key))
+        .map(|key| (key.clone(), None))
+        .collect();
+    changes.extend(target.into_iter().map(|(key, value)| (key, Some(value))));
+    store.apply(changes)
+}
+
+fn clone_io_result(result: &io::Result<()>) -> io::Result<()> {
+    match result {
+        Ok(()) => Ok(()),
+        Err(error) => Err(match error.raw_os_error() {
+            Some(code) => io::Error::from_raw_os_error(code),
+            None => io::Error::new(error.kind(), error.to_string()),
+        }),
+    }
+}
+
 /// The preference writer: each wake-up takes every queued change and writes
 /// each store once.
 ///
@@ -230,31 +311,29 @@ fn writer() -> &'static Sender<Job> {
                     let mut batches: Vec<Batch> = Vec::new();
                     let mut flushed = Vec::new();
                     for job in std::iter::once(job).chain(receiver.try_iter()) {
-                        let (store, changes, migrate, report_id, report) = match job {
-                            Job::Set(store, changes, report_id, report) => {
-                                (store, changes, false, report_id, report)
-                            }
-                            Job::Migrate(store, report_id, report) => {
-                                (store, Vec::new(), true, report_id, report)
-                            }
+                        let store_ref = match &job {
+                            Job::Set(store, ..)
+                            | Job::Replace(store, ..)
+                            | Job::Migrate(store, ..) => store,
                             Job::Flush(done) => {
-                                flushed.push(done);
+                                flushed.push(done.clone());
                                 continue;
                             }
                         };
                         let index = match batches
                             .iter()
-                            .position(|batch| Arc::ptr_eq(&batch.store, &store))
+                            .position(|batch| Arc::ptr_eq(&batch.store, store_ref))
                         {
                             Some(index) => index,
                             None => {
                                 let kept = unsaved
                                     .iter()
-                                    .position(|kept| Arc::ptr_eq(&kept.store, &store))
+                                    .position(|kept| Arc::ptr_eq(&kept.store, store_ref))
                                     .map(|index| unsaved.swap_remove(index));
                                 batches.push(Batch {
-                                    store,
+                                    store: store_ref.clone(),
                                     migrate: kept.as_ref().is_some_and(|kept| kept.migrate),
+                                    replace: None,
                                     entries: kept
                                         .map(|kept| kept.entries.into_iter().collect())
                                         .unwrap_or_default(),
@@ -264,19 +343,61 @@ fn writer() -> &'static Sender<Job> {
                             }
                         };
                         let batch = &mut batches[index];
-                        batch.migrate |= migrate;
-                        batch.entries.extend(changes);
-                        if !batch.reports.iter().any(|(id, _)| *id == report_id) {
-                            batch.reports.push((report_id, report));
+                        match job {
+                            Job::Set(_, changes, report_id, report) => {
+                                batch.entries.extend(changes);
+                                if !batch.reports.iter().any(|(id, _)| *id == report_id) {
+                                    batch.reports.push((report_id, report));
+                                }
+                            }
+                            Job::Replace(_, values, reply) => {
+                                batch.migrate = false;
+                                batch.entries.clear();
+                                match &mut batch.replace {
+                                    Some((target, replies)) => {
+                                        *target = values;
+                                        replies.push(reply);
+                                    }
+                                    None => {
+                                        batch.replace = Some((values, vec![reply]));
+                                    }
+                                }
+                            }
+                            Job::Migrate(_, report_id, report) => {
+                                if batch.replace.is_none() {
+                                    batch.migrate = true;
+                                }
+                                if !batch.reports.iter().any(|(id, _)| *id == report_id) {
+                                    batch.reports.push((report_id, report));
+                                }
+                            }
+                            Job::Flush(_) => {}
                         }
                     }
                     for Batch {
                         store,
                         migrate,
+                        replace,
                         entries,
                         reports,
                     } in batches
                     {
+                        if let Some((target, replies)) = replace {
+                            let result = replace_batch(store.as_ref(), target, &entries);
+                            if let Err(error) = &result {
+                                log::warn!(
+                                    "native preferences replace failed: {}",
+                                    alcor_core::diagnostics::failure(&error.to_string())
+                                );
+                            }
+                            for reply in replies {
+                                let _ = reply.send(clone_io_result(&result));
+                            }
+                            for (_, report) in reports {
+                                let _ = report.send(result.is_ok());
+                            }
+                            continue;
+                        }
                         let result = write_batch(store.as_ref(), migrate, &entries);
                         if let Err(error) = &result {
                             log::warn!(
@@ -371,33 +492,53 @@ mod tests {
     }
 
     #[test]
-    fn a_range_left_by_an_earlier_release_reads_as_the_default_once() {
+    fn a_step_runs_once_and_a_choice_made_afterwards_stays() {
         let initial = BTreeMap::from([
-            ("historyRange".into(), Value::from("7d")),
+            ("overviewTipsExpanded".into(), Value::from(false)),
             ("netUnit".into(), Value::from("bits")),
         ]);
         let store = MemoryStore::with(initial);
         let mut prefs = Prefs::with_store(store.clone());
         prefs.migrate();
-        assert_eq!(prefs.get::<String>("historyRange", "5m".into()), "5m");
+        assert!(prefs.get("overviewTipsDismissed", false));
         flush(Duration::from_secs(2));
         let saved = store.snapshot();
-        assert!(!saved.contains_key("historyRange"));
+        assert!(!saved.contains_key("overviewTipsExpanded"));
         assert_eq!(saved[MIGRATED], MIGRATIONS.len());
-        // A range picked afterwards stays across restarts.
-        prefs.set("historyRange", "3d");
+        // What is chosen afterwards stays across restarts.
+        prefs.set("overviewTipsDismissed", false);
         flush(Duration::from_secs(2));
         let mut restored = Prefs::with_store(store);
         restored.migrate();
-        assert_eq!(restored.get::<String>("historyRange", "5m".into()), "3d");
+        assert!(!restored.get("overviewTipsDismissed", true));
         assert_eq!(restored.get::<String>("netUnit", String::new()), "bits");
         assert_eq!(restored.get::<usize>(MIGRATED, 0), MIGRATIONS.len());
+    }
+
+    /// Tips an earlier release left folded stay away; tips left open still
+    /// show. The folding choice itself goes either way.
+    #[test]
+    fn folded_tips_left_by_an_earlier_release_read_as_closed() {
+        for (expanded, dismissed) in [(false, true), (true, false)] {
+            let store = MemoryStore::with(BTreeMap::from([
+                (MIGRATED.into(), Value::from(1)),
+                ("overviewTipsExpanded".into(), Value::from(expanded)),
+            ]));
+            let mut prefs = Prefs::with_store(store.clone());
+            prefs.migrate();
+            assert_eq!(prefs.get("overviewTipsDismissed", false), dismissed);
+            flush(Duration::from_secs(2));
+            let saved = store.snapshot();
+            assert!(!saved.contains_key("overviewTipsExpanded"));
+            assert_eq!(saved.contains_key("overviewTipsDismissed"), dismissed);
+            assert_eq!(saved[MIGRATED], MIGRATIONS.len());
+        }
     }
 
     #[test]
     fn failed_migration_retries_all_changes_after_restart() {
         let initial = BTreeMap::from([
-            ("historyRange".into(), Value::from("7d")),
+            ("overviewTipsExpanded".into(), Value::from(false)),
             ("unrelated".into(), Value::from(42)),
         ]);
         let store = MemoryStore::with(initial);
@@ -417,23 +558,27 @@ mod tests {
         }
         flush(Duration::from_secs(5));
         assert!(outcomes.try_recv().is_err());
-        assert_eq!(store.snapshot()["historyRange"], "7d");
+        assert_eq!(store.snapshot()["overviewTipsExpanded"], false);
         assert_eq!(store.snapshot()["unrelated"], 42);
         let mut restored = Prefs::with_store(store.clone());
         restored.migrate();
         flush(Duration::from_secs(5));
         let saved = store.snapshot();
-        assert!(!saved.contains_key("historyRange"));
+        assert!(!saved.contains_key("overviewTipsExpanded"));
+        assert_eq!(saved["overviewTipsDismissed"], true);
         assert_eq!(saved[MIGRATED], MIGRATIONS.len());
         assert_eq!(saved["unrelated"], 42);
     }
 
-    /// The migration's write fails (a full disk), then a range picked
+    /// The migration's write fails (a full disk), then a choice made
     /// afterwards is saved: the restart finds the migration done and keeps
-    /// the range.
+    /// the choice.
     #[test]
-    fn a_range_saved_after_failed_migration_survives_restart() {
-        let store = MemoryStore::with(BTreeMap::new());
+    fn a_choice_saved_after_failed_migration_survives_restart() {
+        let store = MemoryStore::with(BTreeMap::from([(
+            "overviewTipsExpanded".into(),
+            Value::from(false),
+        )]));
         let mut prefs = Prefs::with_store(store.clone());
         let outcomes = prefs.outcomes().unwrap();
         store.fail_writes.store(true, Ordering::Release);
@@ -441,27 +586,24 @@ mod tests {
         assert_eq!(outcomes.recv_timeout(Duration::from_secs(5)), Ok(false));
 
         store.fail_writes.store(false, Ordering::Release);
-        prefs.set("historyRange", "3d");
+        prefs.set("overviewTipsDismissed", false);
         assert_eq!(outcomes.recv_timeout(Duration::from_secs(5)), Ok(true));
-        assert_eq!(store.snapshot()["historyRange"], "3d");
+        assert_eq!(store.snapshot()["overviewTipsDismissed"], false);
         let mut restored = Prefs::with_store(store.clone());
         restored.migrate();
         flush(Duration::from_secs(5));
-        assert_eq!(
-            store.snapshot().get("historyRange"),
-            Some(&Value::from("3d"))
-        );
+        assert_eq!(store.snapshot()["overviewTipsDismissed"], false);
     }
 
     /// Another program holds the file at the start: neither the read nor the
     /// migration's write gets through. Once the file is free, a change to
     /// another preference is saved by the count of steps the file holds,
-    /// none being due: the range chosen after the migration stays.
+    /// none being due: what was saved after the migration stays.
     #[test]
-    fn a_profile_unread_at_the_start_keeps_the_range_chosen_after_its_migration() {
+    fn a_profile_unread_at_the_start_keeps_what_was_saved_after_its_migration() {
         let initial = BTreeMap::from([
             (MIGRATED.into(), Value::from(MIGRATIONS.len())),
-            ("historyRange".into(), Value::from("7d")),
+            ("overviewTipsExpanded".into(), Value::from(false)),
         ]);
         let store = MemoryStore::with(initial);
         store.fail_loads.store(true, Ordering::Release);
@@ -476,17 +618,17 @@ mod tests {
         prefs.set("unrelated", 42);
         assert_eq!(outcomes.recv_timeout(Duration::from_secs(5)), Ok(true));
         let saved = store.snapshot();
-        assert_eq!(saved["historyRange"], "7d");
+        assert_eq!(saved["overviewTipsExpanded"], false);
         assert_eq!(saved["unrelated"], 42);
         assert_eq!(saved[MIGRATED], MIGRATIONS.len());
     }
 
     /// The same with a profile an earlier release saved, its steps not run:
-    /// they run in the first write that gets through, before a range chosen
+    /// they run in the first write that gets through, before a choice made
     /// meanwhile, which stays across a restart.
     #[test]
-    fn a_profile_unread_at_the_start_runs_its_steps_before_a_range_chosen_meanwhile() {
-        let initial = BTreeMap::from([("historyRange".into(), Value::from("7d"))]);
+    fn a_profile_unread_at_the_start_runs_its_steps_before_a_choice_made_meanwhile() {
+        let initial = BTreeMap::from([("overviewTipsExpanded".into(), Value::from(false))]);
         let store = MemoryStore::with(initial);
         store.fail_loads.store(true, Ordering::Release);
         store.fail_writes.store(true, Ordering::Release);
@@ -497,14 +639,15 @@ mod tests {
 
         store.fail_loads.store(false, Ordering::Release);
         store.fail_writes.store(false, Ordering::Release);
-        prefs.set("historyRange", "3d");
+        prefs.set("overviewTipsDismissed", false);
         assert_eq!(outcomes.recv_timeout(Duration::from_secs(5)), Ok(true));
         assert_eq!(store.snapshot()[MIGRATED], MIGRATIONS.len());
+        assert!(!store.snapshot().contains_key("overviewTipsExpanded"));
         let mut restored = Prefs::with_store(store.clone());
         restored.migrate();
         flush(Duration::from_secs(5));
-        assert_eq!(restored.get::<String>("historyRange", "5m".into()), "3d");
-        assert_eq!(store.snapshot()["historyRange"], "3d");
+        assert!(!restored.get("overviewTipsDismissed", true));
+        assert_eq!(store.snapshot()["overviewTipsDismissed"], false);
     }
 
     /// A profile migrated already, held at the start and unread, and free
@@ -515,7 +658,7 @@ mod tests {
     fn a_migration_found_done_as_it_is_written_writes_nothing() {
         let initial = BTreeMap::from([
             (MIGRATED.into(), Value::from(MIGRATIONS.len())),
-            ("historyRange".into(), Value::from("7d")),
+            ("overviewTipsExpanded".into(), Value::from(false)),
         ]);
         let store = MemoryStore::with(initial.clone());
         store.fail_loads.store(true, Ordering::Release);
@@ -534,18 +677,17 @@ mod tests {
         let store = MemoryStore::with(BTreeMap::new());
         let mut prefs = Prefs::with_store(store.clone());
         prefs.migrate();
-        prefs.set("historyRange", "1h");
+        prefs.set("overviewTipsExpanded", false);
         flush(Duration::from_secs(2));
         let mut restored = Prefs::with_store(store.clone());
         restored.migrate();
-        assert_eq!(restored.get::<String>("historyRange", "5m".into()), "1h");
+        assert!(!restored.get("overviewTipsExpanded", true));
         // A count from a newer version that has more steps runs none here.
         restored.set(MIGRATED, MIGRATIONS.len() + 3);
-        restored.set("historyRange", "7d");
         flush(Duration::from_secs(2));
         let mut newer = Prefs::with_store(store);
         newer.migrate();
-        assert_eq!(newer.get::<String>("historyRange", "5m".into()), "7d");
+        assert!(!newer.get("overviewTipsExpanded", true));
         assert_eq!(newer.get::<usize>(MIGRATED, 0), MIGRATIONS.len() + 3);
     }
 
@@ -578,5 +720,76 @@ mod tests {
         assert_eq!(outcomes.recv(), Ok(true));
         let saved = store.snapshot();
         assert_eq!(saved["services.filter"], "running");
+    }
+
+    #[test]
+    fn replace_removes_absent_keys_writes_new_ones_and_preserves_migration_rules() {
+        let initial = BTreeMap::from([
+            ("navPosition".into(), Value::from("top")),
+            ("netUnit".into(), Value::from("bits")),
+            (MIGRATED.into(), Value::from(MIGRATIONS.len())),
+        ]);
+        let store = MemoryStore::with(initial);
+        let mut prefs = Prefs::with_store(store.clone());
+        assert_eq!(prefs.values()["navPosition"], "top");
+
+        // Replace with an older profile lacking `migrations`, plus an invalid empty key.
+        let imported = BTreeMap::from([
+            ("".into(), Value::from("invalid")),
+            ("overviewTipsExpanded".into(), Value::from(true)),
+            ("fontSize".into(), Value::from(15)),
+        ]);
+        let rx = prefs.replace(imported);
+        flush(Duration::from_secs(2));
+        assert!(rx.recv_timeout(Duration::from_secs(2)).unwrap().is_ok());
+        assert!(!prefs.values().contains_key(""));
+        assert!(!prefs.values().contains_key("navPosition"));
+        assert_eq!(prefs.values()["fontSize"], 15);
+        assert_eq!(store.snapshot().len(), 2);
+
+        // Next start runs missing migrations on the imported profile.
+        let mut restarted = Prefs::with_store(store.clone());
+        restarted.migrate();
+        flush(Duration::from_secs(2));
+        assert!(!store.snapshot().contains_key("overviewTipsExpanded"));
+        assert_eq!(store.snapshot()["fontSize"], 15);
+        assert_eq!(store.snapshot()[MIGRATED], MIGRATIONS.len());
+
+        // Replacing with a newer migration count preserves that count untouched.
+        let newer = BTreeMap::from([
+            ("overviewTipsExpanded".into(), Value::from(false)),
+            (MIGRATED.into(), Value::from(MIGRATIONS.len() + 4)),
+        ]);
+        let rx = restarted.replace(newer);
+        flush(Duration::from_secs(2));
+        assert!(rx.recv_timeout(Duration::from_secs(2)).unwrap().is_ok());
+        let mut after_newer = Prefs::with_store(store.clone());
+        after_newer.migrate();
+        flush(Duration::from_secs(2));
+        assert!(!after_newer.get("overviewTipsExpanded", true));
+        assert_eq!(after_newer.get::<usize>(MIGRATED, 0), MIGRATIONS.len() + 4);
+    }
+
+    #[test]
+    fn failed_replace_reports_error_and_does_not_overwrite_later_changes() {
+        let initial = BTreeMap::from([("navPosition".into(), Value::from("side"))]);
+        let store = MemoryStore::with(initial.clone());
+        let mut prefs = Prefs::with_store(store.clone());
+        let previous = prefs.values().clone();
+
+        store.fail_writes.store(true, Ordering::Release);
+        let rx = prefs.replace(BTreeMap::from([("fontSize".into(), Value::from(18))]));
+        flush(Duration::from_secs(2));
+        assert!(rx.recv_timeout(Duration::from_secs(2)).unwrap().is_err());
+        prefs.restore_in_memory(previous);
+        assert_eq!(store.snapshot(), initial);
+
+        // A subsequent ordinary change does not replay the aborted replacement.
+        store.fail_writes.store(false, Ordering::Release);
+        prefs.set("netUnit", "bits");
+        flush(Duration::from_secs(2));
+        assert_eq!(store.snapshot()["navPosition"], "side");
+        assert_eq!(store.snapshot()["netUnit"], "bits");
+        assert!(!store.snapshot().contains_key("fontSize"));
     }
 }

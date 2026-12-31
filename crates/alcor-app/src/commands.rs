@@ -10,7 +10,9 @@ use serde::{Deserialize, Serialize};
 
 #[cfg(windows)]
 use alcor_core::actions;
-use alcor_core::actions::{ActionError, IoPriority, MemoryPriority, Priority, TreeKillReport};
+use alcor_core::actions::{
+    ActionError, CoreChange, CoreLimits, IoPriority, MemoryPriority, Priority, TreeKillReport,
+};
 #[cfg(windows)]
 use alcor_core::app_windows;
 use alcor_core::app_windows::WindowAction;
@@ -39,7 +41,8 @@ use crate::ports::{
 use crate::sampler::{ClearHistoryError, Control, Sampler, StorageController};
 use crate::settings::{
     BACKGROUND_INTERVALS, DesktopMonitorPatch, GraphicsAdapter, HistoryOptionsPatch, Language,
-    SettingsStore, TaskbarMonitorPatch, Theme, ThresholdsPatch, TrayIcon, TrayMenu, Unsaved,
+    SettingsStore, TaskbarMonitorPatch, Theme, ThresholdsPatch, TrayIcon, TrayMenu, TrayMetric,
+    TrayPatch, Unsaved,
 };
 use crate::tasks::TaskError;
 
@@ -282,6 +285,7 @@ fn operation_name(operation: &PrivilegedOperation) -> &'static str {
         PrivilegedOperation::Efficiency { .. } => "set process efficiency",
         PrivilegedOperation::IoPriority { .. } => "set process I/O priority",
         PrivilegedOperation::MemoryPriority { .. } => "set process memory priority",
+        PrivilegedOperation::Cores { .. } => "set process CPU cores",
         PrivilegedOperation::Suspend { .. } => "suspend or resume process",
         PrivilegedOperation::ControlService { .. } => "control Windows service",
         PrivilegedOperation::ServiceStartType { .. } => "set service start type",
@@ -334,6 +338,7 @@ fn guards_itself(operation: &PrivilegedOperation) -> bool {
         | PrivilegedOperation::Efficiency { .. }
         | PrivilegedOperation::IoPriority { .. }
         | PrivilegedOperation::MemoryPriority { .. }
+        | PrivilegedOperation::Cores { .. }
         | PrivilegedOperation::Suspend { .. }
         | PrivilegedOperation::ControlService { .. }
         | PrivilegedOperation::ServiceStartType { .. }
@@ -559,6 +564,47 @@ pub fn set_memory_priority(
             #[cfg(not(windows))]
             {
                 let _ = (pid, create_time, priority);
+                unsupported()
+            }
+        },
+    );
+    sampler.send(Control::Refresh);
+    result
+}
+
+pub fn set_process_user_names(sampler: &Sampler, enabled: bool) {
+    sampler.send(Control::SetProcessUserNames(enabled));
+}
+
+pub fn set_cores(
+    elevated: bool,
+    sampler: &Sampler,
+    router: &dyn PrivilegeRouter,
+    pid: u32,
+    create_time: i64,
+    change: &CoreChange,
+) -> Result<CoreLimits, AppActionError> {
+    let create_time = ProcessBirthMs::from_raw(create_time);
+    let result = privileged(
+        elevated,
+        router,
+        PrivilegedOperation::Cores {
+            pid,
+            create_time,
+            change: change.clone(),
+        },
+        |reply| match reply {
+            PrivilegedReply::Cores(limits) => Some(limits),
+            _ => None,
+        },
+        || {
+            #[cfg(windows)]
+            {
+                actions::set_cores(pid, create_time, change)
+            }
+            #[cfg(not(windows))]
+            {
+                let _ = (pid, create_time);
                 unsupported()
             }
         },
@@ -795,21 +841,57 @@ pub fn set_tray(
     card: Option<bool>,
     menu: Option<TrayMenu>,
 ) -> Result<(), String> {
+    set_tray_patch(
+        store,
+        shell,
+        TrayPatch {
+            visible: None,
+            icon,
+            metric: None,
+            card,
+            menu,
+        },
+    )
+}
+
+pub fn set_tray_patch(
+    store: &SettingsStore,
+    shell: &dyn ShellPort,
+    patch: TrayPatch,
+) -> Result<(), String> {
     let saved = store
         .update(|s| {
-            if let Some(icon) = icon {
+            if let Some(icon) = patch.icon {
                 s.tray_icon = icon;
             }
-            if let Some(card) = card {
+            if let Some(metric) = patch.metric {
+                s.tray_metric = metric;
+            }
+            if let Some(card) = patch.card {
                 s.tray_card = card;
             }
-            if let Some(menu) = menu {
+            if let Some(menu) = patch.menu {
                 s.tray_menu = menu;
             }
         })
         .map_err(|e| os_message::io_error(&e))?;
     shell.apply_tray(&saved);
     Ok(())
+}
+
+pub fn set_tray_metric(
+    store: &SettingsStore,
+    shell: &dyn ShellPort,
+    metric: TrayMetric,
+) -> Result<(), String> {
+    set_tray_patch(
+        store,
+        shell,
+        TrayPatch {
+            metric: Some(metric),
+            ..Default::default()
+        },
+    )
 }
 
 pub fn set_desktop_monitor(

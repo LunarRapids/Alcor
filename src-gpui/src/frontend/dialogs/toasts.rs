@@ -348,7 +348,7 @@ impl Desktop {
                     .position(point(px(0.), px(0.)))
                     .child(div().w(viewport.width).h(viewport.height).child(stack)),
             )
-            .with_priority(50)
+            .with_priority(widgets::TOP_PRIORITY - 1)
             .into_any_element(),
         )
     }

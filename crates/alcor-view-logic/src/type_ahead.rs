@@ -1,6 +1,6 @@
 //! Typing a letter on a list selects the next row whose name begins with it,
-//! going round, as the Windows Services console does; a Chinese name begins
-//! with the first letter of its pinyin.
+//! going round, as the Windows Services console does (issue #250); a Chinese
+//! name begins with the first letter of its pinyin.
 use std::cmp::Ordering;
 
 use alcor_core::i18n::Locale;
@@ -17,7 +17,7 @@ const PINYIN_STARTS: &str = "吖八嚓咑妸发旮铪丌咔垃嘸拏噢妑七呥
 /// character, the initial of its pinyin, by the platform's collation.
 pub fn initial(name: &str) -> Option<char> {
     initial_by(name, |a, b| {
-        collation::key_for(&Locale::ZhCn, a).cmp(&collation::key_for(&Locale::ZhCn, b))
+        collation::key_for(Locale::ZhCn.tag(), a).cmp(&collation::key_for(Locale::ZhCn.tag(), b))
     })
 }
 

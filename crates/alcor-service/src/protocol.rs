@@ -2,14 +2,21 @@
 //! pairs of the two that clients use. Carrying a request out is in
 //! `operations`.
 
-use alcor_core::actions::{ActionError, IoPriority, MemoryPriority, Priority};
+use alcor_core::actions::{
+    ActionError, CoreChange, CoreLimits, IoPriority, MemoryPriority, Priority,
+};
+use alcor_core::process::users;
+use alcor_core::rules::RuleActions;
 use alcor_core::services::{ServiceAction, StartType};
 use alcor_core::{BirthTime, ProcessBirthMs};
 use serde::{Deserialize, Serialize};
 
 pub const MAX_FRAME: usize = 16 * 1024;
 pub const MAX_REPLY: usize = 1024 * 1024;
+/// Two 256-unit account fields per process, even at six JSON bytes per unit.
+pub(crate) const MAX_PROCESS_USERS: usize = 256;
 
+#[cfg_attr(test, derive(Clone))]
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "camelCase", deny_unknown_fields)]
 pub enum Operation {
@@ -23,6 +30,9 @@ pub enum Operation {
     },
     RestoreTaskManager,
     NetworkSnapshot,
+    ProcessUsers {
+        keys: Vec<users::Key>,
+    },
     MemorySnapshot {},
     SmuTableSample {},
     SensorSnapshot {},
@@ -38,6 +48,12 @@ pub enum Operation {
         create_time: ProcessBirthMs,
         priority: Option<Priority>,
         efficiency: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        io_priority: Option<IoPriority>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        memory_priority: Option<MemoryPriority>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cores: Option<CoreChange>,
     },
     Terminate {
         pid: u32,
@@ -62,6 +78,11 @@ pub enum Operation {
         pid: u32,
         create_time: ProcessBirthMs,
         priority: MemoryPriority,
+    },
+    Cores {
+        pid: u32,
+        create_time: ProcessBirthMs,
+        change: CoreChange,
     },
     Suspend {
         pid: u32,
@@ -115,6 +136,7 @@ pub enum Reply {
     Done,
     Network(Option<crate::NetworkFrame>),
     Disk(Option<alcor_core::disk_process::DiskSnapshot>),
+    ProcessUsers(Vec<users::Entry>),
     /// The service's disk query failed: why, in fixed words and codes.
     DiskFailed(alcor_core::disk_process::DiskFailure),
     DiskDetails(Box<alcor_core::hardware::disk_details::DiskDetails>),
@@ -123,6 +145,7 @@ pub enum Reply {
     Sensors(Box<alcor_core::hardware::CpuSensors>),
     Fps(crate::fps_etw::FpsSnapshot),
     Handles(alcor_core::handles::HandleReport),
+    Cores(CoreLimits),
     Priority(Priority),
     Error(ActionError),
     ProtocolMismatch {
@@ -197,6 +220,20 @@ impl RpcOperation for SensorSnapshotOp {
     }
 }
 
+pub(crate) struct ProcessUsersOp(pub Vec<users::Key>);
+impl RpcOperation for ProcessUsersOp {
+    type Output = Vec<users::Entry>;
+    fn into_operation(self) -> Operation {
+        Operation::ProcessUsers { keys: self.0 }
+    }
+    fn parse_reply(reply: Reply) -> crate::util::Result<Self::Output> {
+        match reply {
+            Reply::ProcessUsers(entries) if entries.len() <= MAX_PROCESS_USERS => Ok(entries),
+            _ => Err(crate::util::INCOMPATIBLE),
+        }
+    }
+}
+
 pub(crate) struct DiskSnapshotOp;
 impl RpcOperation for DiskSnapshotOp {
     type Output = Reply;
@@ -211,22 +248,26 @@ impl RpcOperation for DiskSnapshotOp {
 pub(crate) struct ApplyRuleOp {
     pub pid: u32,
     pub create_time: ProcessBirthMs,
-    pub priority: Option<Priority>,
-    pub efficiency: Option<bool>,
+    pub actions: RuleActions,
 }
 impl RpcOperation for ApplyRuleOp {
-    type Output = Result<(), ActionError>;
+    /// The cores the process is kept to, where the rule sets them.
+    type Output = Result<Option<CoreLimits>, ActionError>;
     fn into_operation(self) -> Operation {
         Operation::ApplyRule {
             pid: self.pid,
             create_time: self.create_time,
-            priority: self.priority,
-            efficiency: self.efficiency,
+            priority: self.actions.priority,
+            efficiency: self.actions.efficiency,
+            io_priority: self.actions.io_priority,
+            memory_priority: self.actions.memory_priority,
+            cores: self.actions.cores,
         }
     }
     fn parse_reply(reply: Reply) -> crate::util::Result<Self::Output> {
         match reply {
-            Reply::Done => Ok(Ok(())),
+            Reply::Done => Ok(Ok(None)),
+            Reply::Cores(limits) => Ok(Ok(Some(limits))),
             Reply::Error(e) => Ok(Err(e)),
             _ => Err(crate::util::INCOMPATIBLE),
         }
@@ -242,10 +283,45 @@ impl Operation {
                 }
             }
             Self::FindHandles { paths } => alcor_core::handles::validate_paths(paths)?,
-            Self::ApplyRule {
-                pid, create_time, ..
+            Self::ProcessUsers { keys } => {
+                if keys.is_empty()
+                    || keys.len() > MAX_PROCESS_USERS
+                    || keys[0].0 == 0
+                    || !keys.windows(2).all(|w| w[0] < w[1])
+                {
+                    return Err(ActionError::Refused);
+                }
             }
-            | Self::Terminate { pid, create_time }
+            Self::ApplyRule {
+                pid,
+                create_time,
+                io_priority,
+                cores,
+                ..
+            } => {
+                if *pid <= 4
+                    || *pid == std::process::id()
+                    || !matches!(create_time.birth(), BirthTime::Verified(_))
+                    || io_priority.is_some_and(|priority| !priority.settable())
+                    || cores.as_ref().is_some_and(|change| !change.acceptable())
+                {
+                    return Err(ActionError::Refused);
+                }
+            }
+            Self::Cores {
+                pid,
+                create_time,
+                change,
+            } => {
+                if *pid <= 4
+                    || *pid == std::process::id()
+                    || !matches!(create_time.birth(), BirthTime::Verified(_))
+                    || !change.acceptable()
+                {
+                    return Err(ActionError::Refused);
+                }
+            }
+            Self::Terminate { pid, create_time }
             | Self::Priority {
                 pid, create_time, ..
             }
@@ -441,6 +517,7 @@ mod tests {
             celsius: Some(125.0),
             distance_to_limit: Some(127.0),
             clock_mhz: Some(12000.0),
+            clock_from_windows: false,
             effective_mhz: Some(12000.0),
             watts: Some(2000.0),
             vid: Some(2.0),
@@ -455,6 +532,7 @@ mod tests {
             os_c2_percent: Some(100.0),
             os_c3_percent: Some(100.0),
             efficient: true,
+            smu_slot: None,
             limits: [
                 alcor_core::hardware::CpuLimitReason::Thermal,
                 alcor_core::hardware::CpuLimitReason::Prochot,
@@ -541,6 +619,7 @@ mod tests {
             counters: (0..crate::network::MAX_COUNTERS)
                 .map(|_| (u32::MAX, u64::MAX, u64::MAX, u64::MAX, u64::MAX))
                 .collect(),
+            loopback: Vec::new(),
         }));
         assert!(serde_json::to_vec(&reply).unwrap().len() < MAX_REPLY);
     }

@@ -1,19 +1,30 @@
 //! The table's view: the frame around the component's table, the region the
 //! desktop draws it in, and the selection the table mirrors.
 use super::*;
+use gpui_kit::gpui::{KeyBinding, NoAction};
+
+/// The key context of the desktop's lists, around the component's table.
+const LIST_CONTEXT: &str = "DesktopList";
+
+/// Leaves the keys that move through a list to `Desktop::key_down`. A click
+/// gives the component's table the keyboard, and its own bindings would then
+/// take these keys first. They know no category headings, and the row they
+/// select reaches the desktop as a click, which folds a heading, after the
+/// desktop has put its own selection back, which undoes the move. The
+/// component's other tables keep them. Bound after the component's own, which
+/// they outrank.
+pub(in crate::frontend) fn bind_keys(cx: &mut App) {
+    let context = format!("{LIST_CONTEXT} > DataTable");
+    cx.bind_keys(
+        [
+            "up", "down", "left", "right", "home", "end", "pageup", "pagedown",
+        ]
+        .map(|key| KeyBinding::new(key, NoAction, Some(&context))),
+    );
+}
 
 pub(in crate::frontend) struct TableFrame {
     state: Entity<TableState<NativeTable>>,
-}
-impl TableFrame {
-    /// What a key that moves the selected row does (`NativeTable::step`).
-    fn step<A: 'static>(&self, step: body::Step) -> impl Fn(&A, &mut Window, &mut App) + 'static {
-        let state = self.state.clone();
-        move |_, _, cx| {
-            cx.stop_propagation();
-            state.update(cx, |state, cx| NativeTable::step(state, step, cx));
-        }
-    }
 }
 impl Render for TableFrame {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -57,16 +68,16 @@ impl Render for TableFrame {
         if gliding {
             window.request_animation_frame();
         }
-        // The process list's held headings and its groups beside the scrollbar
-        // (`groups`): planned before the table renders, from where it is
-        // scrolled. The rows Alcor draws come with their own (`body`).
+        // The process list's held headings (`groups`): planned before the
+        // table renders, from where it is scrolled, over the list below the
+        // header. The rows Alcor draws come with their own (`body`).
         let groups = self.state.update(cx, |state, cx| {
             let delegate = state.delegate_mut();
             if own_rows || delegate.page != Page::Processes {
                 return None;
             }
             delegate.plan_groups(window, cx);
-            delegate.group_overlay(process_header_band(), window, cx)
+            delegate.group_overlay(process_list_top(window), window, cx)
         });
         // Process headers carry a total above the label; the other tables use the
         // 34 px header cell. Both sit in a 4 px padded header row.
@@ -75,27 +86,25 @@ impl Render for TableFrame {
         let table = self.state.entity_id();
         let dark = cx.theme().mode == ThemeMode::Dark;
         let processes = state.delegate().page == Page::Processes;
+        let has_rows = !state.delegate().rows.is_empty();
         let columns = state.horizontal_scroll_handle.as_ref().clone();
-        use gpui_kit::base::actions::{
-            SelectDown, SelectFirst, SelectLast, SelectPageDown, SelectUp,
-        };
-        let bottom = if processes { scrollbar::SIZE } else { 0. };
+        let crossing = processes
+            && state.delegate().owner.upgrade().is_some_and(|owner| {
+                let charts = &owner.read(cx).charts;
+                charts.pane_fade.crossing(&charts.live_motions)
+            });
         div()
+            .key_context(LIST_CONTEXT)
             .relative()
             .size_full()
-            // The process table keeps a rail for sideways scrolling below its
-            // rows, even when the columns fit (`.hscroll`).
-            .when(processes, |d| d.pb(px(scrollbar::SIZE)))
-            // The keys that move the selection among rows the component's
-            // table does not have, taken before it sees them (`body`).
-            .when(own_rows, |d| {
-                d.capture_action::<SelectUp>(self.step(body::Step::Up))
-                    .capture_action::<SelectDown>(self.step(body::Step::Down))
-                    .capture_action::<SelectFirst>(self.step(body::Step::First))
-                    .capture_action::<SelectLast>(self.step(body::Step::Last))
-                    .capture_action::<SelectPageDown>(self.step(body::Step::PageDown))
-            })
-            .child(scrollbar::wheel_glide(&rows, &columns, table))
+            // Keep the bottom rail clear of both row renderers, the group
+            // marks and the vertical scrollbar as columns change width.
+            .pb(px(scrollbar::SIZE))
+            .child(scrollbar::wheel_glide(
+                has_rows.then_some(&rows),
+                &columns,
+                table,
+            ))
             .child(
                 DataTable::new(&self.state)
                     .small()
@@ -120,21 +129,19 @@ impl Render for TableFrame {
                         .top_0()
                         .left_0()
                         .right_0()
-                        .bottom(px(bottom))
+                        .bottom(px(scrollbar::SIZE))
                         .child(gpui_kit::base::ScrollableMask::new(Axis::Vertical, &rows)),
                 )
             })
             .children(groups)
             // The process page draws the list's bar itself (`Desktop::table_scrollbar`).
-            .when(!processes && !own_rows, |d| {
+            .when(has_rows && !processes && !own_rows, |d| {
                 d.child(scrollbar::scrollbar("table-scrollbar", &rows, dark).view(table))
             })
-            .when(processes, |d| {
-                d.child(
-                    scrollbar::scrollbar("table-columns-scrollbar", &columns, dark)
-                        .rail_below(&rows)
-                        .view(table),
-                )
+            // While the details pane fades, the process page draws this bar as
+            // well (`Desktop::table_columns_scrollbars`).
+            .when(!crossing, |d| {
+                d.child(scrollbar::table_columns(&columns, dark, table))
             })
     }
 }
@@ -187,6 +194,7 @@ impl Desktop {
                 .as_ref()
                 .map(|built| built.rows.clone());
             let leaks = self.process.leaks.clone();
+            let marks = name_marks::Shown::load(&self.prefs);
             let entries = self.list_entries(page);
             let list_widths = self.list_widths(page);
             let selected = self
@@ -215,9 +223,10 @@ impl Desktop {
                         scope,
                         measured,
                         leaks: &leaks,
-                        marks: name_marks::Shown::load(&self.prefs),
+                        marks,
                         entries,
                         list_widths,
+                        eased: false,
                     },
                     sort,
                     cx,
@@ -239,9 +248,10 @@ impl Desktop {
         }
     }
     /// The list's vertical scrollbar for a page that draws it beside the table:
-    /// the process page, whose list is drawn narrower than it is laid out while
-    /// the details pane opens or closes.
+    /// the process page, which draws it at both edges the list has while its
+    /// details pane fades.
     pub(in crate::frontend) fn table_scrollbar(&self, cx: &App) -> Option<scrollbar::Scrollbar> {
+        // The distribution view draws no rows, so it has nothing to scroll.
         if self.process.rows.is_empty() || self.shows_treemap() {
             return None;
         }
@@ -253,6 +263,38 @@ impl Desktop {
                 .stretch(bounce::Stretch::By(state.delegate().stretch.clone()))
                 .view(table.entity_id()),
         )
+    }
+    /// The bars that scroll the process list's columns while its details pane,
+    /// `pane` wide, fades over it: the list's own, and the one it has beside
+    /// the pane. Each fades with the edge it belongs to.
+    pub(in crate::frontend) fn table_columns_scrollbars(
+        &self,
+        pane: Pixels,
+        cx: &App,
+    ) -> Option<[scrollbar::Scrollbar; 2]> {
+        let table = self.table_chrome.table.as_ref()?;
+        let state = table.read(cx);
+        let handle = state.horizontal_scroll_handle.as_ref();
+        // The first column does not scroll.
+        let content = (1..state.delegate().columns.len())
+            .filter_map(|column| state.col_width(column))
+            .fold(px(0.), |sum, width| sum + width);
+        let bar = || scrollbar::table_columns(handle, self.nav.palette.dark, table.entity_id());
+        Some([
+            bar(),
+            bar()
+                .named("table-columns-scrollbar-beside")
+                .shorter(pane, content),
+        ])
+    }
+    /// The process list's groups beside its scrollbar (`groups::Rail`), for
+    /// the page to draw under the bar, where it draws the bar.
+    pub(in crate::frontend) fn table_group_rail(&self) -> Option<AnyElement> {
+        if self.process.rows.is_empty() || self.shows_treemap() {
+            return None;
+        }
+        let table = self.table_chrome.table.as_ref()?;
+        Some(groups::Rail::new(table).into_any_element())
     }
     /// Scrolls the list to the row `key` as `strategy` says, once the table
     /// shows the selection. Resolve the key after any pending row reorder.
@@ -339,6 +381,15 @@ impl Desktop {
                 state.delegate_mut().horizontal = Some(horizontal);
                 state
             });
+            if self.nav.page == Page::Startup {
+                self.subscriptions.push(cx.on_focus_out(
+                    &table.read(cx).focus_handle(cx),
+                    window,
+                    |this, _, _, cx| {
+                        this.leave_startup_keyboard(cx);
+                    },
+                ));
+            }
             self.subscriptions.push(cx.subscribe_in(
                 &table,
                 window,
@@ -369,7 +420,10 @@ impl Desktop {
                         });
                         if let Some((page, key, width)) = dragged {
                             let mut saved = this.list_widths(page);
-                            saved.insert(key.into(), width.round().clamp(48., 1200.));
+                            saved.insert(
+                                key.into(),
+                                width.round().clamp(MIN_COLUMN_WIDTH, MAX_LIST_WIDTH),
+                            );
                             this.prefs.set(&list_widths_preference(page), saved);
                             cx.notify();
                             return;
@@ -416,6 +470,11 @@ impl Desktop {
                         if echo {
                             return;
                         }
+                        if this.nav.page == Page::Startup && window.last_input_was_keyboard() {
+                            source.read(cx).focus_handle(cx).focus(window, cx);
+                        }
+                        let click =
+                            source.update(cx, |state, _| state.delegate_mut().row_click.take());
                         if let Some(row) = this.process.rows.get(*index).cloned() {
                             // Ctrl or Shift with the click picks process rows
                             // together (`picks`).
@@ -437,6 +496,12 @@ impl Desktop {
                             } else if let Some(pick) = pick {
                                 this.act(FrontendAction::Pick(pick), window, cx);
                                 this.sync_table_selection(cx);
+                            } else if let Some((clicked, event, pressed)) = click
+                                && clicked == *index
+                                && this.process.selected.get(&this.nav.page) == Some(&row.key)
+                                && (this.nav.page != Page::Processes || !this.picking())
+                            {
+                                this.click_selected(&row, &event, pressed, window, cx);
                             } else {
                                 this.act(FrontendAction::Select(row.key.clone()), window, cx);
                             }
@@ -524,7 +589,9 @@ impl Desktop {
         let available = window.viewport_size().width
             - px(24.)
             - px(
-                if self.nav.page == Page::Processes && self.details_shown() {
+                // Until it has faded out: the columns stay where they are
+                // beside it.
+                if self.nav.page == Page::Processes && self.charts.pane_fade.placed() {
                     self.details_display_width(window)
                 } else {
                     0.
@@ -561,7 +628,7 @@ impl Desktop {
                 || delegate.font_size != theme::font(12.)
                 || delegate.font_epoch != theme::font_epoch()
                 || delegate.bits != bits
-                || delegate.locale != alcor_core::i18n::locale()
+                || delegate.language != alcor_core::i18n::revision()
                 || delegate.byte_unit != ByteUnit::current()
         };
         let totals = if stale {
@@ -570,6 +637,7 @@ impl Desktop {
             HashMap::new()
         };
         let entries = self.list_entries(page);
+        let eased = page == Page::Processes && self.charts.pane_fade.gave_way();
         let changed = table.update(cx, |state, cx| {
             let mut changed = false;
             // A column dragged to a width is drawn at it already: a glide to
@@ -597,6 +665,7 @@ impl Desktop {
                         marks: name_marks::Shown::load(&self.prefs),
                         entries,
                         list_widths,
+                        eased,
                     },
                     sort,
                     cx,
@@ -648,9 +717,22 @@ impl Desktop {
             // not render for the pointer moving over it. What a row shows for
             // the pointer otherwise asks for its own render (`tips`).
             .hover_fills_in_place()
+            .when(self.process.details_hold.is_some(), |table| {
+                table
+                    .capture_any_mouse_down(cx.listener(|this, event, _, cx| {
+                        this.details_second_press(event, cx);
+                    }))
+                    .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+                        this.details_pointer_moved(event.position, cx);
+                    }))
+                    .on_scroll(cx.listener(|this, _, _, cx| this.release_details(cx)))
+            })
             .on_hover(cx.listener(|this, hovered, window, cx| {
                 if *hovered {
                     this.table_chrome.pointer_in_table = true;
+                    if this.nav.page == Page::Startup {
+                        this.schedule_startup_order(Duration::ZERO, cx);
+                    }
                 } else if this.overlay.popup.is_some() || this.overlay.modal.is_some() {
                     // A menu or dialog opened over the pointer ends the hover
                     // without the pointer leaving the list: the rows stay held
@@ -683,14 +765,32 @@ impl Desktop {
     /// menu or dialog has covered the pointer, the hover has ended already,
     /// and the pointer can then move off the list, or out of the window,
     /// with nothing said.
-    fn leave_watch(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(in crate::frontend) fn leave_watch(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let owner = cx.entity().downgrade();
+        let startup = self.nav.page == Page::Startup;
         canvas(
             |_, _, _| {},
             move |bounds, _, window, _| {
                 // The part of the list on screen: the details pane covers the
                 // rest while it slides open (`shift::clipped`).
                 let shown = bounds.intersect(&window.content_mask().bounds);
+                if startup {
+                    let down = owner.clone();
+                    window.on_mouse_event(move |event: &MouseDownEvent, phase, _, cx| {
+                        if phase == DispatchPhase::Capture && shown.contains(&event.position) {
+                            let _ = down.update(cx, |this, cx| this.startup_press(true, cx));
+                        }
+                    });
+                    let up = owner.clone();
+                    window.on_mouse_event(move |_: &MouseUpEvent, phase, _, cx| {
+                        if phase == DispatchPhase::Capture {
+                            let _ = up.update(cx, |this, cx| this.startup_press(false, cx));
+                        }
+                    });
+                }
                 let moved = owner.clone();
                 window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
                     if phase == DispatchPhase::Capture && !shown.contains(&event.position) {
@@ -734,9 +834,32 @@ impl Desktop {
             .as_ref()?
             .update(cx, |state, _| state.delegate_mut().context_column.take())
     }
+    /// The column whose header is at `at`, among those the header drew last
+    /// (`header_bounds`).
+    pub(in crate::frontend) fn header_column_at(&self, at: Point<Pixels>) -> Option<String> {
+        self.table_chrome
+            .header_bounds
+            .borrow()
+            .iter()
+            .find(|(_, bounds)| bounds.contains(&at))
+            .map(|(key, _)| key.clone())
+    }
+    /// Whether the process list shows `key` as one of its columns now.
+    pub(in crate::frontend) fn shows_process_column(&self, key: &str, cx: &App) -> bool {
+        self.table_chrome.table.as_ref().is_some_and(|table| {
+            let delegate = table.read(cx).delegate();
+            delegate.page == Page::Processes && delegate.fields.iter().any(|field| field.key == key)
+        })
+    }
     /// What an empty table says, and the label of the button that clears its filter.
     pub(in crate::frontend) fn empty_message(&self) -> (String, Option<String>) {
         let query = self.process.query.trim();
+        if self.featured_none_running() {
+            return (
+                label("processes.featured.none"),
+                Some(label("processes.featured.showAll")),
+            );
+        }
         if (matches!(self.nav.page, Page::Processes | Page::Network)
             && self.prefs.get(visibility::preference(self.nav.page), false))
             || (self.nav.page == Page::Processes
@@ -781,5 +904,40 @@ impl Desktop {
             ),
             _ => (String::new(), None),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{LIST_CONTEXT, bind_keys};
+    use gpui_kit::gpui::{KeyContext, Keystroke};
+    use gpui_test::TestAppContext;
+
+    #[test]
+    fn the_desktops_lists_leave_moving_keys_to_the_desktop() {
+        TestAppContext::single().update(|cx| {
+            gpui_kit::init(cx);
+            bind_keys(cx);
+            let keymap = cx.key_bindings();
+            let context = |name| KeyContext::parse(name).unwrap();
+            let bound = |key: &'static str, contexts: &[KeyContext]| {
+                let key = Keystroke::parse(key).unwrap();
+                !keymap
+                    .borrow()
+                    .bindings_for_input(&[key], contexts)
+                    .0
+                    .is_empty()
+            };
+            for key in [
+                "up", "down", "left", "right", "home", "end", "pageup", "pagedown",
+            ] {
+                assert!(
+                    !bound(key, &[context(LIST_CONTEXT), context("DataTable")]),
+                    "{key}"
+                );
+                // The process inspector's table keeps the component's keys.
+                assert!(bound(key, &[context("DataTable")]), "{key}");
+            }
+        });
     }
 }

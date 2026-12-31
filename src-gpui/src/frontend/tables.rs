@@ -32,10 +32,13 @@ mod paging;
 mod rows;
 mod schema;
 pub(in crate::frontend) mod sorting;
+mod startup;
 mod totals;
 mod tracks;
 mod view;
+pub(in crate::frontend) use view::bind_keys;
 mod width_rows;
+pub(in crate::frontend) use startup::StartupOrder;
 pub(super) use cells::row_icon_id;
 pub(super) use delegate::NativeTable;
 use display::{ListEntry, copied_cell, display_cell, entry_cell, pending_start_type};
@@ -63,6 +66,8 @@ pub(super) use {filters::COLUMN_FILTER, width_rows::WidthSource};
 const ROW_HEIGHT: f32 = 30.;
 const ROW_INSET: f32 = 4.;
 const CELL_PADDING: f32 = 10.;
+const MIN_COLUMN_WIDTH: f32 = 48.;
+const MAX_LIST_WIDTH: f32 = 1200.;
 /// How far the rows of a user's group stand in from its heading.
 const USER_INSET: f32 = 20.;
 /// The process table's header band: a total above each label, the interface's
@@ -76,6 +81,10 @@ fn process_header_band() -> Pixels {
 /// The process table header: 4 px above the band, its separator the last row.
 pub(super) fn process_header_height() -> Pixels {
     px(4.) + process_header_band()
+}
+/// Where the process list starts below the table's top.
+fn process_list_top(window: &Window) -> Pixels {
+    window.pixel_snap(px(4.)) + window.pixel_snap(process_header_band())
 }
 /// The table's fixed budget for `rows` process lines, header, rail and border.
 pub(super) fn process_table_height(rows: usize) -> Pixels {
