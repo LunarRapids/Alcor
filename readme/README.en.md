@@ -15,14 +15,14 @@
 
 <br>
 
-Built upon the open-source [Argus](https://github.com/Ray-lea/Argus) project, Alcor brings everyday Windows system management, hardware telemetry, media controls, and diagnostics together in one lightweight native app: customizable desktop and taskbar hardware monitors with dedicated visual editors, taskbar media playback and per-app audio switching, hardware screen recording and Instant Replay with a full audio mixing pipeline, HDR screenshots, full touchscreen parity, structured process search and CPU Core Map, standalone Process Rules, per-app mute and firewall blocking, window pinning and opacity, system-wide stutter tracing, fault capture, sleep/wake history, battery health trends, an opt-in Gaming Features toggle, and optional local AI assistant (MCP) integration.
+Built upon the open-source [Argus](https://github.com/Ray-lea/Argus) project, Alcor brings everyday Windows desktop and system utilities together in one lightweight native app: customizable desktop and taskbar hardware monitors, taskbar media playback and per-app audio control, on-demand hardware screen recording, Instant Replay, and HDR screenshots, lock-key indicators, window pinning and opacity control, process rules and core affinity, diagnostic recording for unexpected reboots or game stutters, and optional local AI assistant integration.
 
 ---
 
 <a id="desktop-monitors"></a>
-## Desktop Monitors &amp; Standalone Visual Editor
+## Desktop Monitors: Three Styles, Frosted or Transparent
 
-Alcor offers **Standard Mode**, **Minimal Grid**, and **Minimal Single-Row Strip** desktop overlays—switchable from the editor toolbar or cycled via hotkey, supporting both **Toggle** and **Hold to peek** (`hold to show, release to hide`) triggers. Overlays stay on top with click-through enabled by default, and each style stores its own position, layout, frosted acrylic backdrop, and pure transparency independently.
+Alcor offers **Standard Mode**, **Minimal Grid**, and **Minimal Single-Row Strip** desktop overlays—switchable anytime in the editor or cycled via hotkey, supporting both **Toggle** and **Hold to peek** (`hold to show, release to hide`) triggers. Overlays stay on top with click-through enabled by default, and each style stores its own position, layout, frosted acrylic backdrop, and pure transparency independently.
 
 <table>
 <tr>
@@ -44,14 +44,15 @@ Alcor offers **Standard Mode**, **Minimal Grid**, and **Minimal Single-Row Strip
 </tr>
 </table>
 
+- **Three-State Gaming Features Switch (Off by Default)**: Choose **Off / Show here only / Show everywhere** under **Settings → General &amp; appearance → Gaming features**. When off, FPS capture, RTSS polling, and game-only controls stay disabled and hidden for distraction-free everyday use; enabling it unlocks no-injection FPS telemetry, optional RTSS metrics, multi-GPU grouping, and automatic game preset switching.
+- **Multi-GPU &amp; Presets**: Pick individual GPUs in Windows Task Manager order, save unlimited layout presets, and optionally switch presets automatically when a game launches.
+
+---
+
 <a id="visual-canvas-designer"></a>
-### Standalone Desktop Monitor Editor: Live Readings, Per-Tab Undo &amp; Safe Rollback
+## Visual Canvas Designer: Arrange Desktop Tiles Visually
 
-The Components page displays a live miniature preview hero card that opens the dedicated **Edit Desktop Monitor** window (**Layout &amp; tiles**, **Appearance &amp; typography**, **Window &amp; hotkeys**) with live WYSIWYG updates on the real floating overlay:
-
-- **Visual Assembly with Real Readings**: Grid modes feature snap-to-grid collision avoidance, corner resizing, column toggles, and `50%–150%` canvas zoom. Single-Row Strip mode pairs a live horizontal preview bar with a vertical group list supporting whole-row live-lift drag reordering, displaying real local hardware values directly inside the canvas.
-- **Per-Tab Undo, Unified Save &amp; Auto-Revert**: Every tab maintains its own undo/redo history (`Ctrl+Z` / `Ctrl+Y`), while the titlebar provides unified **Save** (`Ctrl+S`) and **Save as…** controls. Closing with unsaved edits prompts to keep editing, discard (automatically reverting the live overlay and settings), or save.
-- **Three-State Gaming Features Switch (Off by Default)**: Choose **Off / Show here only / Show everywhere** under **Settings → General &amp; appearance → Gaming features**. When off, FPS capture, RTSS polling, and game-only controls stay completely disabled and hidden for zero background overhead; turning it on restores default FPS tiles only if the layout was unmodified (leaving custom layouts untouched) and enables no-injection ETW FPS capture, optional RTSS metrics, multi-GPU grouping, and automatic game preset switching.
+All three desktop monitor styles are integrated into a standalone editor window that renders real local hardware values directly inside the canvas and updates the live overlay in real time. Grid modes snap and rearrange tiles automatically with corner resizing and column toggles; Single-Row Strip mode pairs a live horizontal preview with a vertical group list supporting drag reordering for groups and metrics, a divider toggle, and a standalone **Time** group.
 
 <table>
 <tr>
@@ -80,15 +81,15 @@ The Components page displays a live miniature preview hero card that opens the d
 <table>
 <tr>
 <td width="52%" align="center" valign="middle">
-<img src="../docs/images/taskbar-monitor.gif" width="100%" alt="Alcor Taskbar Hardware Monitor Styles and Hover Card">
+<img src="../docs/images/taskbar-monitor.gif" width="100%" alt="Alcor Taskbar Hardware Monitor Live Editor and Hover Card">
 </td>
 <td width="48%" valign="middle">
-<h3>Taskbar Hardware Monitor</h3>
-<p>Embeds directly into the Windows taskbar with <b>Labels, Two-row curves, Curves, Capsules, and Large figures</b> styles (defaulting to Curves with CPU, Memory, GPU, Disk, and Network readings) and a dedicated three-tab <b>Edit Taskbar Monitor</b> window.</p>
+<h3>Taskbar Hardware Monitor Enhancements</h3>
+<p>Extends taskbar monitoring with laptop battery power flyouts, pure transparency, secondary taskbar docking, and live visual layout editing.</p>
 <ul>
-<li><b>Full-Card Drag &amp; Categorized Picker</b>: Reorder active devices with mouse or touch by dragging the full two-line card; multi-GPU systems clearly show <code>GPU 0 / GPU 1</code> with model subtitles. The right column provides graph/backdrop/divider toggles and a collapsible Add Device list, backed by unified Save and unsaved-close rollback.</li>
-<li><b>Interactive On-Taskbar Offset &amp; Secondary Displays</b>: Dock on primary or secondary taskbars, drag directly on the taskbar with mouse or touch to tune offsets, stack non-curve metrics into compact two-line tiles, and dial backdrop opacity down to pure transparency.</li>
-<li><b>Hover Detail Card &amp; Threshold Colors</b>: Hover to inspect live details—including laptop charge/discharge wattage, remaining runtime, and battery health—with automatic threshold color warnings.</li>
+<li><b>Battery Power &amp; Health Flyout</b>: Displays live battery charge and wattage on laptops—hover to view remaining runtime and battery health, with compact two-line layout for non-curve metrics.</li>
+<li><b>Pure Transparency &amp; Secondary Displays</b>: Dial backdrop opacity down to pure transparency, dock on primary or secondary taskbars, and drag directly on the taskbar to adjust offset.</li>
+<li><b>Media Player Avoidance &amp; Multi-GPU Clarity</b>: Automatically takes opposite sides when paired with Taskbar Media Player, and clearly labels <code>GPU 0 / GPU 1</code> with drag reordering in the standalone editor.</li>
 </ul>
 </td>
 </tr>
@@ -99,7 +100,7 @@ The Components page displays a live miniature preview hero card that opens the d
 <ul>
 <li><b>Per-App Media Volume</b>: Hover to open the flyout and adjust the active media player's own volume without changing the system master volume.</li>
 <li><b>Per-App Output Switching</b>: Route just the active player to headphones or speakers right from the card; it automatically restores the Windows default when the app closes.</li>
-<li><b>Clean Long Titles &amp; Per-Side Offsets</b>: Truncates long track titles with ellipses before crowding the source app name; supports seekbar scrubbing, secondary taskbar docking, and symmetric left/right offset adjustment.</li>
+<li><b>Scrubbing, Secondary Taskbar &amp; Per-Side Offsets</b>: Scrub the progress bar directly in the flyout, dock on primary or secondary taskbars, and fine-tune left/right offsets independently.</li>
 </ul>
 </td>
 <td width="52%" align="center" valign="middle">
@@ -113,14 +114,14 @@ The Components page displays a live miniature preview hero card that opens the d
 <table>
 <tr>
 <td width="52%" align="center" valign="middle">
-<img src="../docs/images/recording-replay.gif" width="100%" alt="Alcor Hardware Recording, 3s Countdown and Instant Replay">
+<img src="../docs/images/recording-replay.gif" width="100%" alt="Alcor Hardware Recording Audio Settings, 3s Countdown and Corner Badge">
 </td>
 <td width="48%" valign="middle">
 <h3>Hardware Recording, Instant Replay &amp; Audio System</h3>
 <p>Manual recording and background Instant Replay share a single GPU hardware encoder pipeline to keep CPU load low. Pause and resume manual recordings anytime, tune replay buffers from <code>15–600 s</code>, and mux MP4 files in the background.</p>
 <ul>
 <li><b>Clean Audio &amp; Bluetooth HFP Fix</b>: Captures microphones using the console role first so Bluetooth headsets stay in high-quality stereo instead of switching to HFP hands-free mode; smooth soft-limiting and low-latency drift correction eliminate clipping and A/V desync.</li>
-<li><b>Dedicated Audio Controls &amp; Dual-Track MP4</b>: Expand the collapsible <b>Audio settings</b> card to pick system output and microphone devices, adjust live recording volume and mic gain on the fly (without changing Windows master volume), enable a lightweight local <b>Noise gate</b>, <b>Voice auto-ducking</b>, or <b>Dual independent AAC tracks</b> (separate system &amp; mic tracks in MP4).</li>
+<li><b>Dedicated Audio Controls &amp; Dual-Track MP4</b>: Expand <b>Audio settings</b> to pick system output and microphone devices, adjust live recording volume and mic gain on the fly (without changing Windows master volume), enable a lightweight local <b>Noise gate</b>, <b>Voice auto-ducking</b>, or <b>Dual independent AAC tracks</b>.</li>
 <li><b>Recording Mic Mute Hotkey &amp; Excluded HUD</b>: Bind a global hotkey to mute only the recording/replay microphone stream (never muting Windows' system mic) with a live mute icon inside the capture-excluded corner timer badge, plus a 3-second centered frameless countdown.</li>
 </ul>
 </td>
@@ -159,16 +160,16 @@ The Components page displays a live miniature preview hero card that opens the d
 </tr>
 <tr>
 <td width="48%" valign="middle">
-<h3>Process Search, CPU Core Map &amp; Per-App Controls</h3>
-<p>Powerful process browsing, persistent rules, and per-app network/audio controls that apply automatically whenever programs launch.</p>
+<h3>Per-App Controls &amp; Hybrid Core Affinity</h3>
+<p>Mute or firewall-block individual applications directly, and apply hybrid CPU core rules automatically whenever programs launch.</p>
 <ul>
-<li><b>Structured Field Search &amp; Core Map</b>: Search with structured field suggestions and a <b>Featured</b> filter, view process user names, and open the visual <b>CPU Core Map</b> right from a process context menu to assign exact logical cores live.</li>
-<li><b>Standalone Process Rules &amp; Hybrid Affinity</b>: Manage persistent priority, efficiency mode, and hybrid P-Core / E-Core / LP-E / custom core affinity rules in a dedicated <b>Process Rules</b> window and apply immediately to running apps.</li>
-<li><b>Per-App Mute, Firewall Blocking &amp; Listening Filter</b>: Mute any app or create paired outbound + inbound Windows Firewall block rules from the context menu (with built-in core OS and Alcor protection), toggle 7 activity badges beside names, and filter <b>Connections</b> by <b>Listening only</b> or manage <b>Blocked apps</b>.</li>
+<li><b>Hybrid Core Assignment</b>: On processors with distinct core classes, assign Performance, Efficiency, Low-Power, or custom logical cores automatically on app launch.</li>
+<li><b>Per-App Mute &amp; Firewall Blocking</b>: Mute any app or create paired outbound + inbound Windows Firewall block rules from the process context menu (with built-in core OS and Alcor protection plus active firewall-disabled detection).</li>
+<li><b>Activity Badges &amp; Connection Filters</b>: Shows live audio and network status icons beside process names (7 independently toggleable badges); <b>Connections</b> supports a <b>Listening only</b> filter, tiered port exposure labels, and a centralized <b>Blocked apps</b> manager.</li>
 </ul>
 </td>
 <td width="52%" align="center" valign="middle">
-<img src="../docs/images/process-rules.gif" width="100%" alt="Alcor Process Rules and Core Affinity">
+<img src="../docs/images/process-rules.gif" width="100%" alt="Alcor Per-App Controls, Hybrid Core Affinity and Listening Filter">
 </td>
 </tr>
 </table>
@@ -178,29 +179,29 @@ The Components page displays a live miniature preview hero card that opens the d
 <table>
 <tr>
 <td width="52%" align="center" valign="middle">
-<img src="../docs/images/diagnostics.gif" width="100%" alt="Alcor Fault Trace, System Stutter Trace and Sanitized ZIP Export">
+<img src="../docs/images/diagnostics.gif" width="100%" alt="Alcor Fault Trace, System Stutter Trace, Sleep History and ZIP Export">
 </td>
 <td width="48%" valign="middle">
 <h3>Diagnostics: Stutter Trace, Fault Capture, Sleep &amp; Battery Health</h3>
-<p>Unified under the <b>System</b> tab with four on-demand views—Hardware Info, Fault Trace, Stutter Trace, and Sleep &amp; Wake—with zero background overhead while off.</p>
+<p>Brings Fault Trace, Stutter Trace, and Sleep History together under the <b>System</b> tab alongside long-term laptop battery health charts—all opt-in with zero overhead while off.</p>
 <ul>
 <li><b>System-Wide Stutter Trace (with Spike Waveforms)</b>: Captures unresponsive foreground apps (≥ 2 s), GPU driver resets (<code>TDR 4101</code>), USB/Bluetooth disconnects, optional admin Deep Driver DPC spikes (<code>.sys</code> attribution), and manual marks with inline spike waveform charts; integrates per-frame Game Stutter tracing when Gaming Features is enabled.</li>
-<li><b>Fault Trace &amp; Resource Leak Detection</b>: Keeps a rolling log of temperatures, power, and load, locks pre-reboot records with driver/BIOS change diffs, watches RAM/VRAM/handle/kernel pool leaks, and exports redacted ZIP bundles with AI analysis prompts.</li>
-<li><b>Sleep &amp; Wake History + Battery Health Trends</b>: Reads Windows sleep/Modern Standby sessions, wake sources, and drain rates on demand; laptops get Overview/Details tabs under <b>Performance → Battery</b> with AC underpowered drain notices and long-term battery health charts.</li>
+<li><b>Fault Trace &amp; Resource Leak Detection</b>: Keeps a rolling log of temperatures, power, and load, locks pre-reboot records with driver/BIOS change diffs, watches RAM/VRAM/kernel memory leaks, and exports redacted ZIP bundles with AI analysis prompts.</li>
+<li><b>Sleep History &amp; Battery Health Trends</b>: Reads Windows sleep/Modern Standby sessions, wake sources, and drain rates on demand; laptops get long-term battery health charts under <b>Performance → Battery → Details</b> plus a gentle AC underpowered drain notice.</li>
 </ul>
 </td>
 </tr>
 <tr>
 <td width="48%" valign="middle">
-<h3>AI Assistant Access (MCP)</h3>
-<p>Enable local MCP under <b>Settings → Permissions &amp; system</b> (using the unified collapsible card layout) so local AI assistants can read live hardware telemetry, process status, and stutter logs to assist with troubleshooting or monitor configuration.</p>
+<h3>AI Assistant Access (MCP) Tiered Write Controls</h3>
+<p>Enable local MCP under <b>Settings → Permissions &amp; system</b> with Alcor's opt-in two-tier write permissions and built-in system process safeguards.</p>
 <ul>
-<li><b>Granular Opt-In Permissions</b>: Read-only by default; component/media control and process-rule/game-list edits each require a separate opt-in toggle, while destructive actions like killing processes or stopping services stay unavailable.</li>
+<li><b>Two-Tier Opt-In Permissions</b>: Read-only by default; component/recording control and process-rule/game-list edits each require a separate opt-in toggle, while destructive actions like killing processes or stopping services stay unavailable.</li>
 <li><b>Protected Core Processes</b>: Even when write toggles are enabled, core Windows system processes and Alcor itself remain strictly protected on the backend.</li>
 </ul>
 </td>
 <td width="52%" align="center" valign="middle">
-<img src="../docs/images/mcp.gif" width="100%" alt="Alcor Two-Tier MCP Permissions and Protection">
+<img src="../docs/images/mcp.gif" width="100%" alt="Alcor Gaming Features Switch and Two-Tier MCP Permissions">
 </td>
 </tr>
 </table>
@@ -212,12 +213,12 @@ The Components page displays a live miniature preview hero card that opens the d
 <img src="../docs/images/notifications.gif" width="100%" alt="Alcor Lock Keys and Collision-Free Notifications">
 </td>
 <td width="48%" valign="middle">
-<h3>Unified Notifications, Lock Keys &amp; Threshold Alerts</h3>
+<h3>Unified Notifications, Lock Keys &amp; Hardware Alerts</h3>
 <p>Lock-key indicators, recording/replay/screenshot notices, hardware alerts, and battery drain warnings share one lightweight Windows 11 frosted popup style that stays clear without stealing window focus.</p>
 <ul>
 <li><b>Clear Lock-Key Feedback</b>: Shows instant status for <b>Caps Lock, Num Lock, Scroll Lock, and Insert</b>—handy for keyboards without LED indicators.</li>
 <li><b>Non-Overlapping Stacking</b>: Multiple simultaneous alerts stack vertically while updates on the same channel refresh in place.</li>
-<li><b>Fullscreen Silence &amp; Decoupled Hardware Alerts</b>: Configure anchor, duration, and <b>Hide in fullscreen</b> per feature; <b>Components → Thresholds</b> uses the collapsible card standard and separates reading color thresholds from independent CPU/GPU overheat and high memory alerts.</li>
+<li><b>Fullscreen Silence &amp; Decoupled Hardware Alerts</b>: Configure anchor, duration, and <b>Hide in fullscreen</b> per feature; <b>Components → Thresholds</b> adds independent CPU/GPU overheat and high memory alerts.</li>
 </ul>
 </td>
 </tr>
@@ -229,19 +230,12 @@ The Components page displays a live miniature preview hero card that opens the d
 
 <table>
 <tr>
-<td width="33.3%" valign="top"><b>Rail Hardware Models &amp; Clickable Status Bar</b><br>The <b>Performance</b> sidebar displays single-line hardware model names, and status bar readings jump directly to their device pages; includes NPU and next-gen sensor support.</td>
-<td width="33.3%" valign="top"><b>Global Non-Blocking Hotkey Conflict Checks</b><br>Checks every hotkey across Alcor (show/hide, monitor, recording, mic mute, screenshot, stutter mark) for internal duplicates or external OS conflicts without blocking saves.</td>
-<td width="33.3%" valign="top"><b>Unified Collapsible Cards &amp; Data Cleanup</b><br>Large composite cards stay neatly collapsed by default and auto-expand on search hits; scan and selectively clean replay, fault, and stutter caches in <code>data/</code> while preserving configs.</td>
+<td width="50%" valign="top"><b>Laptop Battery Adaptation</b><br>Automatically adjusts sampling and animation cadence between AC and battery power, supports automatic per-game power plan switching (with Windows 11 three-tier power mode fallback), and can pause Instant Replay, sleep FPS monitoring, or alert on high battery drain when unplugged.</td>
+<td width="50%" valign="top"><b>Wi-Fi Link &amp; Memory Die Specs</b><br><b>Performance → Network</b> displays Wi-Fi signal strength, band/channel, generation, and negotiated link rates when on Wi-Fi; Memory details show die vendor and XMP/EXPO specs on readable systems.</td>
 </tr>
 <tr>
-<td width="33.3%" valign="top"><b>Laptop Battery Adaptation</b><br>Automatically adjusts sampling and animation cadence between AC and battery power, with options to pause Instant Replay or sleep FPS monitoring on battery and Windows 11 three-tier power mode fallback.</td>
-<td width="33.3%" valign="top"><b>Full Windows Touch Parity</b><br>Complete touch support across the main window, tables, drag controls, taskbar widgets, standalone editors, and overlays—tap, long-press, scrolling, dragging, and crosshair picking match mouse behavior.</td>
-<td width="33.3%" valign="top"><b>One-Click Config Backup</b><br>Export settings, thresholds, process rules, game lists, monitor presets, and UI preferences into one file to restore your setup quickly after a fresh install or PC switch.</td>
-</tr>
-<tr>
-<td width="33.3%" valign="top"><b>Wi-Fi Link &amp; Memory Die Specs</b><br><b>Performance → Network</b> displays Wi-Fi signal strength, band/channel, generation, and negotiated link rates when on Wi-Fi; Memory details show die vendor and XMP/EXPO specs on readable systems.</td>
-<td width="33.3%" valign="top"><b>Tiered Port Exposure Labels</b><br><b>Connections</b> clearly labels TCP listeners (<b>Exposed / Local only</b>) and fixed UDP ports, pairing cleanly with the <b>Listening only</b> filter to inspect open local services.</td>
-<td width="33.3%" valign="top"><b>Exact On-Demand Hardware Polling</b><br>Desktop and taskbar monitors poll only the hardware sensors required by currently active cards, letting unused discrete GPUs and sensors enter low-power sleep.</td>
+<td width="50%" valign="top"><b>On-Demand Storage Cleanup</b><br>Expand the storage card under <b>General &amp; appearance</b> to inspect how much space replay caches, fault logs, and stutter records use in <code>data/</code> and clean selectively without touching configs.</td>
+<td width="50%" valign="top"><b>One-Click Config Backup</b><br>Export settings, thresholds, process rules, game lists, monitor presets, and UI preferences into one file to restore your setup quickly after a fresh install or PC switch.</td>
 </tr>
 </table>
 
@@ -255,7 +249,7 @@ The Components page displays a live miniature preview hero card that opens the d
 |---|---|
 | **Platform** | Windows 10 / Windows 11 (64-bit `x86_64`), portable single-folder distribution—extract and run |
 | **Hardware Recording &amp; Replay** | Requires a GPU and driver with hardware encoding support (NVIDIA NVENC, AMD AMF, or Intel QSV; excludes entry-level cards without an encoder block) |
-| **Standard User Rights** | Desktop &amp; taskbar monitors and editors, no-injection FPS capture, recording/Instant Replay &amp; audio mixing, HDR screenshots, taskbar media &amp; per-app audio control, standard process/window control &amp; core affinity, standard fault/stutter tracing, sleep history &amp; battery health, read-only / opt-in MCP |
+| **Standard User Rights** | Desktop &amp; taskbar monitors, no-injection FPS capture, recording/Instant Replay &amp; audio mixing, HDR screenshots, taskbar media &amp; per-app audio control, standard process/window control, standard fault/stutter tracing, sleep history &amp; battery health, read-only / opt-in MCP |
 | **Optional Components / Admin** | Select CPU temperature &amp; package power sensors require the privileged service and **PawnIO**; extended frame-time / low-FPS metrics optionally use **RTSS**; per-app firewall blocking, controlling elevated windows, replacing Task Manager, and Deep Driver Trace require administrator rights |
 
 ### Default Hotkeys (all customizable or clearable in UI)
@@ -291,11 +285,11 @@ The Components page displays a live miniature preview hero card that opens the d
 <tr>
 <td width="50%" align="center" valign="top">
 <img src="../docs/images/dark-preview-minimal.png" width="420" alt="Alcor Dark Theme Minimal Strip Designer"><br>
-<sub>Minimal Single-Row Strip Live Editor</sub>
+<sub>Minimal Single-Row Strip Live Canvas</sub>
 </td>
 <td width="50%" align="center" valign="top">
-<img src="../docs/images/dark-preview-replay.png" width="420" alt="Alcor Dark Theme Recording and Replay"><br>
-<sub>Recording, Instant Replay &amp; Audio Settings</sub>
+<img src="../docs/images/dark-preview-replay.png" width="420" alt="Alcor Dark Theme Recording Audio Settings"><br>
+<sub>Recording Audio Settings (Noise Gate, Voice Ducking &amp; Dual Tracks)</sub>
 </td>
 </tr>
 <tr>
@@ -305,7 +299,7 @@ The Components page displays a live miniature preview hero card that opens the d
 </td>
 <td width="50%" align="center" valign="top">
 <img src="../docs/images/dark-preview-mcp.png" width="420" alt="Alcor Dark Theme Two-Tier MCP"><br>
-<sub>Two-Tier Opt-In MCP Permissions</sub>
+<sub>Two-Tier Opt-In MCP Write Permissions</sub>
 </td>
 </tr>
 </table>
