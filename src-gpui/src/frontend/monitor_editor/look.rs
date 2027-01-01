@@ -8,7 +8,7 @@ use crate::frontend::state::ColorTarget;
 use crate::frontend::widgets::Handler;
 use crate::settings::{
     ColorMode, DEFAULT_CORNER, DEFAULT_TILES_WIDTH, DESK_ZOOM, DeskColumns, DeskStyle,
-    DesktopMonitor, Gap, MAX_CORNER, MONITOR_OPACITIES, TILES_WIDTH,
+    DesktopMonitor, Gap, MAX_CORNER, TILES_WIDTH,
 };
 use alcor_view_logic::desk_spacing::desk_gap_range;
 use gpui_kit::component::slider::SliderEvent;
@@ -26,16 +26,6 @@ pub(in crate::frontend) enum Slide {
     BarOpacity,
     /// A gap in a monitor (`spacing`).
     Gap(Monitor, Gap),
-}
-
-/// The least and the most of the opacities offered, and how far apart they
-/// are.
-fn opacities() -> (u16, u16, u16) {
-    let least = MONITOR_OPACITIES.iter().copied().min().unwrap_or(60);
-    let most = MONITOR_OPACITIES.iter().copied().max().unwrap_or(100);
-    let steps = MONITOR_OPACITIES.len().max(2) as u16 - 1;
-    let (least, most) = (u16::from(least), u16::from(most));
-    (least, most, (most - least) / steps)
 }
 
 impl Slide {
@@ -85,7 +75,7 @@ impl Slide {
             Self::Width => (*TILES_WIDTH.start(), *TILES_WIDTH.end(), 4),
             Self::Corner => (0, u16::from(MAX_CORNER), 1),
             Self::Opacity => (5, 100, 1),
-            Self::BarOpacity => opacities(),
+            Self::BarOpacity => (0, 100, 5),
             Self::Gap(monitor, gap) => {
                 let range = match monitor {
                     Monitor::Desktop => desk_gap_range(gap),
@@ -503,7 +493,7 @@ impl Desktop {
 mod tests {
     use super::Slide;
     use crate::frontend::monitors::Monitor;
-    use crate::settings::{DeskStyle, Gap, MONITOR_OPACITIES, Settings};
+    use crate::settings::{DeskStyle, Gap, Settings};
 
     /// Every slider of a monitor that has all of its gaps.
     fn all(settings: &Settings) -> Vec<Slide> {
@@ -570,10 +560,12 @@ mod tests {
     #[test]
     fn the_opacity_slider_stops_at_the_opacities_offered() {
         let (least, most, step) = Slide::BarOpacity.range();
-        let mut stops = (least..=most)
+        assert_eq!((least, most, step), (0, 100, 5));
+        let stops = (least..=most)
             .step_by(usize::from(step))
             .collect::<Vec<_>>();
-        stops.reverse();
-        assert_eq!(stops, MONITOR_OPACITIES.map(u16::from));
+        assert_eq!(stops.first(), Some(&0));
+        assert_eq!(stops.last(), Some(&100));
+        assert_eq!(stops.len(), 21);
     }
 }

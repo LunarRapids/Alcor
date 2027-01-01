@@ -1935,6 +1935,8 @@ pub struct AlcorSettings {
     pub desktop_presets: Vec<DeskPreset>,
     /// Currently active Desktop Monitor preset ID.
     pub desktop_active_preset_id: String,
+    /// Automatically open Desktop Monitor when entering a recognized game (and close on game exit if auto-opened).
+    pub desktop_auto_open_with_game: bool,
     /// Automatically switch Desktop Monitor presets when entering/exiting recognized games.
     pub desktop_auto_switch_preset: bool,
     /// Preset ID applied automatically while a recognized game is in the foreground.
@@ -2085,6 +2087,7 @@ impl Default for AlcorSettings {
             game_rules: GameRules::default(),
             desktop_presets: vec![DeskPreset::default()],
             desktop_active_preset_id: DEFAULT_DESK_PRESET_ID.into(),
+            desktop_auto_open_with_game: false,
             desktop_auto_switch_preset: false,
             desktop_game_preset_id: String::new(),
             desktop_idle_preset_id: String::new(),
@@ -2134,7 +2137,14 @@ impl Default for AlcorSettings {
             desktop_minimal_modules: default_minimal_grid_modules(),
             desktop_minimal_strip_groups: default_minimal_strip_groups(),
             desktop_minimal_strip_separator: true,
-            desktop_minimal_presets: vec![MinimalDeskPreset::default()],
+            desktop_minimal_presets: vec![
+                MinimalDeskPreset::default(),
+                MinimalDeskPreset {
+                    id: "default-strip".into(),
+                    form: MinimalLayoutForm::Strip,
+                    ..MinimalDeskPreset::default()
+                },
+            ],
             desktop_minimal_active_preset_id: DEFAULT_DESK_PRESET_ID.into(),
             desktop_minimal_font_scale_pct: 100,
             desktop_minimal_section_gap: 4,
@@ -2152,6 +2162,102 @@ impl Default for AlcorSettings {
             tray_middle_action: TrayMiddleAction::None,
             fault_trace: FaultTraceSettings::default(),
             stutter_trace: StutterTraceSettings::default(),
+        }
+    }
+}
+
+/// Cross-mode resolved Desktop Monitor preset reference (`Standard` vs `Minimal` Grid/Strip).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ResolvedDeskPreset<'a> {
+    Standard(&'a DeskPreset),
+    Minimal(&'a MinimalDeskPreset),
+}
+
+impl AlcorSettings {
+    /// Encodes a Standard Mode preset ID into a cross-mode reference (`"std:<id>"`).
+    pub fn encode_std_preset_ref(id: &str) -> String {
+        format!("std:{id}")
+    }
+
+    /// Encodes a Minimal Mode preset ID into a cross-mode reference (`"min:<id>"`).
+    pub fn encode_min_preset_ref(id: &str) -> String {
+        format!("min:{id}")
+    }
+
+    /// Returns the cross-mode reference for the currently active Desktop Monitor preset.
+    pub fn current_desk_preset_ref(&self) -> String {
+        if self.desktop_minimal_mode {
+            Self::encode_min_preset_ref(&self.desktop_minimal_active_preset_id)
+        } else {
+            Self::encode_std_preset_ref(&self.desktop_active_preset_id)
+        }
+    }
+
+    /// Resolves a cross-mode preset reference (`"std:<id>"`, `"min:<id>"`, or legacy plain `"<id>"`)
+    /// against both Standard and Minimal preset lists without losing legacy configurations.
+    pub fn resolve_desk_preset_ref(&self, raw: &str) -> Option<ResolvedDeskPreset<'_>> {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        if let Some(id) = trimmed.strip_prefix("std:") {
+            return self
+                .desktop_presets
+                .iter()
+                .find(|p| p.id == id)
+                .map(ResolvedDeskPreset::Standard);
+        }
+        if let Some(id) = trimmed.strip_prefix("min:") {
+            return self
+                .desktop_minimal_presets
+                .iter()
+                .find(|p| p.id == id)
+                .map(ResolvedDeskPreset::Minimal);
+        }
+        // Legacy plain ID fallback: prefer active mode first, then search the other mode.
+        if self.desktop_minimal_mode {
+            self.desktop_minimal_presets
+                .iter()
+                .find(|p| p.id == trimmed)
+                .map(ResolvedDeskPreset::Minimal)
+                .or_else(|| {
+                    self.desktop_presets
+                        .iter()
+                        .find(|p| p.id == trimmed)
+                        .map(ResolvedDeskPreset::Standard)
+                })
+        } else {
+            self.desktop_presets
+                .iter()
+                .find(|p| p.id == trimmed)
+                .map(ResolvedDeskPreset::Standard)
+                .or_else(|| {
+                    self.desktop_minimal_presets
+                        .iter()
+                        .find(|p| p.id == trimmed)
+                        .map(ResolvedDeskPreset::Minimal)
+                })
+        }
+    }
+
+    /// Returns `true` if `stored_ref` (which may be `"std:<id>"`, `"min:<id>"`, or a legacy plain ID)
+    /// matches the canonical cross-mode reference `candidate_ref`.
+    pub fn matches_desk_preset_ref(&self, stored_ref: &str, candidate_ref: &str) -> bool {
+        if stored_ref == candidate_ref {
+            return true;
+        }
+        match (
+            self.resolve_desk_preset_ref(stored_ref),
+            self.resolve_desk_preset_ref(candidate_ref),
+        ) {
+            (
+                Some(ResolvedDeskPreset::Standard(a)),
+                Some(ResolvedDeskPreset::Standard(b)),
+            ) => a.id == b.id,
+            (Some(ResolvedDeskPreset::Minimal(a)), Some(ResolvedDeskPreset::Minimal(b))) => {
+                a.id == b.id
+            }
+            _ => false,
         }
     }
 }
@@ -2489,6 +2595,7 @@ impl Settings {
                 })
             };
             let used_game_features = self.alcor.rtss.enabled
+                || self.alcor.desktop_auto_open_with_game
                 || self.alcor.desktop_auto_switch_preset
                 || self.alcor.replay.auto_with_game
                 || self.alcor.power.game_power_plan_enabled
@@ -2550,9 +2657,36 @@ impl Settings {
             self.alcor.stutter_trace.deep_trace_minutes =
                 self.alcor.stutter_trace.deep_trace_minutes.clamp(10, 180);
         }
-        // Guarantee at least one Standard preset and one Minimal preset.
+        // Guarantee at least one Standard preset and Grid + Strip Minimal presets,
+        // then validate cross-mode auto-switch references against both lists.
         self.ensure_desktop_presets();
         self.ensure_minimal_desktop_presets();
+        self.ensure_auto_switch_preset_refs();
+    }
+
+    /// Validates `desktop_game_preset_id` / `desktop_idle_preset_id` across both Standard and Minimal presets.
+    pub fn ensure_auto_switch_preset_refs(&mut self) {
+        let fallback = if self.alcor.desktop_auto_switch_preset {
+            Some(self.alcor.current_desk_preset_ref())
+        } else {
+            None
+        };
+        if !self.alcor.desktop_game_preset_id.is_empty()
+            && self
+                .alcor
+                .resolve_desk_preset_ref(&self.alcor.desktop_game_preset_id)
+                .is_none()
+        {
+            self.alcor.desktop_game_preset_id = fallback.clone().unwrap_or_default();
+        }
+        if !self.alcor.desktop_idle_preset_id.is_empty()
+            && self
+                .alcor
+                .resolve_desk_preset_ref(&self.alcor.desktop_idle_preset_id)
+                .is_none()
+        {
+            self.alcor.desktop_idle_preset_id = fallback.unwrap_or_default();
+        }
     }
 
     /// Ensures `alcor.desktop_presets` is non-empty, sanitized, and aligned with the active preset.
@@ -2601,25 +2735,6 @@ impl Settings {
             .any(|p| p.id == self.alcor.desktop_active_preset_id)
         {
             self.alcor.desktop_active_preset_id = self.alcor.desktop_presets[0].id.clone();
-        }
-        // Clear stale auto-switch references if a referenced preset no longer exists.
-        if !self.alcor.desktop_game_preset_id.is_empty()
-            && !self
-                .alcor
-                .desktop_presets
-                .iter()
-                .any(|p| p.id == self.alcor.desktop_game_preset_id)
-        {
-            self.alcor.desktop_game_preset_id.clear();
-        }
-        if !self.alcor.desktop_idle_preset_id.is_empty()
-            && !self
-                .alcor
-                .desktop_presets
-                .iter()
-                .any(|p| p.id == self.alcor.desktop_idle_preset_id)
-        {
-            self.alcor.desktop_idle_preset_id.clear();
         }
     }
 
@@ -2821,20 +2936,23 @@ impl Settings {
             return false;
         };
         self.alcor.desktop_presets.remove(idx);
-        if self.alcor.desktop_game_preset_id == id {
+        let std_ref = format!("std:{id}");
+        if self.alcor.desktop_game_preset_id == id || self.alcor.desktop_game_preset_id == std_ref {
             self.alcor.desktop_game_preset_id.clear();
         }
-        if self.alcor.desktop_idle_preset_id == id {
+        if self.alcor.desktop_idle_preset_id == id || self.alcor.desktop_idle_preset_id == std_ref {
             self.alcor.desktop_idle_preset_id.clear();
         }
         if self.alcor.desktop_active_preset_id == id {
             let next_id = self.alcor.desktop_presets[0].id.clone();
             self.apply_desktop_preset(&next_id);
         }
+        self.ensure_auto_switch_preset_refs();
         true
     }
 
-    /// Ensures `alcor.desktop_minimal_presets` is non-empty, sanitized, and aligned.
+    /// Ensures `alcor.desktop_minimal_presets` is sanitized and provides at least one
+    /// Grid preset and one Strip preset without discarding any existing user presets.
     pub fn ensure_minimal_desktop_presets(&mut self) {
         if self.alcor.desktop_minimal_presets.is_empty() {
             self.alcor.desktop_minimal_presets.push(
@@ -2853,6 +2971,46 @@ impl Settings {
                     preset.id = format!("min-preset-{n}");
                 }
             }
+        }
+        let has_grid = self
+            .alcor
+            .desktop_minimal_presets
+            .iter()
+            .any(|p| p.form == MinimalLayoutForm::Grid);
+        if !has_grid {
+            let id = if self
+                .alcor
+                .desktop_minimal_presets
+                .iter()
+                .any(|p| p.id == "default-grid")
+            {
+                format!("default-grid-{}", self.alcor.desktop_minimal_presets.len() + 1)
+            } else {
+                "default-grid".to_owned()
+            };
+            let mut p = self.capture_live_minimal_preset(id, String::new());
+            p.form = MinimalLayoutForm::Grid;
+            self.alcor.desktop_minimal_presets.push(p);
+        }
+        let has_strip = self
+            .alcor
+            .desktop_minimal_presets
+            .iter()
+            .any(|p| p.form == MinimalLayoutForm::Strip);
+        if !has_strip {
+            let id = if self
+                .alcor
+                .desktop_minimal_presets
+                .iter()
+                .any(|p| p.id == "default-strip")
+            {
+                format!("default-strip-{}", self.alcor.desktop_minimal_presets.len() + 1)
+            } else {
+                "default-strip".to_owned()
+            };
+            let mut p = self.capture_live_minimal_preset(id, String::new());
+            p.form = MinimalLayoutForm::Strip;
+            self.alcor.desktop_minimal_presets.push(p);
         }
         if !self
             .alcor
@@ -2886,15 +3044,31 @@ impl Settings {
 
     pub fn sync_active_minimal_preset_from_live(&mut self) {
         self.ensure_minimal_desktop_presets();
+        let target_form = self.alcor.desktop_minimal_form;
+        // Never overwrite a preset's `form` (Grid <-> Strip): if the active preset belongs
+        // to the other form, bind to the first preset of `target_form` before syncing live edits.
+        let active_matches_form = self
+            .alcor
+            .desktop_minimal_presets
+            .iter()
+            .any(|p| p.id == self.alcor.desktop_minimal_active_preset_id && p.form == target_form);
+        if !active_matches_form
+            && let Some(matching) = self
+                .alcor
+                .desktop_minimal_presets
+                .iter()
+                .find(|p| p.form == target_form)
+        {
+            self.alcor.desktop_minimal_active_preset_id = matching.id.clone();
+        }
         let active_id = self.alcor.desktop_minimal_active_preset_id.clone();
         let snap = self.capture_live_minimal_preset(active_id.clone(), String::new());
         if let Some(p) = self
             .alcor
             .desktop_minimal_presets
             .iter_mut()
-            .find(|p| p.id == active_id)
+            .find(|p| p.id == active_id && p.form == target_form)
         {
-            p.form = snap.form;
             p.modules = snap.modules;
             p.strip_groups = snap.strip_groups;
             p.strip_separator = snap.strip_separator;
@@ -2959,6 +3133,7 @@ impl Settings {
         &self,
         name: &str,
         default_display_name: &str,
+        form: MinimalLayoutForm,
         exclude_id: Option<&str>,
     ) -> bool {
         let needle = name.trim();
@@ -2966,7 +3141,7 @@ impl Settings {
             return false;
         }
         self.alcor.desktop_minimal_presets.iter().any(|p| {
-            if exclude_id.is_some_and(|ex| p.id == ex) {
+            if p.form != form || exclude_id.is_some_and(|ex| p.id == ex) {
                 return false;
             }
             let effective = if p.name.trim().is_empty() {
@@ -2987,7 +3162,12 @@ impl Settings {
         if trimmed.is_empty() {
             return Err("empty");
         }
-        if self.minimal_preset_name_exists(&trimmed, default_display_name, None) {
+        if self.minimal_preset_name_exists(
+            &trimmed,
+            default_display_name,
+            self.alcor.desktop_minimal_form,
+            None,
+        ) {
             return Err("duplicate");
         }
         let id = self.next_minimal_preset_id();
@@ -3007,7 +3187,16 @@ impl Settings {
         if trimmed.is_empty() {
             return Err("empty");
         }
-        if self.minimal_preset_name_exists(&trimmed, default_display_name, Some(id)) {
+        let Some(target_form) = self
+            .alcor
+            .desktop_minimal_presets
+            .iter()
+            .find(|p| p.id == id)
+            .map(|p| p.form)
+        else {
+            return Err("missing");
+        };
+        if self.minimal_preset_name_exists(&trimmed, default_display_name, target_form, Some(id)) {
             return Err("duplicate");
         }
         let Some(p) = self
@@ -3041,7 +3230,7 @@ impl Settings {
         };
         let mut candidate = format!("{base_name} {copy_suffix}");
         let mut n = 2u32;
-        while self.minimal_preset_name_exists(&candidate, default_display_name, None) {
+        while self.minimal_preset_name_exists(&candidate, default_display_name, src.form, None) {
             candidate = format!("{base_name} {copy_suffix} {n}");
             n += 1;
         }
@@ -3055,9 +3244,6 @@ impl Settings {
     }
 
     pub fn delete_minimal_preset(&mut self, id: &str) -> bool {
-        if self.alcor.desktop_minimal_presets.len() <= 1 {
-            return false;
-        }
         let Some(idx) = self
             .alcor
             .desktop_minimal_presets
@@ -3066,11 +3252,37 @@ impl Settings {
         else {
             return false;
         };
+        let target_form = self.alcor.desktop_minimal_presets[idx].form;
+        // Keep at least one Grid preset and one Strip preset at all times.
+        let same_form_count = self
+            .alcor
+            .desktop_minimal_presets
+            .iter()
+            .filter(|p| p.form == target_form)
+            .count();
+        if same_form_count <= 1 {
+            return false;
+        }
         self.alcor.desktop_minimal_presets.remove(idx);
+        let min_ref = format!("min:{id}");
+        if self.alcor.desktop_game_preset_id == id || self.alcor.desktop_game_preset_id == min_ref {
+            self.alcor.desktop_game_preset_id.clear();
+        }
+        if self.alcor.desktop_idle_preset_id == id || self.alcor.desktop_idle_preset_id == min_ref {
+            self.alcor.desktop_idle_preset_id.clear();
+        }
         if self.alcor.desktop_minimal_active_preset_id == id {
-            let next_id = self.alcor.desktop_minimal_presets[0].id.clone();
+            let next_id = self
+                .alcor
+                .desktop_minimal_presets
+                .iter()
+                .find(|p| p.form == target_form)
+                .unwrap_or(&self.alcor.desktop_minimal_presets[0])
+                .id
+                .clone();
             self.apply_minimal_desktop_preset(&next_id);
         }
+        self.ensure_auto_switch_preset_refs();
         true
     }
 
@@ -4595,5 +4807,52 @@ mod tests {
         assert_eq!(audio.alcor.replay.mic_gain_pct, 200);
         assert_eq!(audio.alcor.replay.mic_noise_gate_pct, 10);
         assert_eq!(audio.alcor.replay.mic_ducking_target_pct, 80);
+    }
+
+    #[test]
+    fn cross_mode_desktop_presets_ensure_all_three_styles_and_preserve_refs() {
+        let mut s = Settings::default();
+        s.migrate();
+        // Standard + Minimal Grid + Minimal Strip are all available out of the box.
+        assert!(!s.alcor.desktop_presets.is_empty());
+        assert!(
+            s.alcor
+                .desktop_minimal_presets
+                .iter()
+                .any(|p| p.form == MinimalLayoutForm::Grid)
+        );
+        assert!(
+            s.alcor
+                .desktop_minimal_presets
+                .iter()
+                .any(|p| p.form == MinimalLayoutForm::Strip)
+        );
+        // Selecting a Minimal Strip preset while in Standard Mode must NOT be cleared by migrate().
+        let strip_id = s
+            .alcor
+            .desktop_minimal_presets
+            .iter()
+            .find(|p| p.form == MinimalLayoutForm::Strip)
+            .unwrap()
+            .id
+            .clone();
+        s.alcor.desktop_minimal_mode = false;
+        s.alcor.desktop_game_preset_id = AlcorSettings::encode_min_preset_ref(&strip_id);
+        s.alcor.desktop_idle_preset_id = AlcorSettings::encode_std_preset_ref("default");
+        s.migrate();
+        assert_eq!(
+            s.alcor.desktop_game_preset_id,
+            AlcorSettings::encode_min_preset_ref(&strip_id)
+        );
+        assert!(matches!(
+            s.alcor
+                .resolve_desk_preset_ref(&s.alcor.desktop_game_preset_id),
+            Some(ResolvedDeskPreset::Minimal(p)) if p.form == MinimalLayoutForm::Strip
+        ));
+        assert!(matches!(
+            s.alcor
+                .resolve_desk_preset_ref(&s.alcor.desktop_idle_preset_id),
+            Some(ResolvedDeskPreset::Standard(p)) if p.id == "default"
+        ));
     }
 }

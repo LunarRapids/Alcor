@@ -211,6 +211,14 @@ impl Action {
     }
 }
 
+/// True while the machine, display, and desktop session are awake so taskbar
+/// timers and UIA polling should run; false on standby, display-off, or lock screen.
+pub(super) fn taskbar_active() -> bool {
+    alcor_core::standby::active().is_some()
+        && alcor_core::qos::is_display_on()
+        && !alcor_core::qos::is_session_locked()
+}
+
 /// The monitor's window on screen, physical pixels (left, top, right,
 /// bottom); none while it is not shown.
 static SHOWN: Mutex<Option<[i32; 4]>> = Mutex::new(None);
@@ -650,6 +658,9 @@ struct Worker {
     last_shown: Option<ShownState>,
     sought: Sought,
     touch: Option<TouchState>,
+    z_guard: super::desk::TopmostGuard,
+    paused: Option<bool>,
+    timer_ms: u32,
     failed: bool,
 }
 
@@ -835,7 +846,7 @@ unsafe extern "system" fn control_procedure(
         }
         _ if message != 0 && message == super::taskbar_created_message() => {
             // The shell restarted: its taskbar is a new window.
-            if alcor_core::standby::active().is_some() {
+            if taskbar_active() {
                 with_worker(|worker| {
                     worker.detach();
                     worker.refresh(Wake::Shell);
@@ -1229,6 +1240,54 @@ fn alive(window: HWND) -> bool {
     unsafe { IsWindow(Some(window)) }.as_bool()
 }
 
+/// Returns the first visible, overlapping non-Alcor sibling sitting in front of `window`
+/// inside `host` (`Shell_TrayWnd`), or `None` if `window` is unobstructed.
+/// Ignoring non-overlapping siblings and `AlcorMediaTaskbarWidget` prevents periodic
+/// `SetWindowPos(HWND_TOP)` churn that causes Windows hardware cursor flicker.
+unsafe fn overlapping_shell_sibling_above(host: HWND, window: HWND) -> Option<HWND> {
+    let mut my_rect = RECT::default();
+    let has_rect = unsafe { GetWindowRect(window, &mut my_rect) }.is_ok()
+        && my_rect.right > my_rect.left
+        && my_rect.bottom > my_rect.top;
+    let mut cur = unsafe { GetWindow(host, GW_CHILD) }.ok();
+    let mut steps = 0usize;
+    while let Some(child) = cur {
+        if child == window {
+            return None;
+        }
+        if child.0.is_null() || steps >= 32 {
+            break;
+        }
+        steps += 1;
+        if unsafe { IsWindowVisible(child).as_bool() } {
+            let mut cls = [0u16; 64];
+            let n = unsafe { GetClassNameW(child, &mut cls) } as usize;
+            let is_alcor = super::desk::utf16_matches_any(
+                &cls[..n],
+                &[b"AlcorTaskbarMonitor", b"AlcorMediaTaskbarWidget"],
+            );
+            if !is_alcor {
+                if !has_rect {
+                    return Some(child);
+                }
+                let mut rect = RECT::default();
+                if unsafe { GetWindowRect(child, &mut rect) }.is_ok()
+                    && rect.right > rect.left
+                    && rect.bottom > rect.top
+                    && rect.left < my_rect.right
+                    && rect.right > my_rect.left
+                    && rect.top < my_rect.bottom
+                    && rect.bottom > my_rect.top
+                {
+                    return Some(child);
+                }
+            }
+        }
+        cur = unsafe { GetWindow(child, GW_HWNDNEXT) }.ok();
+    }
+    None
+}
+
 impl Worker {
     fn new(shared: Arc<Shared>, main: HWND, test: bool) -> Self {
         Self {
@@ -1269,6 +1328,9 @@ impl Worker {
             last_shown: None,
             sought: Sought::default(),
             touch: None,
+            z_guard: super::desk::TopmostGuard::new(),
+            paused: None,
+            timer_ms: 0,
             failed: false,
         }
     }
@@ -1623,6 +1685,7 @@ impl Worker {
         self.candidate = Vec::new();
         self.image = Vec::new();
         self.placed = None;
+        self.z_guard.reset();
         self.applied_revision = None;
         self.distinct_revisions = 0;
         self.reserve_dirty_until = None;
@@ -1661,14 +1724,22 @@ impl Worker {
     }
 
     fn shown(&mut self, rect: Option<[i32; 4]>) {
-        let on = rect.and_then(|_| {
+        let on_ref = rect.and_then(|_| {
             let host = self.host.as_ref()?;
-            Some((host.wanted.clone(), host.fallback))
+            Some((host.wanted.as_str(), host.fallback))
         });
-        let next = ShownState { rect, on };
-        if self.last_shown.as_ref() == Some(&next) {
+        if let Some(prev) = self.last_shown.as_ref()
+            && prev.rect == rect
+            && prev
+                .on
+                .as_ref()
+                .map(|(w, fb)| (w.as_str(), *fb))
+                == on_ref
+        {
             return;
         }
+        let on = on_ref.map(|(w, fb)| (w.to_owned(), fb));
+        let next = ShownState { rect, on };
         let before = self.shared.publish(|| {
             *SHOWN.lock().unwrap() = next.rect;
             *ON.lock().unwrap() = next.on.clone();
@@ -1841,21 +1912,39 @@ impl Worker {
     }
 
     fn power_changed(&mut self, control: HWND) {
-        if alcor_core::standby::active().is_none() {
-            unsafe {
-                let _ = KillTimer(Some(control), TIMER);
+        let active = taskbar_active();
+        if !active {
+            let was_paused = self.paused == Some(true);
+            self.paused = Some(true);
+            if !was_paused || self.timer_ms != 0 {
+                self.timer_ms = 0;
+                unsafe {
+                    let _ = KillTimer(Some(control), TIMER);
+                }
+                self.parts.rest();
             }
-            self.parts.rest();
         } else {
-            unsafe {
-                SetTimer(Some(control), TIMER, CHECK.as_millis() as u32, None);
+            let want_ms = if alcor_core::qos::is_on_ac_power() {
+                CHECK.as_millis() as u32
+            } else {
+                2000
+            };
+            if self.timer_ms != want_ms {
+                self.timer_ms = want_ms;
+                unsafe {
+                    SetTimer(Some(control), TIMER, want_ms, None);
+                }
             }
-            self.shell_changed();
+            let was_active = self.paused == Some(false);
+            self.paused = Some(false);
+            if !was_active {
+                self.shell_changed();
+            }
         }
     }
 
     fn shell_changed(&mut self) {
-        if alcor_core::standby::active().is_none() {
+        if !taskbar_active() {
             return;
         }
         self.shell_flags.forget();
@@ -1872,7 +1961,13 @@ impl Worker {
     /// Lays the monitor out, places it and draws it as the state, the
     /// taskbar and the pointer now are.
     fn refresh(&mut self, wake: Wake) {
-        if alcor_core::standby::active().is_none() {
+        if !taskbar_active() {
+            return;
+        }
+        if wake == Wake::Timer
+            && !self.test
+            && alcor_core::qos::is_fullscreen_on_monitor(super::taskbar_monitor_hmon())
+        {
             return;
         }
         let now = Instant::now();
@@ -1918,18 +2013,30 @@ impl Worker {
                         .is_some_and(|painter| painter.locale_tag == locale_tag)
                     && !self.image.is_empty()
                 {
-                    let on_top = unsafe { GetWindow(host_hwnd, GW_CHILD) }.ok() == Some(window);
-                    if !on_top && let Some((x, y, width, height)) = self.placed {
+                    self.z_guard.prune_unbeatable(|raw| {
+                        let h = HWND(raw as *mut _);
+                        unsafe { IsWindow(Some(h)).as_bool() && IsWindowVisible(h).as_bool() }
+                    });
+                    let blocker = unsafe { overlapping_shell_sibling_above(host_hwnd, window) };
+                    let need_raise = blocker.is_some_and(|b| {
+                        let raw = b.0 as isize;
+                        !self.z_guard.is_unbeatable(raw)
+                            && !self.z_guard.in_ping_pong_cooldown(raw, now)
+                    });
+                    if need_raise && let Some(b) = blocker {
+                        let mut flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+                        if !unsafe { IsWindowVisible(window).as_bool() } {
+                            flags |= SWP_SHOWWINDOW;
+                        }
                         unsafe {
-                            let _ = SetWindowPos(
-                                window,
-                                Some(HWND_TOP),
-                                x,
-                                y,
-                                width,
-                                height,
-                                SWP_NOACTIVATE | SWP_SHOWWINDOW,
-                            );
+                            let _ = SetWindowPos(window, Some(HWND_TOP), 0, 0, 0, 0, flags);
+                        }
+                        let raw = b.0 as isize;
+                        if unsafe { overlapping_shell_sibling_above(host_hwnd, window) } == Some(b)
+                        {
+                            self.z_guard.mark_unbeatable(raw);
+                        } else {
+                            self.z_guard.record_success(raw, now);
                         }
                     }
                     self.shown(self.readings_rect(window));
@@ -2158,7 +2265,19 @@ impl Worker {
             None => (at, 0, layout.width, layout.height),
         };
         let placed = (x, y, width, height);
-        let on_top = unsafe { GetWindow(host, GW_CHILD) }.ok() == Some(window);
+        let geom_changed = self.placed != Some(placed);
+        if geom_changed {
+            self.z_guard.reset();
+        }
+        self.z_guard.prune_unbeatable(|raw| {
+            let h = HWND(raw as *mut _);
+            unsafe { IsWindow(Some(h)).as_bool() && IsWindowVisible(h).as_bool() }
+        });
+        let blocker = unsafe { overlapping_shell_sibling_above(host, window) };
+        let need_raise = blocker.is_some_and(|b| {
+            let raw = b.0 as isize;
+            !self.z_guard.is_unbeatable(raw) && !self.z_guard.in_ping_pong_cooldown(raw, now)
+        });
         let moved = self.band != band;
         self.band = band;
         let changed = layout != self.layout || self.image.is_empty() || moved;
@@ -2168,31 +2287,42 @@ impl Worker {
                 .publish(|| *SPOTS.lock().unwrap() = self.layout.spots.clone());
         }
         let mut drawn = false;
-        if self.placed != Some(placed) || !on_top {
+        let visible_now = unsafe { IsWindowVisible(window).as_bool() };
+        if geom_changed || need_raise || !visible_now {
             // The room coming or going moves the window and changes its
             // image at once, in one update: moved first, the window would
             // show its old image where it went for a moment. A child
             // window's place is in its taskbar's pixels, as for
             // `SetWindowPos`.
-            let carried = moved && self.draw_at(window, scale, Some(POINT { x, y }));
+            let carried = geom_changed && moved && self.draw_at(window, scale, Some(POINT { x, y }));
             drawn = carried;
-            let flags = if carried {
-                SWP_NOMOVE | SWP_NOSIZE
+            let mut flags = SWP_NOACTIVATE;
+            if !visible_now {
+                flags |= SWP_SHOWWINDOW;
+            }
+            if carried || !geom_changed {
+                flags |= SWP_NOMOVE | SWP_NOSIZE;
+            }
+            let z_after = if need_raise || !visible_now {
+                Some(HWND_TOP)
             } else {
-                SET_WINDOW_POS_FLAGS(0)
+                flags |= SWP_NOZORDER;
+                None
             };
             unsafe {
-                let _ = SetWindowPos(
-                    window,
-                    Some(HWND_TOP),
-                    x,
-                    y,
-                    width,
-                    height,
-                    SWP_NOACTIVATE | SWP_SHOWWINDOW | flags,
-                );
+                let _ = SetWindowPos(window, z_after, x, y, width, height, flags);
             }
             self.placed = Some(placed);
+            if let Some(b) = blocker
+                && (geom_changed || need_raise)
+            {
+                let raw = b.0 as isize;
+                if unsafe { overlapping_shell_sibling_above(host, window) } == Some(b) {
+                    self.z_guard.mark_unbeatable(raw);
+                } else {
+                    self.z_guard.record_success(raw, now);
+                }
+            }
         }
         pass_pointer(window, tucked_away(host, bar));
         // Turning the cards on or off under the pointer changes nothing but

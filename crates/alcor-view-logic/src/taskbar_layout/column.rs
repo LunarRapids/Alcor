@@ -52,7 +52,7 @@ pub fn lay_out_column(
     let layout = Layout {
         width,
         font: font_size(scale),
-        opacity: look.opacity.clamp(60, 100),
+        opacity: look.opacity.min(100),
         vertical: true,
         ..Layout::default()
     };
@@ -733,7 +733,10 @@ impl<F: Fonts> Column<'_, F> {
     /// and a little above and below, no further than halfway to the next
     /// reading.
     fn light_text(&mut self, group: &Group, top: i32) {
-        let around = self.px(4.).min(self.between.least() / 2);
+        let around = self
+            .px(4.)
+            .min((self.between.least() / 2 - 1).max(0))
+            .min(self.between.margin_to_mark());
         let side = match self.look.plate(group) {
             BarPlate::None => 0,
             _ => self.px(3.),
@@ -1020,9 +1023,9 @@ mod tests {
                 0
             );
         }
-        // Labels: CPU ends at 6 + 31, and with its padding takes 43.
-        let one = lay_out_in(&groups, 48, 1., look(Style::Labels), &Scaled, None, 43);
-        assert_eq!((one.height, one.runs.len()), (43, 3));
+        // Labels: CPU ends at 7 + 31, and with its edge padding takes 45.
+        let one = lay_out_in(&groups, 48, 1., look(Style::Labels), &Scaled, None, 45);
+        assert_eq!((one.height, one.runs.len()), (45, 3));
     }
 
     #[test]
@@ -1051,7 +1054,7 @@ mod tests {
         }
         // Room for CPU alone: it shows without the mark, which would leave
         // room for none.
-        let one = lay_out_in(&groups, 48, 1., look(Style::Labels), &Scaled, None, 43);
+        let one = lay_out_in(&groups, 48, 1., look(Style::Labels), &Scaled, None, 45);
         assert_eq!(one.cut, ["RAM", "network"]);
         assert_eq!(one.more, None);
         // Room for none: every reading is cut.
@@ -1258,15 +1261,15 @@ mod tests {
         assert!(figure.baseline > name.baseline);
         assert_eq!(right(run(&layout, "%")), (48 + 31) / 2);
         assert_eq!(figure.size, 14);
-        // Lines of 14 and 17 px, 6 px from the top, 3 apart.
-        assert_eq!(name.baseline, 6 + 11);
-        assert_eq!(run(&layout, "RAM").baseline, 6 + 14 + 17 + 3 + 11);
+        // Lines of 14 and 17 px, 7 px from the top, 5 apart (4 within a pair).
+        assert_eq!(name.baseline, 7 + 11);
+        assert_eq!(run(&layout, "RAM").baseline, 7 + 14 + 17 + 5 + 11);
         // Every run inside the column, 4 px from its edges.
         for run in &layout.runs {
             assert!(run.x >= 4 && right(run) <= 44, "{run:?}");
         }
         // Six lines and the pair's 3 px apart: two readings, two rates.
-        assert_eq!(layout.height, 6 + 4 * (14 + 17) + 3 + 3 + 3 + 6);
+        assert_eq!(layout.height, 7 + 4 * (14 + 17) + 5 + 5 + 3 + 7);
     }
 
     #[test]
@@ -1357,7 +1360,7 @@ mod tests {
         let curves = lay_out_column(&groups, 48, 1., Style::Curves, &Scaled, None);
         assert_eq!(curves.tiles.len(), 3);
         for pair in curves.tiles.windows(2) {
-            assert_eq!(pair[1].rect[1] - pair[0].rect[3], 2);
+            assert_eq!(pair[1].rect[1] - pair[0].rect[3], 4);
         }
         let tile = &curves.tiles[0];
         assert_eq!((tile.rect[0], tile.rect[2]), (3, 45));
@@ -1370,7 +1373,7 @@ mod tests {
                 .filter(|run| run.baseline < tile.rect[3])
                 .all(|run| run.baseline <= tile.curve[1])
         );
-        assert_eq!(curves.height, curves.tiles[2].rect[3] + 4);
+        assert_eq!(curves.height, curves.tiles[2].rect[3] + 5);
         let capsules = lay_out_column(&groups, 48, 1., Style::Capsules, &Scaled, None);
         assert_eq!(capsules.pills.len(), 3);
         // A dot before a reading's name, none for rates.
@@ -1427,8 +1430,8 @@ mod tests {
         assert_eq!((name.size, figure.size), (12, 14));
         assert!(unit.baseline > figure.baseline && figure.baseline > name.baseline);
         assert_eq!((unit.x, unit.shade), ((48 - 19) / 2, Shade::Unit));
-        // Lines of 14, 17 and 13 px.
-        assert_eq!(layout.height, 6 + 14 + 17 + 13 + 6);
+        // Lines of 14, 17 and 13 px, with 7 px vertical edge padding.
+        assert_eq!(layout.height, 7 + 14 + 17 + 13 + 7);
     }
 
     #[test]

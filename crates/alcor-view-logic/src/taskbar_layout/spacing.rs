@@ -15,31 +15,31 @@ type Widths = [f32; 3];
 fn widths(style: Style, gap: Gap, vertical: bool) -> Option<Widths> {
     let text = matches!(style, Style::Labels | Style::Graphs);
     Some(match (gap, vertical) {
-        (Gap::Edge, false) if text => [1., 2., 6.],
-        (Gap::Edge, false) => [3., 5., 8.],
-        (Gap::Groups, false) if text || style == Style::Figures => [1., 3., 10.],
-        (Gap::Within, false) if text || style == Style::Figures => [1., 3., 6.],
-        (Gap::Groups, false) => [1., 2., 6.],
-        (Gap::Within, false) => [1., 2., 4.],
+        (Gap::Edge, false) if text => [3., 8., 14.],
+        (Gap::Edge, false) => [4., 8., 14.],
+        (Gap::Groups, false) if text || style == Style::Figures => [4., 12., 20.],
+        (Gap::Within, false) if text || style == Style::Figures => [3., 8., 14.],
+        (Gap::Groups, false) => [2., 6., 12.],
+        (Gap::Within, false) => [2., 5., 10.],
         (Gap::Name, false) => match style {
-            Style::Labels | Style::Graphs => [1., 2., 4.],
-            Style::Curves => [3., 5., 8.],
-            Style::Capsules => [2.5, 4., 6.],
-            Style::Figures => [2., 4., 6.],
+            Style::Labels | Style::Graphs => [3., 7., 12.],
+            Style::Curves => [3., 6., 10.],
+            Style::Capsules => [3., 5., 9.],
+            Style::Figures => [3., 6., 10.],
         },
-        (Gap::Unit, false) if text => [0., 1., 2.],
-        (Gap::Rows, false) if text || style == Style::Figures => [ROWS, ROWS, 6.],
-        (Gap::Edge, true) if matches!(style, Style::Labels | Style::Figures) => [2., 6., 10.],
-        (Gap::Edge, true) => [2., 4., 7.],
+        (Gap::Unit, false) if text => [0., 1., 3.],
+        (Gap::Rows, false) if text || style == Style::Figures => [3., ROWS, 8.],
+        (Gap::Edge, true) if matches!(style, Style::Labels | Style::Figures) => [3., 7., 12.],
+        (Gap::Edge, true) => [3., 5., 9.],
         (Gap::Groups, true) => match style {
-            Style::Labels => [1., 3., 8.],
-            Style::Figures => [2., 4., 10.],
-            _ => [1., 2., 6.],
+            Style::Labels => [2., 5., 10.],
+            Style::Figures => [3., 6., 12.],
+            _ => [2., 4., 8.],
         },
         (Gap::Within, true) => match style {
-            Style::Labels => [1., 3., 5.],
-            Style::Figures => [2., 4., 6.],
-            _ => [1., 2., 4.],
+            Style::Labels => [2., 4., 7.],
+            Style::Figures => [2., 5., 8.],
+            _ => [2., 3., 6.],
         },
         _ => return None,
     })
@@ -104,7 +104,9 @@ impl Look {
     pub(super) fn rows_gap(self) -> Option<f32> {
         match (self.gaps.get(Gap::Rows), self.density) {
             (Some(width), _) => Some(f32::from(width)),
-            (None, Density::Loose) => widths(self.style, Gap::Rows, false).map(|w| self.dense(w)),
+            (None, Density::Compact | Density::Loose) => {
+                widths(self.style, Gap::Rows, false).map(|w| self.dense(w))
+            }
             _ => None,
         }
     }
@@ -205,6 +207,15 @@ impl Between {
     /// The narrower of the two.
     pub fn least(self) -> i32 {
         self.groups.min(self.within)
+    }
+
+    /// Free room between an item edge and a group separator mark, if any.
+    pub fn margin_to_mark(self) -> i32 {
+        if self.thick > 0 {
+            ((self.groups - self.thick) / 2).max(0)
+        } else {
+            self.groups / 2
+        }
     }
 
     /// Where what stands between two devices lies along the taskbar in the

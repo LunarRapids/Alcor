@@ -757,43 +757,46 @@ pub(crate) fn show(
     y: i32,
     width: i32,
     height: i32,
+    backdrop_override: Option<(bool, bool)>,
 ) {
     let hwnd = window.0;
     LOCKED.store(monitor.locked, Ordering::Relaxed);
     CLICK_THROUGH.store(monitor.click_through, Ordering::Relaxed);
     let alpha = 255u8;
-    let (backdrop_is_dark, pure_transparent) = RUNTIME
-        .host
-        .get()
-        .map(|app| {
-            let s = app.settings().get();
-            let (theme_str, transparent) = if s.alcor.desktop_minimal_mode {
-                let ov = super::alcor_runtime::runtime_desk_preset_override()
-                    .and_then(|id| s.alcor.desktop_minimal_presets.iter().find(|p| p.id == id));
-                (
-                    ov.map(|p| p.bg_theme.as_str())
-                        .unwrap_or(s.alcor.desktop_minimal_bg_theme.as_str()),
-                    ov.map(|p| p.transparent)
-                        .unwrap_or(s.alcor.desktop_minimal_transparent),
-                )
-            } else {
-                let ov = super::alcor_runtime::runtime_desk_preset_override()
-                    .and_then(|id| s.alcor.desktop_presets.iter().find(|p| p.id == id));
-                (
-                    ov.map(|p| p.bg_theme.as_str())
-                        .unwrap_or(s.alcor.desktop_bg_theme.as_str()),
-                    ov.map(|p| p.transparent)
-                        .unwrap_or(s.alcor.desktop_transparent),
-                )
-            };
-            let dark = match theme_str {
-                "dark" => true,
-                "light" => false,
-                _ => super::dark(s.theme),
-            };
-            (dark, transparent)
-        })
-        .unwrap_or((true, false));
+    let (backdrop_is_dark, pure_transparent) = backdrop_override.unwrap_or_else(|| {
+        RUNTIME
+            .host
+            .get()
+            .map(|app| {
+                app.settings().with(|s| {
+                    let resolved_ov = super::alcor_runtime::runtime_desk_preset_override()
+                        .and_then(|id| s.alcor.resolve_desk_preset_ref(&id));
+                    let (theme_str, transparent) = match resolved_ov {
+                        Some(crate::settings::ResolvedDeskPreset::Standard(p)) => {
+                            (p.bg_theme.as_str(), p.transparent)
+                        }
+                        Some(crate::settings::ResolvedDeskPreset::Minimal(p)) => {
+                            (p.bg_theme.as_str(), p.transparent)
+                        }
+                        None if s.alcor.desktop_minimal_mode => (
+                            s.alcor.desktop_minimal_bg_theme.as_str(),
+                            s.alcor.desktop_minimal_transparent,
+                        ),
+                        None => (
+                            s.alcor.desktop_bg_theme.as_str(),
+                            s.alcor.desktop_transparent,
+                        ),
+                    };
+                    let dark = match theme_str {
+                        "dark" => true,
+                        "light" => false,
+                        _ => super::dark(s.theme),
+                    };
+                    (dark, transparent)
+                })
+            })
+            .unwrap_or((true, false))
+    });
     unsafe {
         use windows::Win32::Graphics::Dwm::{
             DWM_BB_ENABLE, DWM_BLURBEHIND, DWM_SYSTEMBACKDROP_TYPE, DWM_WINDOW_CORNER_PREFERENCE,
@@ -947,9 +950,16 @@ pub(crate) fn show(
         if style_changed {
             flags |= SWP_FRAMECHANGED;
         }
+        let need_z_change = !already_visible || test || !z_same;
+        let insert_after = if need_z_change {
+            Some(if test { HWND_BOTTOM } else { HWND_TOPMOST })
+        } else {
+            flags |= SWP_NOZORDER;
+            None
+        };
         let _ = SetWindowPos(
             hwnd,
-            Some(if test { HWND_BOTTOM } else { HWND_TOPMOST }),
+            insert_after,
             target_x,
             target_y,
             target_w,
@@ -1035,6 +1045,8 @@ unsafe fn find_overlapping_blocker_above(hwnd: HWND) -> Option<HWND> {
                             b"AlcorMediaTaskbarWidget",
                             b"AlcorTaskbarMonitor",
                             b"AlcorWindowPickerOverlay",
+                            b"Shell_TrayWnd",
+                            b"Shell_SecondaryTrayWnd",
                             b"#32768",
                             b"tooltips_class32",
                             b"XamlExplorerHostIslandWindow",

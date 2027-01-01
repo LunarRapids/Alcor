@@ -84,10 +84,10 @@ impl Look {
         }
         self.dense(match (self.plate(group), vertical) {
             (BarPlate::None, _) => return 0.,
-            (BarPlate::Card, false) => [4., 6., 9.],
-            (BarPlate::Capsule, false) => [8., 11., 14.],
-            (BarPlate::Card, true) => [2., 4., 6.],
-            (BarPlate::Capsule, true) => [5., 8., 10.],
+            (BarPlate::Card, false) => [5., 9., 14.],
+            (BarPlate::Capsule, false) => [8., 12., 16.],
+            (BarPlate::Card, true) => [3., 5., 8.],
+            (BarPlate::Capsule, true) => [5., 8., 11.],
         })
     }
 }

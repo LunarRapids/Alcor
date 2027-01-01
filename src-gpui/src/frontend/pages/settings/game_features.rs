@@ -52,6 +52,7 @@ impl Desktop {
             label("settings.gameFeatures.modeHere"),
             label("settings.gameFeatures.modeAll"),
             label("settings.gameRules.title"),
+            label("components.alcor.presets.autoOpenTitle"),
             label("components.alcor.presets.autoSwitchTitle"),
             label("components.alcor.desk.fpsIdleTitle"),
             label("components.alcor.rtss.title"),
@@ -271,24 +272,58 @@ impl Desktop {
                 }))
                 .into_any_element();
 
-            // 2. Auto switch desktop preset on game
-            let is_minimal = alcor.desktop_minimal_mode;
+            // 2. Auto-open Desktop Monitor on game + Auto-switch Desktop Monitor preset (cross-mode)
+            let auto_open_on = alcor.desktop_auto_open_with_game;
+            let auto_open_toggle = self.toggle(
+                "gf-auto-open-desk",
+                label("components.alcor.presets.autoOpenTitle"),
+                auto_open_on,
+                dis,
+                move |this, v, window, cx| {
+                    this.send_alcor_update(
+                        move |a| {
+                            a.desktop_auto_open_with_game = v;
+                        },
+                        window,
+                        cx,
+                    );
+                },
+                window,
+                cx,
+            );
+
+            let default_preset_lbl = label("components.alcor.presets.defaultName");
+            let std_badge = label("components.alcor.minimal.badgeStandard");
+            let grid_badge = label("components.alcor.minimal.badgeGrid");
+            let strip_badge = label("components.alcor.minimal.badgeStrip");
             let mut preset_ids: Vec<String> = Vec::new();
             let mut preset_labels: Vec<String> = Vec::new();
-            if is_minimal {
-                for pr in &alcor.desktop_minimal_presets {
-                    preset_ids.push(pr.id.clone());
-                    preset_labels.push(pr.name.clone());
-                }
+            let std_list = if alcor.desktop_presets.is_empty() {
+                vec![crate::settings::DeskPreset::default()]
             } else {
-                for pr in &alcor.desktop_presets {
-                    preset_ids.push(pr.id.clone());
-                    preset_labels.push(pr.name.clone());
-                }
+                alcor.desktop_presets.clone()
+            };
+            for pr in &std_list {
+                let base = if pr.name.trim().is_empty() {
+                    default_preset_lbl.clone()
+                } else {
+                    pr.name.clone()
+                };
+                preset_ids.push(crate::settings::AlcorSettings::encode_std_preset_ref(&pr.id));
+                preset_labels.push(format!("[{std_badge}] {base}"));
             }
-            if preset_ids.is_empty() {
-                preset_ids.push("default".to_owned());
-                preset_labels.push(label("components.alcor.presets.defaultName"));
+            for pr in &alcor.desktop_minimal_presets {
+                let base = if pr.name.trim().is_empty() {
+                    default_preset_lbl.clone()
+                } else {
+                    pr.name.clone()
+                };
+                let form_tag = match pr.form {
+                    crate::settings::MinimalLayoutForm::Grid => &grid_badge,
+                    crate::settings::MinimalLayoutForm::Strip => &strip_badge,
+                };
+                preset_ids.push(crate::settings::AlcorSettings::encode_min_preset_ref(&pr.id));
+                preset_labels.push(format!("[{form_tag}] {base}"));
             }
             let auto_sw_on = alcor.desktop_auto_switch_preset;
             let auto_sw_toggle = self.toggle(
@@ -300,11 +335,7 @@ impl Desktop {
                     this.send_alcor_update(
                         move |a| {
                             a.desktop_auto_switch_preset = v;
-                            let cur = if a.desktop_minimal_mode {
-                                a.desktop_minimal_active_preset_id.clone()
-                            } else {
-                                a.desktop_active_preset_id.clone()
-                            };
+                            let cur = a.current_desk_preset_ref();
                             if v && a.desktop_game_preset_id.is_empty() {
                                 a.desktop_game_preset_id = cur.clone();
                             }
@@ -322,7 +353,7 @@ impl Desktop {
             let game_pid_cb = preset_ids.clone();
             let game_sel = preset_ids
                 .iter()
-                .position(|id| *id == alcor.desktop_game_preset_id)
+                .position(|cand| alcor.matches_desk_preset_ref(&alcor.desktop_game_preset_id, cand))
                 .or(Some(0));
             let game_preset_sel = self.select(
                 "gf-game-preset-sel",
@@ -340,7 +371,7 @@ impl Desktop {
             let idle_pid_cb = preset_ids.clone();
             let idle_sel = preset_ids
                 .iter()
-                .position(|id| *id == alcor.desktop_idle_preset_id)
+                .position(|cand| alcor.matches_desk_preset_ref(&alcor.desktop_idle_preset_id, cand))
                 .or(Some(0));
             let idle_preset_sel = self.select(
                 "gf-idle-preset-sel",
@@ -512,6 +543,14 @@ impl Desktop {
                     label("settings.gameRules.title"),
                     label("settings.gameRules.desc"),
                     rules_btn,
+                ))
+                .child(row(
+                    true,
+                    false,
+                    label("components.sections.desktop"),
+                    label("components.alcor.presets.autoOpenTitle"),
+                    label("components.alcor.presets.autoOpenDesc"),
+                    auto_open_toggle,
                 ))
                 .child(row(
                     true,

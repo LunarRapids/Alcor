@@ -683,7 +683,9 @@ impl DeskMonitor {
         self.extras = extras;
         if mode_switched {
             // Standard, Minimal Grid, and Minimal Strip each remember their own independent
-            // position/anchor: never inherit the previous mode's live HWND coordinates.
+            // position/anchor: hide first so the window never flashes 1 frame at the old size/backdrop
+            // before `place()` reveals it atomically at the new anchored corner.
+            crate::shell::desk::hide(self.hwnd);
             self.placed = None;
             cx.notify();
         } else {
@@ -762,7 +764,20 @@ impl DeskMonitor {
             tall,
             (MARGIN * scale).round() as i32,
         );
-        crate::shell::desk::show(self.hwnd, &self.settings, x, y, wide, tall);
+        let backdrop_is_dark = match self.extras.bg_theme.as_str() {
+            "dark" => true,
+            "light" => false,
+            _ => Palette::current(cx).dark,
+        };
+        crate::shell::desk::show(
+            self.hwnd,
+            &self.settings,
+            x,
+            y,
+            wide,
+            tall,
+            Some((backdrop_is_dark, self.extras.pure_transparent)),
+        );
         self.placed = Some((width, height, scale));
         crate::shell::set_desktop_monitor_shown(true);
         window.bounds_changed(cx);
@@ -1016,6 +1031,7 @@ impl Desktop {
         use alcor_core::qos::{
             BG_DRAIN_ALERT, BG_FAULT_TRACE, BG_HW_ALERT, BG_STUTTER_TRACE, BG_TELEMETRY_SHM,
             HW_ALL, HW_BATTERIES, HW_CPU_COUNTERS, HW_DISKS, HW_GPUS, HW_KERNEL_SENSORS, HW_NICS,
+            HW_NPUS,
         };
         let mut mask = 0u8;
         let desk = &self.held.settings.desktop_monitor;
@@ -1033,7 +1049,8 @@ impl Desktop {
                     mask |= HW_KERNEL_SENSORS
                 }
                 Metric::CpuClock | Metric::CpuPower => mask |= HW_CPU_COUNTERS | HW_KERNEL_SENSORS,
-                Metric::Gpu | Metric::GpuMemory | Metric::Npu => mask |= HW_GPUS,
+                Metric::Gpu | Metric::GpuMemory => mask |= HW_GPUS,
+                Metric::Npu => mask |= HW_NPUS,
                 Metric::GpuTemperature
                 | Metric::GpuHotspot
                 | Metric::GpuMemoryTemperature
@@ -1048,7 +1065,10 @@ impl Desktop {
                     mask |= HW_BATTERIES
                 }
             };
-            if desk.enabled {
+            let desk_active = desk.enabled
+                || crate::shell::alcor_runtime::is_game_auto_open_desk_active()
+                || crate::shell::alcor_runtime::is_hold_peek_active();
+            if desk_active {
                 for reading in self.desk_effective_readings(&desk.metrics) {
                     add(reading.metric);
                 }
@@ -1119,14 +1139,20 @@ impl Desktop {
         desktop.layout = DeskLayout::Panel;
         let alcor_pre = &self.held.settings.alcor;
         let designer_draft = self.monitors.desk_designer.as_ref();
-        let is_minimal = designer_draft
-            .map(|ds| ds.minimal_mode)
-            .unwrap_or(alcor_pre.desktop_minimal_mode);
-        let min_ov = if is_minimal && designer_draft.is_none() {
+        let resolved_ov = if designer_draft.is_none() {
             crate::shell::alcor_runtime::runtime_desk_preset_override()
-                .and_then(|id| alcor_pre.desktop_minimal_presets.iter().find(|p| p.id == id))
+                .and_then(|id| alcor_pre.resolve_desk_preset_ref(&id))
         } else {
             None
+        };
+        let (is_minimal, std_ov, min_ov) = if let Some(ds) = designer_draft {
+            (ds.minimal_mode, None, None)
+        } else {
+            match resolved_ov {
+                Some(crate::settings::ResolvedDeskPreset::Standard(p)) => (false, Some(p), None),
+                Some(crate::settings::ResolvedDeskPreset::Minimal(p)) => (true, None, Some(p)),
+                None => (alcor_pre.desktop_minimal_mode, None, None),
+            }
         };
         let eff_min_form = designer_draft
             .map(|ds| ds.minimal_form)
@@ -1142,6 +1168,7 @@ impl Desktop {
             .unwrap_or(alcor_pre.desktop_minimal_strip_groups.as_slice());
         let eff_std_modules = designer_draft
             .map(|ds| ds.modules.as_slice())
+            .or_else(|| std_ov.map(|p| p.modules.as_slice()))
             .unwrap_or(alcor_pre.desktop_modules.as_slice());
         if let Some(ds) = designer_draft {
             desktop.metrics = ds.draft_metrics.clone();
@@ -1201,8 +1228,16 @@ impl Desktop {
                 || rtss_wants
         };
         let hold_peek = crate::shell::alcor_runtime::is_hold_peek_active();
-        let wanted = (desktop.enabled || hold_peek) && has_content;
+        let game_auto_open = crate::shell::alcor_runtime::is_game_auto_open_desk_active();
+        let wanted = (desktop.enabled || hold_peek || game_auto_open) && has_content;
+        let was_active = alcor_core::qos::is_gamebar_active();
         alcor_core::qos::set_gamebar_active(wanted);
+        if !was_active && wanted {
+            // Wake the background sampler immediately even for CPU/RAM/FPS-only presets
+            // whose hardware bitmask is 0 so an auto-opened or peeked HUD never stalls
+            // waiting on the 600 s tray idle timer.
+            self.host.app().sampler.send(crate::sampler::Control::Refresh);
+        }
         if !wanted {
             if let Some(Open { window, .. }) = self.monitors.desk.take() {
                 stop_desk_fps_capture();
@@ -1232,22 +1267,23 @@ impl Desktop {
                     .any(|g| g.cat.eq_ignore_ascii_case("fps") && !g.metrics.is_empty()),
             }
         } else {
-            let runtime_mods = if designer_draft.is_some() {
-                eff_std_modules
-            } else {
-                crate::shell::alcor_runtime::runtime_desk_preset_override()
-                    .and_then(|id| alcor_cfg.desktop_presets.iter().find(|p| p.id == id))
-                    .map(|p| p.modules.as_slice())
-                    .unwrap_or(alcor_cfg.desktop_modules.as_slice())
-            };
-            runtime_mods.iter().any(desk::is_fps_only_module)
+            eff_std_modules.iter().any(desk::is_fps_only_module)
         };
         let want_fps = wanted
             && alcor_cfg.game_features_enabled
             && (modules_need_fps || show_fps_pre || show_low_fps_pre || rtss_wants);
+        let rtss_enabled = alcor_cfg.rtss.enabled;
+        let need_curves = !is_minimal
+            && eff_std_modules
+                .iter()
+                .any(|m| matches!(m.kind, crate::settings::DeskModuleKind::Curve { .. }));
         let effective_readings = self.desk_effective_readings(&desktop.metrics);
         let gauges = self.monitor_gauges(&effective_readings);
-        let (curves, y_max_labels) = self.desk_curves_and_peaks(&gauges);
+        let (curves, y_max_labels) = if need_curves {
+            self.desk_curves_and_peaks(&gauges)
+        } else {
+            (Vec::new(), Vec::new())
+        };
         let mut extras = self.build_xbox_extras(false);
         extras.y_max_labels = y_max_labels;
         desktop.opacity = extras.opacity;
@@ -1263,12 +1299,15 @@ impl Desktop {
                 });
             }
             None => {
-                if want_fps {
+                let dc_fps_asleep = alcor_core::qos::dc_sleep_fps_monitor_active();
+                let rtss_live = rtss_enabled && crate::shell::alcor_rtss::is_connected_fast();
+                if want_fps && !dc_fps_asleep && !rtss_live {
                     let fg_pid = alcor_service::resolve_foreground_game_pid();
                     if fg_pid != 0 {
                         DESK_FPS_REQUESTED.store(true, std::sync::atomic::Ordering::Release);
                         DESK_ETW_IDLE_PAUSED.store(false, std::sync::atomic::Ordering::Release);
                         std::thread::spawn(move || {
+                            alcor_core::qos::apply_background_eco_qos();
                             let _ = alcor_service::request_fps_control(true, Some(fg_pid));
                         });
                     }
@@ -1320,14 +1359,20 @@ impl Desktop {
             }
         };
         let designer_draft = self.monitors.desk_designer.as_ref();
-        let eff_minimal = designer_draft
-            .map(|ds| ds.minimal_mode)
-            .unwrap_or(alcor.desktop_minimal_mode);
-        let min_ov = if eff_minimal && designer_draft.is_none() {
+        let resolved_ov = if designer_draft.is_none() {
             crate::shell::alcor_runtime::runtime_desk_preset_override()
-                .and_then(|id| alcor.desktop_minimal_presets.iter().find(|p| p.id == id))
+                .and_then(|id| alcor.resolve_desk_preset_ref(&id))
         } else {
             None
+        };
+        let (eff_minimal, std_ov, min_ov) = if let Some(ds) = designer_draft {
+            (ds.minimal_mode, None, None)
+        } else {
+            match resolved_ov {
+                Some(crate::settings::ResolvedDeskPreset::Standard(p)) => (false, Some(p), None),
+                Some(crate::settings::ResolvedDeskPreset::Minimal(p)) => (true, None, Some(p)),
+                None => (alcor.desktop_minimal_mode, None, None),
+            }
         };
         let eff_min_form = designer_draft
             .map(|ds| ds.minimal_form)
@@ -1364,8 +1409,7 @@ impl Desktop {
                 .map(|p| p.modules.as_slice())
                 .unwrap_or(alcor.desktop_minimal_modules.as_slice())
         } else {
-            crate::shell::alcor_runtime::runtime_desk_preset_override()
-                .and_then(|id| alcor.desktop_presets.iter().find(|p| p.id == id))
+            std_ov
                 .map(|p| p.modules.as_slice())
                 .unwrap_or(alcor.desktop_modules.as_slice())
         };
@@ -1606,13 +1650,14 @@ impl Desktop {
     fn build_xbox_extras(&self, poll_live_fps: bool) -> XboxExtras {
         let alcor_cfg = &self.held.settings.alcor;
         let rtss_cfg = &alcor_cfg.rtss;
-        let min_ov_top = if alcor_cfg.desktop_minimal_mode {
-            crate::shell::alcor_runtime::runtime_desk_preset_override()
-                .and_then(|id| alcor_cfg.desktop_minimal_presets.iter().find(|p| p.id == id))
-        } else {
-            None
+        let resolved_ov_top = crate::shell::alcor_runtime::runtime_desk_preset_override()
+            .and_then(|id| alcor_cfg.resolve_desk_preset_ref(&id));
+        let (eff_min_top, std_ov_top, min_ov_top) = match resolved_ov_top {
+            Some(crate::settings::ResolvedDeskPreset::Standard(p)) => (false, Some(p), None),
+            Some(crate::settings::ResolvedDeskPreset::Minimal(p)) => (true, None, Some(p)),
+            None => (alcor_cfg.desktop_minimal_mode, None, None),
         };
-        let modules_need_fps = if alcor_cfg.desktop_minimal_mode {
+        let modules_need_fps = if eff_min_top {
             let eff_form = min_ov_top
                 .map(|p| p.form)
                 .unwrap_or(alcor_cfg.desktop_minimal_form);
@@ -1629,8 +1674,7 @@ impl Desktop {
                     .any(|g| g.cat.eq_ignore_ascii_case("fps") && !g.metrics.is_empty()),
             }
         } else {
-            let runtime_mods = crate::shell::alcor_runtime::runtime_desk_preset_override()
-                .and_then(|id| alcor_cfg.desktop_presets.iter().find(|p| p.id == id))
+            let runtime_mods = std_ov_top
                 .map(|p| p.modules.as_slice())
                 .unwrap_or(alcor_cfg.desktop_modules.as_slice());
             runtime_mods.iter().any(desk::is_fps_only_module)
@@ -2008,20 +2052,20 @@ impl Desktop {
 
         let alcor = &self.held.settings.alcor;
         let designer_draft = self.monitors.desk_designer.as_ref();
-        let is_minimal = designer_draft
-            .map(|ds| ds.minimal_mode)
-            .unwrap_or(alcor.desktop_minimal_mode);
-        let min_override = if is_minimal && designer_draft.is_none() {
+        let resolved_ov = if designer_draft.is_none() {
             crate::shell::alcor_runtime::runtime_desk_preset_override()
-                .and_then(|id| alcor.desktop_minimal_presets.iter().find(|p| p.id == id))
+                .and_then(|id| alcor.resolve_desk_preset_ref(&id))
         } else {
             None
         };
-        let runtime_override = if is_minimal || designer_draft.is_some() {
-            None
+        let (is_minimal, runtime_override, min_override) = if let Some(ds) = designer_draft {
+            (ds.minimal_mode, None, None)
         } else {
-            crate::shell::alcor_runtime::runtime_desk_preset_override()
-                .and_then(|id| alcor.desktop_presets.iter().find(|p| p.id == id))
+            match resolved_ov {
+                Some(crate::settings::ResolvedDeskPreset::Standard(p)) => (false, Some(p), None),
+                Some(crate::settings::ResolvedDeskPreset::Minimal(p)) => (true, None, Some(p)),
+                None => (alcor.desktop_minimal_mode, None, None),
+            }
         };
         let active_raw_modules: &[crate::settings::DeskModule] = if let Some(ds) = designer_draft {
             ds.modules.as_slice()
@@ -2396,6 +2440,11 @@ impl Desktop {
                 // height is known.
                 let _ = window.update(cx, |_, window, cx| {
                     view.update(cx, |view, cx| {
+                        let backdrop_is_dark = match view.extras.bg_theme.as_str() {
+                            "dark" => true,
+                            "light" => false,
+                            _ => Palette::current(cx).dark,
+                        };
                         crate::shell::desk::show(
                             view.hwnd,
                             &view.settings,
@@ -2404,6 +2453,7 @@ impl Desktop {
                             (desk::panel_width(view.settings.style) * window.scale_factor()).round()
                                 as i32,
                             (120. * window.scale_factor()).round() as i32,
+                            Some((backdrop_is_dark, view.extras.pure_transparent)),
                         );
                         window.bounds_changed(cx);
                         window.refresh();
@@ -2445,10 +2495,14 @@ impl Desktop {
             &shown,
             &tb.swapped,
         );
-        self.monitors.taskbar_rows = shown
-            .iter()
-            .map(|gauge| TaskbarRow::of(gauge, &tb.swapped))
-            .collect();
+        if self.options.test || !crate::shell::taskbar_cut().is_empty() {
+            self.monitors.taskbar_rows = shown
+                .iter()
+                .map(|gauge| TaskbarRow::of(gauge, &tb.swapped))
+                .collect();
+        } else if !self.monitors.taskbar_rows.is_empty() {
+            self.monitors.taskbar_rows.clear();
+        }
         if self.options.test {
             self.monitors.taskbar_values = shown
                 .iter()
@@ -2689,8 +2743,17 @@ impl Desktop {
             let settings = view.read(cx).settings.clone();
             let effective_readings = self.desk_effective_readings(&settings.metrics);
             let gauges = self.monitor_gauges(&effective_readings);
-            let (curves, y_max_labels) = self.desk_curves_and_peaks(&gauges);
             let mut extras = self.build_xbox_extras(true);
+            let need_curves = !extras.minimal_mode
+                && extras
+                    .modules
+                    .iter()
+                    .any(|m| matches!(m.kind, crate::settings::DeskModuleKind::Curve { .. }));
+            let (curves, y_max_labels) = if need_curves {
+                self.desk_curves_and_peaks(&gauges)
+            } else {
+                (Vec::new(), Vec::new())
+            };
             extras.y_max_labels = y_max_labels;
             view.update(cx, |view, cx| view.set_gauges(gauges, curves, extras, cx));
         }
@@ -2713,12 +2776,30 @@ impl Desktop {
             DesktopMonitorEvent::Rest => return self.desk_card(true, window, cx),
             DesktopMonitorEvent::Press => return self.desk_card(false, window, cx),
             DesktopMonitorEvent::Moved { position, anchor } => {
-                if self.held.settings.alcor.desktop_minimal_mode {
+                let alcor = &self.held.settings.alcor;
+                let designer_draft = self.monitors.desk_designer.as_ref();
+                let resolved_ov = if designer_draft.is_none() {
+                    crate::shell::alcor_runtime::runtime_desk_preset_override()
+                        .and_then(|id| alcor.resolve_desk_preset_ref(&id))
+                } else {
+                    None
+                };
+                let (eff_minimal, eff_form) = if let Some(ds) = designer_draft {
+                    (ds.minimal_mode, ds.minimal_form)
+                } else {
+                    match resolved_ov {
+                        Some(crate::settings::ResolvedDeskPreset::Standard(_)) => {
+                            (false, alcor.desktop_minimal_form)
+                        }
+                        Some(crate::settings::ResolvedDeskPreset::Minimal(p)) => (true, p.form),
+                        None => (alcor.desktop_minimal_mode, alcor.desktop_minimal_form),
+                    }
+                };
+                if eff_minimal {
                     let pos = *position;
                     let anc = *anchor;
-                    let form = self.held.settings.alcor.desktop_minimal_form;
                     self.send_alcor_update(
-                        move |a| match form {
+                        move |a| match eff_form {
                             crate::settings::MinimalLayoutForm::Grid => {
                                 a.desktop_minimal_grid_position = Some(pos);
                                 a.desktop_minimal_grid_anchor = Some(anc);
@@ -3331,6 +3412,7 @@ mod tests {
             bar: fraction.is_some(),
             level: Level::Normal,
             tone: None,
+            battery_tone: None,
             value: None,
             bounds: None,
             trend: None,

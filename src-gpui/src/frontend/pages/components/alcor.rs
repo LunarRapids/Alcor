@@ -706,7 +706,8 @@ impl Desktop {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<SectionCard> {
-        let desk_on = self.held.settings.desktop_monitor.enabled;
+        let desk_on = self.held.settings.desktop_monitor.enabled
+            || crate::shell::alcor_runtime::is_game_auto_open_desk_active();
         let desk_off = !desk_on;
         let alcor = self.held.settings.alcor.clone();
         let p = self.nav.palette;
@@ -863,7 +864,15 @@ impl Desktop {
                         }
                     })
                     .unwrap_or_else(|| default_preset_lbl.clone());
-                let can_del = min_presets.len() > 1;
+                let active_form = idx
+                    .and_then(|i| min_presets.get(i))
+                    .map(|p| p.form)
+                    .unwrap_or(alcor.desktop_minimal_form);
+                let can_del = min_presets
+                    .iter()
+                    .filter(|p| p.form == active_form)
+                    .count()
+                    > 1;
                 (ids, labels_vec, idx, act_id, act_name, can_del)
             } else {
                 let presets = if alcor.desktop_presets.is_empty() {
@@ -1142,36 +1151,46 @@ impl Desktop {
                 .into_any_element()
         });
 
+        // Cross-mode preset choices (`[标准]`, `[网格]`, `[横条]`) for game auto-switch dropdowns
+        let mut cross_preset_ids: Vec<String> = Vec::new();
+        let mut cross_preset_labels: Vec<String> = Vec::new();
+        let std_presets_all = if alcor.desktop_presets.is_empty() {
+            vec![crate::settings::DeskPreset::default()]
+        } else {
+            alcor.desktop_presets.clone()
+        };
+        for p in &std_presets_all {
+            let base = if p.name.trim().is_empty() {
+                default_preset_lbl.clone()
+            } else {
+                p.name.clone()
+            };
+            cross_preset_ids.push(crate::settings::AlcorSettings::encode_std_preset_ref(&p.id));
+            cross_preset_labels.push(format!("[{std_badge}] {base}"));
+        }
+        for p in &alcor.desktop_minimal_presets {
+            let base = if p.name.trim().is_empty() {
+                default_preset_lbl.clone()
+            } else {
+                p.name.clone()
+            };
+            let form_tag = match p.form {
+                crate::settings::MinimalLayoutForm::Grid => &grid_badge,
+                crate::settings::MinimalLayoutForm::Strip => &strip_badge,
+            };
+            cross_preset_ids.push(crate::settings::AlcorSettings::encode_min_preset_ref(&p.id));
+            cross_preset_labels.push(format!("[{form_tag}] {base}"));
+        }
+        let cur_cross_ref = alcor.current_desk_preset_ref();
+        let cur_cross_idx = cross_preset_ids
+            .iter()
+            .position(|cand| alcor.matches_desk_preset_ref(&cur_cross_ref, cand))
+            .or(Some(0));
+
+        let auto_open_on = alcor.desktop_auto_open_with_game;
+        let auto_open_lbl = label("components.alcor.presets.autoOpenTitle");
         let auto_sw_on = alcor.desktop_auto_switch_preset;
         let auto_sw_lbl = label("components.alcor.presets.autoSwitchTitle");
-        let auto_sw_toggle = self.toggle(
-            "alcor-desk-auto-switch-preset",
-            auto_sw_lbl.clone(),
-            auto_sw_on,
-            false,
-            move |this, v, window, cx| {
-                this.send_alcor_update(
-                    move |a| {
-                        a.desktop_auto_switch_preset = v;
-                        let cur_id = if is_minimal {
-                            a.desktop_minimal_active_preset_id.clone()
-                        } else {
-                            a.desktop_active_preset_id.clone()
-                        };
-                        if v && a.desktop_game_preset_id.is_empty() {
-                            a.desktop_game_preset_id = cur_id.clone();
-                        }
-                        if v && a.desktop_idle_preset_id.is_empty() {
-                            a.desktop_idle_preset_id = cur_id;
-                        }
-                    },
-                    window,
-                    cx,
-                );
-            },
-            window,
-            cx,
-        );
         let game_rules_btn = self
             .btn_small(
                 "alcor-desk-game-rules-btn",
@@ -1184,15 +1203,15 @@ impl Desktop {
             }))
             .into_any_element();
 
-        let game_preset_ids = preset_ids.clone();
-        let game_preset_sel = preset_ids
+        let game_preset_ids = cross_preset_ids.clone();
+        let game_preset_sel = cross_preset_ids
             .iter()
-            .position(|id| *id == alcor.desktop_game_preset_id)
-            .or(active_preset_idx);
+            .position(|cand| alcor.matches_desk_preset_ref(&alcor.desktop_game_preset_id, cand))
+            .or(cur_cross_idx);
         let game_preset_select = self.select(
             "alcor-desk-game-preset",
             label("components.alcor.presets.gamePreset"),
-            preset_labels.clone(),
+            cross_preset_labels.clone(),
             game_preset_sel,
             !auto_sw_on,
             move |this, idx, window, cx| {
@@ -1203,15 +1222,15 @@ impl Desktop {
             cx,
         );
 
-        let idle_preset_ids = preset_ids.clone();
-        let idle_preset_sel = preset_ids
+        let idle_preset_ids = cross_preset_ids.clone();
+        let idle_preset_sel = cross_preset_ids
             .iter()
-            .position(|id| *id == alcor.desktop_idle_preset_id)
-            .or(active_preset_idx);
+            .position(|cand| alcor.matches_desk_preset_ref(&alcor.desktop_idle_preset_id, cand))
+            .or(cur_cross_idx);
         let idle_preset_select = self.select(
             "alcor-desk-idle-preset",
             label("components.alcor.presets.idlePreset"),
-            preset_labels.clone(),
+            cross_preset_labels,
             idle_preset_sel,
             !auto_sw_on,
             move |this, idx, window, cx| {
@@ -1253,6 +1272,23 @@ impl Desktop {
                 .into_any_element(),
         ];
         if game_on {
+            let auto_open_switch = self.switch(
+                "alcor-desk-auto-open-game",
+                auto_open_lbl.clone(),
+                auto_open_on,
+                false,
+                move |this, v, window, cx| {
+                    this.send_alcor_update(
+                        move |a| {
+                            a.desktop_auto_open_with_game = v;
+                        },
+                        window,
+                        cx,
+                    );
+                },
+                window,
+                cx,
+            );
             let auto_sw_switch = self.switch(
                 "alcor-desk-auto-switch-preset",
                 auto_sw_lbl.clone(),
@@ -1262,11 +1298,7 @@ impl Desktop {
                     this.send_alcor_update(
                         move |a| {
                             a.desktop_auto_switch_preset = v;
-                            let cur_id = if is_minimal {
-                                a.desktop_minimal_active_preset_id.clone()
-                            } else {
-                                a.desktop_active_preset_id.clone()
-                            };
+                            let cur_id = a.current_desk_preset_ref();
                             if v && a.desktop_game_preset_id.is_empty() {
                                 a.desktop_game_preset_id = cur_id.clone();
                             }
@@ -1281,7 +1313,11 @@ impl Desktop {
                 window,
                 cx,
             );
-            let _ = auto_sw_toggle;
+            preset_rows.push(self.editor_row(
+                auto_open_lbl.clone(),
+                Some(label("components.alcor.presets.autoOpenDesc")),
+                vec![auto_open_switch],
+            ));
             preset_rows.push(self.editor_row(
                 auto_sw_lbl.clone(),
                 Some(label("components.alcor.presets.autoSwitchDesc")),
@@ -1302,7 +1338,7 @@ impl Desktop {
         }
         let presets_card = SectionCard::new(
             self.editor_card(Some(presets_title.clone()), preset_rows),
-            [presets_title, presets_desc, auto_sw_lbl],
+            [presets_title, presets_desc, auto_open_lbl, auto_sw_lbl],
         );
 
         // 1. Dedicated Layout Designer Card (always enabled; temporarily hides floating monitor while open)
@@ -1806,7 +1842,8 @@ impl Desktop {
         cx: &mut Context<Self>,
     ) -> AlcorDesktopEditorCards {
         let monitor = &self.held.settings.desktop_monitor;
-        let desk_off = !monitor.enabled;
+        let desk_off = !(monitor.enabled
+            || crate::shell::alcor_runtime::is_game_auto_open_desk_active());
         let is_minimal = self.held.settings.alcor.desktop_minimal_mode;
         let pure_transparent = if is_minimal {
             self.held.settings.alcor.desktop_minimal_transparent

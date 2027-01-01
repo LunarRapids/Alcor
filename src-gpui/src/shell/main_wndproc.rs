@@ -190,7 +190,9 @@ fn tray_menu(app: &Host, hwnd: HWND) {
         };
         let show = wide(&tr!("tray.show"));
         let settings = app.settings().get();
-        let gamebar_label = if settings.desktop_monitor.enabled {
+        let gamebar_label = if settings.desktop_monitor.enabled
+            || super::alcor_runtime::is_game_auto_open_desk_active()
+        {
             wide(&tr!("tray.hideDesktop"))
         } else {
             wide(&tr!("tray.showDesktop"))
@@ -705,6 +707,10 @@ pub(super) unsafe extern "system" fn procedure(
             match w.0 as u32 {
                 WTS_SESSION_LOCK => {
                     super::alcor_runtime::cancel_record_countdown(Some(app));
+                    super::alcor_runtime::notify_game_auto();
+                    if let Some(monitor) = RUNTIME.taskbar.lock().unwrap().as_ref() {
+                        monitor.power_changed();
+                    }
                 }
                 WTS_SESSION_UNLOCK => {
                     // Wake sampler (from 600s lock-screen sleep), game automation, and media widget immediately.

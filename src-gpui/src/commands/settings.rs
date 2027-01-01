@@ -188,7 +188,12 @@ pub fn set_tray(app: &Host, patch: TrayPatch) -> Result<SettingsView, String> {
 /// returned.
 pub fn set_desktop_monitor(app: &Host, patch: DesktopMonitorPatch) -> Result<SettingsView, String> {
     let opacity_changed = patch.opacity.is_some();
+    let enabled_changed = patch.enabled;
     app_commands::set_desktop_monitor(app.settings(), patch)?;
+    if let Some(enabled) = enabled_changed {
+        crate::shell::alcor_runtime::on_manual_desk_toggle(enabled);
+        crate::shell::alcor_runtime::notify_game_auto();
+    }
     if opacity_changed {
         let unsaved = app.settings().change(|s| {
             s.sync_active_desk_preset_from_live();
@@ -342,9 +347,24 @@ pub fn set_alcor_settings(
 ) -> Result<SettingsView, String> {
     let prev_tb_place = app.settings().get().taskbar_monitor.place;
     let alcor_clone = alcor.clone();
+    let manual_preset_or_mode_change = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let manual_flag = manual_preset_or_mode_change.clone();
     let unsaved = app.settings().change(move |s| {
         let prev_active = s.alcor.desktop_active_preset_id.clone();
         let prev_min_active = s.alcor.desktop_minimal_active_preset_id.clone();
+        let prev_min_mode = s.alcor.desktop_minimal_mode;
+        let prev_min_form = s.alcor.desktop_minimal_form;
+        let prev_min_live = (
+            s.alcor.desktop_minimal_modules.clone(),
+            s.alcor.desktop_minimal_strip_groups.clone(),
+            s.alcor.desktop_minimal_strip_separator,
+            s.alcor.desktop_minimal_font_scale_pct,
+            s.alcor.desktop_minimal_section_gap,
+            s.alcor.desktop_minimal_opacity,
+            s.alcor.desktop_minimal_transparent,
+            s.alcor.desktop_minimal_text_shadow,
+            s.alcor.desktop_minimal_bg_theme.clone(),
+        );
         s.alcor = alcor_clone.clone();
         // Rule 1: keep Taskbar Monitor on the opposite side of Taskbar Media Player only
         // when both are docked on the same display; across separate displays they stay independent.
@@ -373,12 +393,62 @@ pub fn set_alcor_settings(
         }
         s.ensure_minimal_desktop_presets();
         if s.alcor.desktop_minimal_active_preset_id == prev_min_active {
-            s.sync_active_minimal_preset_from_live();
+            if s.alcor.desktop_minimal_form != prev_min_form {
+                let target_form = s.alcor.desktop_minimal_form;
+                let live_unchanged = (
+                    &s.alcor.desktop_minimal_modules,
+                    &s.alcor.desktop_minimal_strip_groups,
+                    s.alcor.desktop_minimal_strip_separator,
+                    s.alcor.desktop_minimal_font_scale_pct,
+                    s.alcor.desktop_minimal_section_gap,
+                    s.alcor.desktop_minimal_opacity,
+                    s.alcor.desktop_minimal_transparent,
+                    s.alcor.desktop_minimal_text_shadow,
+                    &s.alcor.desktop_minimal_bg_theme,
+                ) == (
+                    &prev_min_live.0,
+                    &prev_min_live.1,
+                    prev_min_live.2,
+                    prev_min_live.3,
+                    prev_min_live.4,
+                    prev_min_live.5,
+                    prev_min_live.6,
+                    prev_min_live.7,
+                    &prev_min_live.8,
+                );
+                if let Some(target_id) = s
+                    .alcor
+                    .desktop_minimal_presets
+                    .iter()
+                    .find(|p| p.form == target_form)
+                    .map(|p| p.id.clone())
+                {
+                    if live_unchanged {
+                        let _ = s.apply_minimal_desktop_preset(&target_id);
+                    } else {
+                        s.alcor.desktop_minimal_active_preset_id = target_id;
+                        s.sync_active_minimal_preset_from_live();
+                    }
+                }
+            } else {
+                s.sync_active_minimal_preset_from_live();
+            }
         } else {
             let active_min = s.alcor.desktop_minimal_active_preset_id.clone();
             let _ = s.apply_minimal_desktop_preset(&active_min);
         }
+        s.ensure_auto_switch_preset_refs();
+        if s.alcor.desktop_active_preset_id != prev_active
+            || s.alcor.desktop_minimal_active_preset_id != prev_min_active
+            || s.alcor.desktop_minimal_mode != prev_min_mode
+            || s.alcor.desktop_minimal_form != prev_min_form
+        {
+            manual_flag.store(true, std::sync::atomic::Ordering::Release);
+        }
     });
+    if manual_preset_or_mode_change.load(std::sync::atomic::Ordering::Acquire) {
+        crate::shell::alcor_runtime::clear_runtime_desk_preset_override();
+    }
     app.settings()
         .save(&unsaved)
         .map_err(|e| alcor_core::os_message::io_error(&e))?;

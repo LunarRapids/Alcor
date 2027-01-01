@@ -1794,9 +1794,15 @@ impl MediaUiCtx {
                 if !was_visible {
                     flags |= SWP_SHOWWINDOW;
                 }
+                let insert_after = if !was_visible || need_raise {
+                    Some(HWND_TOP)
+                } else {
+                    flags |= SWP_NOZORDER;
+                    None
+                };
                 let _ = SetWindowPos(
                     self.widget_hwnd,
-                    Some(HWND_TOP),
+                    insert_after,
                     pt.x,
                     pt.y,
                     widget_w,

@@ -42,9 +42,10 @@ use windows::Win32::UI::Accessibility::{
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 use windows::core::Interface;
 
-/// How often a taskbar is read again while the monitor sits on it: its
-/// buttons come, go and change their labels' widths without telling.
-const EVERY: Duration = Duration::from_secs(1);
+/// How often a taskbar is read again on AC power while the monitor sits on it.
+const EVERY_AC: Duration = Duration::from_secs(1);
+/// Relaxed UIA interval on battery power to cut cross-process Explorer RPC wakeups.
+const EVERY_DC: Duration = Duration::from_millis(2500);
 /// Readings before the elements are searched for again, should the shell
 /// have built its content anew without them going away: half a minute.
 const SEARCH_EVERY: u32 = 30;
@@ -186,6 +187,7 @@ impl Drop for Reader {
 }
 
 fn run(inner: &Inner) {
+    alcor_core::qos::apply_background_eco_qos();
     let initialized = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok();
     let automation = Automation::new();
     if automation.is_none() {
@@ -199,7 +201,7 @@ fn run(inner: &Inner) {
         }
         let Some(automation) = automation
             .as_ref()
-            .filter(|_| ask.content != 0 && alcor_core::standby::active().is_some())
+            .filter(|_| ask.content != 0 && super::taskbar_active())
         else {
             found = None;
             *inner.read.lock().unwrap() = None;
@@ -209,25 +211,34 @@ fn run(inner: &Inner) {
         let asked = *ask;
         ask.fresh = false;
         drop(ask);
-        let parts = automation.read(&mut found, asked.content, asked.centred, asked.fresh);
-        let next = parts.map(|parts| (asked.content, parts));
-        let changed = {
-            let mut read = inner.read.lock().unwrap();
-            std::mem::replace(&mut *read, next) != next
-        };
-        if changed && asked.wake != 0 {
-            unsafe {
-                let _ = PostMessageW(
-                    Some(HWND(asked.wake as _)),
-                    asked.message,
-                    WPARAM(0),
-                    LPARAM(0),
-                );
+        let fullscreen_covered = !asked.fresh
+            && alcor_core::qos::is_fullscreen_on_monitor(crate::shell::taskbar_monitor_hmon());
+        if !fullscreen_covered {
+            let parts = automation.read(&mut found, asked.content, asked.centred, asked.fresh);
+            let next = parts.map(|parts| (asked.content, parts));
+            let changed = {
+                let mut read = inner.read.lock().unwrap();
+                std::mem::replace(&mut *read, next) != next
+            };
+            if changed && asked.wake != 0 {
+                unsafe {
+                    let _ = PostMessageW(
+                        Some(HWND(asked.wake as _)),
+                        asked.message,
+                        WPARAM(0),
+                        LPARAM(0),
+                    );
+                }
             }
         }
         ask = inner.ask.lock().unwrap();
         if !ask.quit && !ask.fresh && ask.content == asked.content {
-            ask = inner.asked.wait_timeout(ask, EVERY).unwrap().0;
+            let interval = if alcor_core::qos::is_on_ac_power() {
+                EVERY_AC
+            } else {
+                EVERY_DC
+            };
+            ask = inner.asked.wait_timeout(ask, interval).unwrap().0;
         }
     }
     drop(ask);
@@ -405,7 +416,7 @@ impl Automation {
         } else {
             let buttons = match (&found.buttons, group, widgets) {
                 (Some(within), Some(_), Some(widgets)) => {
-                    self.buttons_beside(found, within, widgets)?
+                    self.buttons_beside(within, start, widgets)
                 }
                 (_, group, _) => group,
             };
@@ -437,13 +448,11 @@ impl Automation {
     /// known, none twice when the start button went away.
     fn buttons_beside(
         &self,
-        found: &Found,
         within: &IUIAutomationElement,
+        start: Option<[i32; 4]>,
         widgets: [i32; 4],
-    ) -> Option<Option<[i32; 4]>> {
-        let Some(start) = place(found.start.as_ref())? else {
-            return Some(None);
-        };
+    ) -> Option<[i32; 4]> {
+        let start = start?;
         let last = unsafe { self.walker.GetLastChildElement(within) }.ok();
         let mut at = place(last.as_ref()).flatten();
         if at == Some(widgets) {
@@ -451,14 +460,14 @@ impl Automation {
                 last.and_then(|last| unsafe { self.walker.GetPreviousSiblingElement(&last) }.ok());
             at = place(before.as_ref()).flatten();
         }
-        Some(at.map(|last| {
+        at.map(|last| {
             [
                 start[0].min(last[0]),
                 start[1].min(last[1]),
                 start[2].max(last[2]),
                 start[3].max(last[3]),
             ]
-        }))
+        })
     }
 
     /// Where the task buttons and the notification area's buttons lie in

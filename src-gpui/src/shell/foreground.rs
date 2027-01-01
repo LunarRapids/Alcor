@@ -260,6 +260,7 @@ unsafe extern "system" fn active_app_changed(
         RUNTIME.active_app.store(root.0 as isize, Ordering::Relaxed);
     }
     super::desk::reassert_topmost_current();
+    super::alcor_runtime::notify_game_auto_on_foreground();
 }
 
 pub fn window_state(hwnd: HWND) -> WindowState {

@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use alcor_core::monitors::{
     Align, BarGraph, BarPlate, ColorMode, DEFAULT_LABEL_COLOR, DEFAULT_VALUE_COLOR, DESK_ZOOM,
     Density, DeskArrange, DeskColumns, DeskGraph, DeskGrouping, DeskLayout, DeskStyle, DesktopLook,
-    DesktopMonitor, Gap, Gaps, Limit, MAX_AVERAGE, MAX_CORNER, MONITOR_OPACITIES, Metric,
+    DesktopMonitor, Gap, Gaps, Limit, MAX_AVERAGE, MAX_CORNER, Metric,
     MonitorGroup, Reading, SavedLook, Separator, TASKBAR_FONT_WEIGHTS, TILES_WIDTH, TaskbarLook,
     TaskbarMonitor, TaskbarPlace, TaskbarSize, TaskbarStyle, Thresholds, ValueFormat,
     desk_name_key, font_family, normalize_hex_color, taskbar_names, taskbar_swapped,

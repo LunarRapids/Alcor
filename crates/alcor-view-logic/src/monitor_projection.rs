@@ -788,6 +788,8 @@ pub struct Gauge {
     /// Its own colour on the desktop monitor, in place of its device's
     /// (`with_tones`).
     pub tone: Option<[u8; 3]>,
+    /// Dynamic taskbar tone override for battery charging/discharging states.
+    pub battery_tone: Option<TaskbarTone>,
 }
 
 /// The graphics card the GPU readings without a device follow: the one
@@ -1322,7 +1324,16 @@ pub fn gauges(
                             )),
                             _ => None,
                         });
-                    single(text, "12h 30m".to_owned(), None, false, None, None)
+                    let chg_sample = tr!(
+                        "components.metric.batteryRemaining.charging",
+                        time = "12h 30m"
+                    );
+                    let widest = if chg_sample.len() > "12h 30m".len() {
+                        chg_sample
+                    } else {
+                        "12h 30m".to_owned()
+                    };
+                    single(text, widest, None, false, None, None)
                 }
                 Metric::Frametime => {
                     single(None, "33.3 ms".to_owned(), None, false, None, None)
@@ -1529,6 +1540,24 @@ pub fn gauges(
                 ]),
                 _ => None,
             };
+            let battery_tone = if matches!(
+                metric,
+                Metric::Battery | Metric::BatteryPower | Metric::BatteryRemaining
+            ) {
+                hardware.and_then(|h| {
+                    if h.batteries.is_empty() {
+                        None
+                    } else if h.batteries.iter().any(|b| b.state == "charging") {
+                        Some(TaskbarTone::BatteryCharging)
+                    } else if h.batteries.iter().any(|b| b.state == "discharging") {
+                        Some(TaskbarTone::BatteryDischarging)
+                    } else {
+                        Some(TaskbarTone::Battery)
+                    }
+                })
+            } else {
+                None
+            };
             let gauge = Gauge {
                 reading: reading.clone(),
                 name,
@@ -1545,6 +1574,7 @@ pub fn gauges(
                 trend,
                 pair,
                 tone: None,
+                battery_tone,
             };
             match reading.rate {
                 Some(rate) => half(gauge, rate),
@@ -2098,13 +2128,14 @@ pub fn taskbar_groups(gauges: &[Gauge], timeline: Option<&model::Timeline>) -> V
         .iter()
         .enumerate()
         .map(|(index, gauge)| {
-            let t = tone(gauge.reading.metric);
+            let base_t = tone(gauge.reading.metric);
+            let t = gauge.battery_tone.unwrap_or(base_t);
             let follows = matches!(
-                t,
+                base_t,
                 TaskbarTone::Cpu | TaskbarTone::Gpu | TaskbarTone::Battery
             ) && index > 0
                 && gauges[index - 1].reading.device == gauge.reading.device
-                && tone(gauges[index - 1].reading.metric) == t;
+                && tone(gauges[index - 1].reading.metric) == base_t;
             if !follows {
                 run = index + 1;
             }

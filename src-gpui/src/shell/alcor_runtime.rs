@@ -218,6 +218,132 @@ pub fn clear_runtime_desk_preset_override() {
     }
 }
 
+/// Runtime-only flag set while `desktop_auto_open_with_game` has automatically shown Desktop Monitor
+/// for an active game process without mutating the user's persisted `desktop_monitor.enabled = false`.
+static GAME_AUTO_OPEN_DESK_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+/// Returns `true` while Desktop Monitor is temporarily shown by `desktop_auto_open_with_game`.
+pub fn is_game_auto_open_desk_active() -> bool {
+    GAME_AUTO_OPEN_DESK_ACTIVE.load(Ordering::Acquire)
+}
+
+/// State machine coordinating game-triggered Desktop Monitor auto-open/auto-close (Scheme 1:
+/// process lifetime — opens on game launch, stays open across brief Alt+Tab while the game process
+/// lives, closes when the game process exits, and respects manual open/close choices).
+#[derive(Debug, Default)]
+struct GameDeskOpenState {
+    auto_opened_by_game: bool,
+    auto_game_pid: Option<u32>,
+    manual_suppressed_pid: Option<u32>,
+}
+
+static GAME_DESK_OPEN_STATE: Mutex<GameDeskOpenState> = Mutex::new(GameDeskOpenState {
+    auto_opened_by_game: false,
+    auto_game_pid: None,
+    manual_suppressed_pid: None,
+});
+
+impl GameDeskOpenState {
+    fn on_manual_toggle(&mut self, now_enabled: bool) {
+        if !now_enabled {
+            if self.auto_opened_by_game {
+                self.manual_suppressed_pid = self.auto_game_pid;
+            }
+            self.auto_opened_by_game = false;
+            self.auto_game_pid = None;
+        } else {
+            self.manual_suppressed_pid = None;
+            self.auto_opened_by_game = false;
+            self.auto_game_pid = None;
+        }
+    }
+
+    fn evaluate_tick<F: Fn(u32) -> bool>(
+        &mut self,
+        want_auto_open: bool,
+        fg_pid: Option<u32>,
+        is_alive: F,
+        desk_enabled_in_settings: bool,
+    ) -> bool {
+        if !want_auto_open {
+            self.auto_opened_by_game = false;
+            self.auto_game_pid = None;
+            self.manual_suppressed_pid = None;
+            return false;
+        }
+        if let Some(sup) = self.manual_suppressed_pid
+            && !is_alive(sup)
+        {
+            self.manual_suppressed_pid = None;
+        }
+        if desk_enabled_in_settings {
+            // User explicitly enabled Desktop Monitor permanently; never auto-close it.
+            self.auto_opened_by_game = false;
+            self.auto_game_pid = None;
+            return false;
+        }
+        if self.auto_opened_by_game {
+            if let Some(pid) = fg_pid {
+                if Some(pid) == self.manual_suppressed_pid {
+                    self.auto_opened_by_game = false;
+                    self.auto_game_pid = None;
+                    return false;
+                }
+                self.auto_game_pid = Some(pid);
+                return true;
+            }
+            if let Some(pid) = self.auto_game_pid
+                && is_alive(pid)
+            {
+                // Keep open during Alt+Tab while the game process is still running.
+                return true;
+            }
+            self.auto_opened_by_game = false;
+            self.auto_game_pid = None;
+            return false;
+        }
+        if let Some(pid) = fg_pid
+            && Some(pid) != self.manual_suppressed_pid
+        {
+            self.auto_opened_by_game = true;
+            self.auto_game_pid = Some(pid);
+            return true;
+        }
+        false
+    }
+}
+
+/// Notifies the game auto-open state machine whenever the user manually turns Desktop Monitor
+/// on or off (from hotkey, tray, or UI toggle).
+pub fn on_manual_desk_toggle(now_enabled: bool) {
+    let fg_pid = if !now_enabled {
+        alcor_core::game_detect::active_foreground_game().map(|(pid, _)| pid)
+    } else {
+        None
+    };
+    if let Ok(mut st) = GAME_DESK_OPEN_STATE.lock() {
+        st.on_manual_toggle(now_enabled);
+        if !now_enabled && st.manual_suppressed_pid.is_none() {
+            st.manual_suppressed_pid = fg_pid;
+        }
+    }
+    if !now_enabled || GAME_AUTO_OPEN_DESK_ACTIVE.load(Ordering::Acquire) {
+        GAME_AUTO_OPEN_DESK_ACTIVE.store(false, Ordering::Release);
+    }
+}
+
+/// Set to `true` while `alcor-game-auto` has at least one game automation feature active and
+/// display/session are awake, so `EVENT_SYSTEM_FOREGROUND` can wake it with zero polling lag
+/// while staying 0-cost when all game automations are OFF.
+static GAME_AUTO_LISTENING: AtomicBool = AtomicBool::new(false);
+
+/// Wakes `alcor-game-auto` immediately on foreground window switches (only when listening).
+pub fn notify_game_auto_on_foreground() {
+    if GAME_AUTO_LISTENING.load(Ordering::Acquire) {
+        notify_game_auto();
+    }
+}
+
 /// State machine coordinating game-triggered Instant Replay with AC/DC power policy
 /// and manual user overrides so they never conflict.
 #[derive(Debug, Default)]
@@ -1278,8 +1404,16 @@ pub fn apply_settings(app: &Host, alcor: &AlcorSettings) {
             let _ = PostMessageW(Some(hwnd), WM_APP_SYNC_ALCOR_HOTKEYS, WPARAM(1), LPARAM(0));
         }
     }
-    if !alcor.desktop_auto_switch_preset {
+    if !alcor.game_features_enabled || !alcor.desktop_auto_switch_preset {
         clear_runtime_desk_preset_override();
+    }
+    if !alcor.game_features_enabled || !alcor.desktop_auto_open_with_game {
+        if let Ok(mut gd) = GAME_DESK_OPEN_STATE.lock() {
+            gd.auto_opened_by_game = false;
+            gd.auto_game_pid = None;
+            gd.manual_suppressed_pid = None;
+        }
+        GAME_AUTO_OPEN_DESK_ACTIVE.store(false, Ordering::Release);
     }
     notify_game_auto();
 }
@@ -1503,12 +1637,23 @@ pub fn on_display_change(app: &Host) {
             }
 
             // 1. Automatically turn off Desktop Monitor when the primary display changes.
-            if app_c.settings().get().desktop_monitor.enabled {
+            let was_persisted_on = app_c.settings().with(|s| s.desktop_monitor.enabled);
+            let was_auto_open = GAME_AUTO_OPEN_DESK_ACTIVE.swap(false, Ordering::AcqRel);
+            if was_persisted_on || was_auto_open {
                 alcor_core::qos::set_gamebar_active(false);
-                let unsaved = app_c.settings().change(|s| {
-                    s.desktop_monitor.enabled = false;
-                });
-                let _ = app_c.settings().save(&unsaved);
+                clear_runtime_desk_preset_override();
+                if let Ok(mut gd) = GAME_DESK_OPEN_STATE.lock() {
+                    gd.auto_opened_by_game = false;
+                    gd.auto_game_pid = None;
+                    gd.manual_suppressed_pid = None;
+                }
+                if was_persisted_on {
+                    let unsaved = app_c.settings().change(|s| {
+                        s.desktop_monitor.enabled = false;
+                    });
+                    let _ = app_c.settings().save(&unsaved);
+                }
+                notify_game_auto();
                 app_c.emit(crate::native_runtime::HostEvent::AlcorSettingsChanged);
             }
 
@@ -2139,14 +2284,44 @@ pub fn is_hold_peek_active() -> bool {
 /// Global hotkey handler for Desktop Monitor: honors `Hold` (runtime-only peek with zero
 /// `settings.json` writes) or falls through to normal `toggle_gamebar`.
 pub fn handle_gamebar_hotkey(app: &Host) {
-    let alcor_cfg = app.settings().get().alcor;
-    if alcor_cfg.desktop_hotkey_mode == alcor_app::settings::DesktopHotkeyMode::Hold {
+    let (hotkey_mode, hotkey_str, persisted_on, want_game_preset, game_preset_id) =
+        app.settings().with(|s| {
+            (
+                s.alcor.desktop_hotkey_mode,
+                s.alcor.gamebar_hotkey.clone(),
+                s.desktop_monitor.enabled,
+                s.alcor.game_features_enabled
+                    && s.alcor.desktop_auto_switch_preset
+                    && !s.alcor.desktop_game_preset_id.is_empty(),
+                s.alcor.desktop_game_preset_id.clone(),
+            )
+        });
+    if hotkey_mode == alcor_app::settings::DesktopHotkeyMode::Hold {
+        // If Desktop Monitor is already open via game auto-open, let the hotkey dismiss it cleanly.
+        if is_game_auto_open_desk_active() {
+            toggle_gamebar(app);
+            return;
+        }
         // Hold-to-peek mode: runtime-only overlay visibility without writing settings.json or showing toasts.
         if HOLD_PEEK_ACTIVE.swap(true, Ordering::AcqRel) {
             return;
         }
+        let applied_hold_preset = if !persisted_on
+            && want_game_preset
+            && runtime_desk_preset_override().is_none()
+            && alcor_core::game_detect::active_foreground_game().is_some()
+        {
+            if let Ok(mut ov) = RUNTIME_DESK_PRESET_OVERRIDE.lock() {
+                *ov = Some(game_preset_id);
+                true
+            } else {
+                false
+            }
+        } else {
+            false
+        };
         app.emit(crate::native_runtime::HostEvent::AlcorSettingsChanged);
-        let vk = parse_hotkey(alcor_cfg.gamebar_hotkey.trim())
+        let vk = parse_hotkey(hotkey_str.trim())
             .ok()
             .map(|a| i32::from(a.virtual_key()))
             .unwrap_or(0);
@@ -2169,12 +2344,18 @@ pub fn handle_gamebar_hotkey(app: &Host) {
                     }
                 }
                 HOLD_PEEK_ACTIVE.store(false, Ordering::Release);
+                if applied_hold_preset && !is_game_auto_open_desk_active() {
+                    clear_runtime_desk_preset_override();
+                }
                 if !SHUTTING_DOWN.load(Ordering::Acquire) {
                     app_c.emit(crate::native_runtime::HostEvent::AlcorSettingsChanged);
                 }
             });
         if spawned.is_err() {
             HOLD_PEEK_ACTIVE.store(false, Ordering::Release);
+            if applied_hold_preset && !is_game_auto_open_desk_active() {
+                clear_runtime_desk_preset_override();
+            }
             app.emit(crate::native_runtime::HostEvent::AlcorSettingsChanged);
         }
         return;
@@ -2183,11 +2364,23 @@ pub fn handle_gamebar_hotkey(app: &Host) {
 }
 
 pub fn toggle_gamebar(app: &Host) {
-    let next_enabled = !app.settings().get().desktop_monitor.enabled;
-    let unsaved = app.settings().change(move |s| {
-        s.desktop_monitor.enabled = next_enabled;
-    });
-    let _ = app.settings().save(&unsaved);
+    let persisted_on = app.settings().get().desktop_monitor.enabled;
+    let auto_open_on = is_game_auto_open_desk_active();
+    let next_enabled = if !persisted_on && auto_open_on {
+        // User pressed hotkey/tray to hide a game-auto-opened Desktop Monitor:
+        // suppress auto-open for the current game session without flipping persisted `enabled = true`.
+        on_manual_desk_toggle(false);
+        clear_runtime_desk_preset_override();
+        false
+    } else {
+        let next = !persisted_on;
+        on_manual_desk_toggle(next);
+        let unsaved = app.settings().change(move |s| {
+            s.desktop_monitor.enabled = next;
+        });
+        let _ = app.settings().save(&unsaved);
+        next
+    };
     notify_game_auto();
     app.emit(crate::native_runtime::HostEvent::AlcorSettingsChanged);
     if let Some(st) = STATE.get() {
@@ -2248,7 +2441,20 @@ pub fn cycle_desk_style(app: &Host) {
     };
     let unsaved = app.settings().change(move |s| {
         s.alcor.desktop_minimal_mode = next_minimal;
-        s.alcor.desktop_minimal_form = next_form;
+        if next_minimal {
+            s.ensure_minimal_desktop_presets();
+            if let Some(target_id) = s
+                .alcor
+                .desktop_minimal_presets
+                .iter()
+                .find(|p| p.form == next_form)
+                .map(|p| p.id.clone())
+            {
+                let _ = s.apply_minimal_desktop_preset(&target_id);
+            } else {
+                s.alcor.desktop_minimal_form = next_form;
+            }
+        }
     });
     let _ = app.settings().save(&unsaved);
     notify_game_auto();
@@ -2350,12 +2556,16 @@ pub fn evaluate_hardware_alerts(app: &Host, snapshot: &alcor_core::Snapshot) {
 
 /// Cycles to the next saved Desktop Monitor preset via global hotkey and shows a brief toast.
 pub fn cycle_desk_preset(app: &Host) {
+    let had_override = runtime_desk_preset_override().is_some();
     clear_runtime_desk_preset_override();
     let default_name = alcor_core::tr!("components.alcor.presets.defaultName");
     let current = app.settings().get();
     let is_minimal = current.alcor.desktop_minimal_mode;
     let (target_id, display_name) = if is_minimal {
         if current.alcor.desktop_minimal_presets.len() <= 1 {
+            if had_override {
+                app.emit(crate::native_runtime::HostEvent::AlcorSettingsChanged);
+            }
             return;
         }
         let cur_idx = current
@@ -2366,14 +2576,21 @@ pub fn cycle_desk_preset(app: &Host) {
             .unwrap_or(0);
         let next_idx = (cur_idx + 1) % current.alcor.desktop_minimal_presets.len();
         let next_preset = &current.alcor.desktop_minimal_presets[next_idx];
-        let name = if next_preset.name.trim().is_empty() {
+        let base_name = if next_preset.name.trim().is_empty() {
             default_name
         } else {
             next_preset.name.clone()
         };
-        (next_preset.id.clone(), name)
+        let badge = alcor_core::i18n::text(match next_preset.form {
+            alcor_app::settings::MinimalLayoutForm::Grid => "components.alcor.minimal.badgeGrid",
+            alcor_app::settings::MinimalLayoutForm::Strip => "components.alcor.minimal.badgeStrip",
+        });
+        (next_preset.id.clone(), format!("[{badge}] {base_name}"))
     } else {
         if current.alcor.desktop_presets.len() <= 1 {
+            if had_override {
+                app.emit(crate::native_runtime::HostEvent::AlcorSettingsChanged);
+            }
             return;
         }
         let cur_idx = current
@@ -3125,6 +3342,7 @@ fn spawn_game_automation_worker(app: &Host) {
             alcor_core::qos::apply_background_eco_qos();
             let mut preset_in_game = false;
             let mut non_game_ticks: u8 = 0;
+            let mut last_applied_game_preset = String::new();
             let mut plan_in_game = false;
             let mut plan_non_game_ticks: u8 = 0;
             let mut last_applied_plan_guid = String::new();
@@ -3132,25 +3350,75 @@ fn spawn_game_automation_worker(app: &Host) {
             while !GAME_AUTO_STOP.load(Ordering::Acquire) {
                 let (lock, cvar) = game_auto_signal();
                 let observed_seq = lock.lock().map(|g| *g).unwrap_or(0);
-                let snap = app_c.settings().get();
-                let game_on = snap.alcor.game_features_enabled;
-                let want_preset = game_on
-                    && snap.alcor.desktop_auto_switch_preset
-                    && snap.desktop_monitor.enabled
-                    && (!snap.alcor.desktop_game_preset_id.is_empty()
-                        || !snap.alcor.desktop_idle_preset_id.is_empty());
-                let want_replay = game_on && snap.alcor.replay.auto_with_game;
-                let want_power_plan = game_on
-                    && snap.alcor.power.game_power_plan_enabled
-                    && !snap.alcor.power.game_power_plan_guid.trim().is_empty();
+                // Project only the lightweight automation flags/strings without cloning the full Settings tree.
+                let (
+                    desk_enabled_in_settings,
+                    want_auto_open,
+                    want_preset_cfg,
+                    want_preset,
+                    desktop_game_preset_id,
+                    desktop_idle_preset_id,
+                    current_desk_ref,
+                    want_replay,
+                    replay_battery_policy,
+                    want_power_plan,
+                    game_power_plan_ac_only,
+                    game_power_plan_guid,
+                ) = app_c.settings().with(|s| {
+                    let game_on = s.alcor.game_features_enabled;
+                    let want_auto_open = game_on && s.alcor.desktop_auto_open_with_game;
+                    let want_preset_cfg = game_on
+                        && s.alcor.desktop_auto_switch_preset
+                        && (!s.alcor.desktop_game_preset_id.is_empty()
+                            || !s.alcor.desktop_idle_preset_id.is_empty());
+                    let want_preset =
+                        want_preset_cfg && (s.desktop_monitor.enabled || want_auto_open);
+                    let want_replay = game_on && s.alcor.replay.auto_with_game;
+                    let want_power_plan = game_on
+                        && s.alcor.power.game_power_plan_enabled
+                        && !s.alcor.power.game_power_plan_guid.trim().is_empty();
+                    (
+                        s.desktop_monitor.enabled,
+                        want_auto_open,
+                        want_preset_cfg,
+                        want_preset,
+                        s.alcor.desktop_game_preset_id.clone(),
+                        s.alcor.desktop_idle_preset_id.clone(),
+                        s.alcor.current_desk_preset_ref(),
+                        want_replay,
+                        s.alcor.power.replay_battery_policy,
+                        want_power_plan,
+                        s.alcor.power.game_power_plan_ac_only,
+                        s.alcor.power.game_power_plan_guid.clone(),
+                    )
+                });
 
                 let display_or_locked_off = !alcor_core::qos::is_display_on()
                     || alcor_core::qos::is_session_locked();
-                if (!want_preset && !want_replay && !want_power_plan) || display_or_locked_off {
+                if (!want_auto_open && !want_preset && !want_replay && !want_power_plan)
+                    || display_or_locked_off
+                {
+                    GAME_AUTO_LISTENING.store(false, Ordering::Release);
+                    let mut desk_changed = false;
+                    if !want_auto_open {
+                        if let Ok(mut gd) = GAME_DESK_OPEN_STATE.lock() {
+                            gd.evaluate_tick(false, None, is_pid_alive, desk_enabled_in_settings);
+                        }
+                        if GAME_AUTO_OPEN_DESK_ACTIVE.swap(false, Ordering::AcqRel) {
+                            desk_changed = true;
+                        }
+                    }
                     if !want_preset {
                         preset_in_game = false;
                         non_game_ticks = 0;
-                        clear_runtime_desk_preset_override();
+                        last_applied_game_preset.clear();
+                        if runtime_desk_preset_override().is_some() {
+                            clear_runtime_desk_preset_override();
+                            desk_changed = true;
+                        }
+                    }
+                    if desk_changed {
+                        app_c.emit(crate::native_runtime::HostEvent::AlcorSettingsChanged);
                     }
                     if !want_replay {
                         let should_stop_auto = GAME_REPLAY_STATE
@@ -3196,37 +3464,65 @@ fn spawn_game_automation_worker(app: &Host) {
                     continue;
                 }
 
+                GAME_AUTO_LISTENING.store(true, Ordering::Release);
                 let fg_game = alcor_core::game_detect::active_foreground_game();
                 let fg_pid = fg_game.as_ref().map(|(pid, _)| *pid);
 
-                // 1. Desktop Monitor preset auto-switching (2-tick leave debounce; runtime-only override, zero disk writes)
-                if want_preset {
+                // 0. Game-triggered Desktop Monitor auto-open/auto-close (Scheme 1: process lifetime).
+                // Evaluate BEFORE preset switching so entering a game applies the game preset and
+                // opens the monitor in a single atomic emit (zero flash of the idle preset).
+                let next_auto_open = if let Ok(mut gd) = GAME_DESK_OPEN_STATE.lock() {
+                    gd.evaluate_tick(
+                        want_auto_open,
+                        fg_pid,
+                        is_pid_alive,
+                        desk_enabled_in_settings,
+                    )
+                } else {
+                    false
+                };
+                let prev_auto_open = GAME_AUTO_OPEN_DESK_ACTIVE.swap(next_auto_open, Ordering::AcqRel);
+                let mut desk_emit_needed = prev_auto_open != next_auto_open;
+
+                // 1. Desktop Monitor preset auto-switching (cross-mode, 2-tick leave debounce;
+                // runtime-only override, zero disk writes).
+                let desk_effectively_on = desk_enabled_in_settings || next_auto_open;
+                if want_preset_cfg && desk_effectively_on {
                     if fg_pid.is_some() {
                         non_game_ticks = 0;
-                        if !preset_in_game {
+                        let target = &desktop_game_preset_id;
+                        let target_changed_mid_game =
+                            preset_in_game && *target != last_applied_game_preset;
+                        if !preset_in_game
+                            || (!prev_auto_open && next_auto_open)
+                            || target_changed_mid_game
+                        {
                             preset_in_game = true;
-                            let target = snap.alcor.desktop_game_preset_id.clone();
-                            let active_base = if snap.alcor.desktop_minimal_mode {
-                                &snap.alcor.desktop_minimal_active_preset_id
-                            } else {
-                                &snap.alcor.desktop_active_preset_id
-                            };
+                            last_applied_game_preset = target.clone();
                             let effective_cur = runtime_desk_preset_override()
-                                .unwrap_or_else(|| active_base.clone());
-                            if !target.is_empty() && effective_cur != target {
+                                .unwrap_or_else(|| current_desk_ref.clone());
+                            let already_matches = app_c
+                                .settings()
+                                .with(|s| s.alcor.matches_desk_preset_ref(&effective_cur, target));
+                            if !target.is_empty() && !already_matches {
                                 if let Ok(mut ov) = RUNTIME_DESK_PRESET_OVERRIDE.lock() {
-                                    *ov = Some(target);
+                                    *ov = Some(target.clone());
                                 }
-                                app_c.emit(crate::native_runtime::HostEvent::AlcorSettingsChanged);
+                                desk_emit_needed = true;
                             }
                         }
                     } else if preset_in_game {
                         non_game_ticks = non_game_ticks.saturating_add(1);
                         if non_game_ticks >= 2 {
                             preset_in_game = false;
-                            let target = snap.alcor.desktop_idle_preset_id.clone();
+                            last_applied_game_preset.clear();
+                            let target = &desktop_idle_preset_id;
+                            let matches_base = target.is_empty()
+                                || app_c.settings().with(|s| {
+                                    s.alcor.matches_desk_preset_ref(&current_desk_ref, target)
+                                });
                             let changed = if let Ok(mut ov) = RUNTIME_DESK_PRESET_OVERRIDE.lock() {
-                                let next = (!target.is_empty()).then_some(target);
+                                let next = (!matches_base).then(|| target.clone());
                                 if *ov != next {
                                     *ov = next;
                                     true
@@ -3237,14 +3533,21 @@ fn spawn_game_automation_worker(app: &Host) {
                                 false
                             };
                             if changed {
-                                app_c.emit(crate::native_runtime::HostEvent::AlcorSettingsChanged);
+                                desk_emit_needed = true;
                             }
                         }
                     }
                 } else {
                     preset_in_game = false;
                     non_game_ticks = 0;
-                    clear_runtime_desk_preset_override();
+                    last_applied_game_preset.clear();
+                    if runtime_desk_preset_override().is_some() {
+                        clear_runtime_desk_preset_override();
+                        desk_emit_needed = true;
+                    }
+                }
+                if desk_emit_needed {
+                    app_c.emit(crate::native_runtime::HostEvent::AlcorSettingsChanged);
                 }
 
                 // 2. Game-triggered Instant Replay (strictly subordinated to AC/DC power policy & manual override)
@@ -3255,7 +3558,7 @@ fn spawn_game_automation_worker(app: &Host) {
                         is_pid_alive,
                         is_replay_active(),
                         alcor_core::qos::is_on_ac_power(),
-                        snap.alcor.power.replay_battery_policy,
+                        replay_battery_policy,
                     )
                 } else {
                     GameReplayAction::None
@@ -3313,13 +3616,12 @@ fn spawn_game_automation_worker(app: &Host) {
 
                 // 3. Game-triggered Windows Power Plan / Win11 Overlay Power Mode switcher
                 // (auto-falls back to Win11 3 modes when Control Panel has <= 1 scheme; 3-tick leave debounce, AC-only protection, auto-restore)
-                let power_plan_allowed = want_power_plan
-                    && (!snap.alcor.power.game_power_plan_ac_only
-                        || alcor_core::qos::is_on_ac_power());
+                let power_plan_allowed =
+                    want_power_plan && (!game_power_plan_ac_only || alcor_core::qos::is_on_ac_power());
                 if power_plan_allowed {
                     if fg_pid.is_some() {
                         plan_non_game_ticks = 0;
-                        let target = snap.alcor.power.game_power_plan_guid.trim();
+                        let target = game_power_plan_guid.trim();
                         if !plan_in_game || !last_applied_plan_guid.eq_ignore_ascii_case(target) {
                             let (backend, modes) = alcor_core::power::list_effective_power_modes();
                             if modes.iter().any(|m| m.guid.eq_ignore_ascii_case(target)) {
@@ -3354,11 +3656,26 @@ fn spawn_game_automation_worker(app: &Host) {
                     restore_saved_power_plan();
                 }
 
-                // Adaptive sleep: 1.5 s on AC, 2.5 s on DC; wakes immediately on settings/shutdown via Condvar.
-                let wait_dur = if alcor_core::qos::is_on_ac_power() {
-                    std::time::Duration::from_millis(1500)
-                } else {
-                    std::time::Duration::from_millis(2500)
+                // Event-driven adaptive sleep: foreground window changes wake this thread in <50 ms
+                // via `notify_game_auto_on_foreground()`, so when no game process is active or pending
+                // leave debounce we relax the fallback timer to 10 s (AC) / 30 s (DC).
+                let has_active_game_work = fg_pid.is_some()
+                    || next_auto_open
+                    || preset_in_game
+                    || plan_in_game
+                    || GAME_REPLAY_STATE
+                        .lock()
+                        .ok()
+                        .is_some_and(|gr| gr.auto_started_by_game || gr.dc_blocked_game_pid.is_some())
+                    || GAME_DESK_OPEN_STATE
+                        .lock()
+                        .ok()
+                        .is_some_and(|gd| gd.manual_suppressed_pid.is_some());
+                let wait_dur = match (has_active_game_work, alcor_core::qos::is_on_ac_power()) {
+                    (true, true) => std::time::Duration::from_millis(1500),
+                    (true, false) => std::time::Duration::from_millis(2500),
+                    (false, true) => std::time::Duration::from_secs(10),
+                    (false, false) => std::time::Duration::from_secs(30),
                 };
                 let (lock, cvar) = game_auto_signal();
                 if let Ok(guard) = lock.lock() {
@@ -3522,5 +3839,34 @@ mod game_replay_tests {
                 show_dc_remind: true
             }
         );
+    }
+
+    #[test]
+    fn game_desk_auto_open_process_lifecycle_and_manual_override() {
+        let mut st = GameDeskOpenState::default();
+        // Idle desktop -> stays closed.
+        assert!(!st.evaluate_tick(true, None, |_| false, false));
+        // Game 101 enters foreground -> auto-opens.
+        assert!(st.evaluate_tick(true, Some(101), |p| p == 101, false));
+        // User Alt+Tabs away while game 101 is still alive -> stays open (Scheme 1).
+        assert!(st.evaluate_tick(true, None, |p| p == 101, false));
+        // Game 101 exits -> auto-closes.
+        assert!(!st.evaluate_tick(true, None, |_| false, false));
+
+        // Game 202 starts -> auto-opens, then user manually closes via hotkey/tray.
+        assert!(st.evaluate_tick(true, Some(202), |p| p == 202, false));
+        st.on_manual_toggle(false);
+        assert_eq!(st.manual_suppressed_pid, Some(202));
+        // Remains suppressed while game 202 is running.
+        assert!(!st.evaluate_tick(true, Some(202), |p| p == 202, false));
+        // Once game 202 exits, a new game 303 auto-opens cleanly.
+        assert!(!st.evaluate_tick(true, None, |_| false, false));
+        assert!(st.evaluate_tick(true, Some(303), |p| p == 303, false));
+
+        // When user already manually enabled Desktop Monitor in settings, auto-open stays inactive
+        // so exiting the game never closes the user's monitor.
+        let mut st2 = GameDeskOpenState::default();
+        assert!(!st2.evaluate_tick(true, Some(404), |p| p == 404, true));
+        assert!(!st2.evaluate_tick(true, None, |_| false, true));
     }
 }

@@ -408,15 +408,24 @@ impl Sources for HostSources {
 
     fn monitor_layout(&self) -> Value {
         let s = self.host.settings().get();
+        let default_name = alcor_core::tr!("components.alcor.presets.defaultName");
+        let display_name = |name: &str| {
+            if name.trim().is_empty() {
+                default_name.clone()
+            } else {
+                name.to_owned()
+            }
+        };
         json!({
             "desktopMonitor": {
                 "enabled": s.desktop_monitor.enabled,
+                "autoOpenedByGame": crate::shell::alcor_runtime::is_game_auto_open_desk_active(),
                 "minimalMode": s.alcor.desktop_minimal_mode,
                 "minimalForm": s.alcor.desktop_minimal_form,
                 "activePresetId": s.alcor.desktop_active_preset_id,
                 "minimalActivePresetId": s.alcor.desktop_minimal_active_preset_id,
-                "presets": s.alcor.desktop_presets.iter().map(|p| json!({ "id": p.id, "name": p.name })).collect::<Vec<_>>(),
-                "minimalPresets": s.alcor.desktop_minimal_presets.iter().map(|p| json!({ "id": p.id, "name": p.name, "form": p.form })).collect::<Vec<_>>(),
+                "presets": s.alcor.desktop_presets.iter().map(|p| json!({ "id": p.id, "name": display_name(&p.name) })).collect::<Vec<_>>(),
+                "minimalPresets": s.alcor.desktop_minimal_presets.iter().map(|p| json!({ "id": p.id, "name": display_name(&p.name), "form": p.form })).collect::<Vec<_>>(),
                 "minimalStripGroups": s.alcor.desktop_minimal_strip_groups,
                 "minimalStripSeparator": s.alcor.desktop_minimal_strip_separator,
                 "opacity": s.desktop_monitor.opacity,
@@ -497,11 +506,12 @@ impl Sources for HostSources {
                         ));
                     }
                 }
+                let enabled_override = payload.get("enabled").and_then(Value::as_bool);
                 let updated = self
                     .host
                     .settings()
                     .update(|s| {
-                        if let Some(v) = payload.get("enabled").and_then(Value::as_bool) {
+                        if let Some(v) = enabled_override {
                             s.desktop_monitor.enabled = v;
                         }
                         if let Some(v) = payload.get("minimalMode").and_then(Value::as_bool) {
@@ -564,6 +574,9 @@ impl Sources for HostSources {
                         }
                     })
                     .map_err(|e| (Refusal::Unavailable, format!("{e:?}")))?;
+                if let Some(v) = enabled_override {
+                    crate::shell::alcor_runtime::on_manual_desk_toggle(v);
+                }
                 crate::shell::alcor_runtime::clear_runtime_desk_preset_override();
                 crate::shell::alcor_runtime::apply_settings(&self.host, &updated.alcor);
                 self.host

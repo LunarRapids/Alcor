@@ -305,9 +305,11 @@ impl Desktop {
         let size = self.bar_segments(
             "setting-taskbarSize",
             [
+                ("size.xsmall", TaskbarSize::XSmall),
                 ("size.small", TaskbarSize::Small),
                 ("size.medium", TaskbarSize::Medium),
                 ("size.large", TaskbarSize::Large),
+                ("size.xlarge", TaskbarSize::XLarge),
             ]
             .into_iter()
             .map(|(text, size)| {

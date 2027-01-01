@@ -69,20 +69,20 @@
     "serviceOutdated": "The installed privileged service is an older version. Update it to keep all elevated features working.",
     "highlights": {
       "h1": {
-        "title": "Standalone Monitor Editor & Taskbar Polish",
-        "summary": "Upgraded Desktop and Taskbar Monitors with fixed-height preview cards and a standalone editor window, interactive mouse and touch offset dragging, rail hardware models, and clickable status bar readings."
+        "title": "Taskbar Monitor Sizing, Spacing & Crisp Text",
+        "summary": "Restored the roomier default taskbar monitor size with uniform module heights and font proportions, expanded text size to 5 levels (Extra Small to Extra Large), sharpened density differences, and made 0%–100% opacity affect only the background plate."
       },
       "h2": {
-        "title": "Field Search, CPU Core Map & Rules Window",
-        "summary": "Added structured search suggestions, a standalone Process Rules window, visual CPU Core Map and per-process core assignment, process user names, Featured filter, and NPU plus next-gen hardware sensor support."
+        "title": "Auto-Open Desktop Monitor on Game & Cross-Style Presets",
+        "summary": "Added automatic Desktop Monitor launch when a recognized game starts and auto-close on exit while respecting manual toggles, plus cross-style preset selection across Standard, Minimal Grid, and Minimal Strip while keeping each style's saved position."
       },
       "h3": {
-        "title": "Recording & Replay Audio Upgrade",
-        "summary": "Fixed Bluetooth HFP switching and mix clipping; added output/mic device pickers, live gain and volume, noise gate, voice ducking, dual AAC MP4 tracks, and a recording mic mute hotkey."
+        "title": "Cursor Flicker & Preset Dropdown Fixes",
+        "summary": "Eliminated intermittent mouse cursor flicker caused by taskbar monitor layer refreshes, and fixed missing preset labels in Desktop Monitor switchers on affected devices."
       },
       "h4": {
-        "title": "Gaming Switch, Stutter Trace & Power Diagnostics",
-        "summary": "Added a master Gaming Features switch with grouped module controls; expanded Stutter Trace to system hangs and driver resets, plus Sleep history, Battery Health trends, and a Listening-only Connections filter."
+        "title": "Lock-Screen & Laptop Battery Life Improvements",
+        "summary": "Paused taskbar layout checks and relaxed background game detection during lock screen, display-off, and fullscreen sessions to cut idle wakeups and extend laptop battery life."
       }
     }
   }

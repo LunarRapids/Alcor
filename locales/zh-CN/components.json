@@ -418,9 +418,11 @@
     "size": {
       "title": "字号",
       "desc": "任务栏上文字、卡片与胶囊的大小，作用于全部五种样式。",
+      "xsmall": "极小",
       "small": "小",
-      "medium": "中",
-      "large": "大"
+      "medium": "标准",
+      "large": "大",
+      "xlarge": "特大"
     },
     "opacity": {
       "title": "不透明度",
@@ -740,8 +742,10 @@
       "namePlaceholder": "输入预设名称",
       "errEmpty": "预设名称不能为空。",
       "errDuplicate": "已存在同名预设，请更换名称。",
+      "autoOpenTitle": "按游戏自动开启桌面监控",
+      "autoOpenDesc": "识别到游戏启动时自动显示桌面监控，游戏退出后自动关闭；进游戏前已手动开启或游戏内手动关闭时保持当前状态。",
       "autoSwitchTitle": "按游戏自动切换预设",
-      "autoSwitchDesc": "进入已识别游戏时自动切换为游戏预设，离开游戏后自动切回平时预设。",
+      "autoSwitchDesc": "进入已识别游戏时自动切换为游戏预设（支持跨模式切换并保留各自位置），离开游戏后自动切回平时预设。",
       "cycleHotkeyTitle": "预设轮换快捷键",
       "cycleHotkeyDesc": "按下快捷键在已保存的监控预设间依次切换。",
       "gamePreset": "游戏时预设",

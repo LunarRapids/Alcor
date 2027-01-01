@@ -418,9 +418,11 @@
     "size": {
       "title": "Text size",
       "desc": "Size of text, curve tiles and capsules on the taskbar, across all five styles.",
+      "xsmall": "XS",
       "small": "Small",
-      "medium": "Medium",
-      "large": "Large"
+      "medium": "Standard",
+      "large": "Large",
+      "xlarge": "XL"
     },
     "opacity": {
       "title": "Opacity",
@@ -752,8 +754,10 @@
       "namePlaceholder": "Enter preset name",
       "errEmpty": "Preset name cannot be empty.",
       "errDuplicate": "A preset with this name already exists.",
+      "autoOpenTitle": "Auto-open desktop monitor in games",
+      "autoOpenDesc": "Automatically shows the desktop monitor when a recognized game starts and closes it after the game exits, while respecting manual toggles.",
       "autoSwitchTitle": "Auto-switch preset in games",
-      "autoSwitchDesc": "Switches automatically when entering a recognized game and restores the desktop preset after leaving.",
+      "autoSwitchDesc": "Switches automatically when entering a recognized game (across Standard, Grid, and Strip modes while keeping each mode's position) and restores the desktop preset after leaving.",
       "cycleHotkeyTitle": "Preset cycle hotkey",
       "cycleHotkeyDesc": "Press to cycle through saved monitor presets without leaving a game.",
       "gamePreset": "In-game preset",

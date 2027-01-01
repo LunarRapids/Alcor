@@ -397,43 +397,77 @@ impl Desktop {
             Monitor::Desktop => {
                 let desktop = &settings.desktop_monitor;
                 let alcor = &settings.alcor;
-                let mode_lbl = if !alcor.desktop_minimal_mode {
-                    label("components.alcor.minimal.styleStandard")
-                } else if alcor.desktop_minimal_form == crate::settings::MinimalLayoutForm::Grid {
-                    label("components.alcor.minimal.styleGrid")
-                } else {
-                    label("components.alcor.minimal.styleStrip")
-                };
+                let effective_on = desktop.enabled
+                    || crate::shell::alcor_runtime::is_game_auto_open_desk_active();
+                let resolved_ov = crate::shell::alcor_runtime::runtime_desk_preset_override()
+                    .and_then(|id| alcor.resolve_desk_preset_ref(&id));
                 let default_preset = label("components.alcor.presets.defaultName");
-                let preset_name = if alcor.desktop_minimal_mode {
-                    alcor
-                        .desktop_minimal_presets
-                        .iter()
-                        .find(|p| p.id == alcor.desktop_minimal_active_preset_id)
-                        .map(|p| {
-                            if p.name.trim().is_empty() {
-                                default_preset.clone()
-                            } else {
-                                p.name.clone()
+                let (mode_lbl, preset_name) = match resolved_ov {
+                    Some(crate::settings::ResolvedDeskPreset::Standard(p)) => (
+                        label("components.alcor.minimal.styleStandard"),
+                        if p.name.trim().is_empty() {
+                            default_preset
+                        } else {
+                            p.name.clone()
+                        },
+                    ),
+                    Some(crate::settings::ResolvedDeskPreset::Minimal(p)) => (
+                        match p.form {
+                            crate::settings::MinimalLayoutForm::Grid => {
+                                label("components.alcor.minimal.styleGrid")
                             }
-                        })
-                        .unwrap_or(default_preset)
-                } else {
-                    alcor
-                        .desktop_presets
-                        .iter()
-                        .find(|p| p.id == alcor.desktop_active_preset_id)
-                        .map(|p| {
-                            if p.name.trim().is_empty() {
-                                default_preset.clone()
-                            } else {
-                                p.name.clone()
+                            crate::settings::MinimalLayoutForm::Strip => {
+                                label("components.alcor.minimal.styleStrip")
                             }
-                        })
-                        .unwrap_or(default_preset)
+                        },
+                        if p.name.trim().is_empty() {
+                            default_preset
+                        } else {
+                            p.name.clone()
+                        },
+                    ),
+                    None => {
+                        let mode_lbl = if !alcor.desktop_minimal_mode {
+                            label("components.alcor.minimal.styleStandard")
+                        } else if alcor.desktop_minimal_form
+                            == crate::settings::MinimalLayoutForm::Grid
+                        {
+                            label("components.alcor.minimal.styleGrid")
+                        } else {
+                            label("components.alcor.minimal.styleStrip")
+                        };
+                        let preset_name = if alcor.desktop_minimal_mode {
+                            alcor
+                                .desktop_minimal_presets
+                                .iter()
+                                .find(|p| p.id == alcor.desktop_minimal_active_preset_id)
+                                .map(|p| {
+                                    if p.name.trim().is_empty() {
+                                        default_preset.clone()
+                                    } else {
+                                        p.name.clone()
+                                    }
+                                })
+                                .unwrap_or(default_preset)
+                        } else {
+                            alcor
+                                .desktop_presets
+                                .iter()
+                                .find(|p| p.id == alcor.desktop_active_preset_id)
+                                .map(|p| {
+                                    if p.name.trim().is_empty() {
+                                        default_preset.clone()
+                                    } else {
+                                        p.name.clone()
+                                    }
+                                })
+                                .unwrap_or(default_preset)
+                        };
+                        (mode_lbl, preset_name)
+                    }
                 };
                 (
-                    desktop.enabled,
+                    effective_on,
                     "components.desktop.desc",
                     format!("{mode_lbl} ({preset_name})"),
                 )
@@ -464,40 +498,72 @@ impl Desktop {
         match monitor {
             Monitor::Desktop => {
                 let alcor = &settings.alcor;
-                let mode_lbl = if !alcor.desktop_minimal_mode {
-                    label("components.alcor.minimal.styleStandard")
-                } else if alcor.desktop_minimal_form == crate::settings::MinimalLayoutForm::Grid {
-                    label("components.alcor.minimal.styleGrid")
-                } else {
-                    label("components.alcor.minimal.styleStrip")
-                };
+                let resolved_ov = crate::shell::alcor_runtime::runtime_desk_preset_override()
+                    .and_then(|id| alcor.resolve_desk_preset_ref(&id));
                 let default_preset = label("components.alcor.presets.defaultName");
-                let preset_name = if alcor.desktop_minimal_mode {
-                    alcor
-                        .desktop_minimal_presets
-                        .iter()
-                        .find(|p| p.id == alcor.desktop_minimal_active_preset_id)
-                        .map(|p| {
-                            if p.name.trim().is_empty() {
-                                default_preset.clone()
-                            } else {
-                                p.name.clone()
+                let (mode_lbl, preset_name) = match resolved_ov {
+                    Some(crate::settings::ResolvedDeskPreset::Standard(p)) => (
+                        label("components.alcor.minimal.styleStandard"),
+                        if p.name.trim().is_empty() {
+                            default_preset
+                        } else {
+                            p.name.clone()
+                        },
+                    ),
+                    Some(crate::settings::ResolvedDeskPreset::Minimal(p)) => (
+                        match p.form {
+                            crate::settings::MinimalLayoutForm::Grid => {
+                                label("components.alcor.minimal.styleGrid")
                             }
-                        })
-                        .unwrap_or(default_preset)
-                } else {
-                    alcor
-                        .desktop_presets
-                        .iter()
-                        .find(|p| p.id == alcor.desktop_active_preset_id)
-                        .map(|p| {
-                            if p.name.trim().is_empty() {
-                                default_preset.clone()
-                            } else {
-                                p.name.clone()
+                            crate::settings::MinimalLayoutForm::Strip => {
+                                label("components.alcor.minimal.styleStrip")
                             }
-                        })
-                        .unwrap_or(default_preset)
+                        },
+                        if p.name.trim().is_empty() {
+                            default_preset
+                        } else {
+                            p.name.clone()
+                        },
+                    ),
+                    None => {
+                        let mode_lbl = if !alcor.desktop_minimal_mode {
+                            label("components.alcor.minimal.styleStandard")
+                        } else if alcor.desktop_minimal_form
+                            == crate::settings::MinimalLayoutForm::Grid
+                        {
+                            label("components.alcor.minimal.styleGrid")
+                        } else {
+                            label("components.alcor.minimal.styleStrip")
+                        };
+                        let preset_name = if alcor.desktop_minimal_mode {
+                            alcor
+                                .desktop_minimal_presets
+                                .iter()
+                                .find(|p| p.id == alcor.desktop_minimal_active_preset_id)
+                                .map(|p| {
+                                    if p.name.trim().is_empty() {
+                                        default_preset.clone()
+                                    } else {
+                                        p.name.clone()
+                                    }
+                                })
+                                .unwrap_or(default_preset)
+                        } else {
+                            alcor
+                                .desktop_presets
+                                .iter()
+                                .find(|p| p.id == alcor.desktop_active_preset_id)
+                                .map(|p| {
+                                    if p.name.trim().is_empty() {
+                                        default_preset.clone()
+                                    } else {
+                                        p.name.clone()
+                                    }
+                                })
+                                .unwrap_or(default_preset)
+                        };
+                        (mode_lbl, preset_name)
+                    }
                 };
                 format!("{mode_lbl} · {preset_name}")
             }
@@ -605,10 +671,12 @@ impl Desktop {
         let name = monitor_editor::monitor_name(monitor);
         let headline = self.monitor_headline(monitor);
         let summary = self.monitor_summary(monitor);
+        let persisted_desk_on = self.held.settings.desktop_monitor.enabled;
+        let auto_open_desk_on = crate::shell::alcor_runtime::is_game_auto_open_desk_active();
         let (key, on, glyph, desc_key, edit_key) = match monitor {
             Monitor::Desktop => (
                 "desktop",
-                self.held.settings.desktop_monitor.enabled,
+                persisted_desk_on || auto_open_desk_on,
                 "DisplayIcon",
                 "components.desktop.desc",
                 "components.editor.editDesktop",
@@ -626,14 +694,26 @@ impl Desktop {
             name.clone(),
             on,
             false,
-            move |this, on, window, cx| {
+            move |this, next_on, window, cx| {
+                if monitor == Monitor::Desktop
+                    && !next_on
+                    && !this.held.settings.desktop_monitor.enabled
+                    && crate::shell::alcor_runtime::is_game_auto_open_desk_active()
+                {
+                    crate::shell::alcor_runtime::on_manual_desk_toggle(false);
+                    crate::shell::alcor_runtime::clear_runtime_desk_preset_override();
+                    crate::shell::alcor_runtime::notify_game_auto();
+                    this.sync_monitors(Some(window), cx);
+                    cx.notify();
+                    return;
+                }
                 let patch = match monitor {
                     Monitor::Desktop => MonitorPatch::Desktop(DesktopMonitorPatch {
-                        enabled: Some(on),
+                        enabled: Some(next_on),
                         ..Default::default()
                     }),
                     Monitor::Taskbar => MonitorPatch::Taskbar(TaskbarMonitorPatch {
-                        enabled: Some(on),
+                        enabled: Some(next_on),
                         ..Default::default()
                     }),
                 };
@@ -1276,7 +1356,11 @@ impl Desktop {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .when(!monitor.enabled, |place| place.opacity(OFF))
+                    .when(
+                        !(monitor.enabled
+                            || crate::shell::alcor_runtime::is_game_auto_open_desk_active()),
+                        |place| place.opacity(OFF),
+                    )
                     .child(showcase),
             )
             .into_any_element()

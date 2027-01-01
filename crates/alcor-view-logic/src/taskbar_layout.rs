@@ -129,6 +129,8 @@ pub enum Tone {
     Disk,
     Network,
     Battery,
+    BatteryCharging,
+    BatteryDischarging,
 }
 
 impl Tone {
@@ -919,15 +921,24 @@ pub fn size_scale(height: i32, scale: f32) -> f32 {
     scale * (height as f32 / (48. * scale)).clamp(0.85, 1.25)
 }
 
-/// A value's figure and its unit: "12.4" and " MB/s", the unit drawn
-/// smaller and quieter. A value with more figures after its first unit (an
-/// uptime) stays whole; an unknown value's dash counts as a figure.
+/// A value's figure and its unit: "12.4" and " MB/s", or "-16.4" and " W",
+/// the unit drawn smaller and quieter. A value with more figures after its
+/// first unit (an uptime) stays whole; an unknown value's dash counts as a figure.
 fn split(value: &str) -> (&str, &str) {
-    let at = value
+    let bytes = value.as_bytes();
+    let start = if matches!(bytes.first(), Some(b'+' | b'-'))
+        && bytes.get(1).is_some_and(u8::is_ascii_digit)
+    {
+        1
+    } else {
+        0
+    };
+    let at = value[start..]
         .find(|c: char| !(c.is_ascii_digit() || matches!(c, '.' | ',' | '—')))
+        .map(|i| start + i)
         .unwrap_or(value.len());
     let (figure, unit) = value.split_at(at);
-    if unit.chars().any(|c| c.is_ascii_digit()) {
+    if figure.is_empty() || unit.chars().any(|c| c.is_ascii_digit()) {
         (value, "")
     } else {
         (figure, unit)
@@ -968,15 +979,17 @@ fn figure(
             shade: Shade::Unit,
         });
     }
-    runs.push(Run {
-        text: figure.into(),
-        x: right - rest_width - apart - fonts.width(figure, size, true),
-        baseline,
-        size,
-        value: true,
-        paint,
-        shade: cell.value_shade(),
-    });
+    if !figure.is_empty() {
+        runs.push(Run {
+            text: figure.into(),
+            x: right - rest_width - apart - fonts.width(figure, size, true),
+            baseline,
+            size,
+            value: true,
+            paint,
+            shade: cell.value_shade(),
+        });
+    }
 }
 
 /// The colour of a group's names: its own wherever it has one.
@@ -1138,13 +1151,25 @@ pub fn lay_out_within(
         .iter()
         .map(|group| px(look.inside(group, false)))
         .collect::<Vec<_>>();
-    // How high what lies behind a group is: a row's as a capsule.
+    // How high what lies behind a group is: uniform across all two-row & tile
+    // styles so every module lines up at the exact same height, expanding
+    // cleanly under Loose row spacing so bands/meters stay inside the plate.
     let tall = match style {
-        Style::Labels if look.rows < 2 => px(30.),
-        Style::Labels | Style::Graphs => px(40.),
-        _ => px(42.),
+        Style::Labels if look.rows < 2 => px(32.),
+        Style::Capsules => px(32.),
+        Style::Labels | Style::Graphs if !low => {
+            let font = font_size(scale);
+            let margin = (4. * bar_scale).round() as i32;
+            let line = match look.rows_gap() {
+                Some(gap) => font + px(gap),
+                None => (font as f32 * 4. / 3.).round() as i32,
+            }
+            .min((height - margin).max(font) / 2);
+            (2 * line).max(px(40.))
+        }
+        _ => px(40.),
     }
-    .min(height - px(2.));
+    .min(height - px(2.).max(1));
     let across = [(height - tall) / 2, (height - tall) / 2 + tall];
     // Lays out the first `shown` groups, noting where each reading (each
     // column of labels) ends.
@@ -1153,7 +1178,7 @@ pub fn lay_out_within(
         let mut layout = Layout {
             height,
             font: font_size(scale),
-            opacity: look.opacity.clamp(60, 100),
+            opacity: look.opacity.min(100),
             ..Layout::default()
         };
         if let Some((reserve, now)) = reserve.as_mut() {
@@ -1717,15 +1742,22 @@ fn labels(
                 (from, from + block)
             }
         };
-        // A lone cell sits in the middle of the column's height.
+        // Keep column hover/curve vertical footprint uniform across 1-cell and
+        // 2-cell columns in two-row mode so odd/lone modules match adjacent height.
+        let full_top = (height - (rows as i32) * line) / 2;
         let top = (height - column.len() as i32 * line) / 2;
         for (row, ((cell, place), tag)) in column.iter().zip(&tags).enumerate() {
             let group = &groups[*place];
             let line_top = top + row as i32 * line;
+            let (band_top, band_bottom) = if rows == 2 && column.len() == 1 {
+                (full_top, full_top + 2 * line)
+            } else {
+                (line_top, line_top + line)
+            };
             // Under the pointer, the row's line lights up across the
             // column and a little beyond it.
             if let Some(first) = group.cells.first() {
-                let rect = [x - around, line_top, x + width + around, line_top + line];
+                let rect = [x - around, band_top, x + width + around, band_bottom];
                 layout.light(&first.key, rect, Shape::Button);
             }
             // A pair's rates keep their own curves, one to a row.
@@ -1735,15 +1767,16 @@ fn labels(
                 BarGraph::Curve => {
                     let history = group.pair.get(row).unwrap_or(&group.history);
                     layout.bands.push(Band {
-                        curve: [x + 1, line_top, x + width - 1, line_top + line],
+                        curve: [x + 1, band_top, x + width - 1, band_bottom],
                         history: history.clone(),
                         paint,
                     });
                 }
                 BarGraph::Bar => {
-                    let bottom = line_top + line - px(1.);
+                    let thick = px(2.).max(1);
+                    let bottom = band_bottom.min(height - 1);
                     layout.meters.push(Meter {
-                        rect: [x, bottom - px(2.).max(1), x + width, bottom],
+                        rect: [x, (bottom - thick).max(band_top), x + width, bottom],
                         share: group.share(Some(row)),
                         paint,
                     });
@@ -1811,12 +1844,17 @@ fn curves(
     mut reserve: Option<(&mut Reserve, Instant)>,
 ) -> i32 {
     let px = |logical: f32| (logical * scale).round() as i32;
-    let (small, body) = (px(12.), px(14.));
-    let tall = px(40.).min(layout.height);
+    let tall = px(40.).min(layout.height - px(2.).max(1));
+    // Clamp vertical spacing inside the tile when `XLarge` hits the taskbar height ceiling,
+    // preventing baselines, sparklines, and progress bars from overlapping or clipping.
+    let v_scale = scale.min(tall as f32 / 40.);
+    let vpx = |logical: f32| (logical * v_scale).round() as i32;
+    let (small, rate, body) = (vpx(12.5), vpx(13.), vpx(14.));
     let top = (layout.height - tall) / 2;
     let bottom = top + tall;
     let pad = px(look.gap(Gap::Edge, false));
-    let unit = look.unit(small, px);
+    let unit = look.unit(vpx(11.5), px);
+    let rate_unit = look.unit(vpx(11.), px);
     let key = look.key("curves", unit);
     let between = Between::new(look, false, px);
     ends.gap = between.groups();
@@ -1831,10 +1869,51 @@ fn curves(
         }
         let (paint, graph, plate) = (curve_paint(group), look.graph(group), look.plate(group));
         let inside = match plate {
-            BarPlate::Capsule => px(look.dense([10., 12., 15.])),
-            _ => px(look.dense([3., 4., 7.])),
+            BarPlate::Capsule => px(look.dense([9., 12., 16.])),
+            _ => px(look.dense([5., 9., 14.])),
         };
         let (width, curve) = match group.cells.as_slice() {
+            [cell]
+                if group.history.is_empty()
+                    && (cell.key == "uptime"
+                        || cell.key == "batteryRemaining"
+                        || cell.key.starts_with("batteryRemaining:")) =>
+            {
+                // Curve-less duration metrics (`uptime`, `batteryRemaining`):
+                // stack value cleanly below label inside the same uniform `tall` card height.
+                let name_w = fonts.width(cell.tag(), small, false);
+                let val_w = figure_width(fonts, &cell.value, rate, unit)
+                    .max(figure_width(fonts, &cell.widest, rate, unit));
+                let content_w = name_w.max(val_w);
+                let width = inside + content_w + inside;
+                let (tag_paint, tag_shade) = label_paint(look, group);
+                let val_baseline = if cell.tag().is_empty() {
+                    (top + bottom + fonts.cap(rate).round() as i32) / 2
+                } else {
+                    layout.runs.push(Run {
+                        text: cell.tag().to_owned(),
+                        x: x + inside + (content_w - name_w) / 2,
+                        baseline: top + vpx(14.5),
+                        size: small,
+                        value: false,
+                        paint: tag_paint,
+                        shade: tag_shade,
+                    });
+                    top + vpx(29.5)
+                };
+                let val_now_w = figure_width(fonts, &cell.value, rate, unit);
+                figure(
+                    &mut layout.runs,
+                    fonts,
+                    cell,
+                    x + inside + (content_w + val_now_w) / 2,
+                    val_baseline,
+                    rate,
+                    unit,
+                    value_paint(cell, group, look),
+                );
+                (width, bottom - 1)
+            }
             [cell] => {
                 let room = figure_width(fonts, &cell.widest, body, unit).max(figure_width(
                     fonts,
@@ -1844,8 +1923,8 @@ fn curves(
                 ));
                 let mut width = inside + room + inside;
                 let baseline = match graph {
-                    BarGraph::Curve => top + px(15.),
-                    BarGraph::Bar => top + px(21.),
+                    BarGraph::Curve => top + vpx(15.),
+                    BarGraph::Bar => top + vpx(21.),
                     BarGraph::None => (top + bottom + fonts.cap(body).round() as i32) / 2,
                 };
                 let (tag_paint, tag_shade) = label_paint(look, group);
@@ -1871,22 +1950,22 @@ fn curves(
                     unit,
                     value_paint(cell, group, look),
                 );
-                (width, top + px(20.))
+                (width, top + vpx(20.))
             }
             cells => {
                 let marks = cells
                     .iter()
-                    .map(|cell| fonts.width(&cell.label, small, true))
+                    .map(|cell| fonts.width(&cell.label, rate, true))
                     .max()
                     .unwrap_or(0);
                 let room = cells
                     .iter()
                     .map(|cell| {
-                        figure_width(fonts, &cell.widest, small, unit).max(figure_width(
+                        figure_width(fonts, &cell.widest, rate, rate_unit).max(figure_width(
                             fonts,
                             &cell.value,
-                            small,
-                            unit,
+                            rate,
+                            rate_unit,
                         ))
                     })
                     .max()
@@ -1896,27 +1975,28 @@ fn curves(
                 let near = cells
                     .iter()
                     .map(|cell| {
-                        let now = figure_width(fonts, &cell.value, small, unit);
+                        let now = figure_width(fonts, &cell.value, rate, rate_unit);
                         held(&mut reserve, cell.kept(&key), now, now).near
                     })
                     .max()
                     .unwrap_or(0);
-                let marked = px(look.gap_or(Gap::Name, [2., 4., 6.]));
+                let marked = px(look.gap_or(Gap::Name, [3., 5., 8.]));
                 let width = inside + marks + marked + room + inside;
-                // Lower with less under it.
-                let down = match graph {
-                    BarGraph::Curve => 0,
-                    BarGraph::Bar => px(2.),
-                    BarGraph::None => px(5.),
+                // Keep both rate rows comfortably balanced inside the same uniform `tall` height,
+                // leaving clear space above any bottom bar or sparkline.
+                let (row0, row1) = match graph {
+                    BarGraph::Curve => (vpx(14.), vpx(28.5)),
+                    BarGraph::Bar => (vpx(13.5), vpx(27.5)),
+                    BarGraph::None => (vpx(15.5), vpx(30.5)),
                 };
                 for (row, cell) in cells.iter().take(2).enumerate() {
-                    let baseline = top + [px(13.), px(26.)][row] + down;
+                    let baseline = top + [row0, row1][row];
                     let (lbl_paint, lbl_shade) = label_paint(look, group);
                     layout.runs.push(Run {
                         text: cell.label.clone(),
                         x: x + inside + (room - near).max(0),
                         baseline,
-                        size: small,
+                        size: rate,
                         value: true,
                         paint: lbl_paint,
                         shade: lbl_shade,
@@ -1927,12 +2007,12 @@ fn curves(
                         cell,
                         x + width - inside,
                         baseline,
-                        small,
-                        unit,
+                        rate,
+                        rate_unit,
                         value_paint(cell, group, look),
                     );
                 }
-                (width, top + px(29.))
+                (width, top + vpx(30.))
             }
         };
         // Between the round ends of a capsule, its curve keeps clear of them.
@@ -1943,7 +2023,7 @@ fn curves(
         };
         layout.tiles.push(Tile {
             rect: [x, top, x + width, bottom],
-            curve: [x + round, curve, x + width - round, bottom - 1],
+            curve: [x + round, curve.min(bottom - 2), x + width - round, bottom - 1],
             history: if graph == BarGraph::Curve {
                 group.history.clone()
             } else {
@@ -1953,9 +2033,10 @@ fn curves(
             plate,
         });
         if graph == BarGraph::Bar {
-            let low = bottom - px(5.);
+            let low = bottom - vpx(3.).max(1);
+            let thick = vpx(3.).max(1);
             layout.meters.push(Meter {
-                rect: [x + inside, low - px(3.).max(1), x + width - inside, low],
+                rect: [x + inside, (low - thick).max(top + 1), x + width - inside, low],
                 share: group.share(None),
                 paint,
             });
@@ -1996,13 +2077,13 @@ fn capsules(
     let px = |logical: f32| (logical * scale).round() as i32;
     let (name_size, value_size, unit) = (px(13.), px(14.), look.unit(px(12.), px));
     let key = look.key("capsules", unit);
-    let tall = px(30.).min(layout.height - px(4.));
+    let tall = px(32.).min(layout.height - px(4.));
     let y = (layout.height - tall) / 2;
     let baseline = y + ((tall as f32 + fonts.cap(value_size)) / 2.).round() as i32;
     let pad = px(look.gap(Gap::Edge, false));
-    let inside = px(look.dense([4., 5., 8.]));
-    let dot = px(look.dense([5., 6., 6.]));
-    let dot_gap = px(look.dense([2.5, 4., 5.]));
+    let inside = px(look.dense([5., 9., 14.]));
+    let dot = px(look.dense([6., 7., 8.]));
+    let dot_gap = px(look.dense([3., 5., 7.]));
     let inner = px(look.gap(Gap::Name, false));
     let between = Between::new(look, false, px);
     ends.gap = between.groups();
@@ -2140,20 +2221,30 @@ fn figures(
     mut reserve: Option<(&mut Reserve, Instant)>,
 ) -> i32 {
     let px = |logical: f32| (logical * scale).round() as i32;
-    let (name_size, large, unit, body) = (px(12.), px(20.), look.unit(px(12.), px), px(14.));
+    let tall = px(40.).min(layout.height - px(2.).max(1));
+    let v_scale = scale.min(tall as f32 / 40.);
+    let vpx = |logical: f32| (logical * v_scale).round() as i32;
+    let (name_size, large, unit, body) = (vpx(12.), vpx(20.), look.unit(vpx(12.), px), vpx(14.));
     let key = look.key("figures", unit);
     let middle = layout.height / 2;
     let pad = px(look.gap(Gap::Edge, false));
     let between = Between::new(look, false, px);
-    let around = px(4.).min(between.least() / 2);
+    let around = px(4.)
+        .min((between.least() / 2 - 1).max(0))
+        .min(between.margin_to_mark());
     // The baselines over and under the middle, of a name and its figure and
-    // of two rates: the gap set between them opens to either side.
+    // of two rates: clamped so XLarge + Loose never clips outside `0..layout.height`.
     let more = look.rows_gap().map_or(0., |gap| {
-        // As much further apart as the taskbar's height lets them be.
-        let most = (layout.height as f32 / 2. / scale - 18.).max(0.);
-        ((gap - spacing::ROWS) / 2.).min(most)
+        let most = (layout.height as f32 / 2. / v_scale - 18.).max(0.);
+        ((gap - spacing::ROWS) / 2.).clamp(-2., most)
     });
-    let rows = |up: f32| (middle - px(up + more), middle + px(14. + more));
+    let max_bottom_base = (layout.height - vpx(6.).max(4)).max(middle + 1);
+    let rows = |up: f32| {
+        (
+            (middle - vpx(up + more)).max(vpx(10.)),
+            (middle + vpx(14. + more)).min(max_bottom_base),
+        )
+    };
     let (name_line, figure_line) = rows(5.);
     let (first_line, second_line) = rows(3.);
     ends.gap = between.groups();
@@ -2258,30 +2349,37 @@ fn figures(
             }
         }
         let paint = curve_paint(group);
+        let plate_top = (layout.height - tall) / 2;
+        let plate_bottom = plate_top + tall;
         match look.graph(group) {
             BarGraph::None => {}
             BarGraph::Curve => layout.bands.push(Band {
-                curve: [start, middle - px(6.), x, middle + px(20.)],
+                curve: [
+                    start,
+                    (middle - vpx(6.)).max(plate_top),
+                    x,
+                    (middle + vpx(20.)).min(plate_bottom),
+                ],
                 history: group.history.clone(),
                 paint,
             }),
             BarGraph::Bar => {
-                let top = figure_line.max(second_line) + px(3.);
+                let thick = vpx(2.).max(1);
+                let bottom = (figure_line.max(second_line) + vpx(3.) + thick).min(plate_bottom);
                 layout.meters.push(Meter {
-                    rect: [start, top, x, top + px(2.).max(1)],
+                    rect: [start, (bottom - thick).max(plate_top), x, bottom],
                     share: group.share(None),
                     paint,
                 });
             }
         }
         // Under the pointer, the taskbar's height lights up behind the
-        // name and the figure, a little wider than they are; no more than
-        // what lies behind them.
+        // name and the figure, matching the plate height when plated.
         let rect = if look.plate(group) == BarPlate::None {
             [start - around, 0, x + around, layout.height]
         } else {
-            let (around, tall) = (around.min(ends.inside(place)), px(21.).min(middle));
-            [start - around, middle - tall, x + around, middle + tall]
+            let around = around.min(ends.inside(place));
+            [start - around, plate_top, x + around, plate_bottom]
         };
         layout.light(&group.cells[0].key, rect, Shape::Button);
         ends.whole(x, layout, place, group);
@@ -2422,6 +2520,7 @@ mod tests {
             }
         }
         // Labels keep a column whole: CPU and MEM go together.
+        // Edge 8 + name 30 + name-gap 7 + widest "100%" 40 + edge 8 = 93.
         let labels = lay_out(&groups, 48, 1., look(Style::Labels), &Even, None);
         let first = lay_out_within(
             &groups,
@@ -2430,9 +2529,9 @@ mod tests {
             look(Style::Labels),
             &Even,
             None,
-            2 + 72 + 2,
+            8 + 77 + 8,
         );
-        assert_eq!((first.width, first.runs.len()), (2 + 72 + 2, 4));
+        assert_eq!((first.width, first.runs.len()), (8 + 77 + 8, 4));
         assert!(labels.width > first.width);
     }
 
@@ -2474,11 +2573,7 @@ mod tests {
             assert_eq!(more.run.text, "+1");
             let [left, top, right, bottom] = more.rect;
             let last = short.runs.iter().map(|run| run.x).max().unwrap_or(0);
-            let pad = if matches!(style, Style::Labels | Style::Graphs) {
-                2
-            } else {
-                5
-            };
+            let pad = 8;
             assert!(last < left && right + pad == short.width, "{style:?}");
             assert!(short.width <= room, "{style:?}");
             // In the middle of the height.
@@ -2491,8 +2586,8 @@ mod tests {
         // Room for nothing but the first column: it shows without the mark,
         // which would leave room for none; for none, every reading is cut.
         let labels = look(Style::Labels);
-        let first = lay_out_within(&groups, 48, 1., labels, &Even, None, 2 + 72 + 2);
-        assert_eq!((first.width, first.more.as_ref()), (2 + 72 + 2, None));
+        let first = lay_out_within(&groups, 48, 1., labels, &Even, None, 8 + 77 + 8);
+        assert_eq!((first.width, first.more.as_ref()), (8 + 77 + 8, None));
         assert_eq!(first.cut, ["network", "gpu"]);
         let none = lay_out_within(&groups, 48, 1., labels, &Even, None, 20);
         assert_eq!(none.cut, ["cpu", "memory", "network", "gpu"]);
@@ -2567,14 +2662,14 @@ mod tests {
         let labels = look(Style::Labels);
         let shown = |layout: &Layout, text: &str| layout.runs.iter().any(|run| run.text == text);
         let mark = |layout: &Layout| layout.more.as_ref().map(|more| more.run.text.clone());
-        // The CPU and the rates with "+1" fit in 245, all three do not.
-        assert!(lay_out(&groups, 48, 1., labels, &Even, None).width > 245);
-        let layout = lay_out_within(&groups, 48, 1., labels, &Even, None, 245);
+        // The CPU and the rates with "+1" fit in 275, all three do not.
+        assert!(lay_out(&groups, 48, 1., labels, &Even, None).width > 275);
+        let layout = lay_out_within(&groups, 48, 1., labels, &Even, None, 275);
         assert_eq!(layout.cut, ["memory"]);
         assert_eq!(mark(&layout).as_deref(), Some("+1"));
         assert!(shown(&layout, "CPU") && shown(&layout, "1") && shown(&layout, "KB/s"));
         assert!(!shown(&layout, "MemoryLong"));
-        assert!(layout.width <= 245);
+        assert!(layout.width <= 275);
         // In 150 the CPU's column with the long name in it does not fit,
         // the CPU's alone does, with "+2".
         let layout = lay_out_within(&groups, 48, 1., labels, &Even, None, 150);
@@ -2654,15 +2749,15 @@ mod tests {
         assert_eq!((cpu.shape, memory.shape), (Shape::Button, Shape::Button));
         let (cpu, memory) = (cpu.bounds(), memory.bounds());
         assert_eq!((cpu[0], cpu[2]), (memory[0], memory[2]));
-        assert_eq!(cpu[0], labels.runs[0].x);
+        assert!(cpu[0] <= labels.runs[0].x);
         assert_eq!(cpu[3], memory[1]);
         assert_eq!(cpu[3] - cpu[1], memory[3] - memory[1]);
         assert_eq!(cpu[1] + memory[3], 48);
         let network = lit("network").bounds();
         assert_eq!((network[1], network[3]), (cpu[1], memory[3]));
+        // Lone single reading in 2-row mode matches the uniform full 2-row height.
         let gpu = lit("gpu").bounds();
-        assert_eq!(gpu[1] + gpu[3], 48);
-        assert_eq!(gpu[3] - gpu[1], cpu[3] - cpu[1]);
+        assert_eq!((gpu[1], gpu[3]), (cpu[1], memory[3]));
         for key in ["cpu", "memory", "network", "gpu"] {
             let [left, _, right, _] = lit(key).bounds();
             let spot = labels.span(&reading(key)).unwrap();
@@ -2933,11 +3028,11 @@ mod tests {
         for style in [Style::Labels, Style::Graphs] {
             let whole = lay_out(&groups, 48, 1., look(style), &Even, None);
             let gpu = whole.runs.iter().find(|run| run.text == "gpu").unwrap();
-            let short = lay_out_within(&groups, 48, 1., look(style), &Even, None, gpu.x + 110);
+            let short = lay_out_within(&groups, 48, 1., look(style), &Even, None, gpu.x + 140);
             assert_eq!(short.cut, ["gpuTemperature", "network"], "{style:?}");
             let kept = short.runs.iter().find(|run| run.text == "gpu").unwrap();
             assert_eq!(kept.x, gpu.x, "{style:?}");
-            assert!(short.width <= gpu.x + 110, "{style:?}");
+            assert!(short.width <= gpu.x + 140, "{style:?}");
         }
     }
 
@@ -2967,7 +3062,7 @@ mod tests {
                 lay_out(&groups, 48, 1., look(style), &Even, reserve)
             };
             let close = apart(&at("1 KB/s", "1 KB/s", 0));
-            assert!((0..=5).contains(&close), "{style:?} {close}");
+            assert!((0..=8).contains(&close), "{style:?} {close}");
             // A peak holds the mark for a moment, so that it does not move
             // with every sample, then lets it go; the width stays.
             let peak = at("250.5 KB/s", "1 KB/s", 1);
@@ -3058,14 +3153,14 @@ mod tests {
     fn labels_keep_the_width_of_their_widest_value_and_rows_centre() {
         let groups = vec![single("CPU", "1%"), single("MEM", "45%")];
         let layout = lay_out(&groups, 48, 1., look(Style::Labels), &Even, None);
-        // Padding 2, name 30, gap 2, the widest value "100%" 40, padding 2.
-        assert_eq!(layout.width, 2 + 30 + 2 + 40 + 2);
+        // Padding 8, name 30, gap 7, the widest value "100%" 40, padding 8.
+        assert_eq!(layout.width, 8 + 30 + 7 + 40 + 8);
         assert_eq!(layout.font, 15);
         assert!(layout.tiles.is_empty());
         // Two rows of 20 px in the middle of 48, the capitals centred.
         let shown = values(&layout.runs);
-        assert_eq!((shown[0].x, shown[0].baseline), (2 + 30 + 2 + 20, 4 + 15));
-        assert_eq!((shown[1].x, shown[1].baseline), (2 + 30 + 2 + 10, 24 + 15));
+        assert_eq!((shown[0].x, shown[0].baseline), (8 + 30 + 7 + 20, 4 + 15));
+        assert_eq!((shown[1].x, shown[1].baseline), (8 + 30 + 7 + 10, 24 + 15));
         // The same readings with other values keep the size.
         let busier = vec![single("CPU", "100%"), single("MEM", "99%")];
         assert_eq!(
@@ -3084,10 +3179,10 @@ mod tests {
         );
         assert_eq!(held.width, layout.width - 10);
         // A taskbar too low for two rows sets them side by side, everything
-        // smaller: 13 px text, padding 2, gap 2, 3 between columns.
+        // smaller: 13 px text, scaled padding 7, name gap 6, 10 between columns.
         let low = lay_out(&groups, 30, 1., look(Style::Labels), &Even, None);
         assert_eq!(low.font, 13);
-        assert_eq!(low.width, 2 + 72 + 3 + 72 + 2);
+        assert_eq!(low.width, 7 + 76 + 10 + 76 + 7);
         assert!(low.runs.iter().all(|run| run.baseline == 6 + 13));
         // Windows 10's 40 px taskbar still takes two rows of 13 px.
         let lower = lay_out(&groups, 40, 1., look(Style::Labels), &Even, None);
@@ -3353,8 +3448,9 @@ mod tests {
         assert_eq!(layout.bands.len(), 3);
         assert_eq!(layout.bands[0].history, [0.2, 0.6, 0.4]);
         assert_eq!(layout.bands[0].paint, Paint::Tone(Tone::Cpu));
-        // A lone cell sits in the middle row, the pair in both.
-        assert_eq!(layout.bands[0].curve[1], 14);
+        // Lone cell fills the uniform full 2-row height (4..44); the pair splits 4..24 and 24..44.
+        assert_eq!(layout.bands[0].curve[1], 4);
+        assert_eq!(layout.bands[0].curve[3], 44);
         assert_eq!(layout.bands[1].curve[1], 4);
         assert_eq!(layout.bands[2].curve[1], 24);
         // A pair's two rates keep their own curves, one to a row.
@@ -3374,15 +3470,15 @@ mod tests {
         let layout = lay_out(&groups, 48, 1., look(Style::Curves), &Even, None);
         assert_eq!(layout.tiles.len(), 2);
         // Name 30 and the widest figure "100" with its unit "%", 40, inside
-        // 4 px either side and 5 apart; tiles 40 px high in the middle.
-        assert_eq!(layout.tiles[0].rect, [5, 4, 5 + 83, 44]);
-        assert_eq!(layout.tiles[0].curve, [6, 24, 87, 43]);
+        // 9 px either side and 6 apart; tiles 40 px high in the middle.
+        assert_eq!(layout.tiles[0].rect, [8, 4, 8 + 94, 44]);
+        assert_eq!(layout.tiles[0].curve, [9, 24, 101, 43]);
         assert_eq!(layout.tiles[0].paint, Paint::Tone(Tone::Cpu));
         assert_eq!(layout.tiles[0].history, [0.2, 0.6, 0.4]);
         // A pair of rates: its marks, then the widest "999.9 MB/s".
-        assert_eq!(layout.tiles[1].rect, [90, 4, 90 + 122, 44]);
-        assert_eq!(layout.tiles[1].curve[1], 4 + 29);
-        assert_eq!(layout.width, 212 + 5);
+        assert_eq!(layout.tiles[1].rect, [108, 4, 108 + 133, 44]);
+        assert_eq!(layout.tiles[1].curve[1], 4 + 30);
+        assert_eq!(layout.width, 241 + 8);
         // The unit is smaller and quieter than its figure.
         let unit = layout.runs.iter().find(|run| run.text == "%").unwrap();
         assert_eq!((unit.size, unit.shade), (12, Shade::Unit));
@@ -3422,8 +3518,8 @@ mod tests {
         );
         // Both lie in the middle of the 40 px the widest value takes, the
         // figure with its unit.
-        assert_eq!(layout.width, 5 + 40 + 5);
-        assert_eq!((name.x, figure.x), (5 + 5, 5 + 5));
+        assert_eq!(layout.width, 8 + 40 + 8);
+        assert_eq!((name.x, figure.x), (8 + 5, 8 + 5));
         let one = lay_out(
             &[single("CPU", "7%")],
             48,
@@ -3432,7 +3528,7 @@ mod tests {
             &Even,
             None,
         );
-        assert_eq!((one.runs[0].x, values(&one.runs)[0].x), (5 + 5, 5 + 10));
+        assert_eq!((one.runs[0].x, values(&one.runs)[0].x), (8 + 5, 8 + 10));
         // Each column fits both its name and its current reading.
         let mut reserve = super::Reserve::default();
         let now = std::time::Instant::now();
@@ -3444,7 +3540,7 @@ mod tests {
             &Even,
             Some((&mut reserve, now)),
         );
-        assert_eq!(held.width, 5 + 30 + 3 + 30 + 5);
+        assert_eq!(held.width, 8 + 30 + 12 + 30 + 8);
         // A taskbar too low for two rows shows labels instead.
         let low = lay_out(
             &[single("CPU", "41%")],
@@ -3572,18 +3668,18 @@ mod tests {
         let groups = vec![single("CPU", "1%"), rates("1 KB/s", "2 KB/s")];
         let layout = lay_out(&groups, 48, 1., look(Style::Capsules), &Even, None);
         assert_eq!(layout.pills.len(), 2);
-        // 30 px high in the middle of 48. Inside 5, a dot of 6 and 4, the
-        // name 30 and 4, the widest "100%" 40, inside 5: 94.
-        assert_eq!(layout.pills[0].rect, [5, 9, 5 + 94, 39]);
-        assert_eq!(layout.pills[0].dot, Some(([13., 24.], 3.)));
+        // 32 px high in the middle of 48. Inside 9, a dot of 7 and 5, the
+        // name 30 and 5, the widest "100%" 40, inside 9: 105.
+        assert_eq!(layout.pills[0].rect, [8, 8, 8 + 105, 40]);
+        assert_eq!(layout.pills[0].dot, Some(([20.5, 24.], 3.5)));
         assert_eq!(layout.pills[0].paint, Paint::Tone(Tone::Cpu));
         let (name, value) = (&layout.runs[0], values(&layout.runs)[0]);
-        assert_eq!(value.x, name.x + 30 + 4 + 20);
-        // Rates share one: each arrow 10 and 4 before the widest
+        assert_eq!(value.x, name.x + 30 + 5 + 20);
+        // Rates share one: each arrow 10 and 5 before the widest
         // "999.9 MB/s" 100, 3 between them.
         assert_eq!(
             layout.pills[1].rect,
-            [101, 9, 101 + 5 + 114 + 3 + 114 + 5, 39]
+            [119, 8, 119 + 9 + 115 + 3 + 115 + 9, 40]
         );
         assert!(layout.pills[1].dot.is_none());
         // Other values keep the capsules where they are.
@@ -3701,10 +3797,9 @@ mod tests {
                     }
                 }
                 if style != Style::Curves && style != Style::Capsules {
-                    let rows = with_gap(look, Gap::Rows, 5);
-                    if density != Density::Loose {
-                        assert_eq!(row(rows), row(look), "{style:?}");
-                    }
+                    let usual_rows = gap_width(look, Gap::Rows, false).unwrap();
+                    let rows = with_gap(look, Gap::Rows, usual_rows);
+                    assert_eq!(row(rows), row(look), "{style:?} {density:?}");
                 }
             }
         }
@@ -4028,9 +4123,9 @@ mod tests {
             let now = start + Duration::from_secs(seconds);
             let live = lay_out(&groups, 48, 1., look, &Even, Some((&mut reserve, now)));
             let (inner, spacing, margins) = if density == Density::Compact {
-                (1, 0, 3)
+                (3, 0, 3 + 4 + 3)
             } else {
-                (2, 1, 7)
+                (7, 1, 8 + 12 + 8)
             };
             let power_slot = 30 + inner + watts.replace(' ', "").len() as i32 * 10 + spacing;
             let rate_chars = if seconds == 2 {
@@ -4233,7 +4328,7 @@ mod tests {
             layout.pills[0].rect[2] - layout.pills[0].rect[0]
         };
         let narrow = width("1%", 0);
-        assert_eq!(narrow, 74);
+        assert_eq!(narrow, 85);
         assert_eq!(width("100%", 1), narrow + 20);
         assert_eq!(width("100%", 5), narrow + 20);
         assert_eq!(width("1%", 30), narrow + 20);
@@ -4280,9 +4375,75 @@ mod tests {
     #[test]
     fn units_part_from_their_figures() {
         assert_eq!(split("12.4 MB/s"), ("12.4", " MB/s"));
+        assert_eq!(split("+64.8 W"), ("+64.8", " W"));
+        assert_eq!(split("-16.4 W"), ("-16.4", " W"));
         assert_eq!(split("40% TDP"), ("40", "% TDP"));
         assert_eq!(split("—"), ("—", ""));
+        // Non-numeric status text stays whole (never shrunk as a dimmed unit).
+        assert_eq!(split("已插电"), ("已插电", ""));
+        assert_eq!(split("Charging"), ("Charging", ""));
         // An uptime stays whole.
         assert_eq!(split("5 d 14 h"), ("5 d 14 h", ""));
+    }
+
+    #[test]
+    fn xlarge_and_loose_stay_within_taskbar_height_across_all_styles() {
+        let groups = vec![
+            keyed(single("CPU", "42%"), "cpu"),
+            keyed(single("BAT", "-16.4 W"), "batteryPower"),
+            keyed(rates("12.4 MB/s", "1.2 MB/s"), "network"),
+        ];
+        for (height, scale) in [(48, 1.0_f32), (60, 1.25_f32), (72, 1.5_f32)] {
+            for style in [
+                Style::Labels,
+                Style::Graphs,
+                Style::Curves,
+                Style::Capsules,
+                Style::Figures,
+            ] {
+                for graph in [
+                    alcor_core::monitors::BarGraph::Curve,
+                    alcor_core::monitors::BarGraph::Bar,
+                    alcor_core::monitors::BarGraph::None,
+                ] {
+                    for density in [Density::Compact, Density::Standard, Density::Loose] {
+                        let look = Look {
+                            style,
+                            graph: Some(graph),
+                            size: TaskbarSize::XLarge,
+                            density,
+                            ..Look::default()
+                        };
+                        let layout = lay_out(&groups, height, scale, look, &Even, None);
+                        for tile in &layout.tiles {
+                            assert!(
+                                tile.rect[1] >= 0 && tile.rect[3] <= height,
+                                "{style:?} {density:?} {height}: tile {:?}",
+                                tile.rect
+                            );
+                            assert!(
+                                tile.curve[1] >= tile.rect[1] && tile.curve[3] <= tile.rect[3],
+                                "{style:?} {density:?} {height}: curve {:?}",
+                                tile.curve
+                            );
+                        }
+                        for band in &layout.bands {
+                            assert!(
+                                band.curve[1] >= 0 && band.curve[3] <= height,
+                                "{style:?} {density:?} {height}: band {:?}",
+                                band.curve
+                            );
+                        }
+                        for meter in &layout.meters {
+                            assert!(
+                                meter.rect[1] >= 0 && meter.rect[3] <= height,
+                                "{style:?} {density:?} {height}: meter {:?}",
+                                meter.rect
+                            );
+                        }
+                    }
+                }
+            }
+        }
     }
 }

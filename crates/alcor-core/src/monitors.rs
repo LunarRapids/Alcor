@@ -1110,19 +1110,23 @@ impl From<TaskbarStyle> for String {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(from = "String", into = "String")]
 pub enum TaskbarSize {
+    XSmall,
     Small,
     #[default]
     Medium,
     Large,
+    XLarge,
 }
 
 impl TaskbarSize {
     /// What it multiplies the text's size by.
     pub fn factor(self) -> f32 {
         match self {
-            TaskbarSize::Small => 0.85,
+            TaskbarSize::XSmall => 0.85,
+            TaskbarSize::Small => 0.92,
             TaskbarSize::Medium => 1.,
-            TaskbarSize::Large => 1.1,
+            TaskbarSize::Large => 1.12,
+            TaskbarSize::XLarge => 1.25,
         }
     }
 }
@@ -1130,8 +1134,10 @@ impl TaskbarSize {
 impl From<String> for TaskbarSize {
     fn from(name: String) -> Self {
         match name.as_str() {
+            "xsmall" => TaskbarSize::XSmall,
             "small" => TaskbarSize::Small,
             "large" => TaskbarSize::Large,
+            "xlarge" => TaskbarSize::XLarge,
             _ => TaskbarSize::default(),
         }
     }
@@ -1140,9 +1146,11 @@ impl From<String> for TaskbarSize {
 impl From<TaskbarSize> for String {
     fn from(size: TaskbarSize) -> Self {
         match size {
+            TaskbarSize::XSmall => "xsmall",
             TaskbarSize::Small => "small",
             TaskbarSize::Medium => "medium",
             TaskbarSize::Large => "large",
+            TaskbarSize::XLarge => "xlarge",
         }
         .into()
     }
