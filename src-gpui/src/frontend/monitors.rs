@@ -1056,9 +1056,7 @@ impl Desktop {
                 | Metric::GpuMemoryTemperature
                 | Metric::GpuClock
                 | Metric::GpuPower
-                | Metric::GpuFan => {
-                    mask |= HW_GPUS | HW_KERNEL_SENSORS
-                }
+                | Metric::GpuFan => mask |= HW_GPUS | HW_KERNEL_SENSORS,
                 Metric::Disk | Metric::DiskActive | Metric::DiskTemperature => mask |= HW_DISKS,
                 Metric::Network => mask |= HW_NICS,
                 Metric::Battery | Metric::BatteryPower | Metric::BatteryRemaining => {
@@ -1112,7 +1110,10 @@ impl Desktop {
         alcor_core::qos::set_background_telemetry_flags(bg_flags);
         alcor_core::qos::set_monitor_hardware_mask(mask);
         if (prev_bg == 0 && bg_flags != 0) || (prev_mask == 0 && mask != 0) {
-            self.host.app().sampler.send(crate::sampler::Control::Refresh);
+            self.host
+                .app()
+                .sampler
+                .send(crate::sampler::Control::Refresh);
         }
     }
 
@@ -1178,15 +1179,11 @@ impl Desktop {
             match eff_min_form {
                 crate::settings::MinimalLayoutForm::Grid => {
                     desktop.position = alcor_pre.desktop_minimal_grid_position;
-                    desktop.anchor = alcor_pre
-                        .desktop_minimal_grid_anchor
-                        .unwrap_or_default();
+                    desktop.anchor = alcor_pre.desktop_minimal_grid_anchor.unwrap_or_default();
                 }
                 crate::settings::MinimalLayoutForm::Strip => {
                     desktop.position = alcor_pre.desktop_minimal_strip_position;
-                    desktop.anchor = alcor_pre
-                        .desktop_minimal_strip_anchor
-                        .unwrap_or_default();
+                    desktop.anchor = alcor_pre.desktop_minimal_strip_anchor.unwrap_or_default();
                 }
             }
         }
@@ -1236,7 +1233,10 @@ impl Desktop {
             // Wake the background sampler immediately even for CPU/RAM/FPS-only presets
             // whose hardware bitmask is 0 so an auto-opened or peeked HUD never stalls
             // waiting on the 600 s tray idle timer.
-            self.host.app().sampler.send(crate::sampler::Control::Refresh);
+            self.host
+                .app()
+                .sampler
+                .send(crate::sampler::Control::Refresh);
         }
         if !wanted {
             if let Some(Open { window, .. }) = self.monitors.desk.take() {
@@ -1273,10 +1273,15 @@ impl Desktop {
             && alcor_cfg.game_features_enabled
             && (modules_need_fps || show_fps_pre || show_low_fps_pre || rtss_wants);
         let rtss_enabled = alcor_cfg.rtss.enabled;
-        let need_curves = !is_minimal
-            && eff_std_modules
-                .iter()
-                .any(|m| matches!(m.kind, crate::settings::DeskModuleKind::Curve { .. }));
+        let need_curves = !(is_minimal
+            && eff_min_form == crate::settings::MinimalLayoutForm::Strip)
+            && (if is_minimal {
+                eff_min_modules
+            } else {
+                eff_std_modules
+            })
+            .iter()
+            .any(|m| matches!(m.kind, crate::settings::DeskModuleKind::Curve { .. }));
         let effective_readings = self.desk_effective_readings(&desktop.metrics);
         let gauges = self.monitor_gauges(&effective_readings);
         let (curves, y_max_labels) = if need_curves {
@@ -1323,41 +1328,43 @@ impl Desktop {
         let alcor = &self.held.settings.alcor;
         let gpu_devs = devices(self.snapshot.as_deref(), "gpu");
         let main_gpu = main_gpu_key(self.snapshot.as_deref(), &gpu_devs);
-        let push_reading = |out: &mut Vec<Reading>, seen: &mut BTreeSet<String>, reading: Reading| {
-            let key = reading.text();
-            if seen.insert(key) {
-                out.push(reading);
-            }
-        };
-        let mut add_metric_key = |raw: &str, out: &mut Vec<Reading>, seen: &mut BTreeSet<String>| {
-            if raw.to_ascii_lowercase().starts_with("fps") {
-                return;
-            }
-            let stripped = raw
-                .strip_suffix(":read")
-                .or_else(|| raw.strip_suffix(":write"))
-                .or_else(|| raw.strip_suffix(":rx"))
-                .or_else(|| raw.strip_suffix(":tx"))
-                .unwrap_or(raw);
-            let parsed = if let Some((base, idx_str)) = stripped.split_once(':')
-                && let Ok(gpu_idx) = idx_str.parse::<usize>()
-                && let Some(base_reading) = Reading::parse(base)
-                && device_kind(base_reading.metric) == Some("gpu")
-            {
-                let dev_key = gpu_devs.get(gpu_idx).map(|d| d.key.clone());
-                let is_main = dev_key.is_some() && dev_key == main_gpu;
-                Some(Reading {
-                    metric: base_reading.metric,
-                    device: if is_main { None } else { dev_key },
-                    rate: None,
-                })
-            } else {
-                Reading::parse(stripped)
+        let push_reading =
+            |out: &mut Vec<Reading>, seen: &mut BTreeSet<String>, reading: Reading| {
+                let key = reading.text();
+                if seen.insert(key) {
+                    out.push(reading);
+                }
             };
-            if let Some(reading) = parsed {
-                push_reading(out, seen, reading);
-            }
-        };
+        let mut add_metric_key =
+            |raw: &str, out: &mut Vec<Reading>, seen: &mut BTreeSet<String>| {
+                if raw.to_ascii_lowercase().starts_with("fps") {
+                    return;
+                }
+                let stripped = raw
+                    .strip_suffix(":read")
+                    .or_else(|| raw.strip_suffix(":write"))
+                    .or_else(|| raw.strip_suffix(":rx"))
+                    .or_else(|| raw.strip_suffix(":tx"))
+                    .unwrap_or(raw);
+                let parsed = if let Some((base, idx_str)) = stripped.split_once(':')
+                    && let Ok(gpu_idx) = idx_str.parse::<usize>()
+                    && let Some(base_reading) = Reading::parse(base)
+                    && device_kind(base_reading.metric) == Some("gpu")
+                {
+                    let dev_key = gpu_devs.get(gpu_idx).map(|d| d.key.clone());
+                    let is_main = dev_key.is_some() && dev_key == main_gpu;
+                    Some(Reading {
+                        metric: base_reading.metric,
+                        device: if is_main { None } else { dev_key },
+                        rate: None,
+                    })
+                } else {
+                    Reading::parse(stripped)
+                };
+                if let Some(reading) = parsed {
+                    push_reading(out, seen, reading);
+                }
+            };
         let designer_draft = self.monitors.desk_designer.as_ref();
         let resolved_ov = if designer_draft.is_none() {
             crate::shell::alcor_runtime::runtime_desk_preset_override()
@@ -1423,7 +1430,9 @@ impl Desktop {
         let group_cats: Vec<String> = mods
             .iter()
             .filter_map(|m| match &m.kind {
-                crate::settings::DeskModuleKind::Group { cat, .. } => Some(cat.to_ascii_lowercase()),
+                crate::settings::DeskModuleKind::Group { cat, .. } => {
+                    Some(cat.to_ascii_lowercase())
+                }
                 _ => None,
             })
             .collect();
@@ -1454,17 +1463,18 @@ impl Desktop {
                     | Metric::GpuPower
                     | Metric::GpuFan => {
                         let gi = gpu_index_of(r.device.as_deref());
-                        group_cats.iter().any(|c| {
-                            c == "gpu"
-                                || gi.is_some_and(|i| c == &format!("gpu:{i}"))
-                        })
+                        group_cats
+                            .iter()
+                            .any(|c| c == "gpu" || gi.is_some_and(|i| c == &format!("gpu:{i}")))
                     }
                     Metric::Npu => group_cats.iter().any(|c| c == "npu"),
                     Metric::Disk | Metric::DiskActive | Metric::DiskTemperature => {
                         group_cats.iter().any(|c| c == "disk")
                     }
                     Metric::Network => group_cats.iter().any(|c| c == "network"),
-                    Metric::BoardFan => group_cats.iter().any(|c| c == "board" || c == "motherboard"),
+                    Metric::BoardFan => group_cats
+                        .iter()
+                        .any(|c| c == "board" || c == "motherboard"),
                     Metric::Battery | Metric::BatteryPower | Metric::BatteryRemaining => {
                         group_cats.iter().any(|c| c == "battery")
                     }
@@ -1579,12 +1589,12 @@ impl Desktop {
                 | Metric::GpuTemperature
                 | Metric::GpuHotspot
                 | Metric::GpuMemoryTemperature
-                | Metric::DiskTemperature => {
-                    raw_peak
-                        .filter(|v| *v > 0.5)
-                        .map(|v| alcor_core::tr!("components.alcor.desk.peakVal", val = format!("{v:.0} °C")))
-                        .unwrap_or_default()
-                }
+                | Metric::DiskTemperature => raw_peak
+                    .filter(|v| *v > 0.5)
+                    .map(|v| {
+                        alcor_core::tr!("components.alcor.desk.peakVal", val = format!("{v:.0} °C"))
+                    })
+                    .unwrap_or_default(),
                 Metric::BoardFan => raw_peak
                     .filter(|v| *v > 10.0)
                     .map(|rpm| {
@@ -1615,10 +1625,7 @@ impl Desktop {
                 Metric::CpuPower | Metric::GpuPower => raw_peak
                     .filter(|v| *v > 0.5)
                     .map(|w| {
-                        alcor_core::tr!(
-                            "components.alcor.desk.peakVal",
-                            val = format!("{w:.0} W")
-                        )
+                        alcor_core::tr!("components.alcor.desk.peakVal", val = format!("{w:.0} W"))
                     })
                     .unwrap_or_default(),
                 Metric::BatteryPower => raw_peak
@@ -1636,10 +1643,9 @@ impl Desktop {
                         alcor_core::tr!("components.alcor.desk.peakVal", val = fmt_rate(bps))
                     })
                     .unwrap_or_default(),
-                Metric::BatteryRemaining
-                | Metric::Uptime
-                | Metric::Clock
-                | Metric::Frametime => String::new(),
+                Metric::BatteryRemaining | Metric::Uptime | Metric::Clock | Metric::Frametime => {
+                    String::new()
+                }
             };
             curves.push(curve);
             labels.push(lbl);
@@ -2231,14 +2237,15 @@ impl Desktop {
                             }
                             n.max(1)
                         } else if cat == "gpu" || cat.starts_with("gpu:") {
-                            let target_idx: Option<usize> = if let Some(idx_str) = cat.strip_prefix("gpu:") {
-                                idx_str.parse::<usize>().ok()
-                            } else {
-                                gpu_keys
-                                    .iter()
-                                    .position(|k| k == &main_gpu_key)
-                                    .or((!gpu_keys.is_empty()).then_some(0))
-                            };
+                            let target_idx: Option<usize> =
+                                if let Some(idx_str) = cat.strip_prefix("gpu:") {
+                                    idx_str.parse::<usize>().ok()
+                                } else {
+                                    gpu_keys
+                                        .iter()
+                                        .position(|k| k == &main_gpu_key)
+                                        .or((!gpu_keys.is_empty()).then_some(0))
+                                };
                             let target_key = target_idx.and_then(|i| gpu_keys.get(i));
                             let target_is_main = target_key.is_some_and(|k| k == &main_gpu_key)
                                 || gpu_keys.len() <= 1;
@@ -2474,11 +2481,7 @@ impl Desktop {
             self.monitors.recent = Recent::default();
             return;
         }
-        let metrics = self.held.settings.taskbar_monitor.metrics.clone();
-        let curves = matches!(
-            self.held.settings.taskbar_monitor.style,
-            TaskbarStyle::Curves | TaskbarStyle::Graphs
-        );
+        let metrics = self.held.settings.taskbar_monitor.readings();
         let format = self.held.settings.taskbar_monitor.format;
         let mut shown = self.monitor_gauges(&metrics);
         write_values(
@@ -2487,14 +2490,11 @@ impl Desktop {
             &mut self.monitors.recent,
             self.snapshot.as_ref().map(|snapshot| snapshot.seq),
         );
-        // Only curves need the readings' recent values.
-        let timeline = curves.then_some(&self.charts.timeline);
         let tb = &self.held.settings.taskbar_monitor;
-        let groups = with_swapped(
-            with_names(taskbar_groups(&shown, timeline), &shown, &tb.names),
-            &shown,
-            &tb.swapped,
-        );
+        without_units(&mut shown, &tb.unitless);
+        // Supply timeline whenever any graph (Curve or Bar, global or per-reading) is enabled.
+        let timeline = tb.draws().then_some(&self.charts.timeline);
+        let groups = alcor_view_logic::monitor_groups::bar_shown(&shown, timeline, tb);
         if self.options.test || !crate::shell::taskbar_cut().is_empty() {
             self.monitors.taskbar_rows = shown
                 .iter()
@@ -2636,8 +2636,7 @@ impl Desktop {
                 &settings.alcor.media.display,
             ) && settings.alcor.media.place == tb_place
             {
-                settings.alcor.media.place =
-                    alcor_app::settings::opposite_taskbar_place(tb_place);
+                settings.alcor.media.place = alcor_app::settings::opposite_taskbar_place(tb_place);
             }
         }
         if let Some(thresholds) = &self.monitors.queued.thresholds {
@@ -2695,10 +2694,7 @@ impl Desktop {
         {
             if self.held.settings.alcor.telemetry_shm_enabled {
                 let (fps_snap, rtss_snap) = latest_fps_for_telemetry();
-                let cadence_ms = self
-                    .prefs
-                    .get("interval", 1000u32)
-                    .clamp(500, 10_000);
+                let cadence_ms = self.prefs.get("interval", 1000u32).clamp(500, 10_000);
                 crate::shell::alcor_telemetry::publish(
                     snap,
                     fps_snap.as_ref(),
@@ -2744,7 +2740,8 @@ impl Desktop {
             let effective_readings = self.desk_effective_readings(&settings.metrics);
             let gauges = self.monitor_gauges(&effective_readings);
             let mut extras = self.build_xbox_extras(true);
-            let need_curves = !extras.minimal_mode
+            let need_curves = !(extras.minimal_mode
+                && extras.minimal_form == crate::settings::MinimalLayoutForm::Strip)
                 && extras
                     .modules
                     .iter()
@@ -2885,15 +2882,8 @@ impl Desktop {
         let format = preview_format(&monitor.format);
         let mut shown = self.preview_gauges(readings);
         write_values(&mut shown, &format, &mut Recent::default(), None);
-        with_swapped(
-            with_names(
-                taskbar_groups(&shown, Some(&self.charts.timeline)),
-                &shown,
-                &monitor.names,
-            ),
-            &shown,
-            &monitor.swapped,
-        )
+        without_units(&mut shown, &monitor.unitless);
+        alcor_view_logic::monitor_groups::bar_shown(&shown, Some(&self.charts.timeline), monitor)
     }
 
     /// The taskbar monitor's look in each style (`TASKBAR_STYLES`) at

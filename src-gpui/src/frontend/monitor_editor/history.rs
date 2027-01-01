@@ -16,8 +16,8 @@ use super::*;
 use crate::frontend::widgets::ButtonExt;
 use crate::settings::{
     Align, BarGraph, BarPlate, ColorMode, Density, DesktopHotkeyMode, DesktopMonitorPatch, Gap,
-    Gaps, Metric, PopupPosition, Reading, Separator, Settings, TaskbarMonitorPatch,
-    TaskbarPlace, TaskbarSize, TaskbarStyle, ValueFormat,
+    Gaps, Metric, PopupPosition, Reading, Separator, Settings, TaskbarMonitorPatch, TaskbarPlace,
+    TaskbarSize, TaskbarStyle, ValueFormat,
 };
 
 /// Maximum history depth per tab.
@@ -35,6 +35,8 @@ struct DeskTextLook {
     minimal_bg_theme: String,
     font_scale_pct: u8,
     section_gap: u8,
+    minimal_font_scale_pct: u8,
+    minimal_section_gap: u8,
     transparent: bool,
     text_shadow: bool,
     minimal_transparent: bool,
@@ -53,6 +55,10 @@ struct DeskPlaceLook {
     toast_position: PopupPosition,
     toast_duration_ms: u32,
     toast_suppress_fullscreen: bool,
+    auto_open_with_game: bool,
+    auto_switch_preset: bool,
+    game_preset_id: String,
+    idle_preset_id: String,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -142,6 +148,8 @@ impl TabLook {
                 minimal_bg_theme: a.desktop_minimal_bg_theme.clone(),
                 font_scale_pct: a.desktop_font_scale_pct,
                 section_gap: a.desktop_section_gap,
+                minimal_font_scale_pct: a.desktop_minimal_font_scale_pct,
+                minimal_section_gap: a.desktop_minimal_section_gap,
                 transparent: a.desktop_transparent,
                 text_shadow: a.desktop_text_shadow,
                 minimal_transparent: a.desktop_minimal_transparent,
@@ -158,6 +166,10 @@ impl TabLook {
                 toast_position: a.desktop_toast_position,
                 toast_duration_ms: a.desktop_toast_duration_ms,
                 toast_suppress_fullscreen: a.desktop_toast_suppress_in_fullscreen,
+                auto_open_with_game: a.desktop_auto_open_with_game,
+                auto_switch_preset: a.desktop_auto_switch_preset,
+                game_preset_id: a.desktop_game_preset_id.clone(),
+                idle_preset_id: a.desktop_idle_preset_id.clone(),
             })),
             Slot::BarHome => Self::BarHome(Box::new(BarHomeLook {
                 style: tb.style,
@@ -218,6 +230,8 @@ impl TabLook {
                 bit!(9, a.minimal_transparent, b.minimal_transparent);
                 bit!(10, a.minimal_text_shadow, b.minimal_text_shadow);
                 bit!(11, a.minimal_opacity, b.minimal_opacity);
+                bit!(12, a.minimal_font_scale_pct, b.minimal_font_scale_pct);
+                bit!(13, a.minimal_section_gap, b.minimal_section_gap);
             }
             (Self::DeskPlace(a), Self::DeskPlace(b)) => {
                 bit!(0, a.locked, b.locked);
@@ -229,6 +243,10 @@ impl TabLook {
                 bit!(6, a.toast_position, b.toast_position);
                 bit!(7, a.toast_duration_ms, b.toast_duration_ms);
                 bit!(8, a.toast_suppress_fullscreen, b.toast_suppress_fullscreen);
+                bit!(9, a.auto_open_with_game, b.auto_open_with_game);
+                bit!(10, a.auto_switch_preset, b.auto_switch_preset);
+                bit!(11, a.game_preset_id, b.game_preset_id);
+                bit!(12, a.idle_preset_id, b.idle_preset_id);
             }
             (Self::BarHome(a), Self::BarHome(b)) => {
                 bit!(0, a.style, b.style);
@@ -309,10 +327,9 @@ impl Track {
             return false;
         }
         let mask = before.diff_mask(&now);
-        let same_step = self
-            .last
-            .as_ref()
-            .is_some_and(|&(then, prev_mask)| prev_mask == mask && (held || at.duration_since(then) < TOGETHER));
+        let same_step = self.last.as_ref().is_some_and(|&(then, prev_mask)| {
+            prev_mask == mask && (held || at.duration_since(then) < TOGETHER)
+        });
         if !same_step {
             self.undo.push(before);
             if self.undo.len() > STEPS {
@@ -559,6 +576,8 @@ impl Desktop {
                         a.desktop_minimal_bg_theme = t.minimal_bg_theme;
                         a.desktop_font_scale_pct = t.font_scale_pct;
                         a.desktop_section_gap = t.section_gap;
+                        a.desktop_minimal_font_scale_pct = t.minimal_font_scale_pct;
+                        a.desktop_minimal_section_gap = t.minimal_section_gap;
                         a.desktop_transparent = t.transparent;
                         a.desktop_text_shadow = t.text_shadow;
                         a.desktop_minimal_transparent = t.minimal_transparent;
@@ -573,8 +592,7 @@ impl Desktop {
                 let dm = &self.held.settings.desktop_monitor;
                 let patch = DesktopMonitorPatch {
                     locked: (dm.locked != t.locked).then_some(t.locked),
-                    click_through: (dm.click_through != t.click_through)
-                        .then_some(t.click_through),
+                    click_through: (dm.click_through != t.click_through).then_some(t.click_through),
                     ..Default::default()
                 };
                 if patch.locked.is_some() || patch.click_through.is_some() {
@@ -589,6 +607,10 @@ impl Desktop {
                         a.desktop_toast_position = t.toast_position;
                         a.desktop_toast_duration_ms = t.toast_duration_ms;
                         a.desktop_toast_suppress_in_fullscreen = t.toast_suppress_fullscreen;
+                        a.desktop_auto_open_with_game = t.auto_open_with_game;
+                        a.desktop_auto_switch_preset = t.auto_switch_preset;
+                        a.desktop_game_preset_id = t.game_preset_id;
+                        a.desktop_idle_preset_id = t.idle_preset_id;
                     },
                     window,
                     cx,
@@ -704,11 +726,10 @@ impl Desktop {
         sheet: Sheet,
         cx: &Context<Self>,
     ) -> [AnyElement; 2] {
-        let ways = self.editor.history.ways_for(
-            monitor,
-            sheet,
-            self.monitors.desk_designer.as_ref(),
-        );
+        let ways =
+            self.editor
+                .history
+                .ways_for(monitor, sheet, self.monitors.desk_designer.as_ref());
         [("undo", "UndoIcon", ways[0]), ("redo", "RedoIcon", ways[1])].map(
             |(name, glyph, there)| {
                 let id = SharedString::from(format!("editor-{name}"));
@@ -751,20 +772,12 @@ mod tests {
         let start = Instant::now();
         track.seed(desk_scale(100));
         assert!(track.note(desk_scale(105), false, start));
-        assert!(track.note(
-            desk_scale(110),
-            false,
-            start + Duration::from_millis(120)
-        ));
+        assert!(track.note(desk_scale(110), false, start + Duration::from_millis(120)));
         assert_eq!(track.undo.len(), 1);
         assert_eq!(track.step(true), Some(desk_scale(100)));
         assert_eq!(track.step(false), Some(desk_scale(110)));
         // Different field starts a new step immediately.
-        assert!(track.note(
-            desk_opacity(50),
-            false,
-            start + Duration::from_millis(200)
-        ));
+        assert!(track.note(desk_opacity(50), false, start + Duration::from_millis(200)));
         assert_eq!(track.undo.len(), 2);
         // Same field after TOGETHER starts a new step.
         assert!(track.note(desk_opacity(70), false, start + TOGETHER * 2));
@@ -784,12 +797,24 @@ mod tests {
                 .note(TabLook::of(Slot::DeskText, &s), false, now)
         );
         // DeskText has undo, DeskPlace & BarText do not.
-        assert_eq!(h.ways_for(Monitor::Desktop, Sheet::Text, None), [true, false]);
-        assert_eq!(h.ways_for(Monitor::Desktop, Sheet::Place, None), [false, false]);
-        assert_eq!(h.ways_for(Monitor::Taskbar, Sheet::Text, None), [false, false]);
+        assert_eq!(
+            h.ways_for(Monitor::Desktop, Sheet::Text, None),
+            [true, false]
+        );
+        assert_eq!(
+            h.ways_for(Monitor::Desktop, Sheet::Place, None),
+            [false, false]
+        );
+        assert_eq!(
+            h.ways_for(Monitor::Taskbar, Sheet::Text, None),
+            [false, false]
+        );
         // Clearing Desktop resets only Desktop, keeping Taskbar intact.
         h.clear(Monitor::Desktop);
-        assert_eq!(h.ways_for(Monitor::Desktop, Sheet::Text, None), [false, false]);
+        assert_eq!(
+            h.ways_for(Monitor::Desktop, Sheet::Text, None),
+            [false, false]
+        );
         let _ = std::mem::size_of::<DeskTextLook>();
     }
 }

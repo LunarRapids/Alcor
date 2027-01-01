@@ -3,10 +3,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use alcor_core::monitors::{
     Align, BarGraph, BarPlate, ColorMode, DEFAULT_LABEL_COLOR, DEFAULT_VALUE_COLOR, DESK_ZOOM,
     Density, DeskArrange, DeskColumns, DeskGraph, DeskGrouping, DeskLayout, DeskStyle, DesktopLook,
-    DesktopMonitor, Gap, Gaps, Limit, MAX_AVERAGE, MAX_CORNER, Metric,
-    MonitorGroup, Reading, SavedLook, Separator, TASKBAR_FONT_WEIGHTS, TILES_WIDTH, TaskbarLook,
-    TaskbarMonitor, TaskbarPlace, TaskbarSize, TaskbarStyle, Thresholds, ValueFormat,
-    desk_name_key, font_family, normalize_hex_color, taskbar_names, taskbar_swapped,
+    DesktopMonitor, Gap, Gaps, Limit, MAX_AVERAGE, MAX_CORNER, Metric, MonitorGroup, Reading,
+    SavedLook, Separator, TASKBAR_FONT_WEIGHTS, TILES_WIDTH, TaskbarLook, TaskbarMonitor,
+    TaskbarPlace, TaskbarSize, TaskbarStyle, Thresholds, ValueFormat, desk_name_key, font_family,
+    normalize_hex_color, taskbar_names, taskbar_swapped,
 };
 use serde::{Deserialize, Serialize};
 
@@ -259,8 +259,7 @@ impl DesktopMonitorPatch {
     }
 
     pub fn valid(&self) -> bool {
-        self.opacity
-            .is_none_or(|value| (5..=100).contains(&value))
+        self.opacity.is_none_or(|value| (5..=100).contains(&value))
             && self.background.is_none_or(|value| value <= 100)
             && self.zoom.is_none_or(|value| DESK_ZOOM.contains(&value))
             && self
@@ -666,8 +665,7 @@ impl TaskbarMonitorPatch {
     }
 
     pub fn valid(&self) -> bool {
-        self.opacity
-            .is_none_or(|value| value <= 100)
+        self.opacity.is_none_or(|value| value <= 100)
             && self
                 .font_weight
                 .is_none_or(|value| TASKBAR_FONT_WEIGHTS.contains(&value))
@@ -1059,6 +1057,7 @@ mod tests {
     /// a field added later and left out of the restoring patch fails here.
     #[test]
     fn a_monitor_goes_back_to_how_it_was() {
+        use alcor_core::monitors::MONITOR_OPACITIES;
         let one = |key: &str, value: &str| BTreeMap::from([(key.to_owned(), value.to_owned())]);
         let mut gaps = Gaps::default();
         gaps.set(Gap::Groups, Some(9));

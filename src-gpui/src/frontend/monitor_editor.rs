@@ -537,7 +537,9 @@ impl Desktop {
             Monitor::Taskbar => self.editor.taskbar_open = Some(opened),
         }
         self.editor.activate(monitor);
-        self.editor.history.seed(monitor, &self.held.settings.settings);
+        self.editor
+            .history
+            .seed(monitor, &self.held.settings.settings);
         self.editor.main_shown = self.main_visible();
         if monitor == Monitor::Desktop && self.editor.desktop_sheet == Sheet::Home {
             self.ensure_desk_designer_open(cx);
@@ -547,7 +549,9 @@ impl Desktop {
         let close_owner = cx.entity().downgrade();
         window.on_window_should_close(cx, move |window, cx| {
             close_owner
-                .update(cx, |this, cx| this.request_close_editor(monitor, window, cx))
+                .update(cx, |this, cx| {
+                    this.request_close_editor(monitor, window, cx)
+                })
                 .unwrap_or(true)
         });
         let initial_seq = self.snapshot.as_ref().map_or(0, |s| s.seq);
@@ -579,9 +583,11 @@ impl Desktop {
     fn editor_shows_live_telemetry(&self, monitor: Monitor) -> bool {
         match (monitor, self.editor.sheet_for(monitor)) {
             (Monitor::Taskbar, Sheet::Home) => true,
-            (Monitor::Desktop, Sheet::Home) => self.monitors.desk_designer.as_ref().is_some_and(
-                |ds| ds.minimal_mode && ds.minimal_form == crate::settings::MinimalLayoutForm::Strip,
-            ),
+            (Monitor::Desktop, Sheet::Home) => {
+                self.monitors.desk_designer.as_ref().is_some_and(|ds| {
+                    ds.minimal_mode && ds.minimal_form == crate::settings::MinimalLayoutForm::Strip
+                })
+            }
             _ => false,
         }
     }
@@ -642,9 +648,7 @@ impl Desktop {
             let owner = cx.weak_entity();
             cx.defer(move |cx| {
                 let _ = handle.update(cx, |_, window, cx| {
-                    let _ = owner.update(cx, |this, cx| {
-                        this.style_editor_for(monitor, window, cx)
-                    });
+                    let _ = owner.update(cx, |this, cx| this.style_editor_for(monitor, window, cx));
                 });
             });
         }
@@ -662,10 +666,11 @@ impl Desktop {
 
     /// Follows the main window: hidden in the tray, it takes open editors along.
     pub(in crate::frontend) fn tick_editor(&mut self, cx: &mut Context<Self>) {
-        let handles: Vec<AnyWindowHandle> = [self.editor.desktop_window(), self.editor.taskbar_window()]
-            .into_iter()
-            .flatten()
-            .collect();
+        let handles: Vec<AnyWindowHandle> =
+            [self.editor.desktop_window(), self.editor.taskbar_window()]
+                .into_iter()
+                .flatten()
+                .collect();
         if handles.is_empty() {
             return;
         }
@@ -744,7 +749,7 @@ impl Desktop {
             .child(title)
             .child(tabs)
             .child(body)
-            .children(self.device_drag_ghost())
+            .children(self.device_drag_ghost(monitor))
             .children(self.color_picker_layer(window, cx))
             .children(self.select_overlay(window, cx))
             .children(
@@ -896,18 +901,20 @@ impl Desktop {
                                         None,
                                         Tone::Plain,
                                     )
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        match monitor {
-                                            Monitor::Desktop => {
-                                                this.editor.desktop_confirm_close = false
+                                    .on_click(cx.listener(
+                                        move |this, _, _, cx| {
+                                            match monitor {
+                                                Monitor::Desktop => {
+                                                    this.editor.desktop_confirm_close = false
+                                                }
+                                                Monitor::Taskbar => {
+                                                    this.editor.taskbar_confirm_close = false
+                                                }
                                             }
-                                            Monitor::Taskbar => {
-                                                this.editor.taskbar_confirm_close = false
-                                            }
-                                        }
-                                        this.notify_editor(cx);
-                                        cx.notify();
-                                    })),
+                                            this.notify_editor(cx);
+                                            cx.notify();
+                                        },
+                                    )),
                                 )
                                 .child(
                                     self.btn_small(
@@ -917,20 +924,22 @@ impl Desktop {
                                         Tone::Plain,
                                     )
                                     .text_color(p.danger)
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.revert_monitor_to_baseline(monitor, window, cx);
-                                        match monitor {
-                                            Monitor::Desktop => {
-                                                this.editor.desktop_confirm_close = false;
-                                                this.editor.desktop_closing_confirmed = true;
+                                    .on_click(cx.listener(
+                                        move |this, _, window, cx| {
+                                            this.revert_monitor_to_baseline(monitor, window, cx);
+                                            match monitor {
+                                                Monitor::Desktop => {
+                                                    this.editor.desktop_confirm_close = false;
+                                                    this.editor.desktop_closing_confirmed = true;
+                                                }
+                                                Monitor::Taskbar => {
+                                                    this.editor.taskbar_confirm_close = false;
+                                                    this.editor.taskbar_closing_confirmed = true;
+                                                }
                                             }
-                                            Monitor::Taskbar => {
-                                                this.editor.taskbar_confirm_close = false;
-                                                this.editor.taskbar_closing_confirmed = true;
-                                            }
-                                        }
-                                        window.remove_window();
-                                    })),
+                                            window.remove_window();
+                                        },
+                                    )),
                                 )
                                 .child(
                                     self.btn_small(
@@ -939,18 +948,20 @@ impl Desktop {
                                         None,
                                         Tone::Accent,
                                     )
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.save_editor(monitor, window, cx);
-                                        match monitor {
-                                            Monitor::Desktop => {
-                                                this.editor.desktop_closing_confirmed = true;
+                                    .on_click(cx.listener(
+                                        move |this, _, window, cx| {
+                                            this.save_editor(monitor, window, cx);
+                                            match monitor {
+                                                Monitor::Desktop => {
+                                                    this.editor.desktop_closing_confirmed = true;
+                                                }
+                                                Monitor::Taskbar => {
+                                                    this.editor.taskbar_closing_confirmed = true;
+                                                }
                                             }
-                                            Monitor::Taskbar => {
-                                                this.editor.taskbar_closing_confirmed = true;
-                                            }
-                                        }
-                                        window.remove_window();
-                                    })),
+                                            window.remove_window();
+                                        },
+                                    )),
                                 ),
                         ),
                 )
@@ -1074,7 +1085,11 @@ impl Desktop {
                 .children(cards)
         };
         let cards = if two && !second.is_empty() {
-            let first_part = if sheet == Sheet::Home { 1.25 } else { FIRST_PART };
+            let first_part = if sheet == Sheet::Home {
+                1.25
+            } else {
+                FIRST_PART
+            };
             div()
                 .flex()
                 .items_start()
@@ -1233,11 +1248,21 @@ impl Desktop {
                 window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
                     if phase == DispatchPhase::Capture && event.button == MouseButton::Left {
                         let _ = ending.update(cx, |this, cx| {
-                            if this.overlay.slider_drag.as_ref().is_some_and(|d| !d.is_touch) {
+                            if this
+                                .overlay
+                                .slider_drag
+                                .as_ref()
+                                .is_some_and(|d| !d.is_touch)
+                            {
                                 this.handle_slider_mouse_up(event.position.x, window, cx);
                                 return;
                             }
-                            if this.editor.device_drag.as_ref().is_some_and(|d| !d.is_touch) {
+                            if this
+                                .editor
+                                .device_drag
+                                .as_ref()
+                                .is_some_and(|d| !d.is_touch)
+                            {
                                 this.end_device_drag(cx);
                                 return;
                             }

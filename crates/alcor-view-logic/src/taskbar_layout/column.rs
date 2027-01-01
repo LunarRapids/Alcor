@@ -71,9 +71,7 @@ pub fn lay_out_column(
         Style::Labels => ("column-labels", reserve),
         Style::Figures => ("column-figures", reserve),
         Style::Capsules => ("column-capsules", reserve),
-        // A curve's tile keeps the room of its widest value, as on a
-        // horizontal taskbar.
-        Style::Curves | Style::Graphs => ("column-curves", None),
+        Style::Curves | Style::Graphs => ("column-curves", reserve),
     };
     let px = |logical: f32| (logical * scale).round() as i32;
     let mut column = Column {

@@ -381,6 +381,7 @@ impl Desktop {
             .map(rgb_to_hsv)
             .unwrap_or((145., 0.8, 0.62));
         self.overlay.color_picker = Some(ColorPickerState {
+            window: window.window_handle().window_id(),
             target,
             hue,
             sat,
@@ -403,6 +404,9 @@ impl Desktop {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let picker = self.overlay.color_picker?;
+        if picker.window != window.window_handle().window_id() {
+            return None;
+        }
         if picker.target == ColorTarget::Reading && self.editor.card.is_none() {
             // It goes with the card it was opened from.
             self.overlay.color_picker = None;
@@ -619,6 +623,7 @@ mod tests {
     fn submitting_or_restoring_the_saved_color_resets_stale_picker_coordinates() {
         for (raw, restore_invalid) in [("#00ff00", false), ("invalid", true)] {
             let mut picker = ColorPickerState {
+                window: gpui_kit::WindowId::from(0u64),
                 target: ColorTarget::TaskbarLabel,
                 hue: 0.,
                 sat: 1.,

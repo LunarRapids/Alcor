@@ -1755,10 +1755,18 @@ fn labels(
                 (line_top, line_top + line)
             };
             // Under the pointer, the row's line lights up across the
-            // column and a little beyond it.
+            // column and a little beyond it (matching any custom plate shape).
             if let Some(first) = group.cells.first() {
-                let rect = [x - around, band_top, x + width + around, band_bottom];
-                layout.light(&first.key, rect, Shape::Button);
+                let plate = look.plate(group);
+                let rect = if plate != BarPlate::None {
+                    let pad = px(look.inside(group, false));
+                    let p_top = full_top.min(band_top);
+                    let p_bot = (full_top + (rows as i32) * line).max(band_bottom);
+                    [x - pad, p_top, x + width + pad, p_bot]
+                } else {
+                    [x - around, band_top, x + width + around, band_bottom]
+                };
+                layout.light(&first.key, rect, shape_of(plate, Shape::Button));
             }
             // A pair's rates keep their own curves, one to a row.
             let paint = Paint::of(cell.level).unwrap_or(group.paint());
@@ -1849,15 +1857,18 @@ fn curves(
     // preventing baselines, sparklines, and progress bars from overlapping or clipping.
     let v_scale = scale.min(tall as f32 / 40.);
     let vpx = |logical: f32| (logical * v_scale).round() as i32;
-    let (small, rate, body) = (vpx(12.5), vpx(13.), vpx(14.));
+    let (small, rate, body) = (vpx(12.5), vpx(12.5), vpx(14.));
     let top = (layout.height - tall) / 2;
     let bottom = top + tall;
     let pad = px(look.gap(Gap::Edge, false));
     let unit = look.unit(vpx(11.5), px);
-    let rate_unit = look.unit(vpx(11.), px);
+    let rate_unit = look.unit(vpx(10.5), px);
     let key = look.key("curves", unit);
     let between = Between::new(look, false, px);
     ends.gap = between.groups();
+    // Balanced minimum card width for plated single-row cards so short metrics
+    // (CPU/GPU) sit in visual harmony beside longer cards (Memory/Power/Rates).
+    let min_single_card_w = px(look.dense([56., 66., 76.]));
     let mut x = pad;
     let mut last = None;
     for (place, group) in groups.iter().enumerate() {
@@ -1868,6 +1879,8 @@ fn curves(
             x += ends.before(layout, groups, [last, place], x, between);
         }
         let (paint, graph, plate) = (curve_paint(group), look.graph(group), look.plate(group));
+        let has_data = !group.history.is_empty() || group.pair.iter().any(|p| !p.is_empty());
+        let effective_graph = if has_data { graph } else { BarGraph::None };
         let inside = match plate {
             BarPlate::Capsule => px(look.dense([9., 12., 16.])),
             _ => px(look.dense([5., 9., 14.])),
@@ -1877,36 +1890,43 @@ fn curves(
                 if group.history.is_empty()
                     && (cell.key == "uptime"
                         || cell.key == "batteryRemaining"
+                        || cell.key.starts_with("batteryRemaining@")
                         || cell.key.starts_with("batteryRemaining:")) =>
             {
                 // Curve-less duration metrics (`uptime`, `batteryRemaining`):
-                // stack value cleanly below label inside the same uniform `tall` card height.
+                // stack value cleanly below label centered inside the same uniform `tall` card height.
                 let name_w = fonts.width(cell.tag(), small, false);
-                let val_w = figure_width(fonts, &cell.value, rate, unit)
-                    .max(figure_width(fonts, &cell.widest, rate, unit));
-                let content_w = name_w.max(val_w);
-                let width = inside + content_w + inside;
+                let now_w = figure_width(fonts, &cell.value, rate, unit);
+                let widest_w = figure_width(fonts, &cell.widest, rate, unit);
+                let kept_w = held(&mut reserve, cell.kept(&key), now_w, widest_w).kept;
+                let content_w = name_w.max(kept_w);
+                let raw_w = inside + content_w + inside;
+                let width = if plate != BarPlate::None && !cell.tag().is_empty() {
+                    raw_w.max(min_single_card_w)
+                } else {
+                    raw_w
+                };
+                let inner_w = width - 2 * inside;
                 let (tag_paint, tag_shade) = label_paint(look, group);
                 let val_baseline = if cell.tag().is_empty() {
                     (top + bottom + fonts.cap(rate).round() as i32) / 2
                 } else {
                     layout.runs.push(Run {
                         text: cell.tag().to_owned(),
-                        x: x + inside + (content_w - name_w) / 2,
-                        baseline: top + vpx(14.5),
+                        x: x + inside + (inner_w - name_w) / 2,
+                        baseline: top + vpx(15.),
                         size: small,
                         value: false,
                         paint: tag_paint,
                         shade: tag_shade,
                     });
-                    top + vpx(29.5)
+                    top + vpx(30.)
                 };
-                let val_now_w = figure_width(fonts, &cell.value, rate, unit);
                 figure(
                     &mut layout.runs,
                     fonts,
                     cell,
-                    x + inside + (content_w + val_now_w) / 2,
+                    x + inside + (inner_w + now_w) / 2,
                     val_baseline,
                     rate,
                     unit,
@@ -1915,21 +1935,25 @@ fn curves(
                 (width, bottom - 1)
             }
             [cell] => {
-                let room = figure_width(fonts, &cell.widest, body, unit).max(figure_width(
-                    fonts,
-                    &cell.value,
-                    body,
-                    unit,
-                ));
-                let mut width = inside + room + inside;
-                let baseline = match graph {
-                    BarGraph::Curve => top + vpx(15.),
-                    BarGraph::Bar => top + vpx(21.),
+                let now_w = figure_width(fonts, &cell.value, body, unit);
+                let widest_w = figure_width(fonts, &cell.widest, body, unit);
+                let room = held(&mut reserve, cell.kept(&key), now_w, widest_w).kept;
+                let mut raw_w = inside + room + inside;
+                let baseline = match effective_graph {
+                    BarGraph::Curve => top + vpx(15.5),
+                    BarGraph::Bar => top + vpx(20.5),
                     BarGraph::None => (top + bottom + fonts.cap(body).round() as i32) / 2,
                 };
                 let (tag_paint, tag_shade) = label_paint(look, group);
                 if !cell.tag().is_empty() {
-                    width += fonts.width(cell.tag(), small, false) + px(look.gap(Gap::Name, false));
+                    raw_w += fonts.width(cell.tag(), small, false) + px(look.gap(Gap::Name, false));
+                }
+                let width = if plate != BarPlate::None && !cell.tag().is_empty() {
+                    raw_w.max(min_single_card_w)
+                } else {
+                    raw_w
+                };
+                if !cell.tag().is_empty() {
                     layout.runs.push(Run {
                         text: cell.tag().to_owned(),
                         x: x + inside,
@@ -1950,7 +1974,7 @@ fn curves(
                     unit,
                     value_paint(cell, group, look),
                 );
-                (width, top + vpx(20.))
+                (width, top + vpx(21.))
             }
             cells => {
                 let marks = cells
@@ -1958,43 +1982,47 @@ fn curves(
                     .map(|cell| fonts.width(&cell.label, rate, true))
                     .max()
                     .unwrap_or(0);
+                // Use rolling peak width (`Reserve`) in live taskbar and a compact
+                // 4-digit rate cap (`999.9 MB/s`) in previews so paired-rate cards
+                // never balloon with permanent dead space.
                 let room = cells
                     .iter()
                     .map(|cell| {
-                        figure_width(fonts, &cell.widest, rate, rate_unit).max(figure_width(
-                            fonts,
-                            &cell.value,
-                            rate,
-                            rate_unit,
-                        ))
-                    })
-                    .max()
-                    .unwrap_or(0);
-                // The tile keeps the room of its widest values; the marks
-                // stand right before the present ones.
-                let near = cells
-                    .iter()
-                    .map(|cell| {
                         let now = figure_width(fonts, &cell.value, rate, rate_unit);
-                        held(&mut reserve, cell.kept(&key), now, now).near
+                        let cap_sample = if cell.widest.ends_with("MB/s") {
+                            "999.9 MB/s"
+                        } else if cell.widest.ends_with("MiB/s") {
+                            "999.9 MiB/s"
+                        } else {
+                            cell.widest.as_str()
+                        };
+                        let widest = figure_width(fonts, cap_sample, rate, rate_unit)
+                            .min(figure_width(fonts, &cell.widest, rate, rate_unit));
+                        held(&mut reserve, cell.kept(&key), now, widest).kept
                     })
                     .max()
                     .unwrap_or(0);
                 let marked = px(look.gap_or(Gap::Name, [3., 5., 8.]));
-                let width = inside + marks + marked + room + inside;
-                // Keep both rate rows comfortably balanced inside the same uniform `tall` height,
-                // leaving clear space above any bottom bar or sparkline.
-                let (row0, row1) = match graph {
-                    BarGraph::Curve => (vpx(14.), vpx(28.5)),
+                let raw_w = inside + marks + marked + room + inside;
+                let width = if plate != BarPlate::None && marks > 0 {
+                    raw_w.max(min_single_card_w)
+                } else {
+                    raw_w
+                };
+                // Keep both rate rows cleanly aligned inside the uniform `tall` card height
+                // with guaranteed clearance above CJK descenders before any sparkline or bar.
+                let (row0, row1) = match effective_graph {
+                    BarGraph::Curve => (vpx(13.), vpx(26.5)),
                     BarGraph::Bar => (vpx(13.5), vpx(27.5)),
                     BarGraph::None => (vpx(15.5), vpx(30.5)),
                 };
                 for (row, cell) in cells.iter().take(2).enumerate() {
                     let baseline = top + [row0, row1][row];
                     let (lbl_paint, lbl_shade) = label_paint(look, group);
+                    // Anchor rate label cleanly at `x + inside` (zero left dead space).
                     layout.runs.push(Run {
                         text: cell.label.clone(),
-                        x: x + inside + (room - near).max(0),
+                        x: x + inside,
                         baseline,
                         size: rate,
                         value: true,
@@ -2012,7 +2040,7 @@ fn curves(
                         value_paint(cell, group, look),
                     );
                 }
-                (width, top + vpx(30.))
+                (width, top + vpx(29.5))
             }
         };
         // Between the round ends of a capsule, its curve keeps clear of them.
@@ -2023,8 +2051,13 @@ fn curves(
         };
         layout.tiles.push(Tile {
             rect: [x, top, x + width, bottom],
-            curve: [x + round, curve.min(bottom - 2), x + width - round, bottom - 1],
-            history: if graph == BarGraph::Curve {
+            curve: [
+                x + round,
+                curve.min(bottom - 2),
+                x + width - round,
+                bottom - 1,
+            ],
+            history: if effective_graph == BarGraph::Curve {
                 group.history.clone()
             } else {
                 Vec::new()
@@ -2032,11 +2065,16 @@ fn curves(
             paint,
             plate,
         });
-        if graph == BarGraph::Bar {
+        if effective_graph == BarGraph::Bar {
             let low = bottom - vpx(3.).max(1);
             let thick = vpx(3.).max(1);
             layout.meters.push(Meter {
-                rect: [x + inside, (low - thick).max(top + 1), x + width - inside, low],
+                rect: [
+                    x + inside,
+                    (low - thick).max(top + 1),
+                    x + width - inside,
+                    low,
+                ],
                 share: group.share(None),
                 paint,
             });
@@ -2075,9 +2113,11 @@ fn capsules(
     mut reserve: Option<(&mut Reserve, Instant)>,
 ) -> i32 {
     let px = |logical: f32| (logical * scale).round() as i32;
-    let (name_size, value_size, unit) = (px(13.), px(14.), look.unit(px(12.), px));
+    let tall = px(32.).min(layout.height - px(2.).max(1));
+    let v_scale = scale.min(tall as f32 / 32.);
+    let vpx = |logical: f32| (logical * v_scale).round() as i32;
+    let (name_size, value_size, unit) = (vpx(13.), vpx(14.), look.unit(vpx(12.), px));
     let key = look.key("capsules", unit);
-    let tall = px(32.).min(layout.height - px(4.));
     let y = (layout.height - tall) / 2;
     let baseline = y + ((tall as f32 + fonts.cap(value_size)) / 2.).round() as i32;
     let pad = px(look.gap(Gap::Edge, false));
@@ -2140,15 +2180,13 @@ fn capsules(
             cells => {
                 for (row, cell) in cells.iter().enumerate() {
                     if row > 0 {
-                        x += px(look.gap_or(Gap::Within, [2., 3., 5.]));
+                        x += px(look.gap_or(Gap::Within, [4., 6., 9.]));
                     }
                     let (lbl_paint, lbl_shade) = label_paint(look, group);
                     let room = room(cell.kept(&key), cell);
                     layout.runs.push(Run {
                         text: cell.label.clone(),
-                        // Right before the value: what is left of its room
-                        // comes before the mark.
-                        x: x + room.kept - room.near,
+                        x,
                         baseline,
                         size: name_size,
                         value: true,
@@ -2245,7 +2283,11 @@ fn figures(
             (middle + vpx(14. + more)).min(max_bottom_base),
         )
     };
-    let (name_line, figure_line) = rows(5.);
+    let (name_line, raw_figure_line) = rows(5.);
+    let min_fig_gap = fonts.cap(large).round() as i32 + vpx(4.).max(2);
+    let figure_line = raw_figure_line
+        .max(name_line + min_fig_gap)
+        .min(max_bottom_base);
     let (first_line, second_line) = rows(3.);
     ends.gap = between.groups();
     let mut x = 0;
@@ -2263,15 +2305,20 @@ fn figures(
         let side = look.side(group);
         match group.cells.as_slice() {
             [cell] => {
-                let now = figure_width(fonts, &cell.value, large, unit);
-                let widest = figure_width(fonts, &cell.widest, large, unit);
+                let is_duration = cell.key == "uptime"
+                    || cell.key == "batteryRemaining"
+                    || cell.key.starts_with("batteryRemaining@")
+                    || cell.key.starts_with("batteryRemaining:");
+                let fig_size = if is_duration { body } else { large };
+                let now = figure_width(fonts, &cell.value, fig_size, unit);
+                let widest = figure_width(fonts, &cell.widest, fig_size, unit);
                 let room = held(&mut reserve, cell.kept(&key), now, widest);
                 let name = fonts.width(cell.tag(), name_size, false);
                 let width = name.max(room.kept);
                 let at = |content| aligned(side, [x, x + width], content);
                 let (tag_paint, tag_shade) = label_paint(look, group);
                 let baseline = if cell.tag().is_empty() {
-                    middle + (fonts.cap(large) / 2.).round() as i32
+                    middle + (fonts.cap(fig_size) / 2.).round() as i32
                 } else {
                     layout.runs.push(Run {
                         text: cell.tag().to_owned(),
@@ -2290,7 +2337,7 @@ fn figures(
                     cell,
                     at(now) + now,
                     baseline,
-                    large,
+                    fig_size,
                     unit,
                     value_paint(cell, group, look),
                 );
@@ -3047,13 +3094,7 @@ mod tests {
             let value = layout.runs.iter().find(|run| run.text == "1").unwrap();
             value.x - mark.x - 10
         };
-        for style in [
-            Style::Labels,
-            Style::Graphs,
-            Style::Curves,
-            Style::Capsules,
-            Style::Figures,
-        ] {
+        for style in [Style::Labels, Style::Graphs, Style::Figures] {
             let mut reserve = super::Reserve::default();
             let mut at = |down: &str, up: &str, seconds: u64| {
                 let groups = [keyed(rates(down, up), "network")];
@@ -3072,6 +3113,23 @@ mod tests {
             let later = at("1 KB/s", "1 KB/s", 9);
             assert_eq!(later.width, peak.width, "{style:?}");
             assert_eq!(apart(&later), close, "{style:?}");
+        }
+        // In plated Curves/Capsules, rate labels stay cleanly anchored at the
+        // card's left padding so temporary peaks never create a blank left void.
+        for style in [Style::Curves, Style::Capsules] {
+            let mut reserve = super::Reserve::default();
+            let mut at = |down: &str, up: &str, seconds: u64| {
+                let groups = [keyed(rates(down, up), "network")];
+                let now = start + Duration::from_secs(seconds);
+                let reserve = Some((&mut reserve, now));
+                lay_out(&groups, 48, 1., look(style), &Even, reserve)
+            };
+            let initial = at("1 KB/s", "1 KB/s", 0);
+            let peak = at("250.5 KB/s", "1 KB/s", 1);
+            let after = at("1 KB/s", "1 KB/s", 9);
+            assert_eq!(after.width, peak.width, "{style:?}");
+            let first_label_x = |l: &Layout| l.runs.iter().find(|r| r.text == "↓").unwrap().x;
+            assert_eq!(first_label_x(&after), first_label_x(&initial), "{style:?}");
         }
     }
 
@@ -3472,7 +3530,7 @@ mod tests {
         // Name 30 and the widest figure "100" with its unit "%", 40, inside
         // 9 px either side and 6 apart; tiles 40 px high in the middle.
         assert_eq!(layout.tiles[0].rect, [8, 4, 8 + 94, 44]);
-        assert_eq!(layout.tiles[0].curve, [9, 24, 101, 43]);
+        assert_eq!(layout.tiles[0].curve, [9, 25, 101, 43]);
         assert_eq!(layout.tiles[0].paint, Paint::Tone(Tone::Cpu));
         assert_eq!(layout.tiles[0].history, [0.2, 0.6, 0.4]);
         // A pair of rates: its marks, then the widest "999.9 MB/s".
@@ -3676,10 +3734,10 @@ mod tests {
         let (name, value) = (&layout.runs[0], values(&layout.runs)[0]);
         assert_eq!(value.x, name.x + 30 + 5 + 20);
         // Rates share one: each arrow 10 and 5 before the widest
-        // "999.9 MB/s" 100, 3 between them.
+        // "999.9 MB/s" 100, 6 between them.
         assert_eq!(
             layout.pills[1].rect,
-            [119, 8, 119 + 9 + 115 + 3 + 115 + 9, 40]
+            [119, 8, 119 + 9 + 115 + 6 + 115 + 9, 40]
         );
         assert!(layout.pills[1].dot.is_none());
         // Other values keep the capsules where they are.

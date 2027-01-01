@@ -493,6 +493,7 @@ pub(in crate::frontend) enum ColorDrag {
 /// Open state and HSV working coordinates of the colour picker popover.
 #[derive(Debug, Clone, Copy)]
 pub(in crate::frontend) struct ColorPickerState {
+    pub window: gpui_kit::gpui::WindowId,
     pub target: ColorTarget,
     pub hue: f32,
     pub sat: f32,

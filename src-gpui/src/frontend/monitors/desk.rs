@@ -118,9 +118,7 @@ pub(in crate::frontend) fn desk_hidden_for_idle_fps(extras: &XboxExtras) -> bool
     if extras.fps_idle_mode == crate::settings::FpsIdleMode::AlwaysShow || extras.fps.active {
         return false;
     }
-    if extras.minimal_mode
-        && extras.minimal_form == crate::settings::MinimalLayoutForm::Strip
-    {
+    if extras.minimal_mode && extras.minimal_form == crate::settings::MinimalLayoutForm::Strip {
         // Hide the whole strip window if every configured group is FPS-only so neither
         // HideAndShrink nor HideKeepSlot leaves an empty pill floating on the desktop.
         return !extras.minimal_strip_groups.is_empty()
@@ -137,7 +135,8 @@ pub(in crate::frontend) fn desk_hidden_for_idle_fps(extras: &XboxExtras) -> bool
 }
 
 fn parse_gpu_cat_index(cat: &str) -> Option<usize> {
-    cat.strip_prefix("gpu:").and_then(|s| s.parse::<usize>().ok())
+    cat.strip_prefix("gpu:")
+        .and_then(|s| s.parse::<usize>().ok())
 }
 
 fn parse_gpu_metric_index(metric: &str) -> Option<(&str, usize)> {
@@ -206,7 +205,9 @@ fn layout_modules<'a>(
         .iter()
         .filter(|m| module_is_available(m, extras))
         .collect();
-    let mode = extras.map_or(crate::settings::FpsIdleMode::AlwaysShow, |e| e.fps_idle_mode);
+    let mode = extras.map_or(crate::settings::FpsIdleMode::AlwaysShow, |e| {
+        e.fps_idle_mode
+    });
     let fps_active = extras.is_some_and(|e| e.fps.active);
     if fps_active || mode == crate::settings::FpsIdleMode::AlwaysShow {
         let min_x = available.iter().map(|m| m.x).min().unwrap_or(0);
@@ -264,8 +265,18 @@ fn grid_metrics(
         (raw_gap * scale).round()
     };
     let pad = ((if minimal_grid { MINIMAL_PAD } else { BASE_PAD }) * scale).round();
-    let cell_w = ((if minimal_grid { MINIMAL_CELL_W } else { BASE_CELL_W }) * scale).round();
-    let cell_h = ((if minimal_grid { MINIMAL_CELL_H } else { BASE_CELL_H }) * scale).round();
+    let cell_w = ((if minimal_grid {
+        MINIMAL_CELL_W
+    } else {
+        BASE_CELL_W
+    }) * scale)
+        .round();
+    let cell_h = ((if minimal_grid {
+        MINIMAL_CELL_H
+    } else {
+        BASE_CELL_H
+    }) * scale)
+        .round();
     let used_cols = modules
         .iter()
         .map(|m| m.x.saturating_sub(shift_x).saturating_add(m.w))
@@ -726,8 +737,7 @@ fn resolve_metric(metric_key: &str, drawn: &Drawn<'_>) -> ResolvedMetric {
                     && ex.fps.active
                     && ex.fps.fps_1_percent_low > 0.5
                 {
-                    let (s, peak) =
-                        normalize_dynamic(&ex.low_fps_curve, ex.fps.fps_1_percent_low);
+                    let (s, peak) = normalize_dynamic(&ex.low_fps_curve, ex.fps.fps_1_percent_low);
                     let pl = alcor_core::tr!(
                         "components.alcor.desk.peakVal",
                         val = format!("{peak:.0} FPS")
@@ -773,15 +783,14 @@ fn resolve_metric(metric_key: &str, drawn: &Drawn<'_>) -> ResolvedMetric {
                 let crit_ms = extras.and_then(|e| e.frametime_critical_ms);
                 let (val, sub, curve, peak_lbl, level, spike_high_frac, spike_crit_frac) =
                     if let Some((ft, hist)) = live_ft {
-                        let observed_peak = hist
-                            .iter()
-                            .copied()
-                            .fold(0.0f32, f32::max)
-                            .max(ft.max(0.0));
+                        let observed_peak =
+                            hist.iter().copied().fold(0.0f32, f32::max).max(ft.max(0.0));
                         // Keep Y-ceiling above observed spikes while ensuring reasonable visual headroom.
                         let ceiling = (observed_peak * 1.15).max(1.0);
                         let s = if hist.len() >= 2 {
-                            hist.iter().map(|&v| (v / ceiling).clamp(0.0, 1.0)).collect()
+                            hist.iter()
+                                .map(|&v| (v / ceiling).clamp(0.0, 1.0))
+                                .collect()
                         } else {
                             vec![(ft / ceiling).clamp(0.0, 1.0); 2]
                         };
@@ -796,8 +805,12 @@ fn resolve_metric(metric_key: &str, drawn: &Drawn<'_>) -> ResolvedMetric {
                         } else {
                             Level::Normal
                         };
-                        let sh = high_ms.filter(|&h| h > 0.0 && h <= ceiling).map(|h| h / ceiling);
-                        let sc = crit_ms.filter(|&c| c > 0.0 && c <= ceiling).map(|c| c / ceiling);
+                        let sh = high_ms
+                            .filter(|&h| h > 0.0 && h <= ceiling)
+                            .map(|h| h / ceiling);
+                        let sc = crit_ms
+                            .filter(|&c| c > 0.0 && c <= ceiling)
+                            .map(|c| c / ceiling);
                         (
                             format!("{ft:.1} ms"),
                             crate::frontend::theme::label("components.alcor.desk.frametimeSub"),
@@ -1125,12 +1138,7 @@ fn desk_text(text: String, color: Hsla, shadow: Option<Hsla>) -> AnyElement {
 }
 
 /// Renders a crisp colored vector hardware icon for Minimal Mode (zero text labels).
-fn minimal_group_icon(
-    cat: &str,
-    accent: Hsla,
-    size_px: f32,
-    multi_gpu: bool,
-) -> AnyElement {
+fn minimal_group_icon(cat: &str, accent: Hsla, size_px: f32, multi_gpu: bool) -> AnyElement {
     let gpu_idx = parse_gpu_cat_index(cat);
     let base = if gpu_idx.is_some() { "gpu" } else { cat };
     let icon_name = match base {
@@ -1155,18 +1163,14 @@ fn minimal_group_icon(
             .gap(px(1.))
             .child(icon_el)
             .child(
-                div()
-                    .h(px(size_px))
-                    .flex()
-                    .items_start()
-                    .child(
-                        div()
-                            .text_size(px((size_px * 0.58).max(8.0)))
-                            .line_height(px((size_px * 0.62).max(8.5)))
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(accent)
-                            .child(idx.to_string()),
-                    ),
+                div().h(px(size_px)).flex().items_start().child(
+                    div()
+                        .text_size(px((size_px * 0.58).max(8.0)))
+                        .line_height(px((size_px * 0.62).max(8.5)))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(accent)
+                        .child(idx.to_string()),
+                ),
             )
             .into_any_element()
     } else {
@@ -1183,20 +1187,43 @@ fn minimal_group_icon(
 
 /// Splits a live reading string like `"9.4 GB"`, `"54 °C"`, `"38%"`, `"142 FPS"` into
 /// `(numeric_part, unit_part)` so Minimal Mode can keep numbers bold and units subtle.
+/// Multi-part durations (e.g. `12h 30m`, `正在充电 1h 20m`, `2 天 14 小时`) stay whole.
 fn split_value_and_unit(raw: &str) -> (&str, &str) {
     let s = raw.trim();
     if s.is_empty() || s == "--" {
         return (s, "");
     }
+    let is_pure_number = |part: &str| {
+        let b = part.as_bytes();
+        let start =
+            if matches!(b.first(), Some(b'+' | b'-')) && b.get(1).is_some_and(u8::is_ascii_digit) {
+                1
+            } else {
+                0
+            };
+        let rest = &part[start..];
+        !rest.is_empty()
+            && rest
+                .chars()
+                .all(|c| c.is_ascii_digit() || matches!(c, '.' | ',' | '—'))
+    };
     // Check space-separated unit first (e.g. "4.85 GHz", "54 °C", "9.4 GB", "142 FPS", "-16.4 W")
     if let Some((num, unit)) = s.split_once(' ') {
-        return (num, unit.trim());
+        let unit = unit.trim();
+        if is_pure_number(num) && !unit.chars().any(|c| c.is_ascii_digit()) {
+            return (num, unit);
+        }
+        return (s, "");
     }
     // Attached trailing '%' or '°C'
-    if let Some(num) = s.strip_suffix('%') {
+    if let Some(num) = s.strip_suffix('%')
+        && is_pure_number(num)
+    {
         return (num, "%");
     }
-    if let Some(num) = s.strip_suffix("°C") {
+    if let Some(num) = s.strip_suffix("°C")
+        && is_pure_number(num)
+    {
         return (num, "°C");
     }
     (s, "")
@@ -1208,29 +1235,29 @@ fn split_value_and_unit(raw: &str) -> (&str, &str) {
 fn minimal_strip_slot_widths(mk: &str, val_fs: f32, unit_fs: f32) -> (f32, f32) {
     let base = mk.split(':').next().unwrap_or(mk);
     match base {
-        "cpu" | "gpu" | "memory" | "battery" => ((val_fs * 1.65).round(), (unit_fs * 0.85).round()),
+        "cpu" | "gpu" | "memory" | "battery" => ((val_fs * 1.95).round(), (unit_fs * 0.90).round()),
         "cpuTemperature"
         | "gpuTemperature"
         | "gpuHotspot"
         | "gpuMemoryTemperature"
         | "memoryTemperature"
-        | "diskTemperature" => ((val_fs * 1.65).round(), (unit_fs * 1.15).round()),
+        | "diskTemperature" => ((val_fs * 1.95).round(), (unit_fs * 1.25).round()),
         "cpuPower" | "gpuPower" | "batteryPower" => {
-            ((val_fs * 2.35).round(), (unit_fs * 0.90).round())
+            ((val_fs * 2.45).round(), (unit_fs * 0.95).round())
         }
-        "gpuMemory" | "memoryUsed" => ((val_fs * 2.05).round(), (unit_fs * 1.30).round()),
-        "cpuClock" | "gpuClock" => ((val_fs * 2.25).round(), (unit_fs * 1.75).round()),
-        "gpuFan" | "boardFan" => ((val_fs * 2.25).round(), (unit_fs * 1.85).round()),
+        "gpuMemory" | "memoryUsed" => ((val_fs * 2.20).round(), (unit_fs * 1.45).round()),
+        "cpuClock" | "gpuClock" => ((val_fs * 2.35).round(), (unit_fs * 1.85).round()),
+        "gpuFan" | "boardFan" => ((val_fs * 2.35).round(), (unit_fs * 1.95).round()),
         "fps" | "fps_low" | "fps_low_01" | "fps_avg" => {
-            ((val_fs * 1.75).round(), (unit_fs * 1.60).round())
+            ((val_fs * 1.95).round(), (unit_fs * 1.75).round())
         }
-        "fps_frametime" => ((val_fs * 2.05).round(), (unit_fs * 1.25).round()),
-        "fps_api" => ((val_fs * 2.40).round(), 0.0),
-        "disk" | "network" => ((val_fs * 2.30).round(), (unit_fs * 2.15).round()),
-        "clock" => ((val_fs * 2.95).round(), 0.0),
-        "clock_sec" => ((val_fs * 4.65).round(), 0.0),
-        "batteryRemaining" => ((val_fs * 3.15).round(), 0.0),
-        _ => ((val_fs * 1.85).round(), (unit_fs * 1.15).round()),
+        "fps_frametime" => ((val_fs * 2.20).round(), (unit_fs * 1.35).round()),
+        "fps_api" => ((val_fs * 2.50).round(), 0.0),
+        "disk" | "network" => ((val_fs * 2.65).round(), (unit_fs * 2.75).round()),
+        "clock" => ((val_fs * 3.05).round(), 0.0),
+        "clock_sec" => ((val_fs * 4.75).round(), 0.0),
+        "batteryRemaining" => ((val_fs * 3.30).round(), 0.0),
+        _ => ((val_fs * 1.95).round(), (unit_fs * 1.25).round()),
     }
 }
 
@@ -1249,12 +1276,7 @@ fn minimal_value_el_sized(
     let (num, unit) = split_value_and_unit(raw_val);
     let unit_fs = (val_fs * 0.78).max(9.0).round();
     let row_h = (val_fs * 1.32).round();
-    let mut row = div()
-        .flex_shrink_0()
-        .flex()
-        .gap(px(2.0))
-        .when(slot_widths.is_some(), |d| d.h(px(row_h)).items_center())
-        .when(slot_widths.is_none(), |d| d.items_baseline());
+    let mut row = div().flex_shrink_0().flex().items_baseline().gap(px(2.0));
     if let Some(sym) = prefix {
         row = row.child(
             div()
@@ -1293,7 +1315,17 @@ fn minimal_value_el_sized(
                 .child(desk_text(unit.to_owned(), unit_color, shadow_col)),
         );
     }
-    row.into_any_element()
+    if slot_widths.is_some() {
+        div()
+            .h(px(row_h))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .child(row)
+            .into_any_element()
+    } else {
+        row.into_any_element()
+    }
 }
 
 /// Renders one minimal reading cell (grid card variant, natural width).
@@ -1305,7 +1337,9 @@ fn minimal_value_el(
     val_fs: f32,
     shadow_col: Option<Hsla>,
 ) -> AnyElement {
-    minimal_value_el_sized(prefix, raw_val, val_color, unit_color, val_fs, shadow_col, None)
+    minimal_value_el_sized(
+        prefix, raw_val, val_color, unit_color, val_fs, shadow_col, None,
+    )
 }
 
 /// Formats a Minimal Mode GPU VRAM value as clean used GB (e.g. `9.4 GB`), falling back to `%`.
@@ -1391,6 +1425,7 @@ fn minimal_strip_panel(
         .unwrap_or(&[]);
 
     let mut children: Vec<AnyElement> = Vec::new();
+    let mut prev_visible = false;
     for grp in groups {
         if grp.metrics.is_empty() {
             continue;
@@ -1501,7 +1536,11 @@ fn minimal_strip_panel(
                     ("↓", "↑")
                 };
                 let slot = Some(minimal_strip_slot_widths(mk, val_fs, unit_fs));
-                if let Some(g) = drawn.gauges.iter().find(|g| g.reading.metric == target_metric) {
+                if let Some(g) = drawn
+                    .gauges
+                    .iter()
+                    .find(|g| g.reading.metric == target_metric)
+                {
                     items.push(minimal_value_el_sized(
                         Some(p0),
                         &pair_part_text(g, 0),
@@ -1543,10 +1582,11 @@ fn minimal_strip_panel(
                 continue;
             }
             let res = resolve_metric(&lookup, drawn);
-            let prefix = if mk == "batteryRemaining" {
-                Some("◷")
-            } else {
-                None
+            let prefix = match mk.as_str() {
+                "batteryRemaining" => Some("◷"),
+                "gpuHotspot" => Some("▲"),
+                "gpuMemoryTemperature" => Some("◆"),
+                _ => None,
             };
             items.push(minimal_value_el_sized(
                 prefix,
@@ -1582,7 +1622,7 @@ fn minimal_strip_panel(
                         inset: false,
                     }]);
                 }
-                if invisible_fps_slot {
+                if invisible_fps_slot || !prev_visible {
                     sep = sep.opacity(0.0);
                 }
                 children.push(sep.into_any_element());
@@ -1599,6 +1639,8 @@ fn minimal_strip_panel(
             .children(items);
         if invisible_fps_slot {
             grp_box = grp_box.opacity(0.0);
+        } else {
+            prev_visible = true;
         }
         children.push(grp_box.into_any_element());
     }
@@ -1646,10 +1688,8 @@ pub(in crate::frontend) fn panel(
     let (cell_w, cell_h, gap, pad, used_cols, used_rows) =
         grid_metrics(extras, &modules, shift_x, shift_y);
 
-    let panel_w =
-        used_cols as f32 * cell_w + (used_cols.saturating_sub(1)) as f32 * gap + pad * 2.;
-    let panel_h =
-        used_rows as f32 * cell_h + (used_rows.saturating_sub(1)) as f32 * gap + pad * 2.;
+    let panel_w = used_cols as f32 * cell_w + (used_cols.saturating_sub(1)) as f32 * gap + pad * 2.;
+    let panel_h = used_rows as f32 * cell_h + (used_rows.saturating_sub(1)) as f32 * gap + pad * 2.;
 
     let ink_hi = if dark {
         hsla(0., 0., 0.98, 0.99)
@@ -1820,8 +1860,23 @@ pub(in crate::frontend) fn panel(
                                     crate::frontend::theme::label("components.alcor.desk.upload"),
                                 )
                             };
-                            rows.push((l1, pair_part_text(g, 0), g.level));
-                            rows.push((l2, pair_part_text(g, 1), g.level));
+                            rows.push((
+                                l1,
+                                pair_part_text(g, 0),
+                                alcor_view_logic::monitor_projection::pair_level(g, 0),
+                            ));
+                            rows.push((
+                                l2,
+                                pair_part_text(g, 1),
+                                alcor_view_logic::monitor_projection::pair_level(g, 1),
+                            ));
+                        } else if g.reading.metric == Metric::Clock {
+                            let show_sec = extras.is_some_and(|e| e.clock_show_seconds);
+                            rows.push((
+                                clean_metric_label(g.reading.metric),
+                                alcor_core::monitors::local_clock_text(show_sec),
+                                g.level,
+                            ));
                         } else {
                             rows.push((
                                 clean_metric_label(g.reading.metric),
@@ -1896,12 +1951,12 @@ pub(in crate::frontend) fn panel(
                                 if m_cat != "gpu" {
                                     continue;
                                 }
-                                let matches_gpu = match (g.reading.device.as_deref(), gpu_target_key)
-                                {
-                                    (Some(d), Some(tk)) => d == tk,
-                                    (None, _) => gpu_target_is_main,
-                                    _ => false,
-                                };
+                                let matches_gpu =
+                                    match (g.reading.device.as_deref(), gpu_target_key) {
+                                        (Some(d), Some(tk)) => d == tk,
+                                        (None, _) => gpu_target_is_main,
+                                        _ => false,
+                                    };
                                 if !matches_gpu {
                                     continue;
                                 }
@@ -1920,8 +1975,23 @@ pub(in crate::frontend) fn panel(
                                 } else {
                                     ("↓", "↑")
                                 };
-                                min_cells.push((Some(s0), pair_part_text(g, 0), g.level));
-                                min_cells.push((Some(s1), pair_part_text(g, 1), g.level));
+                                min_cells.push((
+                                    Some(s0),
+                                    pair_part_text(g, 0),
+                                    alcor_view_logic::monitor_projection::pair_level(g, 0),
+                                ));
+                                min_cells.push((
+                                    Some(s1),
+                                    pair_part_text(g, 1),
+                                    alcor_view_logic::monitor_projection::pair_level(g, 1),
+                                ));
+                            } else if g.reading.metric == Metric::Clock {
+                                let show_sec = extras.is_some_and(|e| e.clock_show_seconds);
+                                min_cells.push((
+                                    None,
+                                    alcor_core::monitors::local_clock_text(show_sec),
+                                    g.level,
+                                ));
                             } else if g.reading.metric == Metric::GpuMemory {
                                 min_cells.push((
                                     None,
@@ -1939,7 +2009,8 @@ pub(in crate::frontend) fn panel(
                             }
                         }
                     }
-                    let max_rows = ((mod_h - 4.0 * scale) / (15.5 * scale)).floor().max(1.0) as usize;
+                    let max_rows =
+                        ((mod_h - 8.0 * scale) / (19.0 * scale)).floor().max(1.0) as usize;
                     let max_visible = max_rows.saturating_mul(cols as usize);
                     let cell_els: Vec<AnyElement> = if min_cells.is_empty() {
                         vec![
@@ -1985,7 +2056,10 @@ pub(in crate::frontend) fn panel(
                             .children(cell_els)
                             .into_any_element()
                     };
-                    card_shell.flex_row().items_start().gap(px((5.0 * scale).round()))
+                    card_shell
+                        .flex_row()
+                        .items_start()
+                        .gap(px((5.0 * scale).round()))
                         .child(
                             div()
                                 .w(px((16.0 * scale).round()))
@@ -1997,118 +2071,123 @@ pub(in crate::frontend) fn panel(
                         )
                         .child(val_grid)
                 } else {
-                let lbl_fs = (11.5 * scale).round();
-                let val_fs = (13.0 * scale).round();
-                let hdr_fs = (12.0 * scale).round();
-                let max_rows = ((mod_h - 26.0 * scale) / (17.5 * scale)).floor().max(1.0) as usize;
-                let max_visible = max_rows.saturating_mul(cols as usize);
-                let row_els: Vec<AnyElement> = if rows.is_empty() {
-                    vec![
-                        div()
-                            .text_size(px(lbl_fs))
-                            .text_color(ink_sub)
-                            .child("--")
-                            .into_any_element(),
-                    ]
-                } else {
-                    rows.into_iter()
-                        .take(max_visible)
-                        .map(|(k, v, lvl)| {
+                    let lbl_fs = (11.5 * scale).round();
+                    let val_fs = (13.0 * scale).round();
+                    let hdr_fs = (12.0 * scale).round();
+                    let max_rows =
+                        ((mod_h - 33.0 * scale) / (20.5 * scale)).floor().max(1.0) as usize;
+                    let max_visible = max_rows.saturating_mul(cols as usize);
+                    let row_els: Vec<AnyElement> = if rows.is_empty() {
+                        vec![
                             div()
-                                .min_w_0()
-                                .flex()
-                                .items_baseline()
-                                .justify_between()
-                                .gap(px(if cols >= 3 { 4. } else { 6. }))
-                                .child(
-                                    div()
-                                        .min_w_0()
-                                        .text_size(px(lbl_fs))
-                                        .when(pure, |d| d.font_weight(FontWeight::MEDIUM))
-                                        .child(desk_text(k, ink_sub, shadow_col)),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(val_fs))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .flex_shrink_0()
-                                        .child(desk_text(v, value_color(lvl, ink_hi), shadow_col)),
-                                )
-                                .into_any_element()
-                        })
-                        .collect()
-                };
-
-                let rows_container = if cols > 1 {
-                    div()
-                        .flex_1()
-                        .min_h_0()
-                        .flex()
-                        .flex_col()
-                        .justify_center()
-                        .child(
-                            div()
-                                .w_full()
-                                .grid()
-                                .grid_cols(cols as u16)
-                                .gap_x(px((8.0 * scale).round()))
-                                .gap_y(px((2.0 * scale).round()))
-                                .children(row_els),
-                        )
-                        .into_any_element()
-                } else {
-                    div()
-                        .flex_1()
-                        .min_h_0()
-                        .flex()
-                        .flex_col()
-                        .justify_center()
-                        .gap(px((2.0 * scale).round()))
-                        .children(row_els)
-                        .into_any_element()
-                };
-
-                card_shell
-                    .gap(px((3.0 * scale).round()))
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap(px(6.))
-                            .child(
+                                .text_size(px(lbl_fs))
+                                .text_color(ink_sub)
+                                .child("--")
+                                .into_any_element(),
+                        ]
+                    } else {
+                        rows.into_iter()
+                            .take(max_visible)
+                            .map(|(k, v, lvl)| {
                                 div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(5.))
                                     .min_w_0()
-                                    .flex_shrink_0()
-                                    .child(
-                                        div()
-                                            .size(px(7.))
-                                            .rounded_full()
-                                            .bg(accent)
-                                            .flex_shrink_0(),
-                                    )
+                                    .flex()
+                                    .items_baseline()
+                                    .justify_between()
+                                    .gap(px(if cols >= 3 { 4. } else { 6. }))
                                     .child(
                                         div()
                                             .min_w_0()
-                                            .text_size(px(hdr_fs))
-                                            .font_weight(FontWeight::BOLD)
-                                            .child(desk_text(title, ink_hi, shadow_col)),
-                                    ),
+                                            .text_size(px(lbl_fs))
+                                            .when(pure, |d| d.font_weight(FontWeight::MEDIUM))
+                                            .child(desk_text(k, ink_sub, shadow_col)),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(val_fs))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .flex_shrink_0()
+                                            .child(desk_text(
+                                                v,
+                                                value_color(lvl, ink_hi),
+                                                shadow_col,
+                                            )),
+                                    )
+                                    .into_any_element()
+                            })
+                            .collect()
+                    };
+
+                    let rows_container = if cols > 1 {
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .flex()
+                            .flex_col()
+                            .justify_center()
+                            .child(
+                                div()
+                                    .w_full()
+                                    .grid()
+                                    .grid_cols(cols as u16)
+                                    .gap_x(px((8.0 * scale).round()))
+                                    .gap_y(px((2.0 * scale).round()))
+                                    .children(row_els),
                             )
-                            .when(module.w >= 5 && !hw.is_empty(), |d| {
-                                d.child(
+                            .into_any_element()
+                    } else {
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .flex()
+                            .flex_col()
+                            .justify_center()
+                            .gap(px((2.0 * scale).round()))
+                            .children(row_els)
+                            .into_any_element()
+                    };
+
+                    card_shell
+                        .gap(px((3.0 * scale).round()))
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(6.))
+                                .child(
                                     div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(5.))
                                         .min_w_0()
-                                        .text_size(px((10.5 * scale).round()))
-                                        .child(desk_text(hw, ink_sub, shadow_col)),
+                                        .flex_shrink_0()
+                                        .child(
+                                            div()
+                                                .size(px(7.))
+                                                .rounded_full()
+                                                .bg(accent)
+                                                .flex_shrink_0(),
+                                        )
+                                        .child(
+                                            div()
+                                                .min_w_0()
+                                                .text_size(px(hdr_fs))
+                                                .font_weight(FontWeight::BOLD)
+                                                .child(desk_text(title, ink_hi, shadow_col)),
+                                        ),
                                 )
-                            }),
-                    )
-                    .child(rows_container)
+                                .when(module.w >= 5 && !hw.is_empty(), |d| {
+                                    d.child(
+                                        div()
+                                            .min_w_0()
+                                            .text_size(px((10.5 * scale).round()))
+                                            .child(desk_text(hw, ink_sub, shadow_col)),
+                                    )
+                                }),
+                        )
+                        .child(rows_container)
                 }
             }
             DeskModuleKind::Kpi { metric } => {
@@ -2145,43 +2224,43 @@ pub(in crate::frontend) fn panel(
                             shadow_col,
                         ))
                 } else {
-                card_shell
-                    .justify_between()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(5.))
-                            .min_w_0()
-                            .child(div().size(px(7.)).rounded_full().bg(accent).flex_shrink_0())
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .text_size(px(hdr_fs))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(desk_text(res.title, ink_sub, shadow_col)),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .min_w_0()
-                            .text_size(px(big_fs))
-                            .line_height(px(big_fs + 3.0))
-                            .font_weight(FontWeight::BOLD)
-                            .child(desk_text(
-                                res.value_primary,
-                                value_color(res.level, ink_hi),
-                                shadow_col,
-                            )),
-                    )
-                    .when(module.h >= 3 && !res.subtitle.is_empty(), |d| {
-                        d.child(
+                    card_shell
+                        .justify_between()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(5.))
+                                .min_w_0()
+                                .child(div().size(px(7.)).rounded_full().bg(accent).flex_shrink_0())
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .text_size(px(hdr_fs))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child(desk_text(res.title, ink_sub, shadow_col)),
+                                ),
+                        )
+                        .child(
                             div()
                                 .min_w_0()
-                                .text_size(px((10.5 * scale).round()))
-                                .child(desk_text(res.subtitle, ink_sub, shadow_col)),
+                                .text_size(px(big_fs))
+                                .line_height(px(big_fs + 3.0))
+                                .font_weight(FontWeight::BOLD)
+                                .child(desk_text(
+                                    res.value_primary,
+                                    value_color(res.level, ink_hi),
+                                    shadow_col,
+                                )),
                         )
-                    })
+                        .when(module.h >= 3 && !res.subtitle.is_empty(), |d| {
+                            d.child(
+                                div()
+                                    .min_w_0()
+                                    .text_size(px((10.5 * scale).round()))
+                                    .child(desk_text(res.subtitle, ink_sub, shadow_col)),
+                            )
+                        })
                 }
             }
             DeskModuleKind::Curve { metric } => {
@@ -2379,7 +2458,12 @@ pub(in crate::frontend) fn panel(
                                 .items_center()
                                 .justify_between()
                                 .gap(px(6.))
-                                .child(minimal_group_icon(res.cat, primary_stroke, icon_sz, multi_gpu))
+                                .child(minimal_group_icon(
+                                    res.cat,
+                                    primary_stroke,
+                                    icon_sz,
+                                    multi_gpu,
+                                ))
                                 .child(minimal_value_el(
                                     sym,
                                     &res.value_primary,
@@ -2391,73 +2475,73 @@ pub(in crate::frontend) fn panel(
                         )
                         .child(chart_canvas)
                 } else {
-                card_shell
-                    .gap(px(3.))
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .flex()
-                            .items_baseline()
-                            .justify_between()
-                            .gap(px(6.))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(5.))
-                                    .min_w_0()
-                                    .child(
-                                        div()
-                                            .size(px(7.))
-                                            .rounded_full()
-                                            .bg(primary_stroke)
-                                            .flex_shrink_0(),
-                                    )
-                                    .child(
-                                        div()
-                                            .min_w_0()
-                                            .text_size(px(hdr_fs))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .child(desk_text(res.title, ink_sub, shadow_col)),
-                                    ),
-                            )
-                            .when(!res.y_max_label.is_empty(), |d| {
-                                d.child(
-                                    div()
-                                        .text_size(px((10.5 * scale).round()))
-                                        .flex_shrink_0()
-                                        .child(desk_text(res.y_max_label, ink_sub, shadow_col)),
-                                )
-                            }),
-                    )
-                    .child(val_row)
-                    .when(is_large && !res.subtitle.is_empty(), |d| {
-                        d.child(
-                            div()
-                                .flex_shrink_0()
-                                .text_size(px((11.0 * scale).round()))
-                                .child(desk_text(res.subtitle, ink_sub, shadow_col)),
-                        )
-                    })
-                    .child(chart_canvas)
-                    .when(is_large, |d| {
-                        d.child(
+                    card_shell
+                        .gap(px(3.))
+                        .child(
                             div()
                                 .flex_shrink_0()
                                 .flex()
-                                .items_center()
+                                .items_baseline()
                                 .justify_between()
-                                .text_size(px((10.5 * scale).round()))
-                                .child(desk_text(
-                                    crate::frontend::theme::label(
-                                        "components.alcor.desk.window60s",
-                                    ),
-                                    ink_sub,
-                                    shadow_col,
-                                ))
-                                .child(desk_text("0".into(), ink_sub, shadow_col)),
+                                .gap(px(6.))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(5.))
+                                        .min_w_0()
+                                        .child(
+                                            div()
+                                                .size(px(7.))
+                                                .rounded_full()
+                                                .bg(primary_stroke)
+                                                .flex_shrink_0(),
+                                        )
+                                        .child(
+                                            div()
+                                                .min_w_0()
+                                                .text_size(px(hdr_fs))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .child(desk_text(res.title, ink_sub, shadow_col)),
+                                        ),
+                                )
+                                .when(!res.y_max_label.is_empty(), |d| {
+                                    d.child(
+                                        div()
+                                            .text_size(px((10.5 * scale).round()))
+                                            .flex_shrink_0()
+                                            .child(desk_text(res.y_max_label, ink_sub, shadow_col)),
+                                    )
+                                }),
                         )
-                    })
+                        .child(val_row)
+                        .when(is_large && !res.subtitle.is_empty(), |d| {
+                            d.child(
+                                div()
+                                    .flex_shrink_0()
+                                    .text_size(px((11.0 * scale).round()))
+                                    .child(desk_text(res.subtitle, ink_sub, shadow_col)),
+                            )
+                        })
+                        .child(chart_canvas)
+                        .when(is_large, |d| {
+                            d.child(
+                                div()
+                                    .flex_shrink_0()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .text_size(px((10.5 * scale).round()))
+                                    .child(desk_text(
+                                        crate::frontend::theme::label(
+                                            "components.alcor.desk.window60s",
+                                        ),
+                                        ink_sub,
+                                        shadow_col,
+                                    ))
+                                    .child(desk_text("0".into(), ink_sub, shadow_col)),
+                            )
+                        })
                 }
             }
         };

@@ -395,9 +395,15 @@ pub struct TaskbarPreview {
 /// whole, 40 px otherwise).
 fn preview_band(look: TaskbarLook, scale: f32) -> (i32, i32) {
     let height = (48. * scale).round() as i32;
+    let tall_rows = look.density == crate::settings::Density::Loose
+        || look
+            .gaps
+            .get(crate::settings::Gap::Rows)
+            .is_some_and(|g| g > 5);
     let trim = match look.size {
         crate::settings::TaskbarSize::XLarge => 0.,
         crate::settings::TaskbarSize::Large => 1.,
+        _ if tall_rows => 1.,
         _ => 4.,
     };
     let cut = ((trim * scale).round() as i32).clamp(0, height / 2 - 1);

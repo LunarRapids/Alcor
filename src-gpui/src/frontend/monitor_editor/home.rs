@@ -239,17 +239,16 @@ impl Desktop {
                 .find(|(k, _)| k == target_key)
                 .map(|(_, b)| f32::from(b.origin.y) + f32::from(b.size.height) * 0.5)
         };
-        let swap_to = if cur_idx > 0
-            && mid_of(&shown_keys[cur_idx - 1]).is_some_and(|mid| cur_y < mid)
-        {
-            Some(cur_idx - 1)
-        } else if cur_idx + 1 < shown_keys.len()
-            && mid_of(&shown_keys[cur_idx + 1]).is_some_and(|mid| cur_y > mid)
-        {
-            Some(cur_idx + 1)
-        } else {
-            None
-        };
+        let swap_to =
+            if cur_idx > 0 && mid_of(&shown_keys[cur_idx - 1]).is_some_and(|mid| cur_y < mid) {
+                Some(cur_idx - 1)
+            } else if cur_idx + 1 < shown_keys.len()
+                && mid_of(&shown_keys[cur_idx + 1]).is_some_and(|mid| cur_y > mid)
+            {
+                Some(cur_idx + 1)
+            } else {
+                None
+            };
         drop(bounds);
         if let Some(target_idx) = swap_to {
             self.move_shown_device(monitor, cur_idx, target_idx, window, cx);
@@ -288,8 +287,12 @@ impl Desktop {
 
     /// Full 2-line floating lifted card rendered while dragging a device row
     /// (matching Desktop Monitor Minimal Strip's full-card drag experience).
-    pub(super) fn device_drag_ghost(&self) -> Option<AnyElement> {
-        let drag = self.editor.device_drag.as_ref().filter(|d| d.active)?;
+    pub(super) fn device_drag_ghost(&self, monitor: Monitor) -> Option<AnyElement> {
+        let drag = self
+            .editor
+            .device_drag
+            .as_ref()
+            .filter(|d| d.active && d.monitor == monitor)?;
         let p = self.nav.palette;
         let top = (drag.cur_y - drag.offset_y).max(4.);
         let shadow = BoxShadow {
@@ -422,7 +425,10 @@ impl Desktop {
     ) -> AnyElement {
         let p = self.nav.palette;
         let devices = self.editor_devices(monitor);
-        let listed: Vec<_> = devices.into_iter().filter(|device| device.shown()).collect();
+        let listed: Vec<_> = devices
+            .into_iter()
+            .filter(|device| device.shown())
+            .collect();
         let shown_keys: Vec<String> = listed.iter().map(|d| d.key.clone()).collect();
         let shown_total = shown_keys.len();
         let dragging_key = self
@@ -474,7 +480,11 @@ impl Desktop {
                 let key_bounds = device.key.clone();
                 let key_mouse = device.key.clone();
                 let title_mouse = name.clone();
-                let sub_mouse = if show_sub { detail.clone() } else { String::new() };
+                let sub_mouse = if show_sub {
+                    detail.clone()
+                } else {
+                    String::new()
+                };
                 let chips_mouse: Vec<(String, bool)> = device
                     .choices
                     .iter()
