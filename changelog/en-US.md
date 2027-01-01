@@ -4,6 +4,22 @@
 
 User-visible changes in each Alcor release. Versions follow [Semantic Versioning](https://semver.org/). Alcor is refactored from [Argus](https://github.com/Ray-lea/Argus) (v0.8.0); earlier upstream history is maintained in the upstream repository.
 
+## [1.2.1](https://github.com/LunarRapids/Alcor/compare/v1.2.0...v1.2.1) - 2027-01-02
+
+### Features
+
+- **Five-Level Taskbar Monitor Sizing & Refined Spacing**: Restored the roomier default taskbar monitor size with uniform module heights and font proportions across CPU, GPU, Memory, Battery, Disk, and Network readings. Expanded text size to 5 levels (**Extra Small / Small / Standard / Large / Extra Large**) with clearer differences between **Compact / Standard / Loose** spacing, sharper text rendering, `0%–100%` opacity affecting only the background plate (keeping text at full clarity), and dynamic battery charging/discharging colors.
+- **Auto-Open Desktop Monitor on Game & Cross-Style Preset Switching**: Added **Auto-open Desktop Monitor on game**, automatically showing Desktop Monitor when a recognized game launches, keeping it visible across brief Alt+Tab switches, and closing it when the game exits (never closing overlays manually enabled beforehand, and suppressing re-open for the current session if dismissed manually). Auto-switch presets now support choosing game and idle presets across **Standard**, **Minimal Grid**, and **Minimal Strip** with `[Standard]`, `[Grid]`, and `[Strip]` tags while keeping each style's saved screen position and anchor independent.
+
+### Fixes
+
+- **Eliminated Intermittent Mouse Cursor Flicker**: Fixed intermittent system cursor flicker triggered by taskbar monitor and overlay layer refreshes during everyday desktop use.
+- **Desktop Monitor Preset Labels & Refresh Fixes**: Fixed missing or blank preset names in Desktop Monitor dropdowns on affected devices, resolved cross-form preset switching and deletion edge cases, and fixed auto-opened or hold-to-peek overlays occasionally delaying their first data update when woken from the tray.
+
+### Performance
+
+- **Lower Idle Wakeups & Better Laptop Battery Life**: Automatically paused taskbar layout checks and background polling while locked, display-off, or covered by fullscreen apps; switched idle game detection to wake immediately on window focus changes so background wakeups and repeated lookups drop sharply; kept discrete GPUs asleep when only NPU readings are monitored and skipped unused curve calculations to reduce everyday CPU usage and improve battery life.
+
 ## [1.2.0](https://github.com/LunarRapids/Alcor/compare/v1.1.3...v1.2.0) - 2026-12-31
 
 ### Features
