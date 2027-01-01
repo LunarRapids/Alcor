@@ -138,20 +138,22 @@ impl Geometry {
             .filter(|rect| {
                 rect[axis] > bar[axis] && rect[axis] < bar[axis + 2] && rect[axis + 2] > rect[axis]
             });
-        // A window of the taskbar's own (`DynamicContent2`, build 19045),
-        // laid out after the task buttons' strip. When it comes or widens,
-        // the shell may leave the strip reaching under it.
-        let feeds =
-            unsafe { FindWindowExW(Some(host), None, w!("DynamicContent2"), PCWSTR::null()) }
-                .ok()
-                .filter(|window| unsafe { IsWindowVisible(*window) }.as_bool())
-                .and_then(rect_of)
-                .filter(|rect| {
-                    rect[axis] > bar[axis]
-                        && rect[axis + 2] > rect[axis]
-                        && tray.is_none_or(|tray| rect[axis] < tray[axis])
-                });
         let on_windows11 = !stand_in && windows11();
+        // A window of the taskbar's own (`DynamicContent2`, Windows 10 build 19045),
+        // laid out after the task buttons' strip. Skipped on Windows 11 where it never exists.
+        let feeds = (!on_windows11)
+            .then(|| {
+                unsafe { FindWindowExW(Some(host), None, w!("DynamicContent2"), PCWSTR::null()) }
+                    .ok()
+                    .filter(|window| unsafe { IsWindowVisible(*window) }.as_bool())
+                    .and_then(rect_of)
+                    .filter(|rect| {
+                        rect[axis] > bar[axis]
+                            && rect[axis + 2] > rect[axis]
+                            && tray.is_none_or(|tray| rect[axis] < tray[axis])
+                    })
+            })
+            .flatten();
         // The stand-in is a Windows 11 taskbar with centred buttons and no
         // widgets, whatever the system.
         let (content, classic_buttons) = if stand_in {

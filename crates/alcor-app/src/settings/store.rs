@@ -186,6 +186,12 @@ impl SettingsStore {
             .clone()
     }
 
+    /// Reads the current in-memory settings without deep-cloning the whole tree.
+    pub fn with<R>(&self, f: impl FnOnce(&Settings) -> R) -> R {
+        let guard = self.current.lock().unwrap_or_else(|e| e.into_inner());
+        f(&guard.settings)
+    }
+
     /// Whether the file that is there could not be read at start: the
     /// settings are the defaults, with what this run changed in memory, and
     /// every save fails, writing nothing. So for the whole run: the next

@@ -109,7 +109,9 @@ impl Colors {
             Tone::Npu => [0x8eb2ff, 0x3a6fd6],
             Tone::Disk => [0xf4b446, 0xc27a00],
             Tone::Network => [0x4fd18b, 0x1f9d55],
-            Tone::Battery => [0xa3d65c, 0x4f8a10],
+            Tone::Battery => [0x48c774, 0x208f54],
+            Tone::BatteryCharging => [0x2cd488, 0x10985c],
+            Tone::BatteryDischarging => [0xf5a623, 0xd67e0a],
         };
         hex(if self.light { light } else { dark })
     }
@@ -509,6 +511,8 @@ pub(crate) struct Painter {
     /// Cached `Fonts::width` measurements keyed by `(size, value, text)` hash.
     widths: RefCell<HashMap<u64, (i32, bool, String, i32)>>,
     masks: RefCell<RunMasks>,
+    /// Reusable scratch `(Mask, samples)` for ad-hoc text drawing (media widget marquee, etc.).
+    adhoc: RefCell<(Mask, Vec<u8>)>,
     typography: IDWriteTypography,
     /// The capitals' height per pixel of size.
     cap: f32,
@@ -516,6 +520,8 @@ pub(crate) struct Painter {
     /// The display's alpha correction, as the interface applies it.
     gamma: [f32; 4],
     contrast: f32,
+    /// How the three ClearType subpixel samples of a pixel combine into one coverage.
+    weights: [u16; 3],
     /// The labels' size it was made for.
     pub font: i32,
     /// The family it was asked for (`TaskbarMonitor::font`), whether or not
@@ -532,6 +538,11 @@ impl Painter {
             let factory: IDWriteFactory3 = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED).ok()?;
             let params: IDWriteRenderingParams1 =
                 factory.CreateRenderingParams().ok()?.cast().ok()?;
+            let weights = match params.GetPixelGeometry() {
+                DWRITE_PIXEL_GEOMETRY_RGB => [54, 183, 19],
+                DWRITE_PIXEL_GEOMETRY_BGR => [19, 183, 54],
+                _ => [37, 182, 37],
+            };
             let chosen = alcor_core::monitors::font_family(chosen);
             let read = |fresh: bool| {
                 let mut collection = None;
@@ -590,11 +601,13 @@ impl Painter {
                 formats: RefCell::new(HashMap::new()),
                 widths: RefCell::new(HashMap::new()),
                 masks: RefCell::default(),
+                adhoc: RefCell::new((Mask::default(), Vec::new())),
                 typography,
                 cap: f32::from(metrics.capHeight) / f32::from(metrics.designUnitsPerEm.max(1)),
                 font_weight,
                 gamma: gpui_kit::gpui::get_gamma_correction_ratios(params.GetGamma()),
                 contrast: params.GetGrayscaleEnhancedContrast(),
+                weights,
                 factory,
                 font,
                 chosen: chosen.unwrap_or_default(),
@@ -646,12 +659,36 @@ impl Painter {
 
     /// `text` laid out on one line.
     fn text(&self, text: &str, size: f32, value: bool) -> Option<IDWriteTextLayout> {
-        let wide: Vec<u16> = text.encode_utf16().collect();
         let format = self.format(size, value)?;
+        let mut stack = [0u16; 64];
+        let mut heap = Vec::new();
+        let wide: &[u16] = if text.len() <= stack.len() {
+            let mut n = 0;
+            for u in text.encode_utf16() {
+                if n < stack.len() {
+                    stack[n] = u;
+                    n += 1;
+                } else {
+                    heap.extend_from_slice(&stack);
+                    heap.push(u);
+                    n = usize::MAX;
+                    break;
+                }
+            }
+            if n == usize::MAX {
+                heap.extend(text.encode_utf16().skip(stack.len() + 1));
+                &heap
+            } else {
+                &stack[..n]
+            }
+        } else {
+            heap.extend(text.encode_utf16());
+            &heap
+        };
         unsafe {
             let layout = self
                 .factory
-                .CreateTextLayout(&wide, &format, f32::INFINITY, f32::INFINITY)
+                .CreateTextLayout(wide, &format, f32::INFINITY, f32::INFINITY)
                 .ok()?;
             let _ = layout.SetTypography(
                 &self.typography,
@@ -755,6 +792,9 @@ impl Painter {
             return false;
         }
         let colors = colors(light);
+        // Alcor background-only opacity (`0%–100%`): scales tile/capsule background fills
+        // down to pure transparency while keeping all text, dots, and curve strokes crisp at 100%.
+        let bg_opacity = f32::from(layout.opacity.min(100)) / 100.;
         let len = (width * height) as usize;
         scratch.pixels.clear();
         scratch.pixels.resize(len, [0f32; 4]);
@@ -763,14 +803,16 @@ impl Painter {
             let clip = colors
                 .plate(tile.plate, rect, scale)
                 .map(|(radius, strength)| {
-                    fill(
-                        &mut scratch.pixels,
-                        width,
-                        rect,
-                        radius,
-                        colors.ink,
-                        strength,
-                    );
+                    if bg_opacity > 0. {
+                        fill(
+                            &mut scratch.pixels,
+                            width,
+                            rect,
+                            radius,
+                            colors.ink,
+                            strength * bg_opacity,
+                        );
+                    }
                     let inset = (tile.curve[0] - tile.rect[0])
                         .min(tile.rect[2] - tile.curve[2])
                         .min(tile.rect[3] - tile.curve[3])
@@ -797,14 +839,16 @@ impl Painter {
         }
         for pill in &layout.pills {
             let rect = pill.rect.map(|v| v as f32);
-            if let Some((radius, strength)) = colors.plate(pill.plate, rect, scale) {
+            if bg_opacity > 0.
+                && let Some((radius, strength)) = colors.plate(pill.plate, rect, scale)
+            {
                 fill(
                     &mut scratch.pixels,
                     width,
                     rect,
                     radius,
                     colors.ink,
-                    strength,
+                    strength * bg_opacity,
                 );
             }
             if let Some(([x, y], radius)) = pill.dot {
@@ -869,14 +913,16 @@ impl Painter {
         }
         // The mark counting the readings with no room: a capsule's fill on
         // a button's corners, its text a name's.
-        if let Some(more) = &layout.more {
+        if let Some(more) = &layout.more
+            && bg_opacity > 0.
+        {
             fill(
                 &mut scratch.pixels,
                 width,
                 more.rect.map(|v| v as f32),
                 4. * scale,
                 colors.ink,
-                colors.pill,
+                colors.pill * bg_opacity,
             );
         }
         let mark = layout.more.as_ref().map(|more| &more.run);
@@ -887,17 +933,6 @@ impl Painter {
             width,
             &colors,
         );
-        // The monitor's opacity scales its premultiplied text and tiles in
-        // step; the hover fill underneath keeps the taskbar's own strength,
-        // and every pixel keeps a trace of alpha for pointer hit-testing.
-        let opacity = f32::from(layout.opacity.clamp(60, 100)) / 100.;
-        if opacity < 1. {
-            for pixel in &mut scratch.pixels {
-                for channel in pixel {
-                    *channel *= opacity;
-                }
-            }
-        }
         if let Some(lit) = lit {
             // The taskbar buttons' fill under the pointer, behind the
             // monitor's content: over a tile or a capsule, it brightens
@@ -958,10 +993,11 @@ impl Painter {
         if text.is_empty() || width <= 0 || height <= 0 || alpha <= 0.0 {
             return;
         }
-        let mut samples = Vec::new();
         if let Some(layout) = self.text(text, size as f32, bold) {
-            let mut mask = Mask::default();
-            self.rasterize(&layout, &mut mask, &mut samples, origin);
+            let mut adhoc = self.adhoc.borrow_mut();
+            let (mask, samples) = &mut *adhoc;
+            mask.clear();
+            self.rasterize(&layout, mask, samples, origin);
             mask.paint(self, pixels, width, color, alpha);
         }
     }
@@ -989,46 +1025,24 @@ impl Painter {
         let cy0 = (clip[1].floor() as i32).max(0);
         let cx1 = (clip[2].ceil() as i32).min(width);
         let cy1 = (clip[3].ceil() as i32).min(height);
-        let cw = cx1 - cx0;
-        let ch = cy1 - cy0;
-        if cw <= 0 || ch <= 0 {
+        if cx1 <= cx0 || cy1 <= cy0 {
             return;
         }
-        let mut temp = vec![[0f32; 4]; (cw * ch) as usize];
-        let mut samples = Vec::new();
         if let Some(layout) = self.text(text, size as f32, bold) {
-            let mut mask = Mask::default();
-            self.rasterize(
-                &layout,
-                &mut mask,
-                &mut samples,
-                [origin[0] - cx0 as f32, origin[1] - cy0 as f32],
+            let mut adhoc = self.adhoc.borrow_mut();
+            let (mask, samples) = &mut *adhoc;
+            mask.clear();
+            self.rasterize(&layout, mask, samples, origin);
+            mask.paint_clipped_fade(
+                self,
+                pixels,
+                width,
+                [cx0, cy0, cx1, cy1],
+                fade_left_px,
+                fade_right_px,
+                color,
+                alpha,
             );
-            mask.paint(self, &mut temp, cw, color, alpha);
-        }
-        for ly in 0..ch {
-            let gy = cy0 + ly;
-            for lx in 0..cw {
-                let gx = cx0 + lx;
-                let src = temp[(ly * cw + lx) as usize];
-                if src[3] <= 0.0001 {
-                    continue;
-                }
-                let mut mask = 1.0f32;
-                if fade_left_px > 0.5 && (lx as f32) < fade_left_px {
-                    mask *= ((lx as f32 + 0.5) / fade_left_px).clamp(0.0, 1.0);
-                }
-                let from_right = (cw - 1 - lx) as f32;
-                if fade_right_px > 0.5 && from_right < fade_right_px {
-                    mask *= ((from_right + 0.5) / fade_right_px).clamp(0.0, 1.0);
-                }
-                let a = src[3] * mask;
-                let dst = &mut pixels[(gy * width + gx) as usize];
-                for c in 0..3 {
-                    dst[c] = src[c] * mask + dst[c] * (1.0 - a);
-                }
-                dst[3] = a + dst[3] * (1.0 - a);
-            }
         }
     }
 }
@@ -1126,6 +1140,19 @@ impl Target<'_> {
         if mode == DWRITE_RENDERING_MODE1_OUTLINE {
             mode = DWRITE_RENDERING_MODE1_NATURAL_SYMMETRIC;
         }
+        let (antialias, texture, stride) = if mode == DWRITE_RENDERING_MODE1_ALIASED {
+            (
+                DWRITE_TEXT_ANTIALIAS_MODE_GRAYSCALE,
+                DWRITE_TEXTURE_ALIASED_1x1,
+                1,
+            )
+        } else {
+            (
+                DWRITE_TEXT_ANTIALIAS_MODE_CLEARTYPE,
+                DWRITE_TEXTURE_CLEARTYPE_3x1,
+                3,
+            )
+        };
         let analysis = unsafe {
             self.painter.factory.CreateGlyphRunAnalysis(
                 run,
@@ -1133,20 +1160,21 @@ impl Target<'_> {
                 mode,
                 DWRITE_MEASURING_MODE_NATURAL,
                 grid,
-                DWRITE_TEXT_ANTIALIAS_MODE_GRAYSCALE,
+                antialias,
                 x,
                 self.baseline,
             )?
         };
-        let bounds = unsafe { analysis.GetAlphaTextureBounds(DWRITE_TEXTURE_ALIASED_1x1)? };
+        let bounds = unsafe { analysis.GetAlphaTextureBounds(texture)? };
         let (columns, rows) = (bounds.right - bounds.left, bounds.bottom - bounds.top);
         if columns <= 0 || rows <= 0 {
             return Ok(());
         }
         self.samples.clear();
-        self.samples.resize((columns * rows) as usize, 0);
-        unsafe { analysis.CreateAlphaTexture(DWRITE_TEXTURE_ALIASED_1x1, &bounds, self.samples)? };
-        self.mask.record(bounds, self.samples);
+        self.samples.resize((columns * rows) as usize * stride, 0);
+        unsafe { analysis.CreateAlphaTexture(texture, &bounds, self.samples)? };
+        self.mask
+            .record(bounds, self.samples, stride, self.painter.weights);
         Ok(())
     }
 }
@@ -1460,8 +1488,27 @@ mod tests {
                 .max_by_key(|pixel| pixel[3])
                 .unwrap()
         };
-        assert!(bright[3] > 60 && bright[3] < value[3], "{bright:?}");
+        // Alcor background-only opacity: text stays crisp at 100% opacity while
+        // card/capsule backgrounds scale down cleanly to pure transparency at 0%.
+        assert_eq!(bright[3], value[3], "{bright:?}");
         assert_eq!(faded_at(0, 0), [0, 0, 0, 1]);
+        let curves_opaque = lay_out(&groups, 48, 1.25, look(Style::Curves), &painter, None);
+        let curves_clear = lay_out(
+            &groups,
+            48,
+            1.25,
+            Look {
+                opacity: 0,
+                ..look(Style::Curves)
+            },
+            &painter,
+            None,
+        );
+        let c_hi = painter.paint(&curves_opaque, false, None, 1.25).unwrap();
+        let c_lo = painter.paint(&curves_clear, false, None, 1.25).unwrap();
+        let tile = &curves_opaque.tiles[0].rect;
+        let corner_sample = (((tile[1] + 2) * curves_opaque.width + tile[0] + 4) * 4) as usize;
+        assert!(c_hi[corner_sample + 3] > c_lo[corner_sample + 3]);
         let target = &layout.lit[0].target;
         let (lit, lit_dim) = (layout.lit(target).unwrap(), dim.lit(target).unwrap());
         assert_eq!(lit, lit_dim);

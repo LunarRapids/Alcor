@@ -536,6 +536,7 @@ pub fn classify_app(
 #[cfg(windows)]
 struct CachedForeground {
     hwnd: isize,
+    fg_pid: u32,
     rect: [i32; 4],
     at: Instant,
     app: Option<ForegroundApp>,
@@ -555,26 +556,27 @@ fn invalidate_foreground_cache() {
 
 /// Resolves the foreground window's real PID (unwrapping UWP `ApplicationFrameHost.exe`
 /// `CoreWindow` child windows), executable name, full path, and fullscreen coverage.
-/// Uses an `HWND` + window-rect fast cache (2 s TTL) to avoid per-second `OpenProcess`
-/// and image-path kernel calls while the same window stays focused.
+/// Uses an `(HWND, fg_pid, window_rect)` fast cache (30 s TTL) to avoid per-tick
+/// `OpenProcess` and image-path kernel calls while the same window stays focused.
 #[cfg(windows)]
 pub fn query_foreground_app() -> Option<ForegroundApp> {
-    use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, RECT};
+    use windows::Win32::Foundation::{HWND, LPARAM, RECT};
     use windows::Win32::Graphics::Gdi::{
         GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
-    };
-    use windows::Win32::System::Threading::{
-        OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
-        QueryFullProcessImageNameW,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         EnumChildWindows, GetForegroundWindow, GetWindowRect, GetWindowThreadProcessId,
     };
-    use windows::core::{BOOL, PWSTR};
+    use windows::core::BOOL;
 
     unsafe {
         let fg = GetForegroundWindow();
         if fg.0.is_null() {
+            return None;
+        }
+        let mut fg_pid = 0u32;
+        GetWindowThreadProcessId(fg, Some(&mut fg_pid));
+        if fg_pid == 0 {
             return None;
         }
         let mut rect = RECT::default();
@@ -589,22 +591,17 @@ pub fn query_foreground_app() -> Option<ForegroundApp> {
         if let Ok(g) = cache.lock()
             && let Some(c) = g.as_ref()
             && c.hwnd == hwnd_raw
+            && c.fg_pid == fg_pid
             && c.rect == rect_arr
-            && c.at.elapsed() < Duration::from_secs(2)
+            && c.at.elapsed() < Duration::from_secs(30)
         {
             return c.app.clone();
         }
 
-        let mut fg_pid = 0u32;
-        GetWindowThreadProcessId(fg, Some(&mut fg_pid));
-        if fg_pid == 0 {
-            return None;
-        }
-
         // Unwrap UWP ApplicationFrameHost child CoreWindow PID when present.
         let mut real_pid = fg_pid;
-        let (fg_exe, _) = query_process_image_path(fg_pid);
-        if fg_exe.eq_ignore_ascii_case("applicationframehost.exe") {
+        let (fg_exe, fg_full) = query_process_image_path(fg_pid);
+        let (exe_name, full_path) = if fg_exe.eq_ignore_ascii_case("applicationframehost.exe") {
             struct ChildProbe {
                 host_pid: u32,
                 child_pid: u32,
@@ -632,30 +629,12 @@ pub fn query_foreground_app() -> Option<ForegroundApp> {
             );
             if probe.child_pid != 0 {
                 real_pid = probe.child_pid;
+                query_process_image_path(real_pid)
+            } else {
+                (fg_exe, fg_full)
             }
-        }
-
-        let (exe_name, full_path) = if real_pid == fg_pid {
-            let mut buf = [0u16; 520];
-            let mut len = buf.len() as u32;
-            let mut full = String::new();
-            if let Ok(proc) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, real_pid) {
-                let ok = QueryFullProcessImageNameW(
-                    proc,
-                    PROCESS_NAME_WIN32,
-                    PWSTR(buf.as_mut_ptr()),
-                    &mut len,
-                )
-                .is_ok();
-                let _ = CloseHandle(proc);
-                if ok && len > 0 {
-                    full = String::from_utf16_lossy(&buf[..len as usize]);
-                }
-            }
-            let exe = full.rsplit('\\').next().unwrap_or(&full).to_string();
-            (exe, full)
         } else {
-            query_process_image_path(real_pid)
+            (fg_exe, fg_full)
         };
 
         // Fullscreen or borderless fullscreen check (>= 90% width & height of its monitor).
@@ -686,6 +665,7 @@ pub fn query_foreground_app() -> Option<ForegroundApp> {
         if let Ok(mut g) = cache.lock() {
             *g = Some(CachedForeground {
                 hwnd: hwnd_raw,
+                fg_pid,
                 rect: rect_arr,
                 at: Instant::now(),
                 app: result.clone(),
@@ -741,29 +721,48 @@ pub fn query_process_image_path(_pid: u32) -> (String, String) {
     (String::new(), String::new())
 }
 
+/// Lazy evaluation helper: runs cheap exe/size/rule/non-game checks before hitting
+/// the HKCU GameConfigStore registry scan or Electron filesystem probe.
+fn classify_foreground_lazy(app: &ForegroundApp, strict_game_only: bool) -> bool {
+    let lower = app.exe_name.trim().to_ascii_lowercase();
+    if lower.is_empty() || is_core_shell_or_self(&lower) {
+        return false;
+    }
+    let (whitelisted, blacklisted, mode) = {
+        let g = rules_lock().lock().unwrap_or_else(|e| e.into_inner());
+        (
+            g.whitelist.contains(&lower),
+            g.blacklist.contains(&lower),
+            g.mode,
+        )
+    };
+    if whitelisted {
+        return true;
+    }
+    if blacklisted || app.window_width < 320 || app.window_height < 240 {
+        return false;
+    }
+    if !strict_game_only && mode == FpsDetectMode::All3d {
+        return true;
+    }
+    if is_builtin_non_game(&lower, &app.full_path) {
+        return false;
+    }
+    if is_in_windows_game_store(&lower) {
+        return true;
+    }
+    if is_packaged_electron_or_cef(&app.full_path) {
+        return false;
+    }
+    app.is_fullscreen_or_borderless
+}
+
 /// Returns the foreground game `(pid, exe_name)` if the active foreground window is a recognized
 /// game (strictly honoring whitelist, blacklist, GameConfigStore, and fullscreen signals).
 /// Used by Auto-Switch Desktop Preset, Auto-Start/Stop Instant Replay, and FPS (`GamesOnly`).
 pub fn active_foreground_game() -> Option<(u32, String)> {
     let app = query_foreground_app()?;
-    let lower = app.exe_name.to_ascii_lowercase();
-    let in_store = is_in_windows_game_store(&lower);
-    let is_electron = is_packaged_electron_or_cef(&app.full_path);
-    let g = rules_lock().lock().unwrap_or_else(|e| e.into_inner());
-    let matched = classify_app(
-        &app.exe_name,
-        &app.full_path,
-        app.is_fullscreen_or_borderless,
-        app.window_width,
-        app.window_height,
-        in_store,
-        is_electron,
-        &g.whitelist,
-        &g.blacklist,
-        g.mode,
-        true,
-    );
-    matched.then_some((app.pid, app.exe_name))
+    classify_foreground_lazy(&app, true).then_some((app.pid, app.exe_name))
 }
 
 /// Resolves the foreground PID eligible for FPS measurement according to the current `GameRules`:
@@ -773,23 +772,7 @@ pub fn resolve_fps_target_pid() -> u32 {
     let Some(app) = query_foreground_app() else {
         return 0;
     };
-    let lower = app.exe_name.to_ascii_lowercase();
-    let in_store = is_in_windows_game_store(&lower);
-    let is_electron = is_packaged_electron_or_cef(&app.full_path);
-    let g = rules_lock().lock().unwrap_or_else(|e| e.into_inner());
-    if classify_app(
-        &app.exe_name,
-        &app.full_path,
-        app.is_fullscreen_or_borderless,
-        app.window_width,
-        app.window_height,
-        in_store,
-        is_electron,
-        &g.whitelist,
-        &g.blacklist,
-        g.mode,
-        false,
-    ) {
+    if classify_foreground_lazy(&app, false) {
         app.pid
     } else {
         0
