@@ -654,13 +654,7 @@ impl Desktop {
         choices: Vec<(String, Option<&str>, FrontendAction, bool)>,
         cx: &Context<Self>,
     ) -> AnyElement {
-        self.segments_with(
-            &self.charts.live_motions,
-            id,
-            choices,
-            false,
-            cx,
-        )
+        self.segments_with(&self.charts.live_motions, id, choices, false, cx)
     }
 
     pub(in crate::frontend) fn segments_moved_by(
@@ -1167,7 +1161,7 @@ impl Desktop {
                     } else {
                         p.background.opacity(0.)
                     })
-                    .when(value, |b| {
+                    .when(value && !disabled, |b| {
                         b.group_hover(group.clone(), move |s| s.bg(brighter(p.accent)))
                     })
                     .child(
@@ -1186,13 +1180,19 @@ impl Desktop {
                                     .size(px(12.))
                                     .rounded_full()
                                     .bg(thumb)
-                                    .group_hover(group.clone(), |s| s.size(px(14.)))
-                                    .group_active(group, |s| s.w(px(17.)).h(px(14.))),
+                                    .when(!disabled, |d| {
+                                        d.group_hover(group.clone(), |s| s.size(px(14.)))
+                                            .group_active(group, |s| s.w(px(17.)).h(px(14.)))
+                                    }),
                             ),
                     ),
             )
             .inert(disabled)
+            .when(disabled, |b| b.opacity(0.42).cursor_default())
             .on_click(cx.listener(move |this, _, window, cx| {
+                if disabled {
+                    return;
+                }
                 on_change(this, !value, window, cx);
                 cx.notify();
             }))
@@ -1253,7 +1253,9 @@ impl Desktop {
             } else {
                 p.background.opacity(0.)
             })
-            .when(value, |b| b.hover(move |s| s.bg(brighter(p.accent))))
+            .when(value && !disabled, |b| {
+                b.hover(move |s| s.bg(brighter(p.accent)))
+            })
             .child(
                 div()
                     .absolute()
@@ -1270,12 +1272,18 @@ impl Desktop {
                             .size(px(12.))
                             .rounded_full()
                             .bg(thumb)
-                            .group_hover(group.clone(), |s| s.size(px(14.)))
-                            .group_active(group, |s| s.w(px(17.)).h(px(14.))),
+                            .when(!disabled, |d| {
+                                d.group_hover(group.clone(), |s| s.size(px(14.)))
+                                    .group_active(group, |s| s.w(px(17.)).h(px(14.)))
+                            }),
                     ),
             )
             .inert(disabled)
+            .when(disabled, |b| b.opacity(0.42).cursor_default())
             .on_click(cx.listener(move |this, _, window, cx| {
+                if disabled {
+                    return;
+                }
                 on_change(this, !value, window, cx);
                 cx.notify();
             }))
@@ -1868,18 +1876,27 @@ impl Desktop {
         let p = self.nav.palette;
         let viewport = window.viewport_size();
         let anchor = open.anchor;
-        let below = f32::from(viewport.height - anchor.bottom()) - GAP - MARGIN;
-        let above = f32::from(anchor.top()) - GAP - MARGIN;
+        const PREFERRED_MAX: f32 = ITEM * 7. + 10.;
+        let below = (f32::from(viewport.height - anchor.bottom()) - GAP - MARGIN).max(0.);
+        let above = (f32::from(anchor.top()) - GAP - MARGIN).max(0.);
         let wanted = open.options.len() as f32 * ITEM + 10.;
-        let up = below < wanted && above > below;
-        let max_height = (if up { above } else { below }).max(ITEM * 3.);
+        // Prefer opening downward whenever reasonable scrollable room exists below;
+        // only flip upward when space below is genuinely tight and above has more room.
+        let up = below < wanted.min(PREFERRED_MAX) && above > below;
+        let max_viewport_h = (f32::from(viewport.height) - 2. * MARGIN).max(ITEM);
+        let max_height = (if up { above } else { below })
+            .max(ITEM * 3.)
+            .min(max_viewport_h);
         let height = wanted.min(max_height);
         let scrolls = wanted > max_height;
-        let top = if up {
+        let raw_top = if up {
             anchor.top() - px(GAP + height)
         } else {
             anchor.bottom() + px(GAP)
         };
+        let top = raw_top
+            .min((viewport.height - px(MARGIN) - px(height)).max(px(MARGIN)))
+            .max(px(MARGIN));
         let font = theme::font(13.);
         let content_width = open.options.iter().fold(0f32, |w, opt| {
             w.max(f32::from(theme::text_width(opt, font, window, cx).ceil()))
@@ -2276,11 +2293,7 @@ impl Desktop {
     ) -> AnyElement {
         let id = id.into();
         let p = self.nav.palette;
-        let dragging = self
-            .overlay
-            .slider_drag
-            .as_ref()
-            .filter(|d| d.id == id);
+        let dragging = self.overlay.slider_drag.as_ref().filter(|d| d.id == id);
         let editing_input = (!disabled)
             .then(|| {
                 self.overlay
@@ -2398,8 +2411,7 @@ impl Desktop {
                             cx.stop_propagation();
                             let _ = owner.update(cx, |this, cx| {
                                 this.overlay.slider_edit = None;
-                                let next =
-                                    snap_slider_value(ev.position.x, bounds, min, max, step);
+                                let next = snap_slider_value(ev.position.x, bounds, min, max, step);
                                 (preview)(this, next, window, cx);
                                 this.overlay.slider_drag = Some(ActiveSliderDrag {
                                     id: slider_id.clone(),
@@ -2447,12 +2459,7 @@ impl Desktop {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(
-                        div()
-                            .size(px(thumb_inner))
-                            .rounded_full()
-                            .bg(thumb_dot_bg),
-                    ),
+                    .child(div().size(px(thumb_inner)).rounded_full().bg(thumb_dot_bg)),
             );
         let track_down = (!disabled).then(|| {
             let down_id = down_id.clone();
@@ -2602,12 +2609,16 @@ impl Desktop {
             state
         });
         let subscription =
-            cx.subscribe_in(&input_entity, window, |this, _, event, window, cx| match event {
-                InputEvent::PressEnter { .. } | InputEvent::Blur => {
-                    this.finish_slider_edit(true, window, cx);
-                }
-                _ => {}
-            });
+            cx.subscribe_in(
+                &input_entity,
+                window,
+                |this, _, event, window, cx| match event {
+                    InputEvent::PressEnter { .. } | InputEvent::Blur => {
+                        this.finish_slider_edit(true, window, cx);
+                    }
+                    _ => {}
+                },
+            );
         input_entity.update(cx, |state, cx| {
             state.focus(window, cx);
         });
@@ -2661,8 +2672,9 @@ impl Desktop {
         let changed = (next - drag.value).abs() > f32::EPSILON;
         drag.value = next;
         let now = std::time::Instant::now();
-        let should_preview =
-            changed && now.saturating_duration_since(drag.last_preview_at) >= std::time::Duration::from_millis(24);
+        let should_preview = changed
+            && now.saturating_duration_since(drag.last_preview_at)
+                >= std::time::Duration::from_millis(24);
         if should_preview {
             drag.last_preview_at = now;
         }
@@ -2841,7 +2853,13 @@ mod select_tests {
             Some(185.0)
         );
         assert_eq!(
-            parse_slider_input("unlimited", 10.0, 185.0, 5.0, SliderInputMode::DeepTraceMinutes),
+            parse_slider_input(
+                "unlimited",
+                10.0,
+                185.0,
+                5.0,
+                SliderInputMode::DeepTraceMinutes
+            ),
             Some(185.0)
         );
         assert_eq!(

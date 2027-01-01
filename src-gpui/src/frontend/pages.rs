@@ -439,8 +439,8 @@ impl Desktop {
     ) {
         self.clear_section_search("settings", window, cx);
         let mapped = match section {
-            "startup" | "hotkey" | "update" => "general",
-            "language" | "motion" => "appearance",
+            "startup" | "hotkey" | "update" | "language" => "general",
+            "motion" => "data",
             other => other,
         };
         if let Some(index) = settings::SECTIONS.iter().position(|s| *s == mapped) {

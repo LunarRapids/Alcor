@@ -184,7 +184,11 @@ struct SpecRow {
 
 impl Desktop {
     /// Static on-demand read once on arriving at the page (zero background polling).
-    pub(in crate::frontend) fn poll_system(&mut self, _window: &mut Window, _cx: &mut Context<Self>) {
+    pub(in crate::frontend) fn poll_system(
+        &mut self,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) {
         let epoch = self.nav.page_epoch;
         if self.nav.system_epoch != Some(epoch) {
             self.nav.system_epoch = Some(epoch);
@@ -384,7 +388,11 @@ impl Desktop {
                 }
             }
             if !inv.power_plan.is_empty() {
-                v.push(format!("{}: {}", label("system.specs.powerPlan"), inv.power_plan));
+                v.push(format!(
+                    "{}: {}",
+                    label("system.specs.powerPlan"),
+                    inv.power_plan
+                ));
             }
             if let Some(hags) = inv.hags_enabled {
                 let state_lbl = if hags {
@@ -397,11 +405,7 @@ impl Desktop {
             for drv in &inv.gpu_drivers {
                 v.push(format!("{}: {drv}", label("system.specs.gpuDriver")));
             }
-            if v.is_empty() {
-                vec!["—".into()]
-            } else {
-                v
-            }
+            if v.is_empty() { vec!["—".into()] } else { v }
         };
 
         vec![
@@ -1011,7 +1015,10 @@ impl Desktop {
             }
         } else {
             for pair in SYSTEM_LOG_FOLDERS.chunks(2) {
-                let mut r = div().flex().gap(px(10.)).child(build_log_card(&pair[0], cx));
+                let mut r = div()
+                    .flex()
+                    .gap(px(10.))
+                    .child(build_log_card(&pair[0], cx));
                 if let Some(second) = pair.get(1) {
                     r = r.child(build_log_card(second, cx));
                 }
@@ -1088,7 +1095,10 @@ impl Desktop {
             150.0,
             48.0,
             crate::frontend::widgets::SliderInputMode::Standard,
-            tr!("system.fault.intervalVal", secs = cfg.interval_secs.clamp(1, 5)),
+            tr!(
+                "system.fault.intervalVal",
+                secs = cfg.interval_secs.clamp(1, 5)
+            ),
             !cfg.enabled,
             |this, v, _, cx| {
                 this.held.settings.settings.alcor.fault_trace.interval_secs =
@@ -1263,7 +1273,12 @@ impl Desktop {
             tr!("system.fault.diffFound", count = diff_count)
         };
         let redetect_btn = self
-            .btn_small("sys-fault-redetect", label("system.fault.redetect"), Some("RefreshIcon"), Tone::Plain)
+            .btn_small(
+                "sys-fault-redetect",
+                label("system.fault.redetect"),
+                Some("RefreshIcon"),
+                Tone::Plain,
+            )
             .on_click(cx.listener(|this, _, _, cx| {
                 let _ = fault_trace::refresh_config_snapshot(this.snapshot.as_deref());
                 cx.notify();
@@ -1274,7 +1289,11 @@ impl Desktop {
             let toggle_id = SharedString::from("sys-fault-diff-toggle");
             self.btn_small(
                 toggle_id.clone(),
-                label(if expanded { "common.collapse" } else { "common.expand" }),
+                label(if expanded {
+                    "common.collapse"
+                } else {
+                    "common.expand"
+                }),
                 None,
                 Tone::Ghost,
             )
@@ -1335,7 +1354,11 @@ impl Desktop {
             .py(px(8.))
             .rounded(px(7.))
             .border_1()
-            .border_color(if diff_count > 0 { p.accent.opacity(0.35) } else { p.stroke })
+            .border_color(if diff_count > 0 {
+                p.accent.opacity(0.35)
+            } else {
+                p.stroke
+            })
             .bg(p.background)
             .flex()
             .flex_col()
@@ -1350,7 +1373,10 @@ impl Desktop {
                             .flex()
                             .items_center()
                             .gap(px(8.))
-                            .child(icon("DataIcon", if diff_count > 0 { p.accent } else { p.muted }).size(px(14.)))
+                            .child(
+                                icon("DataIcon", if diff_count > 0 { p.accent } else { p.muted })
+                                    .size(px(14.)),
+                            )
                             .child(
                                 div()
                                     .text_size(theme::font(12.5))
@@ -1372,7 +1398,12 @@ impl Desktop {
 
         // Card 2: Records + inline config diff + export
         let export_recent_btn = self
-            .btn_small("sys-fault-export-recent", label("system.fault.exportRecent"), Some("DumpIcon"), Tone::Accent)
+            .btn_small(
+                "sys-fault-export-recent",
+                label("system.fault.exportRecent"),
+                Some("DumpIcon"),
+                Tone::Accent,
+            )
             .on_click(cx.listener(|this, _, _, cx| {
                 let f = &this.held.settings.alcor.fault_trace;
                 this.overlay.diag_export_modal = Some(SystemDiagExportModal {
@@ -1394,7 +1425,12 @@ impl Desktop {
             .into_any_element();
 
         let clear_fault_btn = self
-            .btn_small("sys-fault-clear", label("system.fault.clearAll"), Some("TrashIcon"), Tone::Plain)
+            .btn_small(
+                "sys-fault-clear",
+                label("system.fault.clearAll"),
+                Some("TrashIcon"),
+                Tone::Plain,
+            )
             .on_click(cx.listener(|_, _, _, cx| {
                 fault_trace::clear_all_history();
                 cx.notify();
@@ -1484,24 +1520,27 @@ impl Desktop {
                                         None,
                                         Tone::Plain,
                                     )
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        let f = &this.held.settings.alcor.fault_trace;
-                                        this.overlay.diag_export_modal = Some(SystemDiagExportModal {
-                                            kind: "fault".into(),
-                                            incident_id: Some(inc_id_exp.clone()),
-                                            game_filter: None,
-                                            options: DiagnosticExportOptions {
-                                                include_telemetry: true,
-                                                include_config: true,
-                                                include_events: f.include_event_logs,
-                                                include_minidump: f.include_minidump,
-                                                include_ai_prompt: true,
-                                                include_self_diag: true,
-                                            },
-                                            cached_estimate: RefCell::new(None),
-                                        });
-                                        cx.notify();
-                                    })),
+                                    .on_click(cx.listener(
+                                        move |this, _, _, cx| {
+                                            let f = &this.held.settings.alcor.fault_trace;
+                                            this.overlay.diag_export_modal =
+                                                Some(SystemDiagExportModal {
+                                                    kind: "fault".into(),
+                                                    incident_id: Some(inc_id_exp.clone()),
+                                                    game_filter: None,
+                                                    options: DiagnosticExportOptions {
+                                                        include_telemetry: true,
+                                                        include_config: true,
+                                                        include_events: f.include_event_logs,
+                                                        include_minidump: f.include_minidump,
+                                                        include_ai_prompt: true,
+                                                        include_self_diag: true,
+                                                    },
+                                                    cached_estimate: RefCell::new(None),
+                                                });
+                                            cx.notify();
+                                        },
+                                    )),
                                 )
                                 .child(
                                     self.btn_small(
@@ -1510,10 +1549,12 @@ impl Desktop {
                                         None,
                                         Tone::Plain,
                                     )
-                                    .on_click(cx.listener(move |_, _, _, cx| {
-                                        fault_trace::delete_incident(&inc_id_del);
-                                        cx.notify();
-                                    })),
+                                    .on_click(cx.listener(
+                                        move |_, _, _, cx| {
+                                            fault_trace::delete_incident(&inc_id_del);
+                                            cx.notify();
+                                        },
+                                    )),
                                 ),
                         )
                 }))
@@ -1559,11 +1600,16 @@ impl Desktop {
             .into_any_element()
     }
 
-    fn system_stutter_trace_body(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn system_stutter_trace_body(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let p = self.nav.palette;
         let cfg = self.held.settings.alcor.stutter_trace.clone();
         let game_features_on = self.held.settings.alcor.game_features_shown_elsewhere();
-        let game_sub_on = self.held.settings.alcor.game_features_active() && cfg.game_stutter_enabled;
+        let game_sub_on =
+            self.held.settings.alcor.game_features_active() && cfg.game_stutter_enabled;
         let is_elevated = self.held.info.elevated;
         let ov = stutter_trace::overview(cfg.enabled, is_elevated);
 
@@ -1762,7 +1808,11 @@ impl Desktop {
                         .child(
                             div()
                                 .text_size(theme::font(13.))
-                                .text_color(if cfg.enabled && game_sub_on { p.ink } else { p.muted })
+                                .text_color(if cfg.enabled && game_sub_on {
+                                    p.ink
+                                } else {
+                                    p.muted
+                                })
                                 .child(label("system.stutter.thresholdTitle")),
                         )
                         .child(thresh_slider),
@@ -1835,7 +1885,12 @@ impl Desktop {
 
         // Card 2: Stutter events + periodic patterns + export
         let export_stutter_btn = self
-            .btn_small("sys-stutter-export", label("system.stutter.exportBtn"), Some("DumpIcon"), Tone::Accent)
+            .btn_small(
+                "sys-stutter-export",
+                label("system.stutter.exportBtn"),
+                Some("DumpIcon"),
+                Tone::Accent,
+            )
             .on_click(cx.listener(|this, _, _, cx| {
                 let gf = (!this.overlay.stutter_filter_game.is_empty())
                     .then(|| this.overlay.stutter_filter_game.clone());
@@ -1858,7 +1913,12 @@ impl Desktop {
             .into_any_element();
 
         let clear_stutter_btn = self
-            .btn_small("sys-stutter-clear", label("system.fault.clearAll"), Some("TrashIcon"), Tone::Plain)
+            .btn_small(
+                "sys-stutter-clear",
+                label("system.fault.clearAll"),
+                Some("TrashIcon"),
+                Tone::Plain,
+            )
             .on_click(cx.listener(|_, _, _, cx| {
                 stutter_trace::clear_all_events();
                 cx.notify();
@@ -2062,7 +2122,10 @@ impl Desktop {
         let deep_val_lbl = if cfg.deep_trace_minutes == 0 {
             label("system.stutter.deepUnlimited")
         } else {
-            tr!("system.stutter.deepMins", mins = cfg.deep_trace_minutes.clamp(10, 180))
+            tr!(
+                "system.stutter.deepMins",
+                mins = cfg.deep_trace_minutes.clamp(10, 180)
+            )
         };
         let deep_slider = self.slider_ex(
             "sys-stutter-deep-slider",
@@ -2076,12 +2139,25 @@ impl Desktop {
             deep_val_lbl,
             !deep_usable,
             |this, v, _, cx| {
-                let mins = if v >= 182.5 { 0 } else { (v.round() as u16).clamp(10, 180) };
-                this.held.settings.settings.alcor.stutter_trace.deep_trace_minutes = mins;
+                let mins = if v >= 182.5 {
+                    0
+                } else {
+                    (v.round() as u16).clamp(10, 180)
+                };
+                this.held
+                    .settings
+                    .settings
+                    .alcor
+                    .stutter_trace
+                    .deep_trace_minutes = mins;
                 cx.notify();
             },
             |this, v, window, cx| {
-                let mins = if v >= 182.5 { 0 } else { (v.round() as u16).clamp(10, 180) };
+                let mins = if v >= 182.5 {
+                    0
+                } else {
+                    (v.round() as u16).clamp(10, 180)
+                };
                 this.send_alcor_update(|a| a.stutter_trace.deep_trace_minutes = mins, window, cx);
             },
             cx,
@@ -2172,7 +2248,12 @@ impl Desktop {
                 b.hover(move |s| s.bg(p.hover))
                     .cursor_pointer()
                     .on_click(cx.listener(|this, _, window, cx| {
-                        let next = !this.held.settings.alcor.stutter_trace.deep_trace_stop_on_exit;
+                        let next = !this
+                            .held
+                            .settings
+                            .alcor
+                            .stutter_trace
+                            .deep_trace_stop_on_exit;
                         this.send_alcor_update(
                             |a| a.stutter_trace.deep_trace_stop_on_exit = next,
                             window,
@@ -2305,52 +2386,61 @@ impl Desktop {
         };
 
         let opt = modal.options;
-        let toggle_row = |id: &'static str, checked: bool, title: String, size_str: String, field: u8| {
-            Button::new(id)
-                .w_full()
-                .h(px(32.))
-                .px(px(10.))
-                .rounded(px(7.))
-                .border_1()
-                .border_color(if checked { p.accent.opacity(0.4) } else { p.stroke })
-                .bg(if checked { p.accent.opacity(0.06) } else { p.layer })
-                .hover(move |s| s.bg(p.hover))
-                .flex()
-                .items_center()
-                .justify_between()
-                .cursor_pointer()
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if let Some(m) = this.overlay.diag_export_modal.as_mut() {
-                        match field {
-                            0 => m.options.include_telemetry = !m.options.include_telemetry,
-                            1 => m.options.include_events = !m.options.include_events,
-                            2 => m.options.include_minidump = !m.options.include_minidump,
-                            3 => m.options.include_config = !m.options.include_config,
-                            _ => {}
+        let toggle_row =
+            |id: &'static str, checked: bool, title: String, size_str: String, field: u8| {
+                Button::new(id)
+                    .w_full()
+                    .h(px(32.))
+                    .px(px(10.))
+                    .rounded(px(7.))
+                    .border_1()
+                    .border_color(if checked {
+                        p.accent.opacity(0.4)
+                    } else {
+                        p.stroke
+                    })
+                    .bg(if checked {
+                        p.accent.opacity(0.06)
+                    } else {
+                        p.layer
+                    })
+                    .hover(move |s| s.bg(p.hover))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(m) = this.overlay.diag_export_modal.as_mut() {
+                            match field {
+                                0 => m.options.include_telemetry = !m.options.include_telemetry,
+                                1 => m.options.include_events = !m.options.include_events,
+                                2 => m.options.include_minidump = !m.options.include_minidump,
+                                3 => m.options.include_config = !m.options.include_config,
+                                _ => {}
+                            }
+                            cx.notify();
                         }
-                        cx.notify();
-                    }
-                }))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.))
-                        .child(self.check_box(checked, false))
-                        .child(
-                            div()
-                                .text_size(theme::font(12.5))
-                                .text_color(p.ink)
-                                .child(title),
-                        ),
-                )
-                .child(
-                    div()
-                        .text_size(theme::font(11.5))
-                        .text_color(p.muted)
-                        .child(size_str),
-                )
-        };
+                    }))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(self.check_box(checked, false))
+                            .child(
+                                div()
+                                    .text_size(theme::font(12.5))
+                                    .text_color(p.ink)
+                                    .child(title),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_size(theme::font(11.5))
+                            .text_color(p.muted)
+                            .child(size_str),
+                    )
+            };
 
         let mut rows = div()
             .flex()
@@ -2435,12 +2525,9 @@ impl Desktop {
                                     .text_color(p.ink)
                                     .child(label("system.export.modalTitle")),
                             )
-                            .child(
-                                div()
-                                    .text_size(theme::font(12.))
-                                    .text_color(p.muted)
-                                    .child(tr!("system.export.totalSize", size = fmt_kb(est.total_bytes))),
-                            ),
+                            .child(div().text_size(theme::font(12.)).text_color(p.muted).child(
+                                tr!("system.export.totalSize", size = fmt_kb(est.total_bytes)),
+                            )),
                     )
                     .child(rows)
                     .child(
@@ -2464,10 +2551,12 @@ impl Desktop {
                                     None,
                                     Tone::Plain,
                                 )
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.overlay.diag_export_modal = None;
-                                    cx.notify();
-                                })),
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.overlay.diag_export_modal = None;
+                                        cx.notify();
+                                    },
+                                )),
                             )
                             .child(
                                 self.btn_small(
@@ -2476,41 +2565,41 @@ impl Desktop {
                                     Some("DumpIcon"),
                                     Tone::Accent,
                                 )
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    let Some(m) = this.overlay.diag_export_modal.take() else {
-                                        return;
-                                    };
-                                    let cmd = if m.kind == "fault" {
-                                        AppCommand::AlcorExportFaultZip {
-                                            incident_id: m.incident_id,
-                                            include_samples: m.options.include_telemetry,
-                                            include_events: m.options.include_events,
-                                            include_minidump: m.options.include_minidump,
-                                            include_config: m.options.include_config,
-                                        }
-                                    } else {
-                                        AppCommand::AlcorExportStutterZip {
-                                            game_filter: m.game_filter,
-                                            tag_filter: None,
-                                            include_events: m.options.include_telemetry,
-                                            include_deep_etw: m.options.include_events,
-                                            include_config: m.options.include_config,
-                                        }
-                                    };
-                                    this.request(
-                                        cmd,
-                                        None,
-                                        RequestMeta::default(),
-                                        window,
-                                        cx,
-                                    );
-                                    cx.notify();
-                                })),
+                                .on_click(cx.listener(
+                                    |this, _, window, cx| {
+                                        let Some(m) = this.overlay.diag_export_modal.take() else {
+                                            return;
+                                        };
+                                        let cmd = if m.kind == "fault" {
+                                            AppCommand::AlcorExportFaultZip {
+                                                incident_id: m.incident_id,
+                                                include_samples: m.options.include_telemetry,
+                                                include_events: m.options.include_events,
+                                                include_minidump: m.options.include_minidump,
+                                                include_config: m.options.include_config,
+                                            }
+                                        } else {
+                                            AppCommand::AlcorExportStutterZip {
+                                                game_filter: m.game_filter,
+                                                tag_filter: None,
+                                                include_events: m.options.include_telemetry,
+                                                include_deep_etw: m.options.include_events,
+                                                include_config: m.options.include_config,
+                                            }
+                                        };
+                                        this.request(cmd, None, RequestMeta::default(), window, cx);
+                                        cx.notify();
+                                    },
+                                )),
                             ),
                     ),
             );
 
-        Some(deferred(scrim).with_priority(12).into_any_element())
+        Some(
+            deferred(scrim)
+                .with_priority(gpui_kit::base::POPUP_PRIORITY - 1)
+                .into_any_element(),
+        )
     }
 
     /// Shared on-demand Sleep & Wake diagnostics card used in both `系统 → 睡眠与唤醒`
@@ -2566,12 +2655,12 @@ impl Desktop {
             .on_click(cx.listener(|_, _, _, cx| {
                 if !SLEEP_LOADING.swap(true, std::sync::atomic::Ordering::AcqRel) {
                     cx.spawn(async move |this, cx| {
-                        let res = cx
-                            .background_executor()
-                            .spawn(async move {
-                                alcor_app::sleep_diag::query_recent_sleep_sessions(14)
-                            })
-                            .await;
+                        let res =
+                            cx.background_executor()
+                                .spawn(async move {
+                                    alcor_app::sleep_diag::query_recent_sleep_sessions(14)
+                                })
+                                .await;
                         if let Ok(mut g) = SLEEP_CACHE.lock() {
                             *g = Some(res);
                         }

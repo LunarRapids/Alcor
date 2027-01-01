@@ -139,17 +139,18 @@ impl Desktop {
                 let fallback_window = self.main_window;
                 cx.spawn(async move |this, cx| {
                     let mut result = Some(task.await);
-                    let deliver = |handle: gpui_kit::gpui::AnyWindowHandle,
-                                   result: &mut Option<Result<AppReply, HostActionError>>,
-                                   cx: &mut gpui_kit::gpui::AsyncApp| {
-                        let _ = handle.update(cx, |_, window, cx| {
-                            if let Some(res) = result.take() {
-                                let _ = this.update(cx, |this, cx| {
-                                    this.complete(id, res, window, cx);
-                                });
-                            }
-                        });
-                    };
+                    let deliver =
+                        |handle: gpui_kit::gpui::AnyWindowHandle,
+                         result: &mut Option<Result<AppReply, HostActionError>>,
+                         cx: &mut gpui_kit::gpui::AsyncApp| {
+                            let _ = handle.update(cx, |_, window, cx| {
+                                if let Some(res) = result.take() {
+                                    let _ = this.update(cx, |this, cx| {
+                                        this.complete(id, res, window, cx);
+                                    });
+                                }
+                            });
+                        };
                     deliver(target_window, &mut result, cx);
                     if result.is_some() && fallback_window != target_window {
                         deliver(fallback_window, &mut result, cx);
@@ -465,7 +466,8 @@ impl Desktop {
                         && let Ok(dir) = self.host.path().app_config_dir()
                     {
                         use crate::frontend::prefs::PrefsFileExt;
-                        self.prefs = crate::frontend::prefs::Prefs::load(dir.join("preferences.json"));
+                        self.prefs =
+                            crate::frontend::prefs::Prefs::load(dir.join("preferences.json"));
                     }
                     self.request(
                         AppCommand::GetSettings,
@@ -612,21 +614,13 @@ impl Desktop {
                                     descending: options.3,
                                     expanded: &options.4,
                                     tree_expanded: &options.5,
-                                    sections: if filtering {
-                                        &empty_folds
-                                    } else {
-                                        &options.6
-                                    },
+                                    sections: if filtering { &empty_folds } else { &options.6 },
                                     hosted: &options.7,
                                     visibility: options.8.as_ref(),
                                     featured: options.12.as_ref(),
                                     type_grouping: options.13,
                                     users: users.as_ref(),
-                                    user_folds: if filtering {
-                                        &empty_folds
-                                    } else {
-                                        &options.10
-                                    },
+                                    user_folds: if filtering { &empty_folds } else { &options.10 },
                                     open: filtering && options.0 == ProcessView::Tree,
                                 },
                             )
@@ -657,7 +651,8 @@ impl Desktop {
                                 .snapshot
                                 .as_deref()
                                 .and_then(|s| s.hardware.cpu_sensors.as_ref().map(|c| c.state));
-                            let next_state = snapshot.hardware.cpu_sensors.as_ref().map(|c| c.state);
+                            let next_state =
+                                snapshot.hardware.cpu_sensors.as_ref().map(|c| c.state);
                             let full = this.snapshot.is_none() || prev_state != next_state;
                             this.accept_snapshot_prepared(
                                 snapshot,
@@ -813,10 +808,12 @@ impl Desktop {
                     .flatten()
                 })
                 .collect();
-            self.process
-                .icons
-                .borrow_mut()
-                .synchronize(icon_ids, |id| self.icon_png(id), window, cx);
+            self.process.icons.borrow_mut().synchronize(
+                icon_ids,
+                |id| self.icon_png(id),
+                window,
+                cx,
+            );
         }
         let start = Instant::now();
         self.charts.timeline.push(&snapshot, self.interval as f64);
@@ -833,9 +830,7 @@ impl Desktop {
         // New processes are tinted for a few samples; lightweight snapshots emitted
         // while minimized/hidden omit processes, so never wipe `first_seen` or
         // `tree_expanded` during those ticks and quietly re-baseline on resume.
-        let prev_had_processes = previous
-            .as_deref()
-            .is_some_and(|s| !s.processes.is_empty());
+        let prev_had_processes = previous.as_deref().is_some_and(|s| !s.processes.is_empty());
         let current_processes = self
             .snapshot
             .as_deref()
@@ -1286,9 +1281,6 @@ impl Desktop {
                 self.rebuild_rows(false, cx);
             }
             FrontendAction::Page(page) | FrontendAction::PageInPlace(page) => {
-                if self.nav.page != page && self.intercept_designer_page_switch(page, cx) {
-                    return;
-                }
                 if self.nav.page != page {
                     self.nav.page_epoch = self.nav.page_epoch.wrapping_add(1);
                     self.nav.page_direction = if slides {
@@ -1722,8 +1714,7 @@ impl Desktop {
                 self.rebuild_rows(false, cx);
             }
             FrontendAction::ToggleConnectionFilterListen => {
-                self.net_lists.connection_filter_listen =
-                    !self.net_lists.connection_filter_listen;
+                self.net_lists.connection_filter_listen = !self.net_lists.connection_filter_listen;
                 self.rebuild_rows(false, cx);
             }
             FrontendAction::ToggleProcessMute {
@@ -1976,9 +1967,7 @@ impl Desktop {
         cx.spawn(async move |this, cx| {
             let summary = cx
                 .background_executor()
-                .spawn(async move {
-                    crate::shell::alcor_audio_ctrl::query_process_audio_summary()
-                })
+                .spawn(async move { crate::shell::alcor_audio_ctrl::query_process_audio_summary() })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.process.audio_summary_pending = false;
@@ -2031,9 +2020,7 @@ impl Desktop {
             if s.active_pids.contains(&m.pid) {
                 return true;
             }
-            if check_exes
-                && let Some(p) = m.path.as_deref().filter(|p| !p.is_empty())
-            {
+            if check_exes && let Some(p) = m.path.as_deref().filter(|p| !p.is_empty()) {
                 if last_path == Some(p) {
                     continue;
                 }
@@ -2074,8 +2061,7 @@ impl Desktop {
     }
 
     pub(in crate::frontend) fn row_has_live_network(&self, row: &Row) -> bool {
-        row.members()
-            .any(|m| m.net_received > 0 || m.net_sent > 0)
+        row.members().any(|m| m.net_received > 0 || m.net_sent > 0)
     }
 
     pub(in crate::frontend) fn row_is_muted(&self, row: &Row) -> bool {
@@ -2128,10 +2114,7 @@ impl Desktop {
     }
 
     pub(in crate::frontend) fn row_has_network(&self, row: &Row) -> bool {
-        if row
-            .members()
-            .any(|m| m.net_received > 0 || m.net_sent > 0)
-        {
+        if row.members().any(|m| m.net_received > 0 || m.net_sent > 0) {
             return true;
         }
         let pids: HashSet<u32> = row.members().map(|m| m.pid).filter(|&p| p != 0).collect();
@@ -2168,16 +2151,10 @@ impl Desktop {
             .is_focused(window);
         let section_searching = self.section_searching(window, cx);
         let typing = searching || section_searching || self.other_input_focused(window, cx);
-        if m.control && !m.alt && !m.shift && key.eq_ignore_ascii_case("z")
-            && self.monitors.desk_designer.is_some()
-        {
-            self.undo_desk_designer(cx);
-            cx.stop_propagation();
-            return;
-        }
         if key == "escape" {
-            if self.monitors.desk_designer.is_some() {
-                self.request_close_desk_designer(cx);
+            if self.overlay.diag_export_modal.is_some() {
+                self.overlay.diag_export_modal = None;
+                cx.notify();
                 cx.stop_propagation();
                 return;
             }
@@ -2212,8 +2189,8 @@ impl Desktop {
             }
             return;
         }
-        // Enter in a dialog belongs to the dialog (dialogs.rs, dialog_enter).
-        if self.overlay.modal.is_some() {
+        // Enter / shortcuts belong to an open modal dialog.
+        if self.overlay.modal.is_some() || self.overlay.diag_export_modal.is_some() {
             return;
         }
         // Ctrl+Tab and Ctrl+Shift+Tab: the next and the previous page, as

@@ -811,8 +811,23 @@ impl Desktop {
                             ))
                             .when(has_accounts, |d| {
                                 let pick_tip = label("tasks.otherUser.pickSession");
+                                let pick_anchors = self.nav.anchors.clone();
                                 d.child(
                                     self.btn("task-user-pick", "", Some("UsersIcon"), Tone::Plain)
+                                        .relative()
+                                        .child(
+                                            canvas(
+                                                move |bounds, _, _| {
+                                                    pick_anchors.borrow_mut().insert(
+                                                        "task-user-pick".into(),
+                                                        bounds.dilate(px(1.)),
+                                                    );
+                                                },
+                                                |_, _, _, _| {},
+                                            )
+                                            .absolute()
+                                            .inset_0(),
+                                        )
                                         .accessibility_label(pick_tip.clone())
                                         .tooltip(move |window, cx| {
                                             widgets::tooltip(pick_tip.clone(), window, cx)

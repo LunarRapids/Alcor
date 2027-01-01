@@ -366,8 +366,14 @@ fn menu_origin(at: Point<Pixels>, menu: Size<Pixels>, viewport: Size<Pixels>) ->
     } else {
         at.x
     };
+    let below = viewport.height - margin - at.y;
+    let above = at.y - margin;
     let y = if at.y + menu.height > viewport.height - margin {
-        (at.y - menu.height).max(margin)
+        if above >= menu.height || above > below {
+            (at.y - menu.height).max(margin)
+        } else {
+            (viewport.height - margin - menu.height).max(margin)
+        }
     } else {
         at.y
     };
@@ -1687,8 +1693,14 @@ impl Desktop {
         {
             let lower_exe = primary.name.trim().to_ascii_lowercase();
             let gr = &self.held.settings.alcor.game_rules;
-            let in_white = gr.whitelist.iter().any(|x| x.eq_ignore_ascii_case(&lower_exe));
-            let in_black = gr.blacklist.iter().any(|x| x.eq_ignore_ascii_case(&lower_exe));
+            let in_white = gr
+                .whitelist
+                .iter()
+                .any(|x| x.eq_ignore_ascii_case(&lower_exe));
+            let in_black = gr
+                .blacklist
+                .iter()
+                .any(|x| x.eq_ignore_ascii_case(&lower_exe));
             items.push(
                 MenuItem::new(
                     label("processes.menu.gameRules"),
@@ -2207,34 +2219,30 @@ impl Desktop {
     }
     fn connection_menu(&self, row: &Row) -> Vec<MenuItem> {
         let pid = row.pid().unwrap_or(0);
-        let process = (pid != 0)
-            .then(|| self.process(pid))
-            .flatten()
-            .or_else(|| {
-                if !row.expandable {
-                    return None;
-                }
-                let app_key = row.key.strip_prefix("c:")?;
-                self.snapshot.as_deref()?.processes.iter().find(|p| {
-                    let key = match p.path.as_deref().filter(|s| !s.is_empty()) {
-                        Some(path) => model::normalized_image_path(path),
-                        None => p.name.to_lowercase(),
-                    };
-                    key == app_key
-                })
-            });
-        let name = process
-            .map(|p| p.name.to_string())
-            .unwrap_or_else(|| {
-                if row.expandable && !row.title.is_empty() {
-                    row.title.clone()
-                } else {
-                    format!("PID {pid}")
-                }
-            });
+        let process = (pid != 0).then(|| self.process(pid)).flatten().or_else(|| {
+            if !row.expandable {
+                return None;
+            }
+            let app_key = row.key.strip_prefix("c:")?;
+            self.snapshot.as_deref()?.processes.iter().find(|p| {
+                let key = match p.path.as_deref().filter(|s| !s.is_empty()) {
+                    Some(path) => model::normalized_image_path(path),
+                    None => p.name.to_lowercase(),
+                };
+                key == app_key
+            })
+        });
+        let name = process.map(|p| p.name.to_string()).unwrap_or_else(|| {
+            if row.expandable && !row.title.is_empty() {
+                row.title.clone()
+            } else {
+                format!("PID {pid}")
+            }
+        });
+        let target_pid = process.map(|p| p.pid).unwrap_or(pid);
         let reveal = MenuItem::new(
             label("common.goToProcess"),
-            FrontendAction::RevealProcess(json!({"pid": pid})),
+            FrontendAction::RevealProcess(json!({"pid": target_pid})),
         )
         .icon("GoToIcon")
         .disabled(process.is_none());

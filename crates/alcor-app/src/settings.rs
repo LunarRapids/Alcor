@@ -415,10 +415,7 @@ impl Default for AlcorMediaSettings {
             disable_hover_flyout: false,
             disable_left_click_switch: false,
             disable_right_click_panel: false,
-            blocked_apps: vec![
-                "Google Chrome for Testing".into(),
-                "Riot Client".into(),
-            ],
+            blocked_apps: vec!["Google Chrome for Testing".into(), "Riot Client".into()],
         }
     }
 }
@@ -447,7 +444,10 @@ impl PopupPosition {
     ];
 
     pub fn is_bottom(self) -> bool {
-        matches!(self, Self::BottomCenter | Self::BottomLeft | Self::BottomRight)
+        matches!(
+            self,
+            Self::BottomCenter | Self::BottomLeft | Self::BottomRight
+        )
     }
 
     pub fn as_u8(self) -> u8 {
@@ -666,7 +666,7 @@ impl Default for AlcorPowerSettings {
             mode: PowerPolicyMode::Auto,
             replay_battery_policy: ReplayBatteryPolicy::KeepAndRemind,
             dc_hardware_power_save: true,
-            dc_sleep_fps_monitor: true,
+            dc_sleep_fps_monitor: false,
             dc_balanced_animations: true,
             drain_alert_enabled: false,
             drain_alert_sensitivity: DrainAlertSensitivity::Standard,
@@ -1075,22 +1075,24 @@ pub fn ensure_portable_replay_dir(configured: &str, fallback: PathBuf) -> String
         // If someone copied settings.json from another PC (`C:\Users\OtherName\Videos`),
         // `create_dir_all` under another user's profile would fail or create a bogus folder;
         // detect mismatched `%USERPROFILE%` root cleanly and remap to this PC's Videos folder.
-        let mismatched_user_root = std::env::var("USERPROFILE").ok().is_some_and(|cur_profile| {
-            let cur_lower = cur_profile.replace('/', "\\").trim_end_matches('\\').to_ascii_lowercase();
-            let p_lower = trimmed.replace('/', "\\").to_ascii_lowercase();
-            if let Some(users_idx) = cur_lower.find("\\users\\") {
-                let users_prefix = &cur_lower[..users_idx + 7]; // e.g. "c:\users\"
-                let same_user = p_lower == cur_lower
-                    || p_lower.starts_with(&format!("{cur_lower}\\"));
-                p_lower.starts_with(users_prefix) && !same_user
-            } else {
-                false
-            }
-        });
-        let root_missing = p
-            .ancestors()
-            .last()
-            .is_some_and(|root| !root.exists());
+        let mismatched_user_root = std::env::var("USERPROFILE")
+            .ok()
+            .is_some_and(|cur_profile| {
+                let cur_lower = cur_profile
+                    .replace('/', "\\")
+                    .trim_end_matches('\\')
+                    .to_ascii_lowercase();
+                let p_lower = trimmed.replace('/', "\\").to_ascii_lowercase();
+                if let Some(users_idx) = cur_lower.find("\\users\\") {
+                    let users_prefix = &cur_lower[..users_idx + 7]; // e.g. "c:\users\"
+                    let same_user =
+                        p_lower == cur_lower || p_lower.starts_with(&format!("{cur_lower}\\"));
+                    p_lower.starts_with(users_prefix) && !same_user
+                } else {
+                    false
+                }
+            });
+        let root_missing = p.ancestors().last().is_some_and(|root| !root.exists());
         if mismatched_user_root || root_missing {
             fallback.clone()
         } else {
@@ -1369,7 +1371,9 @@ fn synthesize_v101_desk_modules(settings: &Settings) -> Option<Vec<DeskModule>> 
             cats.push(cat);
         }
     }
-    for cat in ["cpu", "gpu", "memory", "disk", "network", "board", "battery", "time", "other", "fps"] {
+    for cat in [
+        "cpu", "gpu", "memory", "disk", "network", "board", "battery", "time", "other", "fps",
+    ] {
         if has_cat(cat) && !cats.contains(&cat) {
             cats.push(cat);
         }
@@ -1492,13 +1496,19 @@ pub fn resolve_desk_collisions(modules: &mut [DeskModule], moved_id: Option<&str
                 }
                 if modules[i].overlaps(&modules[j]) {
                     if modules[i].y <= modules[j].y {
-                        let next_y = modules[i].y.saturating_add(modules[i].h).min(DESK_GRID_MAX_ROWS);
+                        let next_y = modules[i]
+                            .y
+                            .saturating_add(modules[i].h)
+                            .min(DESK_GRID_MAX_ROWS);
                         if modules[j].y != next_y {
                             modules[j].y = next_y;
                             changed = true;
                         }
                     } else {
-                        let next_y = modules[j].y.saturating_add(modules[j].h).min(DESK_GRID_MAX_ROWS);
+                        let next_y = modules[j]
+                            .y
+                            .saturating_add(modules[j].h)
+                            .min(DESK_GRID_MAX_ROWS);
                         if modules[i].y != next_y {
                             modules[i].y = next_y;
                             changed = true;
@@ -1559,11 +1569,26 @@ pub fn sanitize_desk_modules(modules: &mut Vec<DeskModule>) {
     // Detect exact legacy 8-column default layout (5 cards: CPU 2x2, GPU 2x2, Mem 2x1, FPS 5x3, CPU 5x2)
     // and upgrade seamlessly to the dense 12-column default layout.
     let is_legacy_8col_default = modules.len() == 5
-        && modules[0].x == 0 && modules[0].y == 0 && modules[0].w == 2 && modules[0].h == 2
-        && modules[1].x == 0 && modules[1].y == 2 && modules[1].w == 2 && modules[1].h == 2
-        && modules[2].x == 0 && modules[2].y == 4 && modules[2].w == 2 && modules[2].h == 1
-        && modules[3].x == 2 && modules[3].y == 0 && modules[3].w == 5 && modules[3].h == 3
-        && modules[4].x == 2 && modules[4].y == 3 && modules[4].w == 5 && modules[4].h == 2;
+        && modules[0].x == 0
+        && modules[0].y == 0
+        && modules[0].w == 2
+        && modules[0].h == 2
+        && modules[1].x == 0
+        && modules[1].y == 2
+        && modules[1].w == 2
+        && modules[1].h == 2
+        && modules[2].x == 0
+        && modules[2].y == 4
+        && modules[2].w == 2
+        && modules[2].h == 1
+        && modules[3].x == 2
+        && modules[3].y == 0
+        && modules[3].w == 5
+        && modules[3].h == 3
+        && modules[4].x == 2
+        && modules[4].y == 3
+        && modules[4].w == 5
+        && modules[4].h == 2;
     if is_legacy_8col_default {
         *modules = desk_template_modules("classic");
         return;
@@ -1866,7 +1891,7 @@ impl Default for StutterTraceSettings {
     fn default() -> Self {
         Self {
             enabled: false,
-            game_stutter_enabled: true,
+            game_stutter_enabled: false,
             threshold_ms: 80,
             mark_stutter_hotkey: String::new(),
             mark_game_start_hotkey: String::new(),
@@ -2250,10 +2275,9 @@ impl AlcorSettings {
             self.resolve_desk_preset_ref(stored_ref),
             self.resolve_desk_preset_ref(candidate_ref),
         ) {
-            (
-                Some(ResolvedDeskPreset::Standard(a)),
-                Some(ResolvedDeskPreset::Standard(b)),
-            ) => a.id == b.id,
+            (Some(ResolvedDeskPreset::Standard(a)), Some(ResolvedDeskPreset::Standard(b))) => {
+                a.id == b.id
+            }
             (Some(ResolvedDeskPreset::Minimal(a)), Some(ResolvedDeskPreset::Minimal(b))) => {
                 a.id == b.id
             }
@@ -2470,10 +2494,8 @@ impl Settings {
                 }
             }
         }
-        self.alcor.replay.export_dir = ensure_portable_replay_dir(
-            &self.alcor.replay.export_dir,
-            default_replay_export_dir(),
-        );
+        self.alcor.replay.export_dir =
+            ensure_portable_replay_dir(&self.alcor.replay.export_dir, default_replay_export_dir());
         self.alcor.replay.temp_dir =
             ensure_portable_replay_dir(&self.alcor.replay.temp_dir, default_replay_cache_dir());
         self.alcor.screenshot.save_dir = ensure_portable_replay_dir(
@@ -2509,7 +2531,9 @@ impl Settings {
             self.alcor.desktop_show_chart = self.alcor.desktop_chart_dock.is_enabled();
         }
         // Seed multi-curve list from legacy single featured metric when empty; cap at 4.
-        self.alcor.desktop_featured_charts.retain(|k| !k.trim().is_empty());
+        self.alcor
+            .desktop_featured_charts
+            .retain(|k| !k.trim().is_empty());
         if self.alcor.desktop_featured_charts.is_empty() {
             let seed = if self.alcor.gamebar_featured.trim().is_empty() {
                 "cpu".to_string()
@@ -2594,33 +2618,36 @@ impl Settings {
                     }
                 })
             };
-            let used_game_features = self.alcor.rtss.enabled
-                || self.alcor.desktop_auto_open_with_game
-                || self.alcor.desktop_auto_switch_preset
-                || self.alcor.replay.auto_with_game
-                || self.alcor.power.game_power_plan_enabled
-                || self.alcor.stutter_trace.enabled
-                || !self.alcor.game_rules.whitelist.is_empty()
-                || !self.alcor.game_rules.blacklist.is_empty()
-                || (self.desktop_monitor.enabled
-                    && (has_fps_mod(&self.alcor.desktop_modules)
-                        || has_fps_mod(&self.alcor.desktop_minimal_modules)
-                        || self
-                            .alcor
-                            .desktop_minimal_strip_groups
-                            .iter()
-                            .any(|g| g.cat.eq_ignore_ascii_case("fps") && !g.metrics.is_empty())));
+            let used_game_features =
+                self.alcor.rtss.enabled
+                    || self.alcor.desktop_auto_open_with_game
+                    || self.alcor.desktop_auto_switch_preset
+                    || self.alcor.replay.auto_with_game
+                    || self.alcor.power.game_power_plan_enabled
+                    || self.alcor.stutter_trace.enabled
+                    || !self.alcor.game_rules.whitelist.is_empty()
+                    || !self.alcor.game_rules.blacklist.is_empty()
+                    || (self.desktop_monitor.enabled
+                        && (has_fps_mod(&self.alcor.desktop_modules)
+                            || has_fps_mod(&self.alcor.desktop_minimal_modules)
+                            || self.alcor.desktop_minimal_strip_groups.iter().any(|g| {
+                                g.cat.eq_ignore_ascii_case("fps") && !g.metrics.is_empty()
+                            })));
             if used_game_features {
                 self.alcor.game_features_enabled = true;
             }
         }
-        self.alcor.desktop_toast_duration_ms = self.alcor.desktop_toast_duration_ms.clamp(500, 10000);
+        self.alcor.desktop_toast_duration_ms =
+            self.alcor.desktop_toast_duration_ms.clamp(500, 10000);
         self.alcor.lock_keys.duration_ms = self.alcor.lock_keys.duration_ms.clamp(500, 10000);
         self.alcor.replay.toast_duration_ms = self.alcor.replay.toast_duration_ms.clamp(500, 10000);
         self.alcor.screenshot.toast_duration_ms =
             self.alcor.screenshot.toast_duration_ms.clamp(500, 10000);
-        self.alcor.hardware_alert.toast_duration_ms =
-            self.alcor.hardware_alert.toast_duration_ms.clamp(500, 10000);
+        self.alcor.hardware_alert.toast_duration_ms = self
+            .alcor
+            .hardware_alert
+            .toast_duration_ms
+            .clamp(500, 10000);
         self.alcor.hardware_alert.cpu_temp_c = self.alcor.hardware_alert.cpu_temp_c.clamp(50, 120);
         self.alcor.hardware_alert.gpu_temp_c = self.alcor.hardware_alert.gpu_temp_c.clamp(50, 120);
         self.alcor.hardware_alert.ram_pct = self.alcor.hardware_alert.ram_pct.clamp(50, 99);
@@ -2652,7 +2679,8 @@ impl Settings {
         }
         self.alcor.fault_trace.interval_secs = self.alcor.fault_trace.interval_secs.clamp(1, 5);
         self.alcor.fault_trace.max_size_mb = self.alcor.fault_trace.max_size_mb.clamp(32, 512);
-        self.alcor.stutter_trace.threshold_ms = self.alcor.stutter_trace.threshold_ms.clamp(30, 500);
+        self.alcor.stutter_trace.threshold_ms =
+            self.alcor.stutter_trace.threshold_ms.clamp(30, 500);
         if self.alcor.stutter_trace.deep_trace_minutes != 0 {
             self.alcor.stutter_trace.deep_trace_minutes =
                 self.alcor.stutter_trace.deep_trace_minutes.clamp(10, 180);
@@ -2692,10 +2720,9 @@ impl Settings {
     /// Ensures `alcor.desktop_presets` is non-empty, sanitized, and aligned with the active preset.
     pub fn ensure_desktop_presets(&mut self) {
         if self.alcor.desktop_presets.is_empty() {
-            self.alcor.desktop_presets.push(self.capture_live_desk_preset(
-                DEFAULT_DESK_PRESET_ID.into(),
-                String::new(),
-            ));
+            self.alcor
+                .desktop_presets
+                .push(self.capture_live_desk_preset(DEFAULT_DESK_PRESET_ID.into(), String::new()));
             self.alcor.desktop_active_preset_id = DEFAULT_DESK_PRESET_ID.into();
         } else {
             let mut seen = std::collections::HashSet::new();
@@ -2722,10 +2749,8 @@ impl Settings {
                     || self.alcor.desktop_text_shadow != default_preset.text_shadow
                     || self.alcor.desktop_bg_theme != default_preset.bg_theme)
             {
-                self.alcor.desktop_presets[0] = self.capture_live_desk_preset(
-                    DEFAULT_DESK_PRESET_ID.into(),
-                    String::new(),
-                );
+                self.alcor.desktop_presets[0] =
+                    self.capture_live_desk_preset(DEFAULT_DESK_PRESET_ID.into(), String::new());
             }
         }
         if !self
@@ -2984,7 +3009,10 @@ impl Settings {
                 .iter()
                 .any(|p| p.id == "default-grid")
             {
-                format!("default-grid-{}", self.alcor.desktop_minimal_presets.len() + 1)
+                format!(
+                    "default-grid-{}",
+                    self.alcor.desktop_minimal_presets.len() + 1
+                )
             } else {
                 "default-grid".to_owned()
             };
@@ -3004,7 +3032,10 @@ impl Settings {
                 .iter()
                 .any(|p| p.id == "default-strip")
             {
-                format!("default-strip-{}", self.alcor.desktop_minimal_presets.len() + 1)
+                format!(
+                    "default-strip-{}",
+                    self.alcor.desktop_minimal_presets.len() + 1
+                )
             } else {
                 "default-strip".to_owned()
             };
@@ -3047,11 +3078,10 @@ impl Settings {
         let target_form = self.alcor.desktop_minimal_form;
         // Never overwrite a preset's `form` (Grid <-> Strip): if the active preset belongs
         // to the other form, bind to the first preset of `target_form` before syncing live edits.
-        let active_matches_form = self
-            .alcor
-            .desktop_minimal_presets
-            .iter()
-            .any(|p| p.id == self.alcor.desktop_minimal_active_preset_id && p.form == target_form);
+        let active_matches_form =
+            self.alcor.desktop_minimal_presets.iter().any(|p| {
+                p.id == self.alcor.desktop_minimal_active_preset_id && p.form == target_form
+            });
         if !active_matches_form
             && let Some(matching) = self
                 .alcor
@@ -3126,7 +3156,10 @@ impl Settings {
                 return candidate;
             }
         }
-        format!("min-preset-{}", self.alcor.desktop_minimal_presets.len() + 1)
+        format!(
+            "min-preset-{}",
+            self.alcor.desktop_minimal_presets.len() + 1
+        )
     }
 
     pub fn minimal_preset_name_exists(
@@ -3312,8 +3345,7 @@ impl Settings {
         default_display_name: &str,
         imported_fallback_name: &str,
     ) -> Result<String, String> {
-        let mut preset: DeskPreset =
-            serde_json::from_str(json).map_err(|e| e.to_string())?;
+        let mut preset: DeskPreset = serde_json::from_str(json).map_err(|e| e.to_string())?;
         preset.sanitized();
         let base_name = if preset.name.trim().is_empty() {
             imported_fallback_name.to_string()
@@ -3358,8 +3390,14 @@ impl Settings {
     /// Returns `(settings, preferences, fallback_path_count)`.
     pub fn parse_full_backup_json(
         raw: &str,
-    ) -> Result<(Settings, std::collections::BTreeMap<String, serde_json::Value>, u32), &'static str>
-    {
+    ) -> Result<
+        (
+            Settings,
+            std::collections::BTreeMap<String, serde_json::Value>,
+            u32,
+        ),
+        &'static str,
+    > {
         let bundle: ConfigBackupBundle = serde_json::from_str(raw).map_err(|_| "invalid")?;
         if bundle.format != CONFIG_BACKUP_FORMAT {
             return Err("invalid");
@@ -3632,7 +3670,10 @@ mod tests {
         // Settings without the later appearance fields show the defaults.
         assert_eq!(newer.taskbar_monitor.size, def_tb.size);
         assert_eq!(newer.taskbar_monitor.rows, def_tb.rows);
-        assert_eq!(newer.taskbar_monitor.value_color_mode, def_tb.value_color_mode);
+        assert_eq!(
+            newer.taskbar_monitor.value_color_mode,
+            def_tb.value_color_mode
+        );
         assert_eq!(newer.taskbar_monitor.opacity, def_tb.opacity);
         assert_eq!(newer.taskbar_monitor.display, def_tb.display);
         let styled: Settings =
@@ -4436,7 +4477,7 @@ mod tests {
             ReplayBatteryPolicy::KeepAndRemind
         );
         assert!(def.power.dc_hardware_power_save);
-        assert!(def.power.dc_sleep_fps_monitor);
+        assert!(!def.power.dc_sleep_fps_monitor);
         assert!(def.power.dc_balanced_animations);
 
         assert!(!def.rtss.enabled);
@@ -4465,7 +4506,10 @@ mod tests {
         assert!(def.replay.capture_cursor);
         assert!(def.replay.record_countdown);
         assert!(def.replay.record_indicator);
-        assert_eq!(def.replay.record_indicator_position, PopupPosition::TopRight);
+        assert_eq!(
+            def.replay.record_indicator_position,
+            PopupPosition::TopRight
+        );
         assert!(!def.replay.organize_by_app);
         assert_eq!(def.replay.toast_click_mode, ToastClickMode::Off);
         assert_eq!(def.replay.toast_position, PopupPosition::TopCenter);
@@ -4581,8 +4625,14 @@ mod tests {
             })
             .collect();
         assert!(cats.contains(&"disk"), "expected disk group: {cats:?}");
-        assert!(cats.contains(&"network"), "expected network group: {cats:?}");
-        assert!(cats.contains(&"fps"), "expected fps group when chart off: {cats:?}");
+        assert!(
+            cats.contains(&"network"),
+            "expected network group: {cats:?}"
+        );
+        assert!(
+            cats.contains(&"fps"),
+            "expected fps group when chart off: {cats:?}"
+        );
         assert!(
             !s.alcor
                 .desktop_modules
@@ -4722,8 +4772,14 @@ mod tests {
             parsed.rules[0].affinity,
             Some(alcor_core::rules::CpuAffinityRule::NoLowPower)
         );
-        assert_eq!(parsed_prefs.get("netUnit"), Some(&serde_json::json!("bits")));
-        assert_eq!(Settings::parse_full_backup_json("{}").unwrap_err(), "invalid");
+        assert_eq!(
+            parsed_prefs.get("netUnit"),
+            Some(&serde_json::json!("bits"))
+        );
+        assert_eq!(
+            Settings::parse_full_backup_json("{}").unwrap_err(),
+            "invalid"
+        );
     }
 
     #[test]
@@ -4731,8 +4787,14 @@ mod tests {
         let def = Settings::default();
         assert_eq!(def.taskbar_monitor.place, None);
         assert_eq!(def.alcor.media.place, TaskbarPlace::Tray);
-        assert_eq!(opposite_taskbar_place(TaskbarPlace::Start), TaskbarPlace::Tray);
-        assert_eq!(opposite_taskbar_place(TaskbarPlace::Tray), TaskbarPlace::Start);
+        assert_eq!(
+            opposite_taskbar_place(TaskbarPlace::Start),
+            TaskbarPlace::Tray
+        );
+        assert_eq!(
+            opposite_taskbar_place(TaskbarPlace::Tray),
+            TaskbarPlace::Start
+        );
 
         // Legacy or hand-edited config placing both on Tray flips Media Player to Start on migrate.
         let mut both_tray = Settings::default();

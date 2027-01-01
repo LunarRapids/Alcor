@@ -139,8 +139,10 @@ impl SectionCard {
     pub(in crate::frontend) fn disabled(mut self, disabled: bool) -> Self {
         if disabled {
             self.element = div()
+                .relative()
                 .opacity(0.45)
                 .child(self.element)
+                .child(div().absolute().inset_0().block_mouse_except_scroll())
                 .into_any_element();
         }
         self
@@ -153,6 +155,72 @@ impl SectionCard {
 /// `gap` is the room its parent keeps above it, folded away with it. None
 /// once folded; `content` is needed while it folds away, too. Under reduced
 /// motion it shows and goes at once.
+/// Lazy variant of [`folding`]: skips constructing `content` once fully closed
+/// while still rendering it smoothly during both open and close transitions.
+pub(in crate::frontend) fn folding_with<V>(
+    id: SharedString,
+    open: bool,
+    delay: u64,
+    gap: f32,
+    build_content: impl FnOnce(&mut Window, &mut Context<V>) -> AnyElement,
+    window: &mut Window,
+    cx: &mut Context<V>,
+) -> Option<AnyElement> {
+    let policy = if open {
+        theme::fluent(FOLD_OPEN_MS, theme::ease_move).delay(std::time::Duration::from_millis(delay))
+    } else {
+        theme::fluent(FOLD_CLOSE_MS, theme::ease_move)
+    };
+    let unfolded = gpui_kit::base::motion::transition(
+        id.clone(),
+        if open { 1f32 } else { 0. },
+        policy,
+        window,
+        cx,
+    );
+    let height = window
+        .use_keyed_state(SharedString::from(format!("{id}-height")), cx, |_, _| {
+            Rc::new(Cell::new(0f32))
+        })
+        .read(cx)
+        .clone();
+    if !open && unfolded <= 0. {
+        return None;
+    }
+    let content_el = build_content(window, cx);
+    let measured = height.clone();
+    let content = div()
+        .relative()
+        .flex_shrink_0()
+        .pt(px(gap))
+        .child(content_el)
+        .child(
+            canvas(
+                move |bounds, _, _| {
+                    let h = f32::from(bounds.size.height);
+                    if h > 0. {
+                        measured.set(h);
+                    }
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .inset_0(),
+        );
+    let frame = div().id(id).mt(px(-gap)).flex().flex_col();
+    if open && unfolded >= 1. {
+        return Some(frame.child(content).into_any_element());
+    }
+    let shown = ((unfolded - 0.2) / 0.8).clamp(0., 1.);
+    Some(
+        frame
+            .h(px(height.get() * unfolded))
+            .overflow_hidden()
+            .child(content.opacity(shown).top(px((unfolded - 1.) * FOLD_SLIDE)))
+            .into_any_element(),
+    )
+}
+
 pub(in crate::frontend) fn folding(
     id: SharedString,
     open: bool,
@@ -174,9 +242,6 @@ pub(in crate::frontend) fn folding(
         window,
         cx,
     );
-    // The content's height as last laid out, its gap included: what an
-    // unfolding eases to. Unknown before it is first laid out, which is in
-    // the first frame of its first unfolding, all but closed anyway.
     let height = window
         .use_keyed_state(SharedString::from(format!("{id}-height")), cx, |_, _| {
             Rc::new(Cell::new(0f32))
@@ -194,19 +259,21 @@ pub(in crate::frontend) fn folding(
         .child(content)
         .child(
             canvas(
-                move |bounds, _, _| measured.set(f32::from(bounds.size.height)),
+                move |bounds, _, _| {
+                    let h = f32::from(bounds.size.height);
+                    if h > 0. {
+                        measured.set(h);
+                    }
+                },
                 |_, _, _, _| {},
             )
             .absolute()
             .inset_0(),
         );
-    // Over the gap above it, which its content keeps instead.
     let frame = div().id(id).mt(px(-gap)).flex().flex_col();
     if open && unfolded >= 1. {
         return Some(frame.child(content).into_any_element());
     }
-    // The content shows once there is room for some of it, and leaves
-    // before the room does.
     let shown = ((unfolded - 0.2) / 0.8).clamp(0., 1.);
     Some(
         frame
@@ -379,11 +446,10 @@ impl SectionRail {
             offset.y = (offset.y - (now - was)).min(px(0.));
             handle.set_offset(offset);
         }
-        // Prefer the first section whose top sits inside the visible viewport so that
-        // when the user is scrolled past the middle of a tall section, growth inside
-        // that section or earlier ones never shoves the visible section below away.
+        // Anchor strictly to the section at or above the viewport top so that
+        // expanding a collapsible card inside the current section always expands
+        // downward cleanly instead of scrolling the card upward to pin a lower section.
         let view = -offset.y + px(0.5);
-        let view_h = handle.bounds().size.height;
         let items: Vec<(usize, Pixels)> = (0..count)
             .map_while(|index| top_of(index).map(|top| (index, top)))
             .collect();
@@ -393,14 +459,9 @@ impl SectionRail {
             items
                 .iter()
                 .copied()
-                .find(|&(_, top)| top >= view && top <= view + view_h * 0.85)
-                .or_else(|| {
-                    items
-                        .iter()
-                        .copied()
-                        .take_while(|&(_, top)| top <= view)
-                        .last()
-                })
+                .take_while(|&(_, top)| top <= view)
+                .last()
+                .or_else(|| items.first().copied())
         };
     }
 

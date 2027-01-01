@@ -14,8 +14,8 @@ pub(in crate::frontend) mod toasts;
 
 pub(in crate::frontend) use core_picker::{CoreHost, CorePicker, chip_name};
 pub(super) use frame::{Ask, DialogFrame, Modal, ModalKind};
-pub(in crate::frontend) use outcomes::deleted_name;
 pub(in crate::frontend) use outcomes::SHARED_HOSTS;
+pub(in crate::frontend) use outcomes::deleted_name;
 pub(in crate::frontend::dialogs) use outcomes::{
     PRIORITIES, hex_code, name_of, runs_from_windows, valid_task,
 };
@@ -192,7 +192,8 @@ impl Desktop {
                 let pct = args["pct"].as_u64().unwrap_or(100) as u8;
                 if hwnd != 0 {
                     self.overlay.inspector_win_opacity_preview = None;
-                    if let Err(code) = crate::shell::alcor_window_ctrl::set_window_opacity(hwnd, pct)
+                    if let Err(code) =
+                        crate::shell::alcor_window_ctrl::set_window_opacity(hwnd, pct)
                     {
                         let key = if code == "protected" {
                             "processes.window.protected"
@@ -259,7 +260,7 @@ impl Desktop {
             }
             "proxy" => {
                 self.overlay.proxy_draft = Some(text(&args, "updateProxy").to_owned());
-                self.set_settings_section("update", window, cx);
+                self.act(FrontendAction::Page(Page::About), window, cx);
                 return;
             }
             "sensors" => {
@@ -448,7 +449,11 @@ impl Desktop {
             "columns" => (label("processes.columns.choose"), String::new(), None),
             "visibility" => (label("processes.visibility.edit"), String::new(), None),
             "gameRules" => (label("settings.gameRules.dialogTitle"), String::new(), None),
-            "blockedApps" => (label("connections.firewall.dialogTitle"), String::new(), None),
+            "blockedApps" => (
+                label("connections.firewall.dialogTitle"),
+                String::new(),
+                None,
+            ),
             "note" => (label("common.marks.note"), name.clone(), None),
             "update" => (String::new(), String::new(), None),
             "license" => (
@@ -1103,9 +1108,7 @@ impl Desktop {
                     )
                     .min_w(px(96.))
                     .track_focus(&self.primary_focus(id, cx))
-                    .on_click(
-                        cx.listener(|this, _, window, cx| this.close_overlay(window, cx)),
-                    ),
+                    .on_click(cx.listener(|this, _, window, cx| this.close_overlay(window, cx))),
                 ),
             ),
         )

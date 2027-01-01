@@ -451,16 +451,13 @@ impl Desktop {
                     [chart_title, label("settings.motion.chart.desc")],
                 ));
                 let gpu = self.gpu_select(!self.held.settings.hardware_acceleration, cx);
-                cards.push(
-                    self.setting_text(
-                        "graphicsAdapter",
-                        "GpuIcon",
-                        "settings.motion.gpu.title",
-                        "settings.motion.gpu.desc",
-                        vec![gpu],
-                    )
-                    .disabled(!self.held.settings.hardware_acceleration),
-                );
+                cards.push(self.setting_text(
+                    "graphicsAdapter",
+                    "GpuIcon",
+                    "settings.motion.gpu.title",
+                    "settings.motion.gpu.desc",
+                    vec![gpu],
+                ));
             }
             "power" => {
                 cards.extend(self.power_section_cards(window, cx));

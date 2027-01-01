@@ -4,7 +4,9 @@
 //! metric with limits (`Metric::LIMITED`): its value now, coloured as the
 //! monitors colour it at once, its limits and its hold.
 use super::*;
-use crate::frontend::monitors::{Gauge, Level, MonitorPatch, metric_key, offered_anywhere, pair_level};
+use crate::frontend::monitors::{
+    Gauge, Level, MonitorPatch, metric_key, offered_anywhere, pair_level,
+};
 use crate::frontend::pages::settings::BODY_INDENT;
 use crate::frontend::widgets::{ButtonExt, Field};
 use crate::settings::{LIMIT_HOLDS, Limit, ThresholdsPatch};
@@ -300,7 +302,10 @@ impl Desktop {
         cx: &mut Context<Self>,
     ) -> Vec<super::super::section_rail::SectionCard> {
         let enabled = self.held.settings.alcor.thresholds_enabled;
-        if enabled && self.monitors.threshold_rate_scale != Some(rate_scale(Metric::Network, self.bits()).0) {
+        if enabled
+            && self.monitors.threshold_rate_scale
+                != Some(rate_scale(Metric::Network, self.bits()).0)
+        {
             self.refill_limit_boxes(window, cx);
         }
         let title = label("components.thresholds.title");
@@ -362,22 +367,19 @@ impl Desktop {
                 .into_any_element(),
             );
         }
-        let table_body = if open {
-            div()
-                .pt(px(10.))
-                .pl(px(BODY_INDENT))
-                .when(!enabled, |d| d.opacity(0.5))
-                .child(self.threshold_table(enabled, window, cx))
-                .into_any_element()
-        } else {
-            div().into_any_element()
-        };
-        let folded_table = super::super::section_rail::folding(
+        let folded_table = super::super::section_rail::folding_with(
             "thresholds-table-fold".into(),
             open,
             0,
             0.,
-            table_body,
+            |window, cx| {
+                div()
+                    .pt(px(10.))
+                    .pl(px(BODY_INDENT))
+                    .when(!enabled, |d| d.opacity(0.5))
+                    .child(self.threshold_table(enabled, window, cx))
+                    .into_any_element()
+            },
             window,
             cx,
         );
@@ -465,24 +467,25 @@ impl Desktop {
             },
             cx,
         );
-        let hwa_row = |top_border: bool, check_el: AnyElement, enabled: bool, slider_el: AnyElement| {
-            div()
-                .w_full()
-                .py(px(6.))
-                .when(top_border, |d| d.border_t_1().border_color(p.stroke))
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .justify_between()
-                .gap(px(12.))
-                .child(check_el)
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .when(!enabled, |d| d.opacity(0.45))
-                        .child(slider_el),
-                )
-        };
+        let hwa_row =
+            |top_border: bool, check_el: AnyElement, enabled: bool, slider_el: AnyElement| {
+                div()
+                    .w_full()
+                    .py(px(6.))
+                    .when(top_border, |d| d.border_t_1().border_color(p.stroke))
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(12.))
+                    .child(check_el)
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .when(!enabled, |d| d.opacity(0.45))
+                            .child(slider_el),
+                    )
+            };
         let hwa_body = div()
             .flex()
             .flex_col()
@@ -677,7 +680,13 @@ impl Desktop {
             Metric::CpuClock => 5.2,
             Metric::GpuClock => 2.6,
             Metric::CpuPower | Metric::GpuPower => self.power_limit(metric).map_or_else(
-                || if metric == Metric::CpuPower { 85. } else { 100. },
+                || {
+                    if metric == Metric::CpuPower {
+                        85.
+                    } else {
+                        100.
+                    }
+                },
                 |w| (w * 0.95).round(),
             ),
             Metric::GpuFan | Metric::BoardFan => 3200.,
@@ -961,7 +970,8 @@ impl Desktop {
         for each in Metric::LIMITED {
             if metric.is_none_or(|metric| metric == each) {
                 for edge in [Edge::High, Edge::Critical] {
-                    let text = self.limit_text(each, Self::shown_box_value(each, edge, Limit::default()));
+                    let text =
+                        self.limit_text(each, Self::shown_box_value(each, edge, Limit::default()));
                     self.fill_box(each, edge, text, window, cx);
                 }
             }
@@ -985,7 +995,11 @@ impl Desktop {
     ) -> AnyElement {
         let p = self.nav.palette;
         let metrics = self.limited_metrics();
-        let readings = metrics.iter().copied().map(Reading::from).collect::<Vec<_>>();
+        let readings = metrics
+            .iter()
+            .copied()
+            .map(Reading::from)
+            .collect::<Vec<_>>();
         let now = self.preview_gauges(&readings);
         // Room for the longest name: where it does not fit beside the
         // limits, every row's limits go on a line of their own (in some
@@ -1324,9 +1338,9 @@ impl Desktop {
                 format!("{key}-on"),
                 self.nav.anchors.clone(),
             ))
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.toggle_limit(metric, edge, window, cx)
-            }));
+            .on_click(
+                cx.listener(move |this, _, window, cx| this.toggle_limit(metric, edge, window, cx)),
+            );
         let field = self.text_field(
             &input,
             widgets::input(&input).disabled(!field_enabled),
@@ -1427,10 +1441,22 @@ mod tests {
         use alcor_core::monitors::{Limit, Metric};
 
         let def = Limit::default();
-        assert_eq!(Desktop::shown_box_value(Metric::Cpu, Edge::High, def), Some(80.));
-        assert_eq!(Desktop::shown_box_value(Metric::Cpu, Edge::Critical, def), None);
-        assert_eq!(Desktop::shown_box_value(Metric::CpuClock, Edge::High, def), None);
-        assert_eq!(Desktop::shown_box_value(Metric::Frametime, Edge::Critical, def), Some(33.));
+        assert_eq!(
+            Desktop::shown_box_value(Metric::Cpu, Edge::High, def),
+            Some(80.)
+        );
+        assert_eq!(
+            Desktop::shown_box_value(Metric::Cpu, Edge::Critical, def),
+            None
+        );
+        assert_eq!(
+            Desktop::shown_box_value(Metric::CpuClock, Edge::High, def),
+            None
+        );
+        assert_eq!(
+            Desktop::shown_box_value(Metric::Frametime, Edge::Critical, def),
+            Some(33.)
+        );
 
         let off = Limit {
             high_disabled: true,
@@ -1438,14 +1464,23 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(Desktop::shown_box_value(Metric::Cpu, Edge::High, off), None);
-        assert_eq!(Desktop::shown_box_value(Metric::Frametime, Edge::Critical, off), None);
+        assert_eq!(
+            Desktop::shown_box_value(Metric::Frametime, Edge::Critical, off),
+            None
+        );
 
         let custom = Limit {
             high: Some(85.),
             critical: Some(40.),
             ..Default::default()
         };
-        assert_eq!(Desktop::shown_box_value(Metric::Cpu, Edge::High, custom), Some(85.));
-        assert_eq!(Desktop::shown_box_value(Metric::Frametime, Edge::Critical, custom), Some(40.));
+        assert_eq!(
+            Desktop::shown_box_value(Metric::Cpu, Edge::High, custom),
+            Some(85.)
+        );
+        assert_eq!(
+            Desktop::shown_box_value(Metric::Frametime, Edge::Critical, custom),
+            Some(40.)
+        );
     }
 }

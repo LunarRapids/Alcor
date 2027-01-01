@@ -130,16 +130,8 @@ impl Desktop {
                         .size(px(14.))
                         .rounded(px(3.))
                         .border_1()
-                        .border_color(if checked {
-                            p.accent
-                        } else {
-                            p.stroke_strong
-                        })
-                        .bg(if checked {
-                            p.accent
-                        } else {
-                            p.control_face
-                        })
+                        .border_color(if checked { p.accent } else { p.stroke_strong })
+                        .bg(if checked { p.accent } else { p.control_face })
                         .flex()
                         .items_center()
                         .justify_center()
@@ -169,262 +161,258 @@ impl Desktop {
                 )
         };
 
-        let body: AnyElement = if open {
-            let valid = status.filter(|s| !s.program.is_empty());
-            let fallback_exe = std::env::current_exe()
-                .ok()
-                .map(|p| p.display().to_string())
-                .unwrap_or_else(|| "alcor.exe".into());
-            let command = valid
-                .map(|s| s.command_line())
-                .unwrap_or_else(|| format!("{fallback_exe} --mcp"));
-            let config = valid.map(|s| s.client_config()).unwrap_or_default();
-            let prompt = valid
-                .map(|s| {
-                    tr!(
-                        "settings.ai.prompt.text",
-                        program = s.program.clone(),
-                        args = s.args.join(" ")
-                    )
-                })
-                .unwrap_or_else(|| {
-                    tr!(
-                        "settings.ai.prompt.text",
-                        program = fallback_exe,
-                        args = "--mcp"
-                    )
-                });
-
-            let status_line = if !on {
-                label("settings.ai.status.off")
-            } else if let Some(code) = failure {
-                tr!("settings.ai.status.failed", code = code.to_string())
-            } else if let Some(last) = status.and_then(|s| s.last.as_ref()) {
-                tr!(
-                    "settings.ai.status.last",
-                    client = last
-                        .client
-                        .clone()
-                        .unwrap_or_else(|| label("settings.ai.status.unknownClient")),
-                    time = short_time(last.at)
-                )
-            } else {
-                label("settings.ai.status.waiting")
-            };
-
-            let copy_prompt = self.ai_copy_small(
-                "ai-copy-prompt",
-                "settings.ai.prompt.copy",
-                "settings.ai.prompt.what",
-                prompt.clone(),
-                !on,
-                cx,
-            );
-            let copy_config = self.ai_copy_small(
-                "ai-copy-config",
-                "settings.ai.client.copyConfig",
-                "settings.ai.client.config",
-                config,
-                !on,
-                cx,
-            );
-            let copy_command = self.ai_copy_small(
-                "ai-copy-command",
-                "settings.ai.client.copyCommand",
-                "settings.ai.client.command",
-                command.clone(),
-                !on,
-                cx,
-            );
-
-            let cb_comp = tier_row(
-                "ai-tier-components",
-                "settings.ai.tier.components.title",
-                "settings.ai.tier.components.desc",
-                allow_comp,
-                |a, v| a.mcp_allow_components = v,
-                cx,
-            );
-            let cb_proc = tier_row(
-                "ai-tier-processes",
-                "settings.ai.tier.processes.title",
-                "settings.ai.tier.processes.desc",
-                allow_proc,
-                |a, v| a.mcp_allow_processes = v,
-                cx,
-            );
-
-            div()
-                .pt(px(10.))
-                .pl(px(BODY_INDENT))
-                .when(!on, |d| d.opacity(0.48))
-                .flex()
-                .flex_col()
-                .gap(px(10.))
-                // 1. Access status row
-                .child(
-                    div()
-                        .pt(px(4.))
-                        .pb(px(6.))
-                        .border_t_1()
-                        .border_color(p.stroke)
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(10.))
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap(px(2.))
-                                .child(
-                                    div()
-                                        .text_size(theme::font(12.5))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(p.ink)
-                                        .child(label("settings.ai.status.title")),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(theme::font(12.))
-                                        .text_color(p.muted)
-                                        .child(status_line),
-                                ),
-                        ),
-                )
-                // 2. Optional write-permission checkboxes
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(6.))
-                        .child(cb_comp)
-                        .child(cb_proc),
-                )
-                // 3. Let the AI client set it up (prompt text box + Copy button)
-                .child(
-                    div()
-                        .pt(px(8.))
-                        .border_t_1()
-                        .border_color(p.stroke)
-                        .flex()
-                        .flex_col()
-                        .gap(px(6.))
-                        .child(
-                            div()
-                                .flex()
-                                .flex_wrap()
-                                .items_center()
-                                .justify_between()
-                                .gap(px(8.))
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w(px(200.))
-                                        .flex()
-                                        .flex_col()
-                                        .gap(px(2.))
-                                        .child(
-                                            div()
-                                                .text_size(theme::font(12.5))
-                                                .font_weight(FontWeight::MEDIUM)
-                                                .text_color(p.ink)
-                                                .child(label("settings.ai.prompt.title")),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_size(theme::font(12.))
-                                                .text_color(p.muted)
-                                                .child(label("settings.ai.prompt.desc")),
-                                        ),
-                                )
-                                .child(copy_prompt),
-                        )
-                        .child(
-                            div()
-                                .px(px(10.))
-                                .py(px(8.))
-                                .border_1()
-                                .border_color(p.stroke)
-                                .rounded(px(6.))
-                                .bg(p.layer_strong)
-                                .text_size(theme::font(12.))
-                                .line_height(px(18.))
-                                .text_color(p.ink)
-                                .child(prompt),
-                        ),
-                )
-                // 4. Client setup (command line + Copy config / Copy command)
-                .child(
-                    div()
-                        .pt(px(8.))
-                        .border_t_1()
-                        .border_color(p.stroke)
-                        .flex()
-                        .flex_col()
-                        .gap(px(6.))
-                        .child(
-                            div()
-                                .flex()
-                                .flex_wrap()
-                                .items_center()
-                                .justify_between()
-                                .gap(px(8.))
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w(px(200.))
-                                        .flex()
-                                        .flex_col()
-                                        .gap(px(2.))
-                                        .child(
-                                            div()
-                                                .text_size(theme::font(12.5))
-                                                .font_weight(FontWeight::MEDIUM)
-                                                .text_color(p.ink)
-                                                .child(label("settings.ai.client.title")),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_size(theme::font(12.))
-                                                .text_color(p.muted)
-                                                .child(label("settings.ai.client.desc")),
-                                        ),
-                                )
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(6.))
-                                        .child(copy_config)
-                                        .child(copy_command),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .px(px(10.))
-                                .py(px(7.))
-                                .border_1()
-                                .border_color(p.stroke)
-                                .rounded(px(6.))
-                                .bg(p.layer_strong)
-                                .text_size(theme::font(12.))
-                                .font_family(theme::mono_font())
-                                .text_color(p.ink)
-                                .child(command),
-                        ),
-                )
-                .into_any_element()
-        } else {
-            div().into_any_element()
-        };
-
-        let folded_body = super::super::section_rail::folding(
+        let folded_body = super::super::section_rail::folding_with(
             "aiAccess-fold".into(),
             open,
             0,
             0.,
-            body,
+            |window, cx| {
+                let valid = status.filter(|s| !s.program.is_empty());
+                let fallback_exe = std::env::current_exe()
+                    .ok()
+                    .map(|p| p.display().to_string())
+                    .unwrap_or_else(|| "alcor.exe".into());
+                let command = valid
+                    .map(|s| s.command_line())
+                    .unwrap_or_else(|| format!("{fallback_exe} --mcp"));
+                let config = valid.map(|s| s.client_config()).unwrap_or_default();
+                let prompt = valid
+                    .map(|s| {
+                        tr!(
+                            "settings.ai.prompt.text",
+                            program = s.program.clone(),
+                            args = s.args.join(" ")
+                        )
+                    })
+                    .unwrap_or_else(|| {
+                        tr!(
+                            "settings.ai.prompt.text",
+                            program = fallback_exe,
+                            args = "--mcp"
+                        )
+                    });
+
+                let status_line = if !on {
+                    label("settings.ai.status.off")
+                } else if let Some(code) = failure {
+                    tr!("settings.ai.status.failed", code = code.to_string())
+                } else if let Some(last) = status.and_then(|s| s.last.as_ref()) {
+                    tr!(
+                        "settings.ai.status.last",
+                        client = last
+                            .client
+                            .clone()
+                            .unwrap_or_else(|| label("settings.ai.status.unknownClient")),
+                        time = short_time(last.at)
+                    )
+                } else {
+                    label("settings.ai.status.waiting")
+                };
+
+                let copy_prompt = self.ai_copy_small(
+                    "ai-copy-prompt",
+                    "settings.ai.prompt.copy",
+                    "settings.ai.prompt.what",
+                    prompt.clone(),
+                    !on,
+                    cx,
+                );
+                let copy_config = self.ai_copy_small(
+                    "ai-copy-config",
+                    "settings.ai.client.copyConfig",
+                    "settings.ai.client.config",
+                    config,
+                    !on,
+                    cx,
+                );
+                let copy_command = self.ai_copy_small(
+                    "ai-copy-command",
+                    "settings.ai.client.copyCommand",
+                    "settings.ai.client.command",
+                    command.clone(),
+                    !on,
+                    cx,
+                );
+
+                let cb_comp = tier_row(
+                    "ai-tier-components",
+                    "settings.ai.tier.components.title",
+                    "settings.ai.tier.components.desc",
+                    allow_comp,
+                    |a, v| a.mcp_allow_components = v,
+                    cx,
+                );
+                let cb_proc = tier_row(
+                    "ai-tier-processes",
+                    "settings.ai.tier.processes.title",
+                    "settings.ai.tier.processes.desc",
+                    allow_proc,
+                    |a, v| a.mcp_allow_processes = v,
+                    cx,
+                );
+
+                div()
+                    .pt(px(10.))
+                    .pl(px(BODY_INDENT))
+                    .when(!on, |d| d.opacity(0.48))
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.))
+                    // 1. Access status row
+                    .child(
+                        div()
+                            .pt(px(4.))
+                            .pb(px(6.))
+                            .border_t_1()
+                            .border_color(p.stroke)
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(10.))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(2.))
+                                    .child(
+                                        div()
+                                            .text_size(theme::font(12.5))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(p.ink)
+                                            .child(label("settings.ai.status.title")),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(theme::font(12.))
+                                            .text_color(p.muted)
+                                            .child(status_line),
+                                    ),
+                            ),
+                    )
+                    // 2. Optional write-permission checkboxes
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(6.))
+                            .child(cb_comp)
+                            .child(cb_proc),
+                    )
+                    // 3. Let the AI client set it up (prompt text box + Copy button)
+                    .child(
+                        div()
+                            .pt(px(8.))
+                            .border_t_1()
+                            .border_color(p.stroke)
+                            .flex()
+                            .flex_col()
+                            .gap(px(6.))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(px(8.))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w(px(200.))
+                                            .flex()
+                                            .flex_col()
+                                            .gap(px(2.))
+                                            .child(
+                                                div()
+                                                    .text_size(theme::font(12.5))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(p.ink)
+                                                    .child(label("settings.ai.prompt.title")),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(theme::font(12.))
+                                                    .text_color(p.muted)
+                                                    .child(label("settings.ai.prompt.desc")),
+                                            ),
+                                    )
+                                    .child(copy_prompt),
+                            )
+                            .child(
+                                div()
+                                    .px(px(10.))
+                                    .py(px(8.))
+                                    .border_1()
+                                    .border_color(p.stroke)
+                                    .rounded(px(6.))
+                                    .bg(p.layer_strong)
+                                    .text_size(theme::font(12.))
+                                    .line_height(px(18.))
+                                    .text_color(p.ink)
+                                    .child(prompt),
+                            ),
+                    )
+                    // 4. Client setup (command line + Copy config / Copy command)
+                    .child(
+                        div()
+                            .pt(px(8.))
+                            .border_t_1()
+                            .border_color(p.stroke)
+                            .flex()
+                            .flex_col()
+                            .gap(px(6.))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(px(8.))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w(px(200.))
+                                            .flex()
+                                            .flex_col()
+                                            .gap(px(2.))
+                                            .child(
+                                                div()
+                                                    .text_size(theme::font(12.5))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(p.ink)
+                                                    .child(label("settings.ai.client.title")),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(theme::font(12.))
+                                                    .text_color(p.muted)
+                                                    .child(label("settings.ai.client.desc")),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(6.))
+                                            .child(copy_config)
+                                            .child(copy_command),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .px(px(10.))
+                                    .py(px(7.))
+                                    .border_1()
+                                    .border_color(p.stroke)
+                                    .rounded(px(6.))
+                                    .bg(p.layer_strong)
+                                    .text_size(theme::font(12.))
+                                    .font_family(theme::mono_font())
+                                    .text_color(p.ink)
+                                    .child(command),
+                            ),
+                    )
+                    .into_any_element()
+            },
             window,
             cx,
         );

@@ -276,8 +276,14 @@ impl Desktop {
             ("Home / End", "settings.shortcuts.ends"),
             ("Shift+↑ / Shift+↓", "settings.shortcuts.selectRange"),
             ("Ctrl+A", "settings.shortcuts.selectAll"),
-            ("settings.shortcuts.mouse.ctrlClick", "settings.shortcuts.pickRow"),
-            ("settings.shortcuts.mouse.shiftClick", "settings.shortcuts.pickRange"),
+            (
+                "settings.shortcuts.mouse.ctrlClick",
+                "settings.shortcuts.pickRow",
+            ),
+            (
+                "settings.shortcuts.mouse.shiftClick",
+                "settings.shortcuts.pickRange",
+            ),
             ("← / →", "settings.shortcuts.expand"),
             ("Enter", "settings.shortcuts.details"),
             ("Ctrl+C", "settings.shortcuts.copyName"),
@@ -285,7 +291,10 @@ impl Desktop {
             ("Delete", "settings.shortcuts.endTable"),
             ("Shift+Delete", "settings.shortcuts.endDirect"),
             ("Esc", "settings.shortcuts.clear"),
-            ("settings.shortcuts.mouse.shiftWheel", "settings.shortcuts.scrollSideways"),
+            (
+                "settings.shortcuts.mouse.shiftWheel",
+                "settings.shortcuts.scrollSideways",
+            ),
         ];
         let table_section = div()
             .border_1()
@@ -321,7 +330,11 @@ impl Desktop {
                     )
                     .child(
                         icon(
-                            if table_expanded { "ChevronUp" } else { "ChevronDown" },
+                            if table_expanded {
+                                "ChevronUp"
+                            } else {
+                                "ChevronDown"
+                            },
                             p.muted,
                         )
                         .size(px(14.)),
@@ -386,12 +399,12 @@ impl Desktop {
             .as_ref()
             .map(recorder::hotkey_error_text)
             .or_else(|| self.main_hotkey_alcor_conflict());
-        let desk_toggle_title = if alcor.desktop_hotkey_mode == crate::settings::DesktopHotkeyMode::Hold
-        {
-            label("settings.shortcuts.globalDeskHold")
-        } else {
-            label("settings.shortcuts.globalDeskToggle")
-        };
+        let desk_toggle_title =
+            if alcor.desktop_hotkey_mode == crate::settings::DesktopHotkeyMode::Hold {
+                label("settings.shortcuts.globalDeskHold")
+            } else {
+                label("settings.shortcuts.globalDeskToggle")
+            };
         use crate::frontend::state::AlcorHotkeySlot;
         let mut global_rows: Vec<(&str, String, AnyElement, Option<String>, Option<String>)> = vec![
             (
@@ -481,10 +494,7 @@ impl Desktop {
                 label("components.alcor.audio.micMuteHk"),
                 chord_or_unbound(&alcor.replay.mic_mute_hotkey, true),
                 None,
-                self.alcor_hotkey_conflict(
-                    AlcorHotkeySlot::MicMute,
-                    &alcor.replay.mic_mute_hotkey,
-                ),
+                self.alcor_hotkey_conflict(AlcorHotkeySlot::MicMute, &alcor.replay.mic_mute_hotkey),
             ),
             (
                 "SquareDashedIcon",
@@ -492,7 +502,10 @@ impl Desktop {
                 chord_or_unbound(&alcor.screenshot.hotkey, alcor.screenshot.enabled),
                 None,
                 if alcor.screenshot.enabled {
-                    self.alcor_hotkey_conflict(AlcorHotkeySlot::Screenshot, &alcor.screenshot.hotkey)
+                    self.alcor_hotkey_conflict(
+                        AlcorHotkeySlot::Screenshot,
+                        &alcor.screenshot.hotkey,
+                    )
                 } else {
                     None
                 },
@@ -515,7 +528,7 @@ impl Desktop {
                 },
             ),
         ];
-        if alcor.game_features_shown_elsewhere() {
+        if alcor.game_features_enabled {
             let ge_on = alcor.stutter_trace.enabled && alcor.stutter_trace.game_stutter_enabled;
             global_rows.push((
                 "TimerIcon",
@@ -587,7 +600,9 @@ impl Desktop {
                                                     .text_size(theme::font(10.5))
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .text_color(amber)
-                                                    .child(label("settings.shortcuts.conflictBadge")),
+                                                    .child(label(
+                                                        "settings.shortcuts.conflictBadge",
+                                                    )),
                                             )
                                         })
                                         .child(keys_el),
