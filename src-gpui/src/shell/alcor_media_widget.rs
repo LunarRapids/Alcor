@@ -21,8 +21,8 @@ use super::alcor_render::{
     rgb_hex, system_accent_rgb,
 };
 use super::taskbar_draw::Painter;
-use alcor_media::smtc::{MediaCommand, MediaState, RepeatMode, SmtcController};
 use alcor_app::settings::{AlcorMediaSettings, TaskbarPlace};
+use alcor_media::smtc::{MediaCommand, MediaState, RepeatMode, SmtcController};
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -58,14 +58,13 @@ use windows::Win32::UI::WindowsAndMessaging::{
     OBJID_WINDOW, PA_NOACTIVATE, PM_REMOVE, POINTER_INPUT_TYPE, PT_TOUCH, PeekMessageW,
     PostMessageW, PostQuitMessage, QS_ALLINPUT, RegisterClassW, RegisterWindowMessageW, SW_HIDE,
     SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
-    SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage,
-    WINEVENT_OUTOFCONTEXT, WM_APP, WM_CAPTURECHANGED, WM_CONTEXTMENU, WM_DESTROY, WM_DISPLAYCHANGE,
-    WM_ERASEBKGND, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL,
-    WM_PAINT, WM_POINTERACTIVATE, WM_POINTERCAPTURECHANGED, WM_POINTERDOWN, WM_POINTERUP,
-    WM_POINTERUPDATE, WM_QUIT, WM_RBUTTONDBLCLK, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETTINGCHANGE,
-    WM_TIMER, WNDCLASSW, WS_CHILD, WS_CLIPSIBLINGS, WS_EX_LAYERED, WS_EX_NOACTIVATE,
-    WS_EX_NOPARENTNOTIFY, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_EX_TRANSPARENT, WS_POPUP,
+    SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage, WINEVENT_OUTOFCONTEXT,
+    WM_APP, WM_CAPTURECHANGED, WM_CONTEXTMENU, WM_DESTROY, WM_DISPLAYCHANGE, WM_ERASEBKGND,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT,
+    WM_POINTERACTIVATE, WM_POINTERCAPTURECHANGED, WM_POINTERDOWN, WM_POINTERUP, WM_POINTERUPDATE,
+    WM_QUIT, WM_RBUTTONDBLCLK, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSW,
+    WS_CHILD, WS_CLIPSIBLINGS, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOPARENTNOTIFY,
+    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 use windows::core::{PCWSTR, w};
 
@@ -339,13 +338,8 @@ fn is_taskbar_widgets_shown() -> bool {
 /// never leave a tray icon peeking under the media widget.
 fn query_notify_left_edge(tray_hwnd: HWND, tray_rect: RECT, s: f32) -> Option<i32> {
     let notify_hwnd = unsafe {
-        FindWindowExW(
-            Some(tray_hwnd),
-            None,
-            w!("TrayNotifyWnd"),
-            PCWSTR::null(),
-        )
-        .unwrap_or_default()
+        FindWindowExW(Some(tray_hwnd), None, w!("TrayNotifyWnd"), PCWSTR::null())
+            .unwrap_or_default()
     };
     if notify_hwnd.0.is_null() {
         return Some(tray_rect.right - (180.0 * s) as i32);
@@ -377,7 +371,8 @@ fn query_notify_left_edge(tray_hwnd: HWND, tray_rect: RECT, s: f32) -> Option<i3
                 left = cr.left;
             }
         }
-        cur = unsafe { GetWindow(child, windows::Win32::UI::WindowsAndMessaging::GW_HWNDNEXT) }.ok();
+        cur =
+            unsafe { GetWindow(child, windows::Win32::UI::WindowsAndMessaging::GW_HWNDNEXT) }.ok();
     }
     Some(left)
 }
@@ -905,7 +900,9 @@ fn run_media_flyout_thread(smtc: Arc<SmtcController>, bridge: Arc<FlyoutBridge>)
                     )
                 }
             } else {
-                unsafe { MsgWaitForMultipleObjectsEx(None, INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE) }
+                unsafe {
+                    MsgWaitForMultipleObjectsEx(None, INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE)
+                }
             };
             if wait_res == WAIT_OBJECT_0 {
                 ctx.tick_flyout_anim();
@@ -1287,6 +1284,15 @@ impl MediaUiCtx {
         if hwnd.0.is_null() {
             return false;
         }
+        // Detach implicit thread input queue attachment with Explorer's taskbar thread so
+        // elevated Alcor never causes UIPI to block non-elevated SendInput on the taskbar.
+        unsafe {
+            let ours = windows::Win32::System::Threading::GetCurrentThreadId();
+            let theirs = GetWindowThreadProcessId(tray, None);
+            if theirs != 0 && theirs != ours {
+                let _ = windows::Win32::System::Threading::AttachThreadInput(ours, theirs, false);
+            }
+        }
         self.widget_hwnd = hwnd;
         WIDGET_HWND_GLOBAL.store(hwnd.0 as isize, Ordering::Release);
         self.widget_visible = false;
@@ -1303,9 +1309,16 @@ impl MediaUiCtx {
         if tray.0.is_null() || !unsafe { IsWindow(Some(tray)).as_bool() } {
             self.tray_hwnd = HWND::default();
             TRAY_HWND_GLOBAL.store(0, Ordering::Release);
-            if self.cfg.enabled && alcor_core::qos::is_display_on() && !alcor_core::qos::is_session_locked() {
+            if self.cfg.enabled
+                && alcor_core::qos::is_display_on()
+                && !alcor_core::qos::is_session_locked()
+            {
                 self.boot_attach_tries = self.boot_attach_tries.saturating_add(1);
-                let interval = if self.boot_attach_tries >= 20 { 2000 } else { BOOT_ATTACH_FAST_MS };
+                let interval = if self.boot_attach_tries >= 20 {
+                    2000
+                } else {
+                    BOOT_ATTACH_FAST_MS
+                };
                 self.arm_boot_attach_timer(interval);
             }
             return;
@@ -1317,17 +1330,31 @@ impl MediaUiCtx {
         {
             self.tray_hwnd = HWND::default();
             TRAY_HWND_GLOBAL.store(0, Ordering::Release);
-            if self.cfg.enabled && alcor_core::qos::is_display_on() && !alcor_core::qos::is_session_locked() {
+            if self.cfg.enabled
+                && alcor_core::qos::is_display_on()
+                && !alcor_core::qos::is_session_locked()
+            {
                 self.boot_attach_tries = self.boot_attach_tries.saturating_add(1);
-                let interval = if self.boot_attach_tries >= 20 { 2000 } else { BOOT_ATTACH_FAST_MS };
+                let interval = if self.boot_attach_tries >= 20 {
+                    2000
+                } else {
+                    BOOT_ATTACH_FAST_MS
+                };
                 self.arm_boot_attach_timer(interval);
             }
             return;
         }
         if !self.ensure_widget_window(tray) {
-            if self.cfg.enabled && alcor_core::qos::is_display_on() && !alcor_core::qos::is_session_locked() {
+            if self.cfg.enabled
+                && alcor_core::qos::is_display_on()
+                && !alcor_core::qos::is_session_locked()
+            {
                 self.boot_attach_tries = self.boot_attach_tries.saturating_add(1);
-                let interval = if self.boot_attach_tries >= 20 { 2000 } else { BOOT_ATTACH_FAST_MS };
+                let interval = if self.boot_attach_tries >= 20 {
+                    2000
+                } else {
+                    BOOT_ATTACH_FAST_MS
+                };
                 self.arm_boot_attach_timer(interval);
             }
             return;
@@ -1519,7 +1546,8 @@ impl MediaUiCtx {
         if !self.should_be_visible() {
             self.marquee_start = None;
             MEDIA_OFFSET_REACH.store(0, Ordering::Relaxed);
-            if !self.widget_hwnd.0.is_null() && unsafe { IsWindow(Some(self.widget_hwnd)).as_bool() }
+            if !self.widget_hwnd.0.is_null()
+                && unsafe { IsWindow(Some(self.widget_hwnd)).as_bool() }
             {
                 unsafe {
                     let _ = KillTimer(Some(self.widget_hwnd), TIMER_MARQUEE);
@@ -1627,14 +1655,13 @@ impl MediaUiCtx {
             let base_origin = tray_rect.left + safety_gap + widgets_reserve;
             let raw = if start_valid {
                 let offset_from_left = start_rect.left - tray_rect.left;
-                let left_limit = if self.is_secondary_tray
-                    && offset_from_left <= (8.0 * s).round() as i32
-                {
-                    let half = ((tray_w as f32) * 0.14).max(72.0 * s).round() as i32;
-                    tray_rect.left + tray_w / 2 - half
-                } else {
-                    start_rect.left
-                };
+                let left_limit =
+                    if self.is_secondary_tray && offset_from_left <= (8.0 * s).round() as i32 {
+                        let half = ((tray_w as f32) * 0.14).max(72.0 * s).round() as i32;
+                        tray_rect.left + tray_w / 2 - half
+                    } else {
+                        start_rect.left
+                    };
                 (left_limit - safety_gap - base_origin).max(0)
             } else {
                 // Explorer has not finished relocating `Start` onto this monitor yet:
@@ -1657,14 +1684,14 @@ impl MediaUiCtx {
             (raw, avail, None)
         };
         let raw_logical = (raw_avail as f32 / s).round().max(0.0) as u32;
-        let min_compact_logical =
-            (self.desired_width_for_level(4, s) as f32 / s).round().max(0.0) as u32;
-        let full_logical =
-            (self.desired_width_for_level(0, s) as f32 / s).round().max(0.0) as u32;
+        let min_compact_logical = (self.desired_width_for_level(4, s) as f32 / s)
+            .round()
+            .max(0.0) as u32;
+        let full_logical = (self.desired_width_for_level(0, s) as f32 / s)
+            .round()
+            .max(0.0) as u32;
         let max_cap = u32::from(alcor_app::settings::MAX_TASKBAR_OFFSET);
-        let reach_most = raw_logical
-            .saturating_sub(min_compact_logical)
-            .min(max_cap) as u16;
+        let reach_most = raw_logical.saturating_sub(min_compact_logical).min(max_cap) as u16;
         let reach_whole = raw_logical
             .checked_sub(full_logical)
             .map(|v| v.min(max_cap) as u16);
@@ -1773,8 +1800,7 @@ impl MediaUiCtx {
 
         let was_visible = self.widget_visible
             && unsafe {
-                windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(self.widget_hwnd)
-                    .as_bool()
+                windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(self.widget_hwnd).as_bool()
             };
         self.shrink_level = chosen_level;
         self.widget_w = widget_w;
@@ -1816,15 +1842,7 @@ impl MediaUiCtx {
                 if !was_visible {
                     flags |= SWP_SHOWWINDOW;
                 }
-                let _ = SetWindowPos(
-                    self.widget_hwnd,
-                    Some(HWND_TOP),
-                    0,
-                    0,
-                    0,
-                    0,
-                    flags,
-                );
+                let _ = SetWindowPos(self.widget_hwnd, Some(HWND_TOP), 0, 0, 0, 0, flags);
             }
         }
         if let Some(b) = blocker
@@ -2015,8 +2033,13 @@ impl MediaUiCtx {
                             if active { 0.96 } else { 0.68 },
                         );
                     } else {
-                        let fitted =
-                            fit_text_with_ellipsis(&self.painter, title_str, title_sz, true, text_w);
+                        let fitted = fit_text_with_ellipsis(
+                            &self.painter,
+                            title_str,
+                            title_sz,
+                            true,
+                            text_w,
+                        );
                         canvas.draw_text_clipped(
                             &self.painter,
                             fitted.as_ref(),
@@ -2533,7 +2556,9 @@ impl FlyoutCtx {
     fn finish_hide_flyout(&mut self) {
         self.flyout_open = false;
         self.bridge.flyout_open.store(false, Ordering::Release);
-        self.bridge.flyout_touch_active.store(false, Ordering::Release);
+        self.bridge
+            .flyout_touch_active
+            .store(false, Ordering::Release);
         self.flyout_anim_phase = 0;
         self.touch_pointer_id = None;
         self.touch_down_hit = None;
@@ -3066,8 +3091,12 @@ impl FlyoutCtx {
             if v_r > v_l + 24.0 * s {
                 let bh = 4.0 * s;
                 if vol_ok {
-                    self.flyout_rects.vol_slider =
-                        Some([v_l - 6.0 * s, vol_y - 11.0 * s, v_r + 6.0 * s, vol_y + 11.0 * s]);
+                    self.flyout_rects.vol_slider = Some([
+                        v_l - 6.0 * s,
+                        vol_y - 11.0 * s,
+                        v_r + 6.0 * s,
+                        vol_y + 11.0 * s,
+                    ]);
                     self.flyout_rects.vol_track = Some([v_l, v_r]);
                 } else {
                     self.flyout_rects.vol_slider = None;
@@ -3107,17 +3136,19 @@ impl FlyoutCtx {
                     } else {
                         6.2 * s
                     };
-                    let inner_r = if self.vol_dragging {
-                        4.2 * s
-                    } else {
-                        3.4 * s
-                    };
+                    let inner_r = if self.vol_dragging { 4.2 * s } else { 3.4 * s };
                     let ring_bg = if light {
                         rgb_hex(0xFFFFFF)
                     } else {
                         rgb_hex(0x3A3C45)
                     };
-                    canvas.fill_circle(fx, vol_y, outer_r + 0.8 * s, ink, if light { 0.18 } else { 0.30 });
+                    canvas.fill_circle(
+                        fx,
+                        vol_y,
+                        outer_r + 0.8 * s,
+                        ink,
+                        if light { 0.18 } else { 0.30 },
+                    );
                     canvas.fill_circle(fx, vol_y, outer_r, ring_bg, 1.0);
                     canvas.fill_circle(fx, vol_y, inner_r, accent, 1.0);
                 } else {
@@ -3144,8 +3175,7 @@ impl FlyoutCtx {
                 ink,
                 if dev_ok { 0.84 } else { 0.36 },
             );
-            let fallback_dev =
-                alcor_core::i18n::text("components.alcor.media.audioDefaultDevice");
+            let fallback_dev = alcor_core::i18n::text("components.alcor.media.audioDefaultDevice");
             let dev_name = self
                 .audio
                 .devices
@@ -3372,7 +3402,10 @@ unsafe extern "system" fn control_wndproc(
                     ctx.arm_fullscreen_watch();
                     return Some(LRESULT(0));
                 }
-                if widget_dirty || ctx.deferred_paint || ctx.deferred_relayout || !ctx.widget_visible
+                if widget_dirty
+                    || ctx.deferred_paint
+                    || ctx.deferred_relayout
+                    || !ctx.widget_visible
                 {
                     ctx.deferred_paint = false;
                     ctx.deferred_relayout = false;
@@ -3429,12 +3462,8 @@ unsafe extern "system" fn control_wndproc(
                     && !ctx.widget_hwnd.0.is_null()
                 {
                     unsafe {
-                        let _ = SetTimer(
-                            Some(ctx.widget_hwnd),
-                            TIMER_TOUCH_OUTSIDE_WATCH,
-                            120,
-                            None,
-                        );
+                        let _ =
+                            SetTimer(Some(ctx.widget_hwnd), TIMER_TOUCH_OUTSIDE_WATCH, 120, None);
                     }
                 } else if !ctx.flyout_bridge.flyout_open.load(Ordering::Acquire) {
                     ctx.flyout_touch_opened = false;
@@ -3521,6 +3550,12 @@ unsafe extern "system" fn control_wndproc(
                         ctx.deferred_relayout = false;
                         ctx.taskbar_centered = None;
                         ctx.taskbar_widgets = None;
+                        if ctx.deferred_display_change {
+                            ctx.deferred_display_change = false;
+                            ctx.tray_hwnd = HWND::default();
+                            ctx.widget_visible = false;
+                            clear_occupied_rect();
+                        }
                         let force = ctx.deferred_paint;
                         ctx.deferred_paint = false;
                         // Guard for 3.5s after leaving fullscreen because Win11 Explorer often
@@ -4119,15 +4154,17 @@ unsafe extern "system" fn flyout_wndproc(
                     let active = ctx.media.is_active_unblocked();
                     ctx.touch_pointer_id = Some(pid);
                     ctx.touch_down_hit = Some((hit, screen_pt, false));
-                    ctx.bridge.flyout_touch_active.store(true, Ordering::Release);
+                    ctx.bridge
+                        .flyout_touch_active
+                        .store(true, Ordering::Release);
                     ctx.bridge
                         .flyout_last_touch_ms
                         .store(now_epoch_ms(), Ordering::Release);
                     ctx.cancel_leave_close();
                     if hit == FlyoutHit::VolSlider && active && ctx.audio.media_vol_available {
                         if let Some([l, r]) = ctx.flyout_rects.vol_track {
-                            let pct = (((x - l) / (r - l).max(1.0)).clamp(0.0, 1.0) * 100.0)
-                                .round() as u8;
+                            let pct = (((x - l) / (r - l).max(1.0)).clamp(0.0, 1.0) * 100.0).round()
+                                as u8;
                             ctx.vol_dragging = true;
                             ctx.audio.media_vol_pct = pct;
                             ctx.audio.media_muted = false;
@@ -4146,9 +4183,8 @@ unsafe extern "system" fn flyout_wndproc(
                         if let Some([l, r]) = ctx.flyout_rects.seekbar_track {
                             let frac = ((x - l) / (r - l).max(1.0)).clamp(0.0, 1.0);
                             ctx.seek_dragging = true;
-                            ctx.seek_preview_ms = Some(
-                                (frac as f64 * ctx.media.duration_ms as f64).round() as u64,
-                            );
+                            ctx.seek_preview_ms =
+                                Some((frac as f64 * ctx.media.duration_ms as f64).round() as u64);
                             ctx.paint_flyout(None);
                         }
                     }
@@ -4175,8 +4211,8 @@ unsafe extern "system" fn flyout_wndproc(
                             && ctx.audio.media_vol_available
                             && let Some([l, r]) = ctx.flyout_rects.vol_track
                         {
-                            let pct = (((x - l) / (r - l).max(1.0)).clamp(0.0, 1.0) * 100.0)
-                                .round() as u8;
+                            let pct = (((x - l) / (r - l).max(1.0)).clamp(0.0, 1.0) * 100.0).round()
+                                as u8;
                             if pct != ctx.audio.media_vol_pct || ctx.audio.media_muted {
                                 ctx.audio.media_vol_pct = pct;
                                 ctx.audio.media_muted = false;
@@ -4192,9 +4228,8 @@ unsafe extern "system" fn flyout_wndproc(
                             && ctx.media.duration_ms > 0
                         {
                             let frac = ((x - l) / (r - l).max(1.0)).clamp(0.0, 1.0);
-                            ctx.seek_preview_ms = Some(
-                                (frac as f64 * ctx.media.duration_ms as f64).round() as u64,
-                            );
+                            ctx.seek_preview_ms =
+                                Some((frac as f64 * ctx.media.duration_ms as f64).round() as u64);
                             ctx.paint_flyout(None);
                         }
                     }
@@ -4208,7 +4243,9 @@ unsafe extern "system" fn flyout_wndproc(
                     if ctx.touch_pointer_id == Some(pid) {
                         ctx.touch_pointer_id = None;
                         let down_info = ctx.touch_down_hit.take();
-                        ctx.bridge.flyout_touch_active.store(false, Ordering::Release);
+                        ctx.bridge
+                            .flyout_touch_active
+                            .store(false, Ordering::Release);
                         ctx.bridge
                             .flyout_last_touch_ms
                             .store(now_epoch_ms(), Ordering::Release);
@@ -4257,8 +4294,8 @@ unsafe extern "system" fn flyout_wndproc(
                             return Some(LRESULT(0));
                         }
                         let hit = ctx.hit_test_flyout(x, y);
-                        let matched_down = down_info
-                            .is_some_and(|(down_hit, _, moved)| !moved && down_hit == hit);
+                        let matched_down =
+                            down_info.is_some_and(|(down_hit, _, moved)| !moved && down_hit == hit);
                         if !matched_down {
                             return Some(LRESULT(0));
                         }
@@ -4323,7 +4360,9 @@ unsafe extern "system" fn flyout_wndproc(
                 if ctx.touch_pointer_id == Some(pid) {
                     ctx.touch_pointer_id = None;
                     ctx.touch_down_hit = None;
-                    ctx.bridge.flyout_touch_active.store(false, Ordering::Release);
+                    ctx.bridge
+                        .flyout_touch_active
+                        .store(false, Ordering::Release);
                     ctx.bridge
                         .flyout_last_touch_ms
                         .store(now_epoch_ms(), Ordering::Release);
@@ -4357,8 +4396,8 @@ unsafe extern "system" fn flyout_wndproc(
                 if ctx.vol_dragging {
                     if ctx.media.is_active_unblocked() && ctx.audio.media_vol_available {
                         if let Some([l, r]) = ctx.flyout_rects.vol_track {
-                            let pct = (((x - l) / (r - l).max(1.0)).clamp(0.0, 1.0) * 100.0)
-                                .round() as u8;
+                            let pct = (((x - l) / (r - l).max(1.0)).clamp(0.0, 1.0) * 100.0).round()
+                                as u8;
                             if pct != ctx.audio.media_vol_pct || ctx.audio.media_muted {
                                 ctx.audio.media_vol_pct = pct;
                                 ctx.audio.media_muted = false;
@@ -4631,7 +4670,9 @@ unsafe extern "system" fn flyout_wndproc(
                         // Read-only seekbar (e.g. QQ Music does not support SMTC seek): ignore click cleanly
                     }
                     FlyoutHit::AudioDevice
-                        if active && ctx.audio.media_output_available && ctx.audio.devices.len() > 1 =>
+                        if active
+                            && ctx.audio.media_output_available
+                            && ctx.audio.devices.len() > 1 =>
                     {
                         let cur_idx = ctx
                             .audio

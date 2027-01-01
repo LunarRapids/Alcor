@@ -141,7 +141,11 @@ pub fn power_policy_mode() -> u8 {
     POWER_POLICY_MODE.load(Ordering::Acquire)
 }
 
-pub fn set_dc_policy_flags(hw_power_save: bool, sleep_fps_monitor: bool, balanced_animations: bool) {
+pub fn set_dc_policy_flags(
+    hw_power_save: bool,
+    sleep_fps_monitor: bool,
+    balanced_animations: bool,
+) {
     DC_HW_POWER_SAVE.store(hw_power_save, Ordering::Release);
     DC_SLEEP_FPS_MONITOR.store(sleep_fps_monitor, Ordering::Release);
     DC_BALANCED_ANIMATIONS.store(balanced_animations, Ordering::Release);
@@ -624,21 +628,66 @@ pub fn is_session_locked() -> bool {
 }
 
 /// Returns `true` only when a fullscreen application is actively covering `target_hmon`.
-/// Prevents a fullscreen game on Monitor 1 from freezing Taskbar Monitor / Media Widget on Monitor 2.
+/// Directly verifies that the foreground window covers `target_hmon`'s monitor rect so a
+/// fullscreen app on Monitor 1 never freezes Taskbar Monitor / Media Widget on Monitor 2.
 #[cfg(windows)]
 pub fn is_fullscreen_on_monitor(target_hmon: isize) -> bool {
     if target_hmon == 0 || !is_fullscreen_active() {
         return false;
     }
-    use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromWindow};
-    use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+    use windows::Win32::Foundation::RECT;
+    use windows::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GWL_STYLE, GetClassNameW, GetForegroundWindow, GetWindowLongW, GetWindowRect,
+        IsWindowVisible, IsZoomed, WS_CAPTION, WS_THICKFRAME,
+    };
     unsafe {
         let fg = GetForegroundWindow();
-        if fg.0.is_null() {
+        if fg.0.is_null() || !IsWindowVisible(fg).as_bool() {
             return false;
         }
         let fg_mon = MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST);
-        fg_mon.0 as isize == target_hmon
+        if fg_mon.0 as isize != target_hmon {
+            return false;
+        }
+        let mut cls = [0u16; 64];
+        let n = GetClassNameW(fg, &mut cls) as usize;
+        if n > 0 {
+            let matches_ascii =
+                |s: &[u8]| n == s.len() && cls[..n].iter().zip(s).all(|(&a, &b)| a == u16::from(b));
+            if matches_ascii(b"Progman")
+                || matches_ascii(b"WorkerW")
+                || matches_ascii(b"Shell_TrayWnd")
+                || matches_ascii(b"Shell_SecondaryTrayWnd")
+            {
+                return false;
+            }
+        }
+        let style = GetWindowLongW(fg, GWL_STYLE) as u32;
+        let is_normal_maximized = IsZoomed(fg).as_bool()
+            && (style & WS_CAPTION.0) == WS_CAPTION.0
+            && (style & WS_THICKFRAME.0) != 0;
+        if is_normal_maximized {
+            return false;
+        }
+        let mut win_rect = RECT::default();
+        if GetWindowRect(fg, &mut win_rect).is_err() {
+            return false;
+        }
+        let mut mi = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if !GetMonitorInfoW(fg_mon, &mut mi).as_bool() {
+            return false;
+        }
+        let mr = mi.rcMonitor;
+        win_rect.left <= mr.left
+            && win_rect.top <= mr.top
+            && win_rect.right >= mr.right
+            && win_rect.bottom >= mr.bottom
     }
 }
 

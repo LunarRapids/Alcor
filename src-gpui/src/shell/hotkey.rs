@@ -111,7 +111,9 @@ unsafe extern "system" fn hotkey_proc(
         static LAST_MAIN_TOGGLE: Mutex<Option<Instant>> = Mutex::new(None);
         let skip = if let Ok(mut guard) = LAST_MAIN_TOGGLE.lock() {
             let now = Instant::now();
-            if guard.is_some_and(|prev| now.saturating_duration_since(prev) < Duration::from_millis(300)) {
+            if guard.is_some_and(|prev| {
+                now.saturating_duration_since(prev) < Duration::from_millis(300)
+            }) {
                 true
             } else {
                 *guard = Some(now);
@@ -131,6 +133,12 @@ unsafe extern "system" fn hotkey_proc(
 /// Exposes the enabled main window Show/Hide hotkey so `WH_KEYBOARD_LL` can
 /// also trigger it reliably even while playing fullscreen DirectX/Vulkan games.
 pub fn active_ll_hotkey(app: &Host) -> Option<(i32, u32, u16)> {
+    {
+        let hk = app.hotkey().0.lock().unwrap();
+        if hk.suspended() || hk.error().is_some() {
+            return None;
+        }
+    }
     let combo = saved_hotkey(app.settings())?;
     let acc = parse(&combo).ok()?;
     Some((
@@ -310,11 +318,14 @@ pub fn suspend(app: &Host) {
 /// Returns whether anything changed.
 pub fn resume(app: &Host) -> bool {
     let saved = saved_hotkey(app.settings());
-    app.hotkey()
+    let changed = app
+        .hotkey()
         .0
         .lock()
         .unwrap()
-        .restore(&mut System(app), saved.as_deref())
+        .restore(&mut System(app), saved.as_deref());
+    notify_ll_sync(app);
+    changed
 }
 
 /// Ends a suspension the page left behind when the window hides.

@@ -219,8 +219,7 @@ pub fn set_taskbar_monitor(app: &Host, patch: TaskbarMonitorPatch) -> Result<Set
                 &s.alcor.media.display,
             ) && s.alcor.media.place == monitor_place
             {
-                s.alcor.media.place =
-                    alcor_app::settings::opposite_taskbar_place(monitor_place);
+                s.alcor.media.place = alcor_app::settings::opposite_taskbar_place(monitor_place);
             }
         });
         app.settings()
@@ -347,7 +346,8 @@ pub fn set_alcor_settings(
 ) -> Result<SettingsView, String> {
     let prev_tb_place = app.settings().get().taskbar_monitor.place;
     let alcor_clone = alcor.clone();
-    let manual_preset_or_mode_change = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let manual_preset_or_mode_change =
+        std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let manual_flag = manual_preset_or_mode_change.clone();
     let unsaved = app.settings().change(move |s| {
         let prev_active = s.alcor.desktop_active_preset_id.clone();
@@ -377,8 +377,9 @@ pub fn set_alcor_settings(
             &s.alcor.media.display,
         ) && monitor_place == s.alcor.media.place
         {
-            s.taskbar_monitor.place =
-                Some(alcor_app::settings::opposite_taskbar_place(s.alcor.media.place));
+            s.taskbar_monitor.place = Some(alcor_app::settings::opposite_taskbar_place(
+                s.alcor.media.place,
+            ));
         }
         s.alcor.game_rules.whitelist =
             alcor_core::game_detect::normalize_exe_list(&s.alcor.game_rules.whitelist);
@@ -641,11 +642,7 @@ pub fn alcor_apply_desk_preset(app: &Host, id: &str) -> Result<SettingsView, Str
     Ok(settings_view(app))
 }
 
-pub fn alcor_export_desk_preset(
-    app: &Host,
-    id: &str,
-    default_name: &str,
-) -> Result<(), String> {
+pub fn alcor_export_desk_preset(app: &Host, id: &str, default_name: &str) -> Result<(), String> {
     let settings = app.settings().get();
     let Some(json) = settings.export_desktop_preset_json(id, default_name) else {
         return Err(alcor_core::tr!("host.fileMissing"));
@@ -794,7 +791,10 @@ pub fn alcor_import_full_config(app: &Host, state: &AppState) -> Result<Settings
     if let Ok(snapshot_json) =
         current_settings.export_full_backup_json(&current_prefs, env!("CARGO_PKG_VERSION"))
     {
-        let _ = std::fs::write(config_dir.join("settings.before-import.json"), snapshot_json);
+        let _ = std::fs::write(
+            config_dir.join("settings.before-import.json"),
+            snapshot_json,
+        );
     }
 
     let next_rules = next_settings.rules.clone();
@@ -819,6 +819,9 @@ pub fn alcor_import_full_config(app: &Host, state: &AppState) -> Result<Settings
     crate::catalog::set_locale(next_lang.resolve());
     crate::shell::apply_language(app);
     crate::shell::apply_theme(app, next_theme);
+    crate::shell::apply_tray(&saved);
+    crate::shell::apply_thresholds(&saved.thresholds);
+    crate::shell::apply_thresholds_enabled(saved.alcor.thresholds_enabled);
     crate::shell::apply_taskbar_monitor(app, &next_taskbar);
     crate::automation::apply(app, next_ai);
     state.sampler.send(next_bg);
@@ -826,11 +829,17 @@ pub fn alcor_import_full_config(app: &Host, state: &AppState) -> Result<Settings
     crate::shell::alcor_runtime::clear_runtime_desk_preset_override();
     crate::shell::alcor_runtime::apply_settings(app, &next_alcor);
     crate::shell::alcor_runtime::sync_theme(app);
-    let _ = saved;
+    let app_hk = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        crate::shell::hotkey::resume(&app_hk);
+    });
     app.emit(crate::native_runtime::HostEvent::AlcorSettingsChanged);
 
     let body = if fallback_paths > 0 {
-        alcor_core::tr!("settings.data.backup.importedFallback", count = fallback_paths)
+        alcor_core::tr!(
+            "settings.data.backup.importedFallback",
+            count = fallback_paths
+        )
     } else {
         alcor_core::tr!("settings.data.backup.importedBody")
     };

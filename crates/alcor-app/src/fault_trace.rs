@@ -338,7 +338,11 @@ pub fn diff_config_snapshots(prev: &ConfigSnapshot, cur: &ConfigSnapshot) -> Vec
         }
     };
     push("CPU", &prev.cpu_name, &cur.cpu_name);
-    push("BIOS", &prev.inventory.bios_version, &cur.inventory.bios_version);
+    push(
+        "BIOS",
+        &prev.inventory.bios_version,
+        &cur.inventory.bios_version,
+    );
     push("OS", &prev.inventory.os_detail, &cur.inventory.os_detail);
     push(
         "PowerPlan",
@@ -374,12 +378,8 @@ pub fn diff_config_snapshots(prev: &ConfigSnapshot, cur: &ConfigSnapshot) -> Vec
 pub fn init_startup(settings: &FaultTraceSettings, snapshot: Option<&Snapshot>) {
     let root = fault_trace_dir();
     if !settings.enabled && !root.exists() {
-        if let Ok(mut guard) = FAULT_STATE.lock() {
-            *guard = Some(RuntimeState {
-                initialized: true,
-                ..RuntimeState::default()
-            });
-        }
+        // Leave `initialized = false` so enabling Fault Trace later in the same session
+        // captures a fresh boot ConfigSnapshot baseline immediately.
         return;
     }
     let boot_id = current_boot_id_ms();
@@ -436,12 +436,12 @@ pub fn init_startup(settings: &FaultTraceSettings, snapshot: Option<&Snapshot>) 
             let excerpt_path = incidents_dir(&root).join(format!("{inc_id}.jsonl"));
             let excerpt = collect_recent_ring_lines(&root, 1200);
             let sample_count = excerpt.lines().count();
-            let stored_excerpt = if !excerpt.is_empty() && fs::write(&excerpt_path, &excerpt).is_ok()
-            {
-                Some(format!("incidents/{inc_id}.jsonl"))
-            } else {
-                None
-            };
+            let stored_excerpt =
+                if !excerpt.is_empty() && fs::write(&excerpt_path, &excerpt).is_ok() {
+                    Some(format!("incidents/{inc_id}.jsonl"))
+                } else {
+                    None
+                };
 
             let summary = if has_bsod {
                 alcor_core::tr!("faultTrace.summaryDump", count = minidumps.len().max(1))
@@ -471,10 +471,14 @@ pub fn init_startup(settings: &FaultTraceSettings, snapshot: Option<&Snapshot>) 
             );
             if incidents.len() > MAX_LOCKED_INCIDENTS {
                 for evicted in incidents.drain(MAX_LOCKED_INCIDENTS..) {
-                    if let Some(ex_path) = evicted.ring_excerpt_path {
-                        let _ = fs::remove_file(ex_path);
+                    if let Some(ex_path) = evicted.ring_excerpt_path
+                        && let Some(safe) = resolve_safe_excerpt_path(&root, &ex_path)
+                    {
+                        let _ = fs::remove_file(safe);
                     } else if is_safe_incident_id(&evicted.id) {
-                        let _ = fs::remove_file(incidents_dir(&root).join(format!("{}.jsonl", evicted.id)));
+                        let _ = fs::remove_file(
+                            incidents_dir(&root).join(format!("{}.jsonl", evicted.id)),
+                        );
                     }
                 }
             }
@@ -785,9 +789,7 @@ pub fn has_unread_incident() -> bool {
             return st.incidents.iter().any(|i| i.unread);
         }
     }
-    load_incidents(&fault_trace_dir())
-        .iter()
-        .any(|i| i.unread)
+    load_incidents(&fault_trace_dir()).iter().any(|i| i.unread)
 }
 
 pub fn mark_all_incidents_read() {
@@ -1079,7 +1081,8 @@ pub fn export_fault_zip(
 /// Concise JSON summary exposed directly to Alcor MCP read-only tools.
 pub fn mcp_summary() -> serde_json::Value {
     let ov = overview(true);
-    let recent_events = query_recent_windows_fault_events(now_unix_ms().saturating_sub(24 * 3600 * 1000));
+    let recent_events =
+        query_recent_windows_fault_events(now_unix_ms().saturating_sub(24 * 3600 * 1000));
     let recent_dumps = scan_recent_minidumps(0);
     let sanitized_incidents: Vec<serde_json::Value> = ov
         .incidents
@@ -1171,7 +1174,12 @@ pub fn scan_recent_minidumps(since_ms: u64) -> Vec<MinidumpMeta> {
 
 #[cfg(windows)]
 struct WevtApi {
-    evt_query: unsafe extern "system" fn(isize, windows::core::PCWSTR, windows::core::PCWSTR, u32) -> isize,
+    evt_query: unsafe extern "system" fn(
+        isize,
+        windows::core::PCWSTR,
+        windows::core::PCWSTR,
+        u32,
+    ) -> isize,
     evt_next: unsafe extern "system" fn(isize, u32, *mut isize, u32, u32, *mut u32) -> i32,
     evt_render: unsafe extern "system" fn(
         isize,
@@ -1443,7 +1451,11 @@ fn parse_event_xml(xml: &str, channel: &str) -> Option<WindowsFaultEvent> {
             }
         }
         (p, _) if p.contains("USB") || p.eq_ignore_ascii_case("USBXHCI") => {
-            alcor_core::tr!("faultTrace.evUsb", provider = provider.as_str(), id = event_id)
+            alcor_core::tr!(
+                "faultTrace.evUsb",
+                provider = provider.as_str(),
+                id = event_id
+            )
         }
         (p, _) if p.eq_ignore_ascii_case("BTHUSB") || p.eq_ignore_ascii_case("BTHPORT") => {
             alcor_core::tr!(
@@ -1453,10 +1465,18 @@ fn parse_event_xml(xml: &str, channel: &str) -> Option<WindowsFaultEvent> {
             )
         }
         (p, 18 | 19) if p.contains("WHEA") => {
-            alcor_core::tr!("faultTrace.evWhea", provider = provider.as_str(), id = event_id)
+            alcor_core::tr!(
+                "faultTrace.evWhea",
+                provider = provider.as_str(),
+                id = event_id
+            )
         }
         (_, 129 | 153) => {
-            alcor_core::tr!("faultTrace.evDisk", provider = provider.as_str(), id = event_id)
+            alcor_core::tr!(
+                "faultTrace.evDisk",
+                provider = provider.as_str(),
+                id = event_id
+            )
         }
         _ => format!("{provider} EventID={event_id}"),
     };

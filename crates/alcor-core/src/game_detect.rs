@@ -86,10 +86,7 @@ pub fn merge_exe_input(existing: &str, added_paths: &[std::path::PathBuf]) -> St
     let mut list = parse_exe_list_input(existing);
     let mut seen: HashSet<String> = list.iter().cloned().collect();
     for p in added_paths {
-        let candidate = p
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or_default();
+        let candidate = p.file_name().and_then(|n| n.to_str()).unwrap_or_default();
         if let Some(clean) = normalize_single_exe(candidate)
             && seen.insert(clean.clone())
             && list.len() < MAX_GAME_RULE_ENTRIES
@@ -105,11 +102,7 @@ fn normalize_single_exe(raw: &str) -> Option<String> {
     if trimmed.is_empty() {
         return None;
     }
-    let base = trimmed
-        .rsplit(['\\', '/'])
-        .next()
-        .unwrap_or(trimmed)
-        .trim();
+    let base = trimmed.rsplit(['\\', '/']).next().unwrap_or(trimmed).trim();
     if base.is_empty() || base.len() > 128 {
         return None;
     }
@@ -161,10 +154,7 @@ pub fn is_whitelisted_game(exe_name: &str) -> bool {
 
 /// Returns the active FPS detection mode.
 pub fn current_mode() -> FpsDetectMode {
-    rules_lock()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .mode
+    rules_lock().lock().unwrap_or_else(|e| e.into_inner()).mode
 }
 
 /// Returns `true` if the executable is a known non-game desktop/shell/utility process.
@@ -301,8 +291,11 @@ pub fn is_builtin_non_game(exe_name: &str, full_path: &str) -> bool {
         let h = haystack.as_bytes();
         let n = needle_lower.len();
         h.len() >= n
-            && h.windows(n)
-                .any(|w| w.iter().zip(needle_lower).all(|(&a, &b)| a.to_ascii_lowercase() == b))
+            && h.windows(n).any(|w| {
+                w.iter()
+                    .zip(needle_lower)
+                    .all(|(&a, &b)| a.to_ascii_lowercase() == b)
+            })
     }
 
     contains_ascii_icase(full_path, b"\\windows\\system32\\")
@@ -654,6 +647,7 @@ pub fn query_foreground_app() -> Option<ForegroundApp> {
             }
         }
 
+        let cache_skip = exe_name.eq_ignore_ascii_case("applicationframehost.exe");
         let result = Some(ForegroundApp {
             pid: real_pid,
             exe_name,
@@ -662,7 +656,9 @@ pub fn query_foreground_app() -> Option<ForegroundApp> {
             window_width: win_w,
             window_height: win_h,
         });
-        if let Ok(mut g) = cache.lock() {
+        // Skip caching unresolved UWP `ApplicationFrameHost.exe` frames so newly launched
+        // Microsoft Store / Game Pass titles are recognized immediately once CoreWindow attaches.
+        if !cache_skip && let Ok(mut g) = cache.lock() {
             *g = Some(CachedForeground {
                 hwnd: hwnd_raw,
                 fg_pid,

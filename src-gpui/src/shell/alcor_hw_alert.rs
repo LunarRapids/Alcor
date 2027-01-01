@@ -82,9 +82,18 @@ pub(crate) struct HardwareAlertTracker {
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum HardwareAlertTrigger {
-    CpuTemp { current: f32, threshold: f32 },
-    GpuTemp { current: f32, threshold: f32 },
-    RamUsage { current_pct: f32, threshold_pct: f32 },
+    CpuTemp {
+        current: f32,
+        threshold: f32,
+    },
+    GpuTemp {
+        current: f32,
+        threshold: f32,
+    },
+    RamUsage {
+        current_pct: f32,
+        threshold_pct: f32,
+    },
 }
 
 impl HardwareAlertTracker {
@@ -116,7 +125,7 @@ impl HardwareAlertTracker {
                 .hardware
                 .cpu_sensors
                 .as_ref()
-                .and_then(|s| s.package_celsius)
+                .and_then(|s| s.history_celsius().or(s.control_celsius))
                 .filter(|t| t.is_finite() && *t > 0.0);
             if let Some(t) = temp {
                 if self.cpu.check(t, crit, CPU_SUSTAIN, now) {
@@ -188,13 +197,43 @@ mod tests {
         let t0 = Instant::now();
         assert!(!w.check(92.0, 90.0, Duration::from_secs(10), t0));
         // Hysteresis: brief 1 C dip (89 C >= 90 - 2) does not reset sustain timer.
-        assert!(!w.check(89.0, 90.0, Duration::from_secs(10), t0 + Duration::from_secs(5)));
-        assert!(!w.check(91.0, 90.0, Duration::from_secs(10), t0 + Duration::from_secs(9)));
-        assert!(w.check(91.0, 90.0, Duration::from_secs(10), t0 + Duration::from_secs(10)));
+        assert!(!w.check(
+            89.0,
+            90.0,
+            Duration::from_secs(10),
+            t0 + Duration::from_secs(5)
+        ));
+        assert!(!w.check(
+            91.0,
+            90.0,
+            Duration::from_secs(10),
+            t0 + Duration::from_secs(9)
+        ));
+        assert!(w.check(
+            91.0,
+            90.0,
+            Duration::from_secs(10),
+            t0 + Duration::from_secs(10)
+        ));
         // Immediately within 5 min cooldown: suppressed
-        assert!(!w.check(95.0, 90.0, Duration::from_secs(10), t0 + Duration::from_secs(25)));
+        assert!(!w.check(
+            95.0,
+            90.0,
+            Duration::from_secs(10),
+            t0 + Duration::from_secs(25)
+        ));
         // After cooldown + sustain: fires again
-        assert!(!w.check(95.0, 90.0, Duration::from_secs(10), t0 + Duration::from_secs(315)));
-        assert!(w.check(95.0, 90.0, Duration::from_secs(10), t0 + Duration::from_secs(325)));
+        assert!(!w.check(
+            95.0,
+            90.0,
+            Duration::from_secs(10),
+            t0 + Duration::from_secs(315)
+        ));
+        assert!(w.check(
+            95.0,
+            90.0,
+            Duration::from_secs(10),
+            t0 + Duration::from_secs(325)
+        ));
     }
 }
