@@ -7,7 +7,7 @@ pub(super) fn resource_value(scale: ResourceScale, metric: f64) -> Option<String
     let number = theme::cpu(value);
     Some(match scale {
         ResourceScale::BusyTime(_) => format!("{number} ms/s"),
-        ResourceScale::Memory(_) => format!("{number}%"),
+        ResourceScale::Memory(_) | ResourceScale::EnergyShare(_) => format!("{number}%"),
         _ if value == 0. => format!("{number}%"),
         ResourceScale::Disk { .. } | ResourceScale::Network(_) => format!("≈{number}%"),
     })

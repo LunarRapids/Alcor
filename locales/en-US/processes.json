@@ -168,12 +168,12 @@
       "title": "EcoQoS power efficiency state of the process."
     },
     "power": {
-      "label": "Power usage",
-      "title": "Current power use estimated from CPU, GPU and disk activity; groups show the member total."
+      "label": "Energy",
+      "title": "Estimated share of active energy use based on CPU, GPU and disk activity (header shows total power); groups show the member total."
     },
     "powerTrend": {
-      "label": "Power usage trend",
-      "title": "Average power use over about the last two minutes, estimated from CPU, GPU and disk activity; groups show the member total."
+      "label": "Energy trend",
+      "title": "Average share of active energy use over about the last two minutes, estimated from CPU, GPU and disk activity; groups show the member total."
     },
     "cpuTime": {
       "label": "CPU time",

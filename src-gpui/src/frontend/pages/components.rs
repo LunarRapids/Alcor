@@ -9,7 +9,6 @@ mod desk_designer;
 mod monitors;
 mod thresholds;
 
-pub(in crate::frontend) use alcor::AlcorDesktopEditorCards;
 pub(in crate::frontend) use desk_designer::DeskDesignerState;
 
 use super::section_rail::{RailEntry, RailSection, SectionCard};
@@ -388,7 +387,10 @@ impl Desktop {
             crate::settings::TrayMiddleAction::SaveReplay,
         ];
         let cur_mid = self.held.settings.alcor.tray_middle_action;
-        let mid_sel = middle_actions.iter().position(|a| *a == cur_mid).or(Some(0));
+        let mid_sel = middle_actions
+            .iter()
+            .position(|a| *a == cur_mid)
+            .or(Some(0));
         let mid_labels = vec![
             label("components.tray.middle.none"),
             label("components.tray.middle.desktop"),
@@ -408,15 +410,42 @@ impl Desktop {
             },
             cx,
         );
+        let status_dot = self.toggle(
+            "trayStatusDot",
+            label("components.tray.statusDot.title"),
+            self.held.settings.alcor.tray_status_dot,
+            tray_hidden,
+            |this, enabled, window, cx| {
+                this.send_alcor_update(|a| a.tray_status_dot = enabled, window, cx);
+            },
+            window,
+            cx,
+        );
+        let icon_desc_key = match look {
+            TrayIcon::Hidden => "components.tray.icon.descHidden",
+            TrayIcon::Logo => "components.tray.icon.descLogo",
+            TrayIcon::Load => "components.tray.icon.descLoad",
+            TrayIcon::Share => "components.tray.icon.descShare",
+            TrayIcon::Number => "components.tray.icon.descNumber",
+            TrayIcon::Runner => "components.tray.icon.descRunner",
+        };
         vec![
             self.setting_text(
                 "trayIcon",
                 "TrayIcon",
                 "components.tray.icon.title",
-                "components.tray.icon.desc",
+                icon_desc_key,
                 vec![icon],
             )
             .with_terms(icon_terms.iter().cloned()),
+            self.setting_text(
+                "trayStatusDot",
+                "IssueIcon",
+                "components.tray.statusDot.title",
+                "components.tray.statusDot.desc",
+                vec![status_dot],
+            )
+            .disabled(tray_hidden),
             self.setting_text(
                 "trayMetric",
                 "PulseIcon",

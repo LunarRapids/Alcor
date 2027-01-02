@@ -109,11 +109,7 @@ pub(super) struct Contents<'a> {
 /// wider value still widens it.
 fn envelope(field: &Field, bits: bool) -> Vec<Cow<'static, str>> {
     if field.kind == CellKind::Power {
-        // Every level, in the interface language.
-        return alcor_core::power::LEVELS
-            .iter()
-            .map(|level| Cow::Owned(label(&format!("processes.power.{level}"))))
-            .collect();
+        return vec![Cow::Borrowed("100%"), Cow::Borrowed("99.9 W")];
     }
     in_units(figures_envelope(field, bits))
 }

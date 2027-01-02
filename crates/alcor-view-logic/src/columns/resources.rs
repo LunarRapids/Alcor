@@ -116,6 +116,15 @@ impl ResourceValues {
                     });
                 ResourceScale::Network(link)
             }
+            ProcessColumn::Power | ProcessColumn::PowerTrend => {
+                let total: f64 = snapshot
+                    .processes
+                    .iter()
+                    .filter_map(|p| column.process_metric(p))
+                    .filter(|v| v.is_finite() && *v > 0.)
+                    .sum();
+                ResourceScale::EnergyShare(total)
+            }
             _ => return None,
         })
     }
@@ -134,6 +143,8 @@ pub enum ResourceScale {
     },
     /// Negotiated link speed in bits/s.
     Network(u64),
+    /// Sum of estimated power across all active processes in the snapshot.
+    EnergyShare(f64),
 }
 
 impl ResourceScale {
@@ -150,6 +161,13 @@ impl ResourceScale {
                 }
             }
             Self::Network(link) if link > 0 => Some((value * 800. / link as f64).min(100.)),
+            Self::EnergyShare(total) => {
+                if !value.is_finite() || value <= 0. || total <= 0. {
+                    Some(0.)
+                } else {
+                    Some((value / total * 100.).clamp(0., 100.))
+                }
+            }
             _ => None,
         }
     }
@@ -251,5 +269,33 @@ mod tests {
         );
         sample.hardware.nics.push(nic("ethernet", 0, 15_000_000));
         assert_eq!(prefs.scale(Net, &sample).unwrap().convert(1.), None);
+    }
+
+    #[test]
+    fn energy_share_normalizes_active_processes_to_percentages() {
+        let prefs = ResourceValues::default();
+        let mut sample = Snapshot::default();
+        sample.processes = vec![
+            ProcessRow {
+                power: Some(3.0),
+                ..Default::default()
+            },
+            ProcessRow {
+                power: Some(1.0),
+                ..Default::default()
+            },
+            ProcessRow {
+                power: Some(0.0),
+                ..Default::default()
+            },
+        ];
+        let scale = prefs.scale(Power, &sample).unwrap();
+        assert_eq!(scale.convert(3.0), Some(75.0));
+        assert_eq!(scale.convert(1.0), Some(25.0));
+        assert_eq!(scale.convert(0.0), Some(0.0));
+        // Grouped apps summing to total reach 100%, idle snapshots safely report 0%.
+        assert_eq!(scale.convert(4.0), Some(100.0));
+        let empty = Snapshot::default();
+        assert_eq!(prefs.scale(Power, &empty).unwrap().convert(0.0), Some(0.0));
     }
 }

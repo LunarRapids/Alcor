@@ -728,13 +728,13 @@ pub const DEFINITIONS: &[Definition] = &[
         100.,
         false,
     ),
-    column(ProcessColumn::Power, "power", "general", Power, 120., true),
+    column(ProcessColumn::Power, "power", "general", Power, 72., true),
     column(
         ProcessColumn::PowerTrend,
         "powerTrend",
         "general",
         Power,
-        140.,
+        88.,
         true,
     ),
     column(ProcessColumn::Cpu, "cpu", "cpu", Percent, 70., true),
@@ -1112,7 +1112,7 @@ pub const DEFINITIONS: &[Definition] = &[
     ),
 ];
 
-pub const DEFAULTS: [&str; 11] = [
+pub const DEFAULTS: [&str; 12] = [
     "name",
     "pid",
     "cpu",
@@ -1121,6 +1121,7 @@ pub const DEFAULTS: [&str; 11] = [
     "diskWrite",
     "io",
     "gpu",
+    "power",
     "net",
     "threads",
     "handles",

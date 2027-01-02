@@ -34,6 +34,45 @@ pub(crate) enum Look {
     Runner,
 }
 
+/// Solid status dot shown at the top-right corner of every visible tray icon.
+/// Strict priority: Recording (Red) > Replay (Yellow/Amber) > Update (Blue) > None.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub(crate) enum TrayBadge {
+    #[default]
+    None,
+    /// Screen recording is active (including paused) — solid red dot.
+    Recording,
+    /// Instant Replay is running — solid yellow/amber dot.
+    Replay,
+    /// An update is available or ready to install — solid blue dot.
+    Update,
+}
+
+impl TrayBadge {
+    pub(crate) fn is_shown(self) -> bool {
+        self != Self::None
+    }
+
+    pub(crate) fn rgb(self, light: bool) -> Option<Rgb> {
+        match self {
+            Self::None => None,
+            Self::Recording => Some(hex(if light { 0xd92d20 } else { 0xff4d4f })),
+            Self::Replay => Some(hex(if light { 0xd97706 } else { 0xfbbf24 })),
+            Self::Update => Some(hex(if light { 0x0067c0 } else { 0x38bdf8 })),
+        }
+    }
+
+    pub(crate) fn rgba_u8(self, light: bool) -> Option<[u8; 4]> {
+        let [r, g, b] = self.rgb(light)?;
+        Some([
+            (r * 255.).round() as u8,
+            (g * 255.).round() as u8,
+            (b * 255.).round() as u8,
+            0xff,
+        ])
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Spec {
     pub look: Look,
@@ -51,8 +90,8 @@ pub(crate) struct Spec {
     pub frame: u8,
     /// The taskbar is light: dark glyphs on it.
     pub light: bool,
-    /// A new version is ready.
-    pub badge: bool,
+    /// Priority-ordered top-right status dot (Recording / Replay / Update / None).
+    pub badge: TrayBadge,
 }
 
 /// The load from which the data and the figure turn amber without a limit
@@ -348,11 +387,11 @@ fn window(canvas: &mut Canvas, spec: &Spec, colors: &Colors) {
             canvas.fill(color, 1., |x, y, _| rounded(x, y, rect, corner));
         }
     }
-    if spec.badge {
+    if let Some(badge_color) = spec.badge.rgb(spec.light) {
         let [cx, cy, r] = w.badge;
         let (cx, cy, r) = (place.at(cx), place.at(cy), r * place.scale);
         canvas.erase(|x, y| disc(x, y, cx, cy, r + 1.5));
-        canvas.fill(colors.accent, 1., |x, y, _| disc(x, y, cx, cy, r));
+        canvas.fill(badge_color, 1., |x, y, _| disc(x, y, cx, cy, r));
     }
 }
 
@@ -432,7 +471,7 @@ fn hundred(canvas: &mut Canvas, spec: &Spec, colors: &Colors) {
     for row in 0..h.side {
         for column in 0..h.side {
             // The badge takes the top right dot's place.
-            if spec.badge && row == 0 && column == h.side - 1 {
+            if spec.badge.is_shown() && row == 0 && column == h.side - 1 {
                 continue;
             }
             let rect = place.rect(
@@ -450,11 +489,11 @@ fn hundred(canvas: &mut Canvas, spec: &Spec, colors: &Colors) {
             canvas.fill(paint, alpha, |x, y, _| rounded(x, y, rect, corner));
         }
     }
-    if spec.badge {
+    if let Some(badge_color) = spec.badge.rgb(spec.light) {
         let centre = h.origin + (h.side - 1) as f32 * h.pitch + h.dot / 2.;
         let (cx, cy) = (place.at(centre), place.at(h.origin + h.dot / 2.));
         let r = (h.dot * 0.9 + 0.6) * place.scale;
-        canvas.fill(colors.accent, 1., |x, y, _| disc(x, y, cx, cy, r));
+        canvas.fill(badge_color, 1., |x, y, _| disc(x, y, cx, cy, r));
     }
 }
 
@@ -555,11 +594,11 @@ fn runner(canvas: &mut Canvas, spec: &Spec, colors: &Colors) {
     canvas.fill(memory_tint(spec.memory, colors), 1., |x, y, _| {
         runner_coverage(frame, size, x, y)
     });
-    if spec.badge {
+    if let Some(badge_color) = spec.badge.rgb(spec.light) {
         let scale = size as f32 / 16.;
         let (cx, cy) = (13.2 * scale, 3. * scale);
         canvas.erase(|x, y| disc(x, y, cx, cy, 3.7 * scale));
-        canvas.fill(colors.accent, 1., |x, y, _| disc(x, y, cx, cy, 2.5 * scale));
+        canvas.fill(badge_color, 1., |x, y, _| disc(x, y, cx, cy, 2.5 * scale));
     }
 }
 
@@ -571,27 +610,27 @@ pub(crate) enum VisualKey {
     Load {
         size: u32,
         light: bool,
-        badge: bool,
+        badge: TrayBadge,
         columns: [u8; RECENT],
         newest_level: u8,
     },
     Share {
         size: u32,
         light: bool,
-        badge: bool,
+        badge: TrayBadge,
         lit: Option<(u8, u8)>,
     },
     Number {
         size: u32,
         light: bool,
-        badge: bool,
+        badge: TrayBadge,
         load: u8,
         level: u8,
     },
     Runner {
         size: u32,
         light: bool,
-        badge: bool,
+        badge: TrayBadge,
         tier: u8,
         frame: u8,
     },
@@ -671,7 +710,7 @@ pub(crate) fn render(spec: Spec, size: u32, text: &Text) -> Vec<u8> {
         (Look::Number, Some(load)) => {
             let load = load.min(100);
             let digits = load.to_string();
-            let room = if spec.badge { 11.6 } else { 16. };
+            let room = if spec.badge.is_shown() { 11.6 } else { 16. };
             let font = (if digits.len() > 2 { 8. } else { 10.5 }) * scale;
             let rect = bar_rect(size, 1.5);
             let area = [0., 0., room * scale, rect[1] - 0.5 * scale];
@@ -686,10 +725,10 @@ pub(crate) fn render(spec: Spec, size: u32, text: &Text) -> Vec<u8> {
                 canvas.fill(tint, 1., |_, _, index| f32::from(coverage[index]) / 255.);
             }
             bar(&mut canvas, rect, Some(load), spec.level, &colors);
-            if spec.badge {
+            if let Some(badge_color) = spec.badge.rgb(spec.light) {
                 let (cx, cy) = (13.2 * scale, 3. * scale);
                 canvas.erase(|x, y| disc(x, y, cx, cy, 3.7 * scale));
-                canvas.fill(colors.accent, 1., |x, y, _| disc(x, y, cx, cy, 2.5 * scale));
+                canvas.fill(badge_color, 1., |x, y, _| disc(x, y, cx, cy, 2.5 * scale));
             }
         }
     }
@@ -698,7 +737,9 @@ pub(crate) fn render(spec: Spec, size: u32, text: &Text) -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
-    use super::{FRAMES, HIGH, Look, RECENT, Rect, Spec, WINDOWS, bar_rect, hex, render};
+    use super::{
+        FRAMES, HIGH, Look, RECENT, Rect, Spec, TrayBadge, WINDOWS, bar_rect, hex, render,
+    };
 
     fn none(_: &str, _: Rect, _: f32) -> Option<Vec<u8>> {
         None
@@ -723,7 +764,7 @@ mod tests {
             memory: None,
             frame: 0,
             light,
-            badge: false,
+            badge: TrayBadge::None,
         }
     }
 
@@ -831,7 +872,7 @@ mod tests {
     #[test]
     fn the_badge_sits_in_the_title_area() {
         let size = 32;
-        let with = |badge| {
+        let with = |badge: TrayBadge| {
             render(
                 Spec {
                     badge,
@@ -841,16 +882,30 @@ mod tests {
                 &none,
             )
         };
-        let badged = with(true);
+        let badged = with(TrayBadge::Update);
         let [cx, cy, r] = WINDOWS[3].badge;
-        // The dot in the accent, a clear ring around it.
+        // The update dot in blue, a clear ring around it.
         let dot = pixel(&badged, size, cx as u32, cy as u32);
         assert_eq!(dot, [0x00, 0x67, 0xc0, 255]);
         let ring = pixel(&badged, size, (cx - r - 1.) as u32, cy as u32);
         assert!(ring[3] < 40, "{ring:?}");
+        // Recording dot is red, Replay dot is amber.
+        assert_eq!(
+            pixel(&with(TrayBadge::Recording), size, cx as u32, cy as u32),
+            [0xd9, 0x2d, 0x20, 255]
+        );
+        assert_eq!(
+            pixel(&with(TrayBadge::Replay), size, cx as u32, cy as u32),
+            [0xd9, 0x77, 0x06, 255]
+        );
         // Without the badge the tile is there.
         assert_eq!(
-            pixel(&with(false), size, (cx - r - 1.) as u32, cy as u32)[3],
+            pixel(
+                &with(TrayBadge::None),
+                size,
+                (cx - r - 1.) as u32,
+                cy as u32
+            )[3],
             255
         );
     }
@@ -980,14 +1035,14 @@ mod tests {
         let plain = render(spec(Look::Runner, Some(30), true), size, &none);
         let badged = render(
             Spec {
-                badge: true,
+                badge: TrayBadge::Update,
                 ..spec(Look::Runner, Some(30), true)
             },
             size,
             &none,
         );
         assert_ne!(plain, badged);
-        // The badge sits in the accent where the figure's does.
+        // The badge sits at the top-right where the figure's does.
         assert_eq!(pixel(&badged, size, 26, 6), [0x00, 0x67, 0xc0, 255]);
         assert_ne!(pixel(&plain, size, 26, 6), [0x00, 0x67, 0xc0, 255]);
     }

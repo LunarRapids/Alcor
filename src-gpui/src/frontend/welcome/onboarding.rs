@@ -542,12 +542,10 @@ impl Desktop {
 
                 body = body
                     .child(header)
-                    .child(
-                        self.state_row(
-                            self.onboarding_state(svc_state, busy, connected, svc_hint),
-                            svc_control,
-                        ),
-                    )
+                    .child(self.state_row(
+                        self.onboarding_state(svc_state, busy, connected, svc_hint),
+                        svc_control,
+                    ))
                     .when_some(self.overlay.errors.get("privilege").cloned(), |d, error| {
                         d.child(self.onboarding_note(error, true))
                     });
@@ -574,23 +572,20 @@ impl Desktop {
                     } else {
                         label("onboarding.permissions.sensorsHint")
                     };
-                    let s_ctrl = self
-                        .toggle(
-                            "onboarding-sensors-toggle",
-                            label("settings.sensors.title"),
-                            sensors_on,
-                            !connected || s_busy || s_checking || (!pawnio_installed && !sensors_on),
-                            |this, on, window, cx| this.set_sensors(on, window, cx),
-                            window,
-                            cx,
-                        );
+                    let s_ctrl = self.toggle(
+                        "onboarding-sensors-toggle",
+                        label("settings.sensors.title"),
+                        sensors_on,
+                        !connected || s_busy || s_checking || (!pawnio_installed && !sensors_on),
+                        |this, on, window, cx| this.set_sensors(on, window, cx),
+                        window,
+                        cx,
+                    );
                     body = body
-                        .child(
-                            self.state_row(
-                                self.onboarding_state(s_state, s_busy, sensors_on, s_hint),
-                                Some(s_ctrl.into_any_element()),
-                            ),
-                        )
+                        .child(self.state_row(
+                            self.onboarding_state(s_state, s_busy, sensors_on, s_hint),
+                            Some(s_ctrl.into_any_element()),
+                        ))
                         .when_some(self.overlay.errors.get("sensors").cloned(), |d, error| {
                             d.child(self.onboarding_note(error, true))
                         });
@@ -611,10 +606,8 @@ impl Desktop {
                     } else {
                         label("onboarding.permissions.taskmgrHint")
                     };
-                    let tm_locked = !connected
-                        || tm_busy
-                        || tm_checking
-                        || (!tm_enabled && !tm_can_enable);
+                    let tm_locked =
+                        !connected || tm_busy || tm_checking || (!tm_enabled && !tm_can_enable);
                     body = body
                         .child(self.onboarding_row(
                             label("onboarding.permissions.taskmgrTitle"),
@@ -658,14 +651,10 @@ impl Desktop {
                         target,
                         backend_label,
                         ..
-                    } => (
-                        true,
-                        format!("{} ({})", target.adapter_name, backend_label),
-                    ),
-                    alcor_replay::capability::AdmissionResult::Unsupported { .. } => (
-                        false,
-                        label("components.alcor.replay.unsupported"),
-                    ),
+                    } => (true, format!("{} ({})", target.adapter_name, backend_label)),
+                    alcor_replay::capability::AdmissionResult::Unsupported { .. } => {
+                        (false, label("components.alcor.replay.unsupported"))
+                    }
                 };
                 body = body
                     .child(self.onboarding_heading("SparkleIcon", "features"))
@@ -767,11 +756,7 @@ impl Desktop {
                             settings.alcor.screenshot.enabled,
                             false,
                             |this, on, window, cx| {
-                                this.send_alcor_update(
-                                    |a| a.screenshot.enabled = on,
-                                    window,
-                                    cx,
-                                );
+                                this.send_alcor_update(|a| a.screenshot.enabled = on, window, cx);
                             },
                             window,
                             cx,
@@ -897,11 +882,7 @@ impl Desktop {
                             cx,
                         ),
                     ))
-                    .child(self.onboarding_row(
-                        label("components.tray.icon.title"),
-                        None,
-                        tray,
-                    ))
+                    .child(self.onboarding_row(label("components.tray.icon.title"), None, tray))
                     .when(!cfg!(feature = "offline"), |d| {
                         d.child(self.onboarding_row(
                             label("onboarding.update.check"),
@@ -1119,6 +1100,7 @@ impl Desktop {
             }
             "components" => {
                 let looks = [
+                    ("hidden", TrayIcon::Hidden),
                     ("logo", TrayIcon::Logo),
                     ("load", TrayIcon::Load),
                     ("share", TrayIcon::Share),
@@ -1646,9 +1628,7 @@ impl Desktop {
                             Tone::Ghost,
                         )
                         .on_click(
-                            cx.listener(|this, _, window, cx| {
-                                this.finish_onboarding(window, cx)
-                            }),
+                            cx.listener(|this, _, window, cx| this.finish_onboarding(window, cx)),
                         ),
                     )
                     .child(

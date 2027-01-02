@@ -11,6 +11,7 @@ pub mod fault_trace;
 pub mod installer;
 pub mod ports;
 pub mod preferences;
+pub mod preset_share;
 pub mod read_marker;
 pub mod reveal;
 pub mod sampler;

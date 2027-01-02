@@ -17,15 +17,14 @@ use super::{
 use crate::settings::TrayIcon;
 pub(crate) use taskbar_draw::{Group as TaskbarGroup, Look as TaskbarLook};
 
-const BADGE_COLOR: [u8; 4] = [0x38, 0xBD, 0xF8, 0xFF];
-
 pub fn draw_badge(rgba: &mut [u8], size: u32, color: [u8; 4]) {
     if size < 12 || rgba.len() < (size * size * 4) as usize {
         return;
     }
     let s = size as f32;
-    let cx = s * 0.76;
-    let cy = s * 0.76;
+    // Top-right corner so Logo matches every live tray icon style consistently.
+    let cx = s * 0.78;
+    let cy = s * 0.22;
     let r_inner = (s * 0.19).max(2.0);
     let r_outer = r_inner + (s * 0.06).max(1.0);
     for y in 0..size {
@@ -81,7 +80,12 @@ unsafe fn base_tray_icon() -> windows::core::Result<HICON> {
     }
 }
 
-unsafe fn create_badged_icon(base: HICON) -> Option<HICON> {
+unsafe fn create_badged_icon(
+    base: HICON,
+    badge: tray_icon::TrayBadge,
+    light: bool,
+) -> Option<HICON> {
+    let color = badge.rgba_u8(light)?;
     unsafe {
         let size = GetSystemMetrics(SM_CXSMICON).max(16) as u32;
         let dc = CreateCompatibleDC(None);
@@ -117,7 +121,7 @@ unsafe fn create_badged_icon(base: HICON) -> Option<HICON> {
         for px in slice.as_chunks_mut::<4>().0 {
             px.swap(0, 2);
         }
-        draw_badge(slice, size, BADGE_COLOR);
+        draw_badge(slice, size, color);
         for px in slice.as_chunks_mut::<4>().0 {
             px.swap(0, 2);
         }
@@ -515,14 +519,14 @@ enum Live {
     /// A newly drawn live icon, its visual key, and its pixels.
     New(tray_icon::VisualKey, HICON, Vec<u8>),
     /// A newly drawn runner frame (`key`, `slot`, `icon`).
-    Runner((u32, bool, u8, bool), usize, HICON),
+    Runner((u32, bool, u8, tray_icon::TrayBadge), usize, HICON),
 }
 
 /// The runner's five frames as `HICON`s for one `(size, light, tier, badge)`
 /// state, so cycling frames at up to 40 Hz reuses handles without resampling
 /// or GDI allocation on every tick.
 pub(super) struct RunnerIcons {
-    key: (u32, bool, u8, bool),
+    key: (u32, bool, u8, tray_icon::TrayBadge),
     frames: [Option<isize>; tray_icon::FRAMES],
 }
 
@@ -531,8 +535,8 @@ pub(super) struct NativeTray {
     pub(super) guid: GUID,
     /// Cached shared `LR_SHARED` base icon `(size, HICON)`.
     pub(super) base: Option<(i32, isize)>,
-    /// Cached badged logo `(size, HICON)` owned by `NativeTray`.
-    pub(super) badge: Option<(i32, isize)>,
+    /// Cached badged logo `(size, badge, light, HICON)` owned by `NativeTray`.
+    pub(super) badge: Option<(i32, tray_icon::TrayBadge, bool, isize)>,
     pub(super) generation: Option<u64>,
     /// The live icon shown, its visual key, and the pixels it was made from.
     pub(super) live: Option<(tray_icon::VisualKey, isize, Vec<u8>)>,
@@ -627,13 +631,19 @@ impl NativeTray {
                         loaded
                     }
                 };
-                if update.badge && self.badge.is_none_or(|(s, _)| s != size) {
+                if update.badge.is_shown()
+                    && self.badge.is_none_or(|(s, b, l, _)| {
+                        s != size || b != update.badge || l != update.light
+                    })
+                {
                     self.clear_badge();
-                    self.badge =
-                        unsafe { create_badged_icon(base) }.map(|icon| (size, icon.0 as isize));
+                    self.badge = unsafe { create_badged_icon(base, update.badge, update.light) }
+                        .map(|icon| (size, update.badge, update.light, icon.0 as isize));
                 }
-                if update.badge {
-                    self.badge.map(|(_, icon)| HICON(icon as _)).unwrap_or(base)
+                if update.badge.is_shown() {
+                    self.badge
+                        .map(|(_, _, _, icon)| HICON(icon as _))
+                        .unwrap_or(base)
                 } else {
                     base
                 }
@@ -826,7 +836,7 @@ impl NativeTray {
     }
 
     fn clear_badge(&mut self) {
-        if let Some((_, icon)) = self.badge.take() {
+        if let Some((_, _, _, icon)) = self.badge.take() {
             unsafe {
                 let _ = DestroyIcon(HICON(icon as _));
             }
@@ -915,12 +925,54 @@ mod tray_tests {
         let mut icons = Vec::new();
         let mut adds = 0;
         for (title, badge, generation, closed, look, tip) in [
-            ("initial", false, 0, false, TrayIcon::Load, false),
-            ("changed tooltip", true, 0, false, TrayIcon::Load, false),
-            ("Explorer restarted", false, 1, false, TrayIcon::Load, false),
-            ("same pixels", false, 1, false, TrayIcon::Load, true),
-            ("app icon", false, 1, false, TrayIcon::Logo, true),
-            ("", false, 1, true, TrayIcon::Logo, true),
+            (
+                "initial",
+                super::tray_icon::TrayBadge::None,
+                0,
+                false,
+                TrayIcon::Load,
+                false,
+            ),
+            (
+                "changed tooltip",
+                super::tray_icon::TrayBadge::Update,
+                0,
+                false,
+                TrayIcon::Load,
+                false,
+            ),
+            (
+                "Explorer restarted",
+                super::tray_icon::TrayBadge::None,
+                1,
+                false,
+                TrayIcon::Load,
+                false,
+            ),
+            (
+                "same pixels",
+                super::tray_icon::TrayBadge::None,
+                1,
+                false,
+                TrayIcon::Load,
+                true,
+            ),
+            (
+                "app icon",
+                super::tray_icon::TrayBadge::None,
+                1,
+                false,
+                TrayIcon::Logo,
+                true,
+            ),
+            (
+                "",
+                super::tray_icon::TrayBadge::None,
+                1,
+                true,
+                TrayIcon::Logo,
+                true,
+            ),
         ] {
             icon.write_with(
                 tray::Update {

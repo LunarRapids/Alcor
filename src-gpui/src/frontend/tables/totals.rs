@@ -147,6 +147,7 @@ impl Desktop {
                     )
                 }
             }
+            "power" | "powerTrend" => self.system_power_total(&snapshot.hardware),
             "io" => theme::bytes((sys.io_read + sys.io_write + sys.io_other) as f64, true),
             "disk" | "diskRead" | "diskWrite" => {
                 let col = columns::ProcessColumn::from_key(key)?;
@@ -185,5 +186,58 @@ impl Desktop {
         } else {
             theme::network(total, bits)
         }
+    }
+
+    /// Real-time total power draw in Watts for the Energy column header:
+    /// prefers whole-system battery discharge power when on battery, otherwise
+    /// sums CPU package power and discrete GPU power (falling back to any
+    /// available GPU or battery power reading). Blank when no sensor exists.
+    fn system_power_total(&self, hardware: &alcor_core::hardware::Hardware) -> String {
+        let battery_discharge_w: f64 = hardware
+            .batteries
+            .iter()
+            .filter(|b| b.state == "discharging")
+            .filter_map(|b| b.rate.map(|mw| f64::from(mw.abs()) / 1000.))
+            .filter(|w| w.is_finite() && *w > 0.)
+            .sum();
+        if battery_discharge_w > 0. {
+            return format!("{} W", charts::watts(battery_discharge_w));
+        }
+        let cpu_w = hardware
+            .power
+            .package
+            .or(hardware.power.cores)
+            .map(f64::from)
+            .filter(|w| w.is_finite() && *w > 0.);
+        let dgpu_w: f64 = hardware
+            .gpus
+            .iter()
+            .filter(|g| !g.info.intel_integrated)
+            .filter_map(|g| g.power.map(f64::from))
+            .filter(|w| w.is_finite() && *w > 0.)
+            .sum();
+        let chip_total = cpu_w.unwrap_or(0.) + dgpu_w;
+        if chip_total > 0. {
+            return format!("{} W", charts::watts(chip_total));
+        }
+        let any_gpu_w: f64 = hardware
+            .gpus
+            .iter()
+            .filter_map(|g| g.power.map(f64::from))
+            .filter(|w| w.is_finite() && *w > 0.)
+            .sum();
+        if any_gpu_w > 0. {
+            return format!("{} W", charts::watts(any_gpu_w));
+        }
+        let any_bat_w: f64 = hardware
+            .batteries
+            .iter()
+            .filter_map(|b| b.rate.map(|mw| f64::from(mw.abs()) / 1000.))
+            .filter(|w| w.is_finite() && *w > 0.)
+            .sum();
+        if any_bat_w > 0. {
+            return format!("{} W", charts::watts(any_bat_w));
+        }
+        String::new()
     }
 }

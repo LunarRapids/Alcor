@@ -133,7 +133,7 @@
   "features": {
     "title": "Core Features",
     "body": "Explore Alcor's built-in monitoring, taskbar widgets, and hardware instant replay below:",
-    "desktopHint": "Floating hardware overlay with Bento, Minimal Grid, and Minimal Strip modes.",
+    "desktopHint": "Floating hardware overlay with Standard, Minimal Grid, and Minimal Strip modes.",
     "mediaTitle": "Taskbar player",
     "mediaHint": "Shows the playing track with marquee scrolling and an interactive seekbar.",
     "taskbarHint": "Live system metrics on the Windows taskbar with customizable styles and ordering.",

@@ -2074,8 +2074,11 @@ pub struct AlcorSettings {
     pub mcp_allow_processes: bool,
     /// High-risk: allow MCP AI clients to terminate non-system processes and start/stop third-party services.
     pub mcp_allow_destructive: bool,
-    // ---- Tray Middle-Click Quick Action ----
+    // ---- Tray Middle-Click Quick Action & Status Dot ----
     pub tray_middle_action: TrayMiddleAction,
+    /// Show a priority-ordered solid status dot at the top-right corner of the
+    /// tray icon (Red = Recording, Yellow = Instant Replay, Blue = Update).
+    pub tray_status_dot: bool,
     // ---- System Fault Trace & Game Stutter Trace ----
     pub fault_trace: FaultTraceSettings,
     pub stutter_trace: StutterTraceSettings,
@@ -2185,6 +2188,7 @@ impl Default for AlcorSettings {
             mcp_allow_processes: false,
             mcp_allow_destructive: false,
             tray_middle_action: TrayMiddleAction::None,
+            tray_status_dot: true,
             fault_trace: FaultTraceSettings::default(),
             stutter_trace: StutterTraceSettings::default(),
         }

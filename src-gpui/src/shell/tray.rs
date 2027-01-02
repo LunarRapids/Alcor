@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 #[derive(Clone, Default)]
 pub(super) struct Update {
     pub title: String,
-    pub badge: bool,
+    pub badge: super::tray_icon::TrayBadge,
     pub generation: u64,
     pub closed: bool,
     /// The icon is taken off the tray (`tray_visible` off) while Alcor runs on.
@@ -317,7 +317,7 @@ impl Worker {
         });
     }
 
-    pub fn badge(&self, badge: bool) {
+    pub fn badge(&self, badge: super::tray_icon::TrayBadge) {
         self.update(|state| {
             if state.update.badge == badge {
                 return false;
@@ -495,7 +495,7 @@ mod tests {
         }
         worker.style(true, TrayIcon::Number, TrayMetric::Cpu, true);
         worker.taskbar(true);
-        worker.badge(true);
+        worker.badge(crate::shell::tray_icon::TrayBadge::Update);
         worker.notify("first", "text");
         worker.notify("second", "text");
         worker.recreate();
@@ -505,7 +505,7 @@ mod tests {
         assert_eq!(results.recv_timeout(PATIENCE).unwrap().title, "initial");
         let last = results.recv_timeout(PATIENCE).unwrap();
         assert_eq!(last.title, "19999");
-        assert!(last.badge && last.generation == 1);
+        assert!(last.badge == crate::shell::tray_icon::TrayBadge::Update && last.generation == 1);
         assert_eq!(last.load, Some(100));
         assert_eq!(last.memory, Some(100));
         // Readings sent while the shell was busy still reach the columns.
