@@ -10,8 +10,8 @@ pub(crate) use hover::{Placed, hovered, shown_rect, spot, spot_count};
 
 use super::RUNTIME;
 use crate::settings::{DeskAnchor, DesktopMonitor};
-use std::sync::{Mutex, OnceLock};
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU8, Ordering};
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::{
@@ -62,10 +62,15 @@ static TOPMOST_GUARD: Mutex<TopmostGuard> = Mutex::new(TopmostGuard::new());
 
 /// State machine preventing futile `SetWindowPos(HWND_TOPMOST)` spam against Windows higher
 /// Z-order bands (`ZBID_UIACCESS` / system overlays) or aggressive third-party topmost timers,
-/// while still promoting immediately over every new normal/game/topmost window.
+/// while still promoting immediately over every new normal/game/topmost window and recovering
+/// cleanly when a fullscreen game switches mode or after wake/unlock.
 pub(crate) struct TopmostGuard {
-    /// HWNDs verified to remain strictly above us immediately after `SetWindowPos(HWND_TOPMOST)`.
-    unbeatable: Vec<isize>,
+    /// HWNDs temporarily suppressed until their cooldown expires after 2 consecutive
+    /// failed promotions (e.g. immutable higher band or exclusive fullscreen).
+    unbeatable: Vec<(isize, Instant)>,
+    /// Single failed promotion pending a second confirmation before entering cooldown,
+    /// so a one-frame fullscreen/wake glitch never drops Desktop Monitor behind a game.
+    pending_unbeatable: Option<(isize, Instant)>,
     /// Last external HWND we successfully promoted above, with rapid-reentry count and cooldown.
     last_blocker: isize,
     rapid_hits: u8,
@@ -73,10 +78,14 @@ pub(crate) struct TopmostGuard {
     cooldown_until: Option<Instant>,
 }
 
+const UNBEATABLE_TTL: Duration = Duration::from_secs(15);
+const UNBEATABLE_CONFIRM_WINDOW: Duration = Duration::from_secs(6);
+
 impl TopmostGuard {
     pub(crate) const fn new() -> Self {
         Self {
             unbeatable: Vec::new(),
+            pending_unbeatable: None,
             last_blocker: 0,
             rapid_hits: 0,
             last_promote: None,
@@ -86,6 +95,7 @@ impl TopmostGuard {
 
     pub(crate) fn reset(&mut self) {
         self.unbeatable.clear();
+        self.pending_unbeatable = None;
         self.last_blocker = 0;
         self.rapid_hits = 0;
         self.last_promote = None;
@@ -93,28 +103,59 @@ impl TopmostGuard {
     }
 
     pub(crate) fn is_unbeatable(&self, hwnd_raw: isize) -> bool {
-        self.unbeatable.contains(&hwnd_raw)
+        self.is_unbeatable_at(hwnd_raw, Instant::now())
+    }
+
+    pub(crate) fn is_unbeatable_at(&self, hwnd_raw: isize, now: Instant) -> bool {
+        self.unbeatable
+            .iter()
+            .any(|&(h, until)| h == hwnd_raw && now < until)
     }
 
     pub(crate) fn mark_unbeatable(&mut self, hwnd_raw: isize) {
-        if hwnd_raw == 0 || self.unbeatable.contains(&hwnd_raw) {
+        self.mark_unbeatable_at(hwnd_raw, Instant::now());
+    }
+
+    pub(crate) fn mark_unbeatable_at(&mut self, hwnd_raw: isize, now: Instant) {
+        if hwnd_raw == 0 {
+            return;
+        }
+        // Require 2 consecutive failures within UNBEATABLE_CONFIRM_WINDOW so a single
+        // transient wake / mode-switch frame never suppresses topmost promotion.
+        let confirmed = self.pending_unbeatable.is_some_and(|(prev, at)| {
+            prev == hwnd_raw && now.saturating_duration_since(at) <= UNBEATABLE_CONFIRM_WINDOW
+        });
+        if !confirmed {
+            self.pending_unbeatable = Some((hwnd_raw, now));
+            return;
+        }
+        self.pending_unbeatable = None;
+        let until = now + UNBEATABLE_TTL;
+        if let Some(slot) = self.unbeatable.iter_mut().find(|(h, _)| *h == hwnd_raw) {
+            slot.1 = until;
             return;
         }
         if self.unbeatable.len() >= 16 {
             self.unbeatable.remove(0);
         }
-        self.unbeatable.push(hwnd_raw);
+        self.unbeatable.push((hwnd_raw, until));
     }
 
     pub(crate) fn prune_unbeatable<F: Fn(isize) -> bool>(&mut self, still_valid: F) {
-        self.unbeatable.retain(|&h| still_valid(h));
+        let now = Instant::now();
+        self.unbeatable
+            .retain(|&(h, until)| now < until && still_valid(h));
+        if let Some((h, at)) = self.pending_unbeatable
+            && (now.saturating_duration_since(at) > UNBEATABLE_CONFIRM_WINDOW || !still_valid(h))
+        {
+            self.pending_unbeatable = None;
+        }
     }
 
     /// Returns `true` if we should skip promoting right now because `blocker` is actively
     /// ping-ponging `SetWindowPos(HWND_TOPMOST)` against us.
     pub(crate) fn in_ping_pong_cooldown(&self, blocker: isize, now: Instant) -> bool {
-        self.last_blocker == blocker
-            && self.cooldown_until.is_some_and(|until| now < until)
+        self.last_blocker == blocker && self.cooldown_until.is_some_and(|until| now < until)
     }
 
     /// Records a successful promotion over `blocker` and engages progressive backoff only
@@ -485,12 +526,8 @@ unsafe extern "system" fn procedure(
         WM_NCDESTROY => {
             *PRESS.lock().unwrap_or_else(|e| e.into_inner()) = None;
             *TOUCH_PRESS.lock().unwrap_or_else(|e| e.into_inner()) = None;
-            let _ = DESK_HWND.compare_exchange(
-                hwnd.0 as isize,
-                0,
-                Ordering::AcqRel,
-                Ordering::Relaxed,
-            );
+            let _ =
+                DESK_HWND.compare_exchange(hwnd.0 as isize, 0, Ordering::AcqRel, Ordering::Relaxed);
             CLICK_THROUGH.store(false, Ordering::Relaxed);
             if let Ok(mut g) = TOPMOST_GUARD.lock() {
                 g.reset();
@@ -617,7 +654,9 @@ pub fn place_anchored(
             } else if let Some((cx, cy, cw, ch)) = current {
                 work_area(cx + cw / 2, cy + ch / 2)
             } else {
-                monitor_work(unsafe { MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY) })
+                monitor_work(unsafe {
+                    MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY)
+                })
             }
         } else if let Some((cx, cy, cw, ch)) = current {
             work_area(cx + cw / 2, cy + ch / 2)
@@ -1041,28 +1080,28 @@ unsafe fn find_overlapping_blocker_above(hwnd: HWND) -> Option<HWND> {
                             &cls[..n],
                             &[
                                 b"AlcorDCompPopupClass",
-                            b"AlcorMediaFlyoutPopup",
-                            b"AlcorMediaTaskbarWidget",
-                            b"AlcorTaskbarMonitor",
-                            b"AlcorWindowPickerOverlay",
-                            b"Shell_TrayWnd",
-                            b"Shell_SecondaryTrayWnd",
-                            b"#32768",
-                            b"tooltips_class32",
-                            b"XamlExplorerHostIslandWindow",
-                            b"NativeHWNDHost",
-                            b"Windows.UI.Core.CoreWindow",
-                            b"ControlCenterWindow",
-                            b"Shell_InputSwitchTopLevelWindow",
-                            b"TopLevelWindowForOverflowXamlIsland",
-                            b"NotifyIconOverflowWindow",
-                            b"TaskListThumbnailWnd",
-                            b"EdgeUiInputTopWndClass",
-                            b"ForegroundStaging",
-                            b"IME",
-                            b"MSCTFIME UI",
-                        ],
-                    );
+                                b"AlcorMediaFlyoutPopup",
+                                b"AlcorMediaTaskbarWidget",
+                                b"AlcorTaskbarMonitor",
+                                b"AlcorWindowPickerOverlay",
+                                b"Shell_TrayWnd",
+                                b"Shell_SecondaryTrayWnd",
+                                b"#32768",
+                                b"tooltips_class32",
+                                b"XamlExplorerHostIslandWindow",
+                                b"NativeHWNDHost",
+                                b"Windows.UI.Core.CoreWindow",
+                                b"ControlCenterWindow",
+                                b"Shell_InputSwitchTopLevelWindow",
+                                b"TopLevelWindowForOverflowXamlIsland",
+                                b"NotifyIconOverflowWindow",
+                                b"TaskListThumbnailWnd",
+                                b"EdgeUiInputTopWndClass",
+                                b"ForegroundStaging",
+                                b"IME",
+                                b"MSCTFIME UI",
+                            ],
+                        );
                     if !exempt_transient {
                         let raw = prev.0 as isize;
                         let skip = TOPMOST_GUARD.lock().is_ok_and(|g| {
@@ -1125,6 +1164,14 @@ pub(crate) fn reassert_topmost(window: super::WindowHandle, topmost: bool) {
     // promotions haven't applied yet, and the 1s owner-thread pass will verify any persistent blocker.
     if !cross_thread && let Some(blocker_hwnd) = blocker {
         unsafe { verify_post_promote(hwnd, blocker_hwnd) };
+    }
+}
+
+/// Clears cached unbeatable/ping-pong cooldowns (called on wake, session unlock, and
+/// display/mode changes so Desktop Monitor immediately re-promotes over games).
+pub(crate) fn reset_topmost_guard() {
+    if let Ok(mut g) = TOPMOST_GUARD.lock() {
+        g.reset();
     }
 }
 
@@ -1228,10 +1275,19 @@ mod tests {
         assert_eq!(x, 12);
         assert_eq!(y + 140, WORK.bottom - 12);
         // Switching back to tall narrow restores exact original pixel coordinates.
-        assert_eq!(place_from_anchor(bl, 240, 500, WORK), (12, WORK.bottom - 12 - 500));
+        assert_eq!(
+            place_from_anchor(bl, 240, 500, WORK),
+            (12, WORK.bottom - 12 - 500)
+        );
 
         // Bottom-right: tall narrow -> short wide stays pinned 16px from bottom & right!
-        let br = compute_anchor(WORK.right - 16 - 240, WORK.bottom - 16 - 500, 240, 500, WORK);
+        let br = compute_anchor(
+            WORK.right - 16 - 240,
+            WORK.bottom - 16 - 500,
+            240,
+            500,
+            WORK,
+        );
         assert!(br.right && br.bottom && br.margin_x == 16 && br.margin_y == 16);
         let (x, y) = place_from_anchor(br, 720, 140, WORK);
         assert_eq!(x + 720, WORK.right - 16);
@@ -1244,7 +1300,10 @@ mod tests {
 
         let tr = compute_anchor(WORK.right - 20 - 240, 18, 240, 500, WORK);
         assert!(tr.right && !tr.bottom);
-        assert_eq!(place_from_anchor(tr, 720, 140, WORK), (WORK.right - 20 - 720, 18));
+        assert_eq!(
+            place_from_anchor(tr, 720, 140, WORK),
+            (WORK.right - 20 - 720, 18)
+        );
     }
 
     #[test]
@@ -1255,12 +1314,20 @@ mod tests {
         let mut guard = TopmostGuard::new();
         let t0 = Instant::now();
 
-        // Higher-band window that refuses to go behind us is cached immediately and pruned on close.
-        assert!(!guard.is_unbeatable(0x1001));
-        guard.mark_unbeatable(0x1001);
-        assert!(guard.is_unbeatable(0x1001));
+        // A single transient promotion failure (e.g. fullscreen mode transition / wake)
+        // must NOT suppress topmost; 2 consecutive failures enter a 15 s temporary cooldown
+        // and expire automatically (or immediately on prune/reset).
+        assert!(!guard.is_unbeatable_at(0x1001, t0));
+        guard.mark_unbeatable_at(0x1001, t0);
+        assert!(!guard.is_unbeatable_at(0x1001, t0 + Duration::from_secs(1)));
+        guard.mark_unbeatable_at(0x1001, t0 + Duration::from_secs(1));
+        assert!(guard.is_unbeatable_at(0x1001, t0 + Duration::from_secs(2)));
+        assert!(!guard.is_unbeatable_at(0x1001, t0 + Duration::from_secs(17)));
+        guard.mark_unbeatable_at(0x1001, t0 + Duration::from_secs(20));
+        guard.mark_unbeatable_at(0x1001, t0 + Duration::from_secs(21));
+        assert!(guard.is_unbeatable_at(0x1001, t0 + Duration::from_secs(22)));
         guard.prune_unbeatable(|h| h != 0x1001);
-        assert!(!guard.is_unbeatable(0x1001));
+        assert!(!guard.is_unbeatable_at(0x1001, t0 + Duration::from_secs(22)));
 
         // 1st and 2nd promotions against the same external HWND do NOT enter cooldown.
         guard.record_success(0x2002, t0);

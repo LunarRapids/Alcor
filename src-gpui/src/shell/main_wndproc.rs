@@ -713,9 +713,9 @@ pub(super) unsafe extern "system" fn procedure(
                     }
                 }
                 WTS_SESSION_UNLOCK => {
-                    // Wake sampler (from 600s lock-screen sleep), game automation, and media widget immediately.
+                    // Wake sampler (from 600s lock-screen sleep), game automation, Replay, and media widget immediately.
                     app.app().sampler.send(Control::Refresh);
-                    super::alcor_runtime::on_session_unlock();
+                    super::alcor_runtime::on_session_unlock(app);
                     if let Some(monitor) = RUNTIME.taskbar.lock().unwrap().as_ref() {
                         monitor.power_changed();
                     }
@@ -729,8 +729,7 @@ pub(super) unsafe extern "system" fn procedure(
                 _ => {}
             }
         }
-        if message == 0x0320
-            || (message == WM_SETTINGCHANGE && is_theme_setting_change(l))
+        if message == 0x0320 || (message == WM_SETTINGCHANGE && is_theme_setting_change(l))
         /* WM_DWMCOLORIZATIONCOLORCHANGED */
         {
             sync_system_theme(app);

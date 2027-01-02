@@ -216,7 +216,7 @@ fn acquire_with_timeout(
                     WPARAM(0),
                     LPARAM((&packet as *const COPYDATASTRUCT) as isize),
                     SMTO_ABORTIFHUNG | SMTO_BLOCK | SMTO_ERRORONEXIT,
-                    250,
+                    2000,
                     Some(&mut reply),
                 )
             };

@@ -6,9 +6,7 @@ use super::errors::TaskmgrError;
 use super::registry;
 use super::state::{self, Journal, Observation, Phase, Result, Store};
 use super::status::{held_by_other, whole};
-use super::{
-    Assets, INTERFACE, LAUNCHER, RECOVER, RECOVERY_TEXT, is_interface_name, replacement,
-};
+use super::{Assets, INTERFACE, LAUNCHER, RECOVER, RECOVERY_TEXT, is_interface_name, replacement};
 use crate::util;
 
 /// The service installer already holds install.lock when calling this.
@@ -101,6 +99,12 @@ impl Files for Folder<'_> {
 /// already up to date, or not elevated.
 pub fn follow_upgrade_in_place() -> bool {
     if cfg!(debug_assertions) || !alcor_core::privilege::is_elevated() || ASSETS.get().is_none() {
+        return false;
+    }
+    if std::env::current_exe()
+        .ok()
+        .is_some_and(|exe| super::is_interface_copy(&exe))
+    {
         return false;
     }
     let Ok(dir) = crate::layout::root() else {

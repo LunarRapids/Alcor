@@ -273,6 +273,16 @@ pub fn run() -> anyhow::Result<()> {
         alcor_core::privilege::raise_self_priority();
         if elevated {
             alcor_core::privilege::enable_debug_privilege();
+            // Keep C:\Program Files\Alcor Privileged\alcor-taskmgr-ui.exe synced with
+            // this build automatically after portable/in-place updates when elevated.
+            let _ = std::thread::Builder::new()
+                .name("alcor-taskmgr-follow".into())
+                .spawn(|| {
+                    alcor_core::qos::apply_background_eco_qos();
+                    if alcor_service::taskmgr::follow_upgrade_in_place() {
+                        log::info!("task manager replacement interface copy synced in place");
+                    }
+                });
         }
     }
     let local_data = paths.app_local_data_dir()?;

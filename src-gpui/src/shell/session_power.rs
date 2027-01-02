@@ -108,6 +108,37 @@ fn screen(l: LPARAM) -> Option<u8> {
     Some(state as u8 + 1)
 }
 
+/// Recovers from stale `DISPLAY_OFF` / `POWER` flags when explicit interactive
+/// user activity proves the desktop is awake (e.g. session unlock, Task Manager
+/// replacement activation, or non-locked lid open). Returns `Some(false)` if
+/// standby sampling was unpaused.
+pub(crate) fn wake_for_user_activation() -> Option<bool> {
+    POWER.store(0, Relaxed);
+    if DISPLAY.load(Relaxed) == DISPLAY_OFF {
+        DISPLAY.store(2, Relaxed);
+    }
+    alcor_core::qos::set_display_on(true);
+    if LOCK.load(Relaxed) == LOCKED && read_session().0 != LOCKED {
+        LOCK.store(UNLOCKED, Relaxed);
+        alcor_core::qos::set_session_locked(false);
+    }
+    sync()
+}
+
+/// Promotes `DISPLAY` from `DISPLAY_OFF` when the laptop lid opens and the
+/// session is not locked/suspended, guarding against Modern Standby sequences
+/// where `GUID_CONSOLE_DISPLAY_STATE(1)` is omitted or reordered.
+pub(crate) fn on_lid_opened() -> Option<bool> {
+    if POWER.load(Relaxed) != 0 || LOCK.load(Relaxed) == LOCKED {
+        return None;
+    }
+    if DISPLAY.load(Relaxed) == DISPLAY_OFF {
+        DISPLAY.store(2, Relaxed);
+    }
+    alcor_core::qos::set_display_on(true);
+    sync()
+}
+
 /// Processes session/power messages on the main window.
 /// Returns `Some(true)` when sampling just entered standby, `Some(false)` when
 /// it just resumed from standby, or `None` when standby state did not change.
@@ -120,6 +151,11 @@ pub(crate) fn message(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> Option<bool
         (WM_WTSSESSION_CHANGE, WTS_SESSION_UNLOCK) => {
             LOCK.store(UNLOCKED, Relaxed);
             alcor_core::qos::set_session_locked(false);
+            POWER.store(0, Relaxed);
+            if DISPLAY.load(Relaxed) == DISPLAY_OFF {
+                DISPLAY.store(2, Relaxed);
+            }
+            alcor_core::qos::set_display_on(true);
         }
         (WM_WTSSESSION_CHANGE, WTS_CONSOLE_CONNECT) => {
             SESSION.store(1, Relaxed);
@@ -147,13 +183,26 @@ pub(crate) fn message(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> Option<bool
         (WM_POWERBROADCAST, PBT_APMRESUMEAUTOMATIC | PBT_APMRESUMESUSPEND) => {
             POWER.store(0, Relaxed);
         }
-        // An activated window is on screen: recover if an unlock broadcast was missed.
-        (WM_ACTIVATE, state) if state & 0xffff != WA_INACTIVE && LOCK.load(Relaxed) == LOCKED => {
-            if read_session().0 == LOCKED {
-                return None;
+        // An activated window is on screen: recover if an unlock or display-on broadcast was missed.
+        (WM_ACTIVATE, state)
+            if state & 0xffff != WA_INACTIVE
+                && (LOCK.load(Relaxed) == LOCKED
+                    || DISPLAY.load(Relaxed) == DISPLAY_OFF
+                    || POWER.load(Relaxed) != 0
+                    || !alcor_core::qos::is_display_on()) =>
+        {
+            if LOCK.load(Relaxed) == LOCKED {
+                if read_session().0 == LOCKED {
+                    return None;
+                }
+                LOCK.store(UNLOCKED, Relaxed);
+                alcor_core::qos::set_session_locked(false);
             }
-            LOCK.store(UNLOCKED, Relaxed);
-            alcor_core::qos::set_session_locked(false);
+            POWER.store(0, Relaxed);
+            if DISPLAY.load(Relaxed) == DISPLAY_OFF {
+                DISPLAY.store(2, Relaxed);
+            }
+            alcor_core::qos::set_display_on(true);
         }
         (WM_NCDESTROY, _) => {
             if SESSION_EVENTS.swap(false, Relaxed) {
@@ -215,7 +264,10 @@ fn read_session() -> (u8, u8) {
             };
             let session = if level.SessionState == WTSDisconnected {
                 3
-            } else if level.WinStationName.starts_with(&[b'R' as u16, b'D' as u16, b'P' as u16]) {
+            } else if level
+                .WinStationName
+                .starts_with(&[b'R' as u16, b'D' as u16, b'P' as u16])
+            {
                 REMOTE
             } else {
                 1
@@ -268,5 +320,54 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn lid_open_and_user_activation_heal_stale_display_off_without_bypassing_lock() {
+        use std::sync::atomic::Ordering::Relaxed;
+
+        let saved_lock = super::LOCK.load(Relaxed);
+        let saved_display = super::DISPLAY.load(Relaxed);
+        let saved_power = super::POWER.load(Relaxed);
+        let saved_session = super::SESSION.load(Relaxed);
+        let saved_qos_display = alcor_core::qos::is_display_on();
+        let saved_qos_locked = alcor_core::qos::is_session_locked();
+
+        // While locked, opening the lid must keep DISPLAY_OFF and qos display off so
+        // Secure Desktop does not wake desktop/replay early.
+        super::LOCK.store(super::LOCKED, Relaxed);
+        super::DISPLAY.store(super::DISPLAY_OFF, Relaxed);
+        super::POWER.store(0, Relaxed);
+        super::SESSION.store(1, Relaxed);
+        alcor_core::qos::set_display_on(false);
+        alcor_core::qos::set_session_locked(true);
+        assert_eq!(super::on_lid_opened(), None);
+        assert_eq!(super::DISPLAY.load(Relaxed), super::DISPLAY_OFF);
+        assert!(!alcor_core::qos::is_display_on());
+
+        // While unlocked and not suspended, lid open self-heals stale DISPLAY_OFF.
+        super::LOCK.store(super::UNLOCKED, Relaxed);
+        alcor_core::qos::set_session_locked(false);
+        let _ = super::on_lid_opened();
+        assert_eq!(super::DISPLAY.load(Relaxed), 2);
+        assert!(alcor_core::qos::is_display_on());
+
+        // Explicit user activation self-heals both stale POWER and DISPLAY_OFF.
+        super::POWER.store(1, Relaxed);
+        super::DISPLAY.store(super::DISPLAY_OFF, Relaxed);
+        alcor_core::qos::set_display_on(false);
+        let _ = super::wake_for_user_activation();
+        assert_eq!(super::POWER.load(Relaxed), 0);
+        assert_eq!(super::DISPLAY.load(Relaxed), 2);
+        assert!(alcor_core::qos::is_display_on());
+
+        // Restore global atomics.
+        super::LOCK.store(saved_lock, Relaxed);
+        super::DISPLAY.store(saved_display, Relaxed);
+        super::POWER.store(saved_power, Relaxed);
+        super::SESSION.store(saved_session, Relaxed);
+        alcor_core::qos::set_display_on(saved_qos_display);
+        alcor_core::qos::set_session_locked(saved_qos_locked);
+        let _ = super::sync();
     }
 }

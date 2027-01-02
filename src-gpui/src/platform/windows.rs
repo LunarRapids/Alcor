@@ -78,8 +78,17 @@ pub(crate) fn attach_window(host: &Host, options: &Options, window: &mut Window,
         }
         alcor_service::admin::acknowledge(&args);
         if alcor_service::taskmgr::ready::queue(&args) {
+            // Ensure stale standby/desktop_unseen flags from Modern Standby lid wake never
+            // stall GPUI's event loop before the 10 s Task Manager replacement handshake.
+            if let Some(false) = crate::shell::session_power::wake_for_user_activation() {
+                log::info!("sampler: standby=false");
+            }
+            app.app().sampler.send(Control::Refresh);
             app.emit(HostEvent::TaskManagerReady);
         } else if !args.iter().any(|arg| arg == "--hidden") {
+            if let Some(false) = crate::shell::session_power::wake_for_user_activation() {
+                log::info!("sampler: standby=false");
+            }
             crate::shell::show_main(app);
         }
     }) {

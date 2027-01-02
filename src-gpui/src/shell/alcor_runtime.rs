@@ -1783,6 +1783,11 @@ pub fn on_display_change(app: &Host) {
                 }
             };
             if !switched_primary {
+                // Display mode / resolution / wake changes on the same primary monitor:
+                // reset Desktop Monitor topmost cooldowns and re-check game automation.
+                super::desk::reset_topmost_guard();
+                super::desk::reassert_topmost_current();
+                notify_game_auto();
                 // Also handle Scheme 1 unplug of an explicitly selected fixed device even when
                 // Windows' primary display itself did not change.
                 let target_mon = app_c.settings().get().alcor.replay.target_monitor;
@@ -1916,6 +1921,51 @@ pub(super) fn sync_hotkeys_on_main_thread(main_hwnd: HWND, app: &Host, notify_co
     if SHUTTING_DOWN.load(Ordering::Acquire) {
         return;
     }
+    let alcor = app.settings().get().alcor;
+    let main_ll = super::hotkey::active_ll_hotkey(app);
+    let snapshot: (Vec<String>, bool, Option<(i32, u32, u16)>) = (
+        vec![
+            alcor.replay.record_hotkey_toggle.trim().to_owned(),
+            alcor.replay.record_hotkey_pause.trim().to_owned(),
+            alcor.replay.mic_mute_hotkey.trim().to_owned(),
+            alcor.replay.hotkey_toggle.trim().to_owned(),
+            alcor.replay.hotkey_save.trim().to_owned(),
+            alcor.gamebar_hotkey.trim().to_owned(),
+            if alcor.screenshot.enabled {
+                alcor.screenshot.hotkey.trim().to_owned()
+            } else {
+                String::new()
+            },
+            alcor.desktop_preset_hotkey.trim().to_owned(),
+            alcor.desktop_style_cycle_hotkey.trim().to_owned(),
+            if alcor.stutter_trace.enabled {
+                alcor.stutter_trace.mark_stutter_hotkey.trim().to_owned()
+            } else {
+                String::new()
+            },
+            if alcor.stutter_trace.enabled
+                && alcor.game_features_enabled
+                && alcor.stutter_trace.game_stutter_enabled
+            {
+                alcor.stutter_trace.mark_game_start_hotkey.trim().to_owned()
+            } else {
+                String::new()
+            },
+        ],
+        alcor.lock_keys.enabled,
+        main_ll,
+    );
+    static LAST_HOTKEY_SNAPSHOT: Mutex<Option<(Vec<String>, bool, Option<(i32, u32, u16)>)>> =
+        Mutex::new(None);
+    if !notify_conflict
+        && let Ok(guard) = LAST_HOTKEY_SNAPSHOT.lock()
+        && guard.as_ref() == Some(&snapshot)
+    {
+        return;
+    }
+    if let Ok(mut guard) = LAST_HOTKEY_SNAPSHOT.lock() {
+        *guard = Some(snapshot);
+    }
     // Unregister every Alcor hotkey first so swapping two bindings (e.g. A <-> B)
     // never triggers a false ERROR_HOTKEY_ALREADY_REGISTERED against our own HWND.
     unsafe {
@@ -1923,7 +1973,6 @@ pub(super) fn sync_hotkeys_on_main_thread(main_hwnd: HWND, app: &Host, notify_co
             let _ = UnregisterHotKey(Some(main_hwnd), id);
         }
     }
-    let alcor = app.settings().get().alcor;
     let mut ll_list = Vec::new();
     let mut conflict_mask: u16 = 0;
     let mut reg = |id: i32, combo: &str, name: &str| {
@@ -2604,9 +2653,25 @@ pub fn toggle_gamebar(app: &Host) {
     }
 }
 
-/// Notifies background Alcor workers (game automation + taskbar media widget) on session unlock.
-pub fn on_session_unlock() {
+/// Notifies background Alcor workers (game automation, Replay, RTSS, Desktop Monitor,
+/// and taskbar media widget) on session unlock.
+pub fn on_session_unlock(app: &Host) {
+    // Self-heal display_on in case Modern Standby omitted or reordered GUID_CONSOLE_DISPLAY_STATE(1).
+    alcor_core::qos::set_display_on(true);
+    super::desk::reset_topmost_guard();
+    super::desk::reassert_topmost_current();
+    alcor_rtss::sync_lifecycle(
+        &effective_rtss_for_game_gate(&app.settings().get().alcor),
+        true,
+        false,
+    );
+    try_resume_replay_after_power(app);
     notify_game_auto();
+    if GAME_AUTO_OPEN_DESK_ACTIVE.load(Ordering::Acquire)
+        || runtime_desk_preset_override().is_some()
+    {
+        app.emit(crate::native_runtime::HostEvent::AlcorSettingsChanged);
+    }
     if let Some(st) = STATE.get() {
         st.media_widget.notify_media_changed();
     }
@@ -3033,7 +3098,13 @@ fn suspend_replay_for_power(app: &Host) {
 }
 
 fn try_resume_replay_after_power(app: &Host) {
-    if SHUTTING_DOWN.load(Ordering::Acquire) || !alcor_core::qos::is_display_on() {
+    // Never resume DXGI Desktop Duplication while the display is off OR while the
+    // Windows Lock Screen (Secure Desktop) is active; keep `REPLAY_SUSPENDED_BY_POWER`
+    // armed so `on_session_unlock()` resumes cleanly once the desktop is interactive.
+    if SHUTTING_DOWN.load(Ordering::Acquire)
+        || !alcor_core::qos::is_display_on()
+        || alcor_core::qos::is_session_locked()
+    {
         return;
     }
     if !REPLAY_SUSPENDED_BY_POWER.swap(false, Ordering::AcqRel) {
@@ -3061,9 +3132,13 @@ fn try_resume_replay_after_power(app: &Host) {
             std::thread::sleep(std::time::Duration::from_millis(650));
             if SHUTTING_DOWN.load(Ordering::Acquire)
                 || POWER_RESUME_GEN.load(Ordering::Acquire) != generation
-                || !alcor_core::qos::is_display_on()
                 || is_replay_active()
             {
+                return;
+            }
+            if !alcor_core::qos::is_display_on() || alcor_core::qos::is_session_locked() {
+                // Re-arm so unlock or display wake resumes Instant Replay once desktop is visible.
+                REPLAY_SUSPENDED_BY_POWER.store(true, Ordering::Release);
                 return;
             }
             let alcor_cfg = app_c.settings().get().alcor;
@@ -3176,6 +3251,8 @@ pub fn handle_power_broadcast_event(app: &Host, event: u32, lparam: isize) {
         }
         PBT_APMRESUMESUSPEND => {
             alcor_core::qos::set_display_on(true);
+            super::desk::reset_topmost_guard();
+            super::desk::reassert_topmost_current();
             let now_ac = alcor_core::qos::refresh_ac_power_status();
             let prev_ac = LAST_EFFECTIVE_AC.swap(now_ac, Ordering::AcqRel);
             if prev_ac != now_ac {
@@ -3193,6 +3270,11 @@ pub fn handle_power_broadcast_event(app: &Host, event: u32, lparam: isize) {
             }
             try_resume_replay_after_power(app);
             notify_game_auto();
+            if GAME_AUTO_OPEN_DESK_ACTIVE.load(Ordering::Acquire)
+                || runtime_desk_preset_override().is_some()
+            {
+                app.emit(crate::native_runtime::HostEvent::AlcorSettingsChanged);
+            }
         }
         PBT_POWERSETTINGCHANGE => {
             if lparam == 0 {
@@ -3205,6 +3287,15 @@ pub fn handle_power_broadcast_event(app: &Host, event: u32, lparam: isize) {
                     // 0 = lid closed, 1 = lid open
                     let closed = state == 0;
                     LID_CLOSED.store(closed, Ordering::Release);
+                    if !closed {
+                        // On Modern Standby laptops where `GUID_CONSOLE_DISPLAY_STATE(1)` is
+                        // reordered or omitted on lid open, recover `display_on` when unlocked.
+                        if let Some(false) = super::session_power::on_lid_opened() {
+                            log::info!("sampler: standby=false");
+                        }
+                        super::desk::reset_topmost_guard();
+                        super::desk::reassert_topmost_current();
+                    }
                     let display_on = alcor_core::qos::is_display_on();
                     // Only suspend on lid close when displays are actually off (respect docked clamshell mode).
                     if closed && !display_on {
@@ -3213,6 +3304,11 @@ pub fn handle_power_broadcast_event(app: &Host, event: u32, lparam: isize) {
                         app.app().sampler.send(crate::sampler::Control::Refresh);
                         try_resume_replay_after_power(app);
                         notify_game_auto();
+                        if GAME_AUTO_OPEN_DESK_ACTIVE.load(Ordering::Acquire)
+                            || runtime_desk_preset_override().is_some()
+                        {
+                            app.emit(crate::native_runtime::HostEvent::AlcorSettingsChanged);
+                        }
                     }
                     alcor_rtss::sync_lifecycle(
                         &effective_rtss_for_game_gate(&app.settings().get().alcor),
@@ -3232,6 +3328,8 @@ pub fn handle_power_broadcast_event(app: &Host, event: u32, lparam: isize) {
                         suspend_replay_for_power(app);
                     } else {
                         if !was_on {
+                            super::desk::reset_topmost_guard();
+                            super::desk::reassert_topmost_current();
                             app.app().sampler.send(crate::sampler::Control::Refresh);
                             if let Some(st) = STATE.get() {
                                 st.media_widget.notify_media_changed();
