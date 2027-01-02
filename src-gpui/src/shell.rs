@@ -45,7 +45,7 @@ use windows::{
 use crate::{
     native_runtime::{Host, HostEvent},
     sampler::{Control, WindowState},
-    settings::{Metric, Settings, TaskbarMonitor, Theme, Thresholds, ValueFormat},
+    settings::{Settings, TaskbarMonitor, Theme, Thresholds, ValueFormat},
 };
 
 use crate::tray_anchor;
@@ -60,7 +60,6 @@ pub use gdi_icon::{taskbar_color, taskbar_gaps, taskbar_preview};
 pub use main_wndproc::{mark_right_press, right_press, sample_anchor, tray_hover};
 pub(crate) use taskbar::{Adjust as TaskbarAdjust, Adjusted as TaskbarAdjusted};
 pub(crate) use taskbar_draw::default_family as taskbar_default_family;
-pub(crate) use taskbar_draw::text_image;
 pub(crate) use tray_anchor::Anchor;
 
 use foreground::unhook_foreground;
@@ -449,12 +448,14 @@ pub fn build_tray(app: &Host) -> anyhow::Result<()> {
     };
     alcor_core::qos::set_tray_live_readings(tray_needs_live);
     apply_thresholds_enabled(settings.alcor.thresholds_enabled);
+    TRAY_STATUS_DOT_ENABLED.store(settings.alcor.tray_status_dot, Ordering::Release);
     let initial = tray::Update {
         title: app_title(),
         hidden: settings.tray_icon == crate::settings::TrayIcon::Hidden,
         look: settings.tray_icon,
         tip: !settings.tray_card,
         light: taskbar_light(),
+        badge: desired_tray_badge(),
         ..Default::default()
     };
     let worker =
@@ -471,7 +472,7 @@ pub fn build_tray(app: &Host) -> anyhow::Result<()> {
         settings.tray_metric,
         !settings.tray_card,
     );
-    worker.badge(RUNTIME.update.lock().unwrap().is_some() || alcor_runtime::is_replay_active());
+    worker.badge(desired_tray_badge());
     *slot = Some(Arc::new(worker));
     drop(slot);
     alcor_runtime::init(app, HWND(hwnd as _));
@@ -884,11 +885,11 @@ pub fn apply_tray(settings: &Settings) {
     };
     let prev = alcor_core::qos::tray_live_readings();
     alcor_core::qos::set_tray_live_readings(tray_needs_live);
-    if !prev
-        && tray_needs_live
-        && let Some(app) = RUNTIME.host.get()
-    {
-        app.app().sampler.send(crate::sampler::Control::Refresh);
+    if let Some(app) = RUNTIME.host.get() {
+        alcor_runtime::sync_monitor_hardware_mask_from_settings(settings, &app.app().sampler);
+        if !prev && tray_needs_live {
+            app.app().sampler.send(crate::sampler::Control::Refresh);
+        }
     }
     if let Some(worker) = RUNTIME.tray.lock().unwrap().clone() {
         worker.style(
@@ -937,15 +938,39 @@ pub fn notify_update(title: &str, text: &str) {
     }
 }
 
+/// Whether the priority-ordered top-right tray status dot is enabled.
+static TRAY_STATUS_DOT_ENABLED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(true);
+
+pub fn apply_tray_status_dot(enabled: bool) {
+    TRAY_STATUS_DOT_ENABLED.store(enabled, Ordering::Release);
+    sync_tray_badge();
+}
+
+pub(super) fn desired_tray_badge() -> tray_icon::TrayBadge {
+    if !TRAY_STATUS_DOT_ENABLED.load(Ordering::Acquire) {
+        return tray_icon::TrayBadge::None;
+    }
+    if alcor_runtime::is_recording() {
+        tray_icon::TrayBadge::Recording
+    } else if alcor_runtime::is_replay_active() {
+        tray_icon::TrayBadge::Replay
+    } else if RUNTIME.update.lock().unwrap().is_some() {
+        tray_icon::TrayBadge::Update
+    } else {
+        tray_icon::TrayBadge::None
+    }
+}
+
 pub fn set_tray_update(_app: &Host, version: Option<&str>) {
     *RUNTIME.update.lock().unwrap() = version.map(str::to_owned);
     sync_tray_badge();
 }
 
 pub fn sync_tray_badge() {
-    let show = RUNTIME.update.lock().unwrap().is_some() || alcor_runtime::is_replay_active();
+    let badge = desired_tray_badge();
     if let Some(worker) = RUNTIME.tray.lock().unwrap().clone() {
-        worker.badge(show);
+        worker.badge(badge);
     }
 }
 

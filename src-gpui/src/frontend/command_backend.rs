@@ -56,6 +56,8 @@ impl CommandBackend for LiveCommandBackend {
                 | AppCommand::AlcorPickRtssExe
                 | AppCommand::AlcorExportDeskPreset { .. }
                 | AppCommand::AlcorImportDeskPreset { .. }
+                | AppCommand::AlcorExportMonitorPreset { .. }
+                | AppCommand::AlcorPickMonitorPresetFile
                 | AppCommand::AlcorExportFullConfig
                 | AppCommand::AlcorImportFullConfig
                 | AppCommand::AlcorExportFaultZip { .. }

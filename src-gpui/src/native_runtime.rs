@@ -64,17 +64,10 @@ pub(crate) fn portable_root_registry(write: Option<&std::path::Path>) -> Option<
         if ok {
             let mut wide: Vec<u16> = dir.to_string_lossy().encode_utf16().collect();
             wide.push(0);
-            let bytes = unsafe {
-                std::slice::from_raw_parts(wide.as_ptr() as *const u8, wide.len() * 2)
-            };
+            let bytes =
+                unsafe { std::slice::from_raw_parts(wide.as_ptr() as *const u8, wide.len() * 2) };
             let _ = unsafe {
-                RegSetValueExW(
-                    hkey,
-                    PCWSTR(value_name.as_ptr()),
-                    None,
-                    REG_SZ,
-                    Some(bytes),
-                )
+                RegSetValueExW(hkey, PCWSTR(value_name.as_ptr()), None, REG_SZ, Some(bytes))
             };
             let _ = unsafe { RegCloseKey(hkey) };
         }
@@ -131,7 +124,7 @@ pub(crate) fn resolve_portable_exe(id: &str) -> Option<PathBuf> {
         }
         return Some(exe);
     }
-    if let Some(src) = alcor_service::admin::source(id) {
+    if let Some(src) = alcor_service::admin::source(id).filter(|p| p.is_file()) {
         return Some(src);
     }
     if let Some(root) = portable_root_registry(None) {
@@ -154,12 +147,11 @@ fn installed_exe_from_registry(product: &str) -> Option<PathBuf> {
         RegOpenKeyExW, RegQueryValueExW,
     };
     use windows::core::PCWSTR;
-    let subkey: Vec<u16> = format!(
-        r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{product}"
-    )
-    .encode_utf16()
-    .chain(std::iter::once(0))
-    .collect();
+    let subkey: Vec<u16> =
+        format!(r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{product}")
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
     let mut hkey = HKEY::default();
     if unsafe {
         RegOpenKeyExW(
@@ -317,6 +309,9 @@ pub enum HostEvent {
     Restored(RestoredInfo),
     HotkeyChanged,
     AlcorSettingsChanged,
+    /// Lightweight 1 Hz tick while manual recording is active so only the Components
+    /// page refreshes its elapsed timer without triggering `GetSettings` or monitor sync.
+    RecordProgressTick,
     /// Restores the main window to the Processes page filtered to `name` (used by DC drain alert toast).
     RevealProcessByName(String),
     ShowUpdate,
@@ -371,6 +366,7 @@ impl HostEvent {
             Self::Restored(_) => "alcor-restored",
             Self::HotkeyChanged => "alcor-hotkey-changed",
             Self::AlcorSettingsChanged => "alcor-settings-changed",
+            Self::RecordProgressTick => "alcor-record-progress-tick",
             Self::RevealProcessByName(_) => "alcor-reveal-process",
             Self::ShowUpdate => "alcor-show-update",
             Self::TrayPanel(_) => "alcor-tray-panel",

@@ -506,35 +506,33 @@ unsafe extern "system" fn procedure(
         }
         WM_DISPLAYCHANGE => {
             super::displays::forget();
-            let origin = client_origin(hwnd);
-            if origin.x > -16_000 && origin.y > -16_000 {
-                let mut client = RECT::default();
-                let _ = unsafe { GetClientRect(hwnd, &mut client) };
-                if client.right > 0 && client.bottom > 0 {
-                    let work = work_area(origin.x + client.right / 2, origin.y + client.bottom / 2);
-                    let (x, y) = inside(origin.x, origin.y, client.right, client.bottom, work);
-                    if (x, y) != (origin.x, origin.y) {
-                        move_client(hwnd, x, y);
-                        // Avoid overwriting saved desktop position during temporary fullscreen resolution changes.
-                        if !alcor_core::qos::is_fullscreen_active() {
-                            emit_moved_with_anchor(hwnd);
-                        }
-                    }
-                }
-            }
+            clamp_desk_to_work_area(hwnd);
+        }
+        WM_DPICHANGED => {
+            super::displays::forget();
+            let result = unsafe { DefSubclassProc(hwnd, message, w, l) };
+            clamp_desk_to_work_area(hwnd);
+            return result;
+        }
+        WM_SETTINGCHANGE if w.0 == SPI_SETWORKAREA.0 as usize => {
+            super::displays::forget();
+            clamp_desk_to_work_area(hwnd);
         }
         WM_NCDESTROY => {
             *PRESS.lock().unwrap_or_else(|e| e.into_inner()) = None;
             *TOUCH_PRESS.lock().unwrap_or_else(|e| e.into_inner()) = None;
-            let _ =
-                DESK_HWND.compare_exchange(hwnd.0 as isize, 0, Ordering::AcqRel, Ordering::Relaxed);
-            CLICK_THROUGH.store(false, Ordering::Relaxed);
-            if let Ok(mut g) = TOPMOST_GUARD.lock() {
-                g.reset();
+            if DESK_HWND
+                .compare_exchange(hwnd.0 as isize, 0, Ordering::AcqRel, Ordering::Relaxed)
+                .is_ok()
+            {
+                CLICK_THROUGH.store(false, Ordering::Relaxed);
+                if let Ok(mut g) = TOPMOST_GUARD.lock() {
+                    g.reset();
+                }
+                APPLIED_ALPHA.store(0, Ordering::Relaxed);
+                APPLIED_BACKDROP.store(0, Ordering::Relaxed);
             }
             hover::destroyed(hwnd);
-            APPLIED_ALPHA.store(0, Ordering::Relaxed);
-            APPLIED_BACKDROP.store(0, Ordering::Relaxed);
             let result = unsafe { DefSubclassProc(hwnd, message, w, l) };
             unsafe {
                 let _ = RemoveWindowSubclass(hwnd, Some(procedure), 0x44_534B);
@@ -545,6 +543,43 @@ unsafe extern "system" fn procedure(
         _ => {}
     }
     unsafe { DefSubclassProc(hwnd, message, w, l) }
+}
+
+/// Clears `DESK_HWND` if it still points to `window`, preventing focus hooks
+/// from re-promoting a closing desktop monitor window.
+pub(crate) fn clear_hwnd_if(window: super::WindowHandle) {
+    if DESK_HWND
+        .compare_exchange(window.raw(), 0, Ordering::AcqRel, Ordering::Relaxed)
+        .is_ok()
+    {
+        CLICK_THROUGH.store(false, Ordering::Relaxed);
+        APPLIED_ALPHA.store(0, Ordering::Relaxed);
+        APPLIED_BACKDROP.store(0, Ordering::Relaxed);
+    }
+}
+
+/// Clamps the Desktop Monitor window cleanly inside the nearest display's work
+/// area after display hotplug, DPI changes, or work-area updates so mixed-DPI
+/// transitions never strand the overlay off-screen.
+fn clamp_desk_to_work_area(hwnd: HWND) {
+    let origin = client_origin(hwnd);
+    if origin.x <= -16_000 || origin.y <= -16_000 {
+        return;
+    }
+    let mut client = RECT::default();
+    let _ = unsafe { GetClientRect(hwnd, &mut client) };
+    if client.right <= 0 || client.bottom <= 0 {
+        return;
+    }
+    let work = work_area(origin.x + client.right / 2, origin.y + client.bottom / 2);
+    let (x, y) = inside(origin.x, origin.y, client.right, client.bottom, work);
+    if (x, y) != (origin.x, origin.y) {
+        move_client(hwnd, x, y);
+        // Avoid overwriting saved desktop position during temporary fullscreen resolution changes.
+        if !alcor_core::qos::is_fullscreen_active() {
+            emit_moved_with_anchor(hwnd);
+        }
+    }
 }
 
 /// Moves the window so that its client area's top-left corner is at (x, y).

@@ -624,6 +624,17 @@ pub enum AppCommand {
         default_name: String,
         fallback_name: String,
     },
+    AlcorExportMonitorPreset {
+        desktop: bool,
+        default_name: String,
+    },
+    AlcorPickMonitorPresetFile,
+    AlcorApplyImportedPreset {
+        json: String,
+        custom_name: String,
+        apply_now: bool,
+        default_name: String,
+    },
     AlcorExportFullConfig,
     AlcorImportFullConfig,
     AlcorExportFaultZip {
@@ -1157,6 +1168,9 @@ impl AppCommand {
             Self::AlcorApplyDeskPreset { .. } => "alcor_apply_desk_preset",
             Self::AlcorExportDeskPreset { .. } => "alcor_export_desk_preset",
             Self::AlcorImportDeskPreset { .. } => "alcor_import_desk_preset",
+            Self::AlcorExportMonitorPreset { .. } => "alcor_export_monitor_preset",
+            Self::AlcorPickMonitorPresetFile => "alcor_pick_monitor_preset_file",
+            Self::AlcorApplyImportedPreset { .. } => "alcor_apply_imported_preset",
             Self::AlcorExportFullConfig => "alcor_export_full_config",
             Self::AlcorImportFullConfig => "alcor_import_full_config",
             Self::AlcorExportFaultZip { .. } => "alcor_export_fault_zip",
@@ -1223,8 +1237,7 @@ impl AppCommand {
     pub fn is_main_thread(&self) -> bool {
         matches!(
             self,
-            Self::GetSettings
-                | Self::SetTheme { .. }
+            Self::SetTheme { .. }
                 | Self::SetLanguage { .. }
                 | Self::SetInterval { .. }
                 | Self::SetPaused { .. }

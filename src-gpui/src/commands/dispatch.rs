@@ -238,12 +238,16 @@ pub fn execute(host: &Host, command: AppCommand) -> Result<AppReply, HostActionE
         AppCommand::SetAlcorSettings(alcor) => Ok(AppReply::Settings(
             commands::set_alcor_settings(host, alcor)?,
         )),
-        AppCommand::AlcorToggleReplay => Ok(AppReply::Settings(commands::alcor_toggle_replay(host))),
+        AppCommand::AlcorToggleReplay => {
+            Ok(AppReply::Settings(commands::alcor_toggle_replay(host)))
+        }
         AppCommand::AlcorSaveReplay => {
             commands::alcor_save_replay(host);
             Ok(AppReply::Unit)
         }
-        AppCommand::AlcorToggleRecord => Ok(AppReply::Settings(commands::alcor_toggle_record(host))),
+        AppCommand::AlcorToggleRecord => {
+            Ok(AppReply::Settings(commands::alcor_toggle_record(host)))
+        }
         AppCommand::AlcorToggleRecordPause => {
             commands::alcor_toggle_record_pause(host);
             Ok(AppReply::Unit)
@@ -283,6 +287,28 @@ pub fn execute(host: &Host, command: AppCommand) -> Result<AppReply, HostActionE
             host,
             &default_name,
             &fallback_name,
+        )?)),
+        AppCommand::AlcorExportMonitorPreset {
+            desktop,
+            default_name,
+        } => {
+            commands::alcor_export_monitor_preset(host, desktop, &default_name)?;
+            Ok(AppReply::Unit)
+        }
+        AppCommand::AlcorPickMonitorPresetFile => Ok(AppReply::OptionalText(
+            commands::alcor_pick_monitor_preset_file(host)?,
+        )),
+        AppCommand::AlcorApplyImportedPreset {
+            json,
+            custom_name,
+            apply_now,
+            default_name,
+        } => Ok(AppReply::Settings(commands::alcor_apply_imported_preset(
+            host,
+            &json,
+            &custom_name,
+            apply_now,
+            &default_name,
         )?)),
         AppCommand::AlcorExportFullConfig => {
             commands::alcor_export_full_config(host)?;

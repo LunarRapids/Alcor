@@ -655,6 +655,7 @@ pub(in crate::frontend) struct DeskDesignerState {
     save_as_input: Option<Entity<InputState>>,
     save_as_error: Option<String>,
     editing_preset_name: String,
+    active_preset_id: String,
     canvas_scroll: ScrollHandle,
     palette_scroll: ScrollHandle,
     strip_preview_scroll: ScrollHandle,
@@ -692,6 +693,7 @@ impl DeskDesignerState {
         draft_rtss_api: bool,
         draft_fps_order: Vec<String>,
         editing_preset_name: String,
+        active_preset_id: String,
         rtss_live: bool,
         gpu_keys: Vec<String>,
         main_gpu_key: String,
@@ -873,6 +875,7 @@ impl DeskDesignerState {
             save_as_input: None,
             save_as_error: None,
             editing_preset_name,
+            active_preset_id,
             canvas_scroll: ScrollHandle::new(),
             palette_scroll: ScrollHandle::new(),
             strip_preview_scroll: ScrollHandle::new(),
@@ -1574,13 +1577,19 @@ impl Desktop {
     pub(in crate::frontend) fn ensure_desk_designer_open(&mut self, cx: &mut Context<Self>) {
         let a = &self.held.settings.alcor;
         let show_fps = a.game_features_enabled;
+        let cur_preset_id = if a.desktop_minimal_mode {
+            a.desktop_minimal_active_preset_id.as_str()
+        } else {
+            a.desktop_active_preset_id.as_str()
+        };
         let needs_init = match self.monitors.desk_designer.as_ref() {
             None => true,
             Some(ds) => {
                 !ds.is_dirty()
                     && (ds.minimal_mode != a.desktop_minimal_mode
                         || ds.minimal_form != a.desktop_minimal_form
-                        || ds.show_fps_modules != show_fps)
+                        || ds.show_fps_modules != show_fps
+                        || ds.active_preset_id != cur_preset_id)
             }
         };
         if needs_init {
@@ -1627,6 +1636,11 @@ impl Desktop {
                 })
                 .unwrap_or(default_name)
         };
+        let active_preset_id = if is_minimal {
+            a.desktop_minimal_active_preset_id.clone()
+        } else {
+            a.desktop_active_preset_id.clone()
+        };
         let gpu_devs = devices(self.snapshot.as_deref(), "gpu");
         let main_gpu = main_gpu_key(self.snapshot.as_deref(), &gpu_devs).unwrap_or_default();
         let gpu_keys: Vec<String> = gpu_devs.into_iter().map(|d| d.key).collect();
@@ -1643,6 +1657,7 @@ impl Desktop {
             a.rtss.show_api,
             a.desktop_fps_order.clone(),
             preset_name,
+            active_preset_id,
             rtss_live,
             gpu_keys,
             main_gpu,
@@ -4082,7 +4097,7 @@ impl Desktop {
         };
 
         let is_dragging = state.drag.is_some();
-        let dirty = state.is_dirty();
+        let _dirty = state.is_dirty();
 
         let mode_switcher: Option<AnyElement> = embedded.then(|| {
             let cur_idx = if !state.minimal_mode {

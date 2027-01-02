@@ -234,21 +234,27 @@ pub fn is_game_auto_open_desk_active() -> bool {
 struct GameDeskOpenState {
     auto_opened_by_game: bool,
     auto_game_pid: Option<u32>,
+    /// Most recent recognized game PID observed while alive, so manually turning
+    /// Desktop Monitor OFF after Alt-Tabbing to Alcor still suppresses auto-reopen
+    /// for that game session.
+    last_seen_game_pid: Option<u32>,
     manual_suppressed_pid: Option<u32>,
 }
 
 static GAME_DESK_OPEN_STATE: Mutex<GameDeskOpenState> = Mutex::new(GameDeskOpenState {
     auto_opened_by_game: false,
     auto_game_pid: None,
+    last_seen_game_pid: None,
     manual_suppressed_pid: None,
 });
 
 impl GameDeskOpenState {
     fn on_manual_toggle(&mut self, now_enabled: bool) {
         if !now_enabled {
-            if self.auto_opened_by_game {
-                self.manual_suppressed_pid = self.auto_game_pid;
-            }
+            self.manual_suppressed_pid = self
+                .auto_game_pid
+                .or(self.last_seen_game_pid)
+                .or(self.manual_suppressed_pid);
             self.auto_opened_by_game = false;
             self.auto_game_pid = None;
         } else {
@@ -268,8 +274,16 @@ impl GameDeskOpenState {
         if !want_auto_open {
             self.auto_opened_by_game = false;
             self.auto_game_pid = None;
+            self.last_seen_game_pid = None;
             self.manual_suppressed_pid = None;
             return false;
+        }
+        if let Some(pid) = fg_pid {
+            self.last_seen_game_pid = Some(pid);
+        } else if let Some(seen) = self.last_seen_game_pid
+            && !is_alive(seen)
+        {
+            self.last_seen_game_pid = None;
         }
         if let Some(sup) = self.manual_suppressed_pid
             && !is_alive(sup)
@@ -1051,6 +1065,7 @@ pub fn init(app: &Host, main_hwnd: HWND) {
     }
 
     sync_hotkeys_on_main_thread(main_hwnd, app, false);
+    super::apply_tray_status_dot(alcor.tray_status_dot);
     sync_monitor_hardware_mask_from_settings(&app.settings().get(), &app.app().sampler);
     super::alcor_telemetry::set_enabled(alcor.telemetry_shm_enabled);
     let display_on = alcor_core::qos::is_display_on();
@@ -1241,6 +1256,15 @@ pub fn sync_monitor_hardware_mask_from_settings(
         for r in &tb.metrics {
             mask |= metric_hw_mask(r.metric);
         }
+    }
+    if matches!(
+        settings.tray_icon,
+        alcor_app::settings::TrayIcon::Load
+            | alcor_app::settings::TrayIcon::Share
+            | alcor_app::settings::TrayIcon::Number
+            | alcor_app::settings::TrayIcon::Runner
+    ) {
+        mask |= metric_hw_mask(settings.tray_metric.metric());
     }
     alcor_core::qos::set_taskbar_monitor_active(tb_active);
 
@@ -1469,6 +1493,7 @@ fn effective_rtss_for_game_gate(alcor: &AlcorSettings) -> alcor_app::settings::A
 
 /// Applies updated `AlcorSettings` to live widgets, power policies, RTSS, and global hotkeys.
 pub fn apply_settings(app: &Host, alcor: &AlcorSettings) {
+    super::apply_tray_status_dot(alcor.tray_status_dot);
     alcor_core::game_detect::set_rules(&alcor.game_rules);
     let prev_ac = LAST_EFFECTIVE_AC.load(Ordering::Acquire);
     apply_power_policy_atomics(alcor);
@@ -3629,8 +3654,9 @@ fn spawn_record_indicator_worker(app: &Host) {
                 );
                 badge_shown = visible;
                 // Refresh UI elapsed timer only when main window is actively shown (not hidden/minimized).
+                // Uses a lightweight tick event so recording never triggers 1 Hz GetSettings / monitor rebuilds.
                 if alcor_core::qos::is_main_window_visible() {
-                    app_c.emit(crate::native_runtime::HostEvent::AlcorSettingsChanged);
+                    app_c.emit(crate::native_runtime::HostEvent::RecordProgressTick);
                 }
                 if let Ok(guard) = lock.lock() {
                     drop(cvar.wait_timeout_while(

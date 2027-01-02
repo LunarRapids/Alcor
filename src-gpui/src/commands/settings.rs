@@ -189,9 +189,14 @@ pub fn set_tray(app: &Host, patch: TrayPatch) -> Result<SettingsView, String> {
 pub fn set_desktop_monitor(app: &Host, patch: DesktopMonitorPatch) -> Result<SettingsView, String> {
     let opacity_changed = patch.opacity.is_some();
     let enabled_changed = patch.enabled;
-    app_commands::set_desktop_monitor(app.settings(), patch)?;
+    // Update game auto-open state BEFORE writing settings to disk so the
+    // background game watcher cannot observe `enabled == false` mid-save and
+    // immediately re-open Desktop Monitor.
     if let Some(enabled) = enabled_changed {
         crate::shell::alcor_runtime::on_manual_desk_toggle(enabled);
+    }
+    app_commands::set_desktop_monitor(app.settings(), patch)?;
+    if enabled_changed.is_some() {
         crate::shell::alcor_runtime::notify_game_auto();
     }
     if opacity_changed {
@@ -713,6 +718,124 @@ pub fn alcor_import_desk_preset(
     let updated_alcor = app.settings().get().alcor;
     crate::shell::alcor_runtime::apply_settings(app, &updated_alcor);
     app.emit(crate::native_runtime::HostEvent::AlcorSettingsChanged);
+    Ok(settings_view(app))
+}
+
+/// Exports the active single Desktop or Taskbar Monitor preset as a portable JSON file.
+pub fn alcor_export_monitor_preset(
+    app: &Host,
+    desktop: bool,
+    default_name: &str,
+) -> Result<(), String> {
+    let settings = app.settings().get();
+    let (name, json) = if desktop {
+        alcor_app::preset_share::export_desktop_preset_json(&settings, default_name)?
+    } else {
+        alcor_app::preset_share::export_taskbar_preset_json(&settings, default_name)?
+    };
+    let clean = alcor_app::settings::sanitize_folder_name(&name);
+    let suggested = if clean.is_empty() {
+        if desktop {
+            "alcor-desktop-preset.json".to_string()
+        } else {
+            "alcor-taskbar-preset.json".to_string()
+        }
+    } else {
+        format!("{clean}.json")
+    };
+    let title = alcor_core::tr!("components.editor.presetShare.exportDialogTitle");
+    let dialog = rfd::FileDialog::new()
+        .set_title(&title)
+        .add_filter("JSON", &["json"])
+        .set_file_name(&suggested);
+    let main = app.hwnd().map_or(0, |h| h.0 as isize);
+    if let Some(dest) = crate::platform::file_picker::show(
+        dialog,
+        main,
+        alcor_core::privilege::is_elevated(),
+        crate::platform::file_picker::Pick::Save,
+    ) {
+        std::fs::write(&dest, json).map_err(|e| alcor_core::os_message::io_error(&e))?;
+        crate::shell::alcor_runtime::show_status_toast(
+            app,
+            crate::shell::alcor_popups::StatusTone::Success,
+            &alcor_core::tr!("components.editor.presetShare.exportedTitle"),
+            &alcor_core::tr!("components.editor.presetShare.exportedBody"),
+        );
+    }
+    Ok(())
+}
+
+/// Opens a native JSON file picker and returns the raw file text (`None` if cancelled).
+pub fn alcor_pick_monitor_preset_file(app: &Host) -> Result<Option<String>, String> {
+    let title = alcor_core::tr!("components.editor.presetShare.importDialogTitle");
+    let dialog = rfd::FileDialog::new()
+        .set_title(&title)
+        .add_filter("JSON", &["json"]);
+    let main = app.hwnd().map_or(0, |h| h.0 as isize);
+    let Some(src) = crate::platform::file_picker::show(
+        dialog,
+        main,
+        alcor_core::privilege::is_elevated(),
+        crate::platform::file_picker::Pick::File,
+    ) else {
+        return Ok(None);
+    };
+    let raw = std::fs::read_to_string(&src).map_err(|e| alcor_core::os_message::io_error(&e))?;
+    Ok(Some(raw))
+}
+
+/// Validates and saves a previously picked preset JSON under `custom_name`.
+pub fn alcor_apply_imported_preset(
+    app: &Host,
+    json: &str,
+    custom_name: &str,
+    apply_now: bool,
+    default_name: &str,
+) -> Result<SettingsView, String> {
+    let parsed = alcor_app::preset_share::parse_preset_json(json)
+        .map_err(|_| alcor_core::tr!("components.editor.presetShare.errInvalid"))?;
+    let mut check = app.settings().get();
+    let saved_name = alcor_app::preset_share::apply_imported_preset(
+        &mut check,
+        &parsed,
+        custom_name,
+        apply_now,
+        default_name,
+    )
+    .map_err(|code| match code {
+        "empty" => alcor_core::tr!("components.editor.presetShare.errEmpty"),
+        "duplicate" => alcor_core::tr!("components.editor.presetShare.errDuplicate"),
+        "limit" => alcor_core::tr!("components.editor.presetShare.errLimit"),
+        _ => alcor_core::tr!("components.editor.presetShare.errInvalid"),
+    })?;
+    let name_owned = custom_name.to_owned();
+    let def_owned = default_name.to_owned();
+    let unsaved = app.settings().change(move |s| {
+        let _ = alcor_app::preset_share::apply_imported_preset(
+            s,
+            &parsed,
+            &name_owned,
+            apply_now,
+            &def_owned,
+        );
+    });
+    crate::shell::alcor_runtime::clear_runtime_desk_preset_override();
+    app.settings()
+        .save(&unsaved)
+        .map_err(|e| alcor_core::os_message::io_error(&e))?;
+    let updated_alcor = app.settings().get().alcor;
+    crate::shell::alcor_runtime::apply_settings(app, &updated_alcor);
+    app.emit(crate::native_runtime::HostEvent::AlcorSettingsChanged);
+    crate::shell::alcor_runtime::show_status_toast(
+        app,
+        crate::shell::alcor_popups::StatusTone::Success,
+        &alcor_core::tr!("components.editor.presetShare.importedTitle"),
+        &alcor_core::tr!(
+            "components.editor.presetShare.importedBody",
+            name = saved_name
+        ),
+    );
     Ok(settings_view(app))
 }
 

@@ -594,8 +594,19 @@ impl Desktop {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let mut next = self.held.settings.alcor.clone();
+        let prev = self.held.settings.alcor.clone();
+        let mut next = prev.clone();
         mutate(&mut next);
+        if prev.desktop_auto_open_with_game && !next.desktop_auto_open_with_game {
+            crate::shell::alcor_runtime::on_manual_desk_toggle(false);
+        }
+        if next.desktop_minimal_mode != prev.desktop_minimal_mode
+            || next.desktop_minimal_form != prev.desktop_minimal_form
+            || next.desktop_active_preset_id != prev.desktop_active_preset_id
+            || next.desktop_minimal_active_preset_id != prev.desktop_minimal_active_preset_id
+        {
+            crate::shell::alcor_runtime::clear_runtime_desk_preset_override();
+        }
         self.held.settings.settings.alcor = next.clone();
         let monitor_place = self.held.settings.taskbar_monitor.place.unwrap_or_else(|| {
             crate::shell::taskbar_usual_place(&self.held.settings.taskbar_monitor.display)
@@ -815,21 +826,34 @@ impl Desktop {
             Some(style_idx),
             desk_off,
             |this, idx, window, cx| {
-                this.send_alcor_update(
-                    move |a| match idx {
-                        0 => a.desktop_minimal_mode = false,
-                        1 => {
-                            a.desktop_minimal_mode = true;
-                            a.desktop_minimal_form = crate::settings::MinimalLayoutForm::Grid;
+                let mut next_settings = this.held.settings.settings.clone();
+                match idx {
+                    0 => {
+                        next_settings.alcor.desktop_minimal_mode = false;
+                    }
+                    1 | 2 => {
+                        let target_form = if idx == 1 {
+                            crate::settings::MinimalLayoutForm::Grid
+                        } else {
+                            crate::settings::MinimalLayoutForm::Strip
+                        };
+                        next_settings.alcor.desktop_minimal_mode = true;
+                        next_settings.alcor.desktop_minimal_form = target_form;
+                        next_settings.ensure_minimal_desktop_presets();
+                        if let Some(target_id) = next_settings
+                            .alcor
+                            .desktop_minimal_presets
+                            .iter()
+                            .find(|p| p.form == target_form)
+                            .map(|p| p.id.clone())
+                        {
+                            let _ = next_settings.apply_minimal_desktop_preset(&target_id);
                         }
-                        _ => {
-                            a.desktop_minimal_mode = true;
-                            a.desktop_minimal_form = crate::settings::MinimalLayoutForm::Strip;
-                        }
-                    },
-                    window,
-                    cx,
-                );
+                    }
+                    _ => {}
+                }
+                let next_alcor = next_settings.alcor;
+                this.send_alcor_update(move |a| *a = next_alcor, window, cx);
             },
             cx,
         );
@@ -1892,6 +1916,7 @@ impl Desktop {
             .monitors
             .desk_designer
             .as_ref()
+            .filter(|ds| ds.is_dirty())
             .map_or(self.held.settings.alcor.desktop_minimal_mode, |ds| {
                 ds.minimal_mode
             });
@@ -3741,7 +3766,7 @@ impl Desktop {
             audio_open,
             0,
             0.,
-            |window, cx| {
+            |_window, cx| {
                 let (render_devs, capture_devs) = cached_audio_endpoints(cx);
                 let mut render_ids: Vec<String> = vec![String::new()];
                 let mut render_names: Vec<String> =

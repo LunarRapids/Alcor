@@ -157,6 +157,18 @@ impl Desktop {
                 self.close_overlay(window, cx);
                 self.notify_toast(ToastKind::Success, label("tasks.started"));
             }
+            PendingCommand::Unit("alcor_pick_monitor_preset_file") => {
+                if let AppReply::OptionalText(Some(raw)) = reply {
+                    let monitor = self
+                        .editor
+                        .preset_pick_target
+                        .unwrap_or(self.editor.subject);
+                    self.handle_picked_preset_file(monitor, raw.clone(), window, cx);
+                }
+            }
+            PendingCommand::Unit("alcor_apply_imported_preset") => {
+                self.preset_import_succeeded(cx);
+            }
             PendingCommand::Unit("sign_out_user") => self.signed_out(None),
             PendingCommand::CreateDump { pid, create_time } => {
                 if let AppReply::Text(path) = reply {

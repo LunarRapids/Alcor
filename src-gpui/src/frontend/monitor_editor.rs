@@ -43,6 +43,7 @@ mod looks;
 mod names;
 mod offset;
 mod parts;
+mod preset_share;
 mod restage;
 mod shots;
 mod spacing;
@@ -189,11 +190,13 @@ pub(in crate::frontend) struct Editor {
     taskbar_confirm_close: bool,
     desktop_closing_confirmed: bool,
     taskbar_closing_confirmed: bool,
+    preset_import: Option<preset_share::PresetImportModal>,
+    pub(in crate::frontend) preset_pick_target: Option<Monitor>,
     desktop_sheet: Sheet,
     taskbar_sheet: Sheet,
     desktop_scroll: ScrollHandle,
     taskbar_scroll: ScrollHandle,
-    subject: Monitor,
+    pub(in crate::frontend) subject: Monitor,
     sheet: Sheet,
     pub(super) device_drag: Option<DeviceDrag>,
     pub(super) device_row_bounds: Rc<RefCell<Vec<(String, Bounds<Pixels>)>>>,
@@ -352,7 +355,7 @@ impl Editor {
 pub(in crate::frontend) struct EditorWindow {
     desktop: WeakEntity<Desktop>,
     focus: FocusHandle,
-    subject: Monitor,
+    pub(in crate::frontend) subject: Monitor,
     last_snapshot_seq: u64,
 }
 
@@ -703,7 +706,12 @@ impl Desktop {
             && let Some(ds) = self.monitors.desk_designer.as_mut()
             && ds.take_live_sync_needed()
         {
-            self.sync_desk_monitor(cx);
+            // Defer window mutation out of `render()` to prevent re-entrant
+            // window borrow failures (`remove_window` / `open_window`).
+            let this = cx.weak_entity();
+            cx.defer(move |cx| {
+                let _ = this.update(cx, |this, cx| this.sync_desk_monitor(cx));
+            });
         }
         self.note_monitors();
         self.editor.device_row_bounds.borrow_mut().clear();
@@ -760,6 +768,7 @@ impl Desktop {
                     .then(|| self.desk_designer_save_as_modal(window, cx))
                     .flatten(),
             )
+            .children(self.preset_import_modal(monitor, window, cx))
             .children(self.editor_close_confirm_overlay(monitor, window, cx))
             .when(self.editor_dragging(), |view| {
                 view.child(self.editor_drag_capture(cx))
@@ -989,6 +998,34 @@ impl Desktop {
                 .h_full()
                 .window_control_area(WindowControlArea::Drag)
         };
+        let export_btn = self
+            .btn_small(
+                "editor-title-export-preset",
+                label("components.editor.presetShare.exportBtn"),
+                None,
+                Tone::Plain,
+            )
+            .tooltip(|window, cx| {
+                widgets::tooltip(label("components.editor.presetShare.exportTip"), window, cx)
+            })
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.export_monitor_preset(monitor, window, cx);
+            }))
+            .into_any_element();
+        let import_btn = self
+            .btn_small(
+                "editor-title-import-preset",
+                label("components.editor.presetShare.importBtn"),
+                None,
+                Tone::Plain,
+            )
+            .tooltip(|window, cx| {
+                widgets::tooltip(label("components.editor.presetShare.importTip"), window, cx)
+            })
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.pick_monitor_preset_to_import(monitor, window, cx);
+            }))
+            .into_any_element();
         let save_as_btn = (monitor == Monitor::Desktop && sheet == Sheet::Home).then(|| {
             self.btn_small(
                 "editor-title-save-as",
@@ -1047,6 +1084,8 @@ impl Desktop {
                     .items_center()
                     .gap(px(6.))
                     .children(self.history_buttons_for(monitor, sheet, cx))
+                    .child(export_btn)
+                    .child(import_btn)
                     .children(save_as_btn)
                     .child(save_btn),
             )
@@ -1155,6 +1194,10 @@ impl Desktop {
             return;
         }
         if key != "escape" || modifiers.modified() {
+            return;
+        }
+        if self.dismiss_preset_import_modal(cx) {
+            cx.stop_propagation();
             return;
         }
         let confirm_open = match monitor {

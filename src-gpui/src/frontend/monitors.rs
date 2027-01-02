@@ -7,10 +7,9 @@
 use super::pages::components::{TASKBAR_STYLES, TaskbarChoice};
 use super::*;
 use crate::settings::{
-    DeskLayout, DeskStyle, DesktopMonitor, Metric, Reading, TaskbarStyle, ValueFormat, taskbar_name,
+    DeskLayout, DeskStyle, DesktopMonitor, Metric, Reading, TaskbarStyle, ValueFormat,
 };
 use alcor_view_logic::units::ByteUnit;
-use alcor_view_logic::value_format::PRESETS;
 use desk::{Curve, Drawn, XboxExtras};
 pub(in crate::frontend) use desk::{
     Spots, Staging, custom_hsla, desk_group_key, desk_value_key, editor_ground as desk_ground,
@@ -28,8 +27,45 @@ static DESK_ETW_IDLE_PAUSED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(true);
 static DESK_FPS_CTRL_IN_FLIGHT: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
-static DESK_FPS_POLL_IN_FLIGHT: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
+
+/// Single lazily-spawned parked EcoQoS worker for non-elevated FPS pipe polling,
+/// replacing 1 Hz `std::thread::spawn` churn while coalescing to the latest PID.
+fn request_async_fps_poll(pid: u32) {
+    use std::sync::{Condvar, Mutex, OnceLock};
+    static WORKER: OnceLock<std::sync::Arc<(Mutex<Option<u32>>, Condvar)>> = OnceLock::new();
+    let slot = WORKER.get_or_init(|| {
+        let shared = std::sync::Arc::new((Mutex::new(None::<u32>), Condvar::new()));
+        let worker_slot = shared.clone();
+        let _ = std::thread::Builder::new()
+            .name("alcor-fps-poll".into())
+            .spawn(move || {
+                alcor_core::qos::apply_background_eco_qos();
+                loop {
+                    let next_pid = {
+                        let Ok(mut guard) = worker_slot.0.lock() else {
+                            break;
+                        };
+                        while guard.is_none() {
+                            guard = match worker_slot.1.wait(guard) {
+                                Ok(g) => g,
+                                Err(e) => e.into_inner(),
+                            };
+                        }
+                        guard.take()
+                    };
+                    if let Some(p) = next_pid {
+                        let polled = alcor_service::poll_fps_snapshot(Some(p));
+                        crate::shell::alcor_telemetry::set_latest_fps(Some(polled));
+                    }
+                }
+            });
+        shared
+    });
+    if let Ok(mut guard) = slot.0.lock() {
+        *guard = Some(pid);
+        slot.1.notify_one();
+    }
+}
 static DESK_FPS_RING: std::sync::Mutex<std::collections::VecDeque<f32>> =
     std::sync::Mutex::new(std::collections::VecDeque::new());
 static DESK_LOW_FPS_RING: std::sync::Mutex<std::collections::VecDeque<f32>> =
@@ -598,6 +634,11 @@ pub(in crate::frontend) struct DeskMonitor {
     placed: Option<(f32, f32, f32)>,
     /// When the window was last given back a size it had lost.
     refitted: Option<Instant>,
+    /// True once `sync_desk_monitor` has begun closing this window so deferred
+    /// `settle()` / `place()` callbacks never re-show a closing HWND.
+    closing: bool,
+    /// Last time the fallback topmost check ran on a 1 Hz gauge tick.
+    last_topmost_reassert: Instant,
 }
 
 /// Whether the window no longer has the size it was given as `placed`, as a
@@ -634,7 +675,39 @@ impl DeskMonitor {
             measured: Rc::new(Cell::new((0., 0.))),
             placed: None,
             refitted: None,
+            closing: false,
+            last_topmost_reassert: Instant::now(),
         }
+    }
+
+    /// Parks the window off-screen while visible (`AWAY, AWAY`) so GPUI is
+    /// guaranteed to render & measure one frame (GPUI skips `WM_PAINT` on
+    /// `SW_HIDE` windows), after which `settle()` -> `place()` snaps it
+    /// atomically onto the anchored corner with zero flash.
+    fn park_for_relayout(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.closing {
+            return;
+        }
+        let backdrop_is_dark = match self.extras.bg_theme.as_str() {
+            "dark" => true,
+            "light" => false,
+            _ => Palette::current(cx).dark,
+        };
+        let scale = window.scale_factor();
+        crate::shell::desk::show(
+            self.hwnd,
+            &self.settings,
+            AWAY,
+            AWAY,
+            (desk::panel_width(self.settings.style) * scale).round() as i32,
+            (120. * scale).round() as i32,
+            Some((backdrop_is_dark, self.extras.pure_transparent)),
+        );
+        self.placed = None;
+        self.measured.set((0., 0.));
+        window.bounds_changed(cx);
+        window.refresh();
+        cx.notify();
     }
 
     fn set(
@@ -677,17 +750,26 @@ impl DeskMonitor {
             || extras != self.extras
             || !gauges_visually_equal(&gauges, &self.gauges, settings.layout, settings.style)
             || !curves_visually_equal(&curves, &self.curves, settings.layout, settings.style);
+        let was_hidden_fps = desk::desk_hidden_for_idle_fps(&self.extras);
+        let now_hidden_fps = desk::desk_hidden_for_idle_fps(&extras);
         self.settings = settings;
         self.gauges = gauges;
         self.curves = curves;
         self.extras = extras;
-        if mode_switched {
-            // Standard, Minimal Grid, and Minimal Strip each remember their own independent
-            // position/anchor: hide first so the window never flashes 1 frame at the old size/backdrop
-            // before `place()` reveals it atomically at the new anchored corner.
+        if self.closing {
+            return;
+        }
+        if now_hidden_fps {
             crate::shell::desk::hide(self.hwnd);
             self.placed = None;
-            cx.notify();
+            return;
+        }
+        let currently_hidden = !crate::shell::desk::visible(self.hwnd);
+        if mode_switched || was_hidden_fps || currently_hidden || self.placed.is_none() {
+            // Never rely on `desk::hide` + `cx.notify()`: GPUI on Windows eats
+            // `WM_PAINT` on hidden windows, which would deadlock `settle()`.
+            // Park off-screen while visible so 1 frame renders & snaps cleanly.
+            self.park_for_relayout(window, cx);
         } else {
             if drawn_changed {
                 cx.notify();
@@ -703,8 +785,12 @@ impl DeskMonitor {
         gauges: Vec<Gauge>,
         curves: Vec<Curve>,
         extras: XboxExtras,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.closing {
+            return;
+        }
         let was_hidden = desk::desk_hidden_for_idle_fps(&self.extras);
         let now_hidden = desk::desk_hidden_for_idle_fps(&extras);
         let changed = was_hidden != now_hidden
@@ -726,13 +812,19 @@ impl DeskMonitor {
         self.extras = extras;
         if now_hidden {
             crate::shell::desk::hide(self.hwnd);
+            self.placed = None;
             return;
         }
-        if was_hidden {
-            // Reset placed so settle() re-shows the window cleanly at the anchored corner.
-            self.placed = None;
+        if was_hidden || !crate::shell::desk::visible(self.hwnd) || self.placed.is_none() {
+            self.park_for_relayout(window, cx);
+            return;
         }
-        crate::shell::desk::reassert_topmost(self.hwnd, true);
+        // `EVENT_SYSTEM_FOREGROUND` already reasserts topmost immediately on
+        // focus switches; throttle the periodic fallback walk to every 4 s.
+        if self.last_topmost_reassert.elapsed() >= Duration::from_secs(4) {
+            self.last_topmost_reassert = Instant::now();
+            crate::shell::desk::reassert_topmost(self.hwnd, true);
+        }
         if changed {
             cx.notify();
         }
@@ -743,8 +835,12 @@ impl DeskMonitor {
     /// bottom-left, or bottom-right) so switching between tall and wide presets
     /// never floats into mid-air or clips off-screen.
     fn place(&mut self, width: f32, height: f32, window: &mut Window, cx: &mut Context<Self>) {
+        if self.closing {
+            return;
+        }
         if desk::desk_hidden_for_idle_fps(&self.extras) {
             crate::shell::desk::hide(self.hwnd);
+            self.placed = None;
             return;
         }
         let scale = window.scale_factor();
@@ -787,6 +883,9 @@ impl DeskMonitor {
     /// The content was laid out: the window follows its size, its scale when
     /// it moved to another display, and gets back a size it lost.
     fn settle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.closing {
+            return;
+        }
         let (width, height) = self.measured.get();
         if width <= 0. || height <= 0. {
             return;
@@ -876,7 +975,7 @@ impl Render for DeskMonitor {
                                             px(size.1),
                                             scale,
                                         );
-                                if resized {
+                                if resized || placed.is_none() {
                                     measured.set(size);
                                 }
                                 if resized || moved || lost_size(hwnd, placed, refitted) {
@@ -1076,6 +1175,15 @@ impl Desktop {
                     add(reading.metric);
                 }
             }
+            if matches!(
+                self.held.settings.tray_icon,
+                crate::settings::TrayIcon::Load
+                    | crate::settings::TrayIcon::Share
+                    | crate::settings::TrayIcon::Number
+                    | crate::settings::TrayIcon::Runner
+            ) {
+                add(self.held.settings.tray_metric.metric());
+            }
         }
         alcor_core::qos::set_taskbar_monitor_active(tb_active);
 
@@ -1139,7 +1247,11 @@ impl Desktop {
         let mut desktop = self.held.settings.desktop_monitor.clone();
         desktop.layout = DeskLayout::Panel;
         let alcor_pre = &self.held.settings.alcor;
-        let designer_draft = self.monitors.desk_designer.as_ref();
+        let designer_draft = self
+            .monitors
+            .desk_designer
+            .as_ref()
+            .filter(|ds| ds.is_dirty());
         let resolved_ov = if designer_draft.is_none() {
             crate::shell::alcor_runtime::runtime_desk_preset_override()
                 .and_then(|id| alcor_pre.resolve_desk_preset_ref(&id))
@@ -1239,11 +1351,27 @@ impl Desktop {
                 .send(crate::sampler::Control::Refresh);
         }
         if !wanted {
-            if let Some(Open { window, .. }) = self.monitors.desk.take() {
+            if let Some(Open { window, view }) = self.monitors.desk.take() {
                 stop_desk_fps_capture();
                 crate::shell::set_desktop_monitor_shown(false);
                 desk::clear_width_cache();
-                let _ = window.update(cx, |_, window, _| window.remove_window());
+                let hwnd = view.update(cx, |v, _| {
+                    v.closing = true;
+                    v.hwnd
+                });
+                // Hide synchronously and detach DESK_HWND immediately so a
+                // failed/deferred `remove_window` can never strand a topmost
+                // zombie HWND on screen.
+                crate::shell::desk::hide(hwnd);
+                crate::shell::desk::clear_hwnd_if(hwnd);
+                if window
+                    .update(cx, |_, window, _| window.remove_window())
+                    .is_err()
+                {
+                    cx.defer(move |cx| {
+                        let _ = window.update(cx, |_, window, _| window.remove_window());
+                    });
+                }
                 cx.spawn(async move |_, cx| {
                     cx.background_executor()
                         .timer(Duration::from_millis(50))
@@ -1292,33 +1420,47 @@ impl Desktop {
         let mut extras = self.build_xbox_extras(false);
         extras.y_max_labels = y_max_labels;
         desktop.opacity = extras.opacity;
-        match self.monitors.desk.clone() {
-            Some(Open { window, view }) => {
-                if !want_fps {
-                    stop_desk_fps_capture();
-                }
-                let _ = window.update(cx, |_, window, cx| {
+        let mut reopened = false;
+        if let Some(Open { window, view }) = self.monitors.desk.clone() {
+            if !want_fps {
+                stop_desk_fps_capture();
+            }
+            let alive = window
+                .update(cx, |_, window, cx| {
                     view.update(cx, |view, cx| {
-                        view.set(desktop, gauges, curves, extras, window, cx)
+                        view.set(
+                            desktop.clone(),
+                            gauges.clone(),
+                            curves.clone(),
+                            extras.clone(),
+                            window,
+                            cx,
+                        )
                     })
-                });
+                })
+                .is_ok();
+            if alive {
+                reopened = true;
+            } else {
+                // Stale/externally-closed handle: drop it and reopen cleanly below.
+                self.monitors.desk = None;
             }
-            None => {
-                let dc_fps_asleep = alcor_core::qos::dc_sleep_fps_monitor_active();
-                let rtss_live = rtss_enabled && crate::shell::alcor_rtss::is_connected_fast();
-                if want_fps && !dc_fps_asleep && !rtss_live {
-                    let fg_pid = alcor_service::resolve_foreground_game_pid();
-                    if fg_pid != 0 {
-                        DESK_FPS_REQUESTED.store(true, std::sync::atomic::Ordering::Release);
-                        DESK_ETW_IDLE_PAUSED.store(false, std::sync::atomic::Ordering::Release);
-                        std::thread::spawn(move || {
-                            alcor_core::qos::apply_background_eco_qos();
-                            let _ = alcor_service::request_fps_control(true, Some(fg_pid));
-                        });
-                    }
+        }
+        if !reopened {
+            let dc_fps_asleep = alcor_core::qos::dc_sleep_fps_monitor_active();
+            let rtss_live = rtss_enabled && crate::shell::alcor_rtss::is_connected_fast();
+            if want_fps && !dc_fps_asleep && !rtss_live {
+                let fg_pid = alcor_service::resolve_foreground_game_pid();
+                if fg_pid != 0 {
+                    DESK_FPS_REQUESTED.store(true, std::sync::atomic::Ordering::Release);
+                    DESK_ETW_IDLE_PAUSED.store(false, std::sync::atomic::Ordering::Release);
+                    std::thread::spawn(move || {
+                        alcor_core::qos::apply_background_eco_qos();
+                        let _ = alcor_service::request_fps_control(true, Some(fg_pid));
+                    });
                 }
-                self.open_desk_monitor(desktop, gauges, curves, extras, cx);
             }
+            self.open_desk_monitor(desktop, gauges, curves, extras, cx);
         }
     }
 
@@ -1335,37 +1477,40 @@ impl Desktop {
                     out.push(reading);
                 }
             };
-        let mut add_metric_key =
-            |raw: &str, out: &mut Vec<Reading>, seen: &mut BTreeSet<String>| {
-                if raw.to_ascii_lowercase().starts_with("fps") {
-                    return;
-                }
-                let stripped = raw
-                    .strip_suffix(":read")
-                    .or_else(|| raw.strip_suffix(":write"))
-                    .or_else(|| raw.strip_suffix(":rx"))
-                    .or_else(|| raw.strip_suffix(":tx"))
-                    .unwrap_or(raw);
-                let parsed = if let Some((base, idx_str)) = stripped.split_once(':')
-                    && let Ok(gpu_idx) = idx_str.parse::<usize>()
-                    && let Some(base_reading) = Reading::parse(base)
-                    && device_kind(base_reading.metric) == Some("gpu")
-                {
-                    let dev_key = gpu_devs.get(gpu_idx).map(|d| d.key.clone());
-                    let is_main = dev_key.is_some() && dev_key == main_gpu;
-                    Some(Reading {
-                        metric: base_reading.metric,
-                        device: if is_main { None } else { dev_key },
-                        rate: None,
-                    })
-                } else {
-                    Reading::parse(stripped)
-                };
-                if let Some(reading) = parsed {
-                    push_reading(out, seen, reading);
-                }
+        let add_metric_key = |raw: &str, out: &mut Vec<Reading>, seen: &mut BTreeSet<String>| {
+            if raw.to_ascii_lowercase().starts_with("fps") {
+                return;
+            }
+            let stripped = raw
+                .strip_suffix(":read")
+                .or_else(|| raw.strip_suffix(":write"))
+                .or_else(|| raw.strip_suffix(":rx"))
+                .or_else(|| raw.strip_suffix(":tx"))
+                .unwrap_or(raw);
+            let parsed = if let Some((base, idx_str)) = stripped.split_once(':')
+                && let Ok(gpu_idx) = idx_str.parse::<usize>()
+                && let Some(base_reading) = Reading::parse(base)
+                && device_kind(base_reading.metric) == Some("gpu")
+            {
+                let dev_key = gpu_devs.get(gpu_idx).map(|d| d.key.clone());
+                let is_main = dev_key.is_some() && dev_key == main_gpu;
+                Some(Reading {
+                    metric: base_reading.metric,
+                    device: if is_main { None } else { dev_key },
+                    rate: None,
+                })
+            } else {
+                Reading::parse(stripped)
             };
-        let designer_draft = self.monitors.desk_designer.as_ref();
+            if let Some(reading) = parsed {
+                push_reading(out, seen, reading);
+            }
+        };
+        let designer_draft = self
+            .monitors
+            .desk_designer
+            .as_ref()
+            .filter(|ds| ds.is_dirty());
         let resolved_ov = if designer_draft.is_none() {
             crate::shell::alcor_runtime::runtime_desk_preset_override()
                 .and_then(|id| alcor.resolve_desk_preset_ref(&id))
@@ -1703,6 +1848,7 @@ impl Desktop {
                 None
             };
             let rtss_alive = rtss_cfg.enabled && crate::shell::alcor_rtss::is_connected_fast();
+            let mut publish_fps_sync = true;
             let snap = if let Some(rs) = rtss_sample {
                 // RTSS is delivering live frames: stop Alcor's native ETW session to avoid duplicate tracing.
                 if DESK_FPS_REQUESTED.swap(false, std::sync::atomic::Ordering::AcqRel) {
@@ -1788,16 +1934,8 @@ impl Desktop {
                     let s = if alcor_core::privilege::is_elevated() {
                         alcor_service::poll_fps_snapshot(Some(pid))
                     } else {
-                        if !DESK_FPS_POLL_IN_FLIGHT.swap(true, std::sync::atomic::Ordering::AcqRel)
-                        {
-                            std::thread::spawn(move || {
-                                alcor_core::qos::apply_background_eco_qos();
-                                let polled = alcor_service::poll_fps_snapshot(Some(pid));
-                                crate::shell::alcor_telemetry::set_latest_fps(Some(polled));
-                                DESK_FPS_POLL_IN_FLIGHT
-                                    .store(false, std::sync::atomic::Ordering::Release);
-                            });
-                        }
+                        publish_fps_sync = false;
+                        request_async_fps_poll(pid);
                         crate::shell::alcor_telemetry::latest_fps_for_telemetry()
                             .0
                             .unwrap_or_default()
@@ -1906,7 +2044,9 @@ impl Desktop {
                     ring.clear();
                 }
             }
-            crate::shell::alcor_telemetry::set_latest_fps(Some(snap));
+            if publish_fps_sync {
+                crate::shell::alcor_telemetry::set_latest_fps(Some(snap));
+            }
         }
 
         let fps = crate::shell::alcor_telemetry::latest_fps_for_telemetry()
@@ -2057,7 +2197,11 @@ impl Desktop {
             };
 
         let alcor = &self.held.settings.alcor;
-        let designer_draft = self.monitors.desk_designer.as_ref();
+        let designer_draft = self
+            .monitors
+            .desk_designer
+            .as_ref()
+            .filter(|ds| ds.is_dirty());
         let resolved_ov = if designer_draft.is_none() {
             crate::shell::alcor_runtime::runtime_desk_preset_override()
                 .and_then(|id| alcor.resolve_desk_preset_ref(&id))
@@ -2466,6 +2610,18 @@ impl Desktop {
                         window.refresh();
                     })
                 });
+                let released_id = view.entity_id();
+                cx.observe_release(&view, move |this, _, _| {
+                    if this
+                        .monitors
+                        .desk
+                        .as_ref()
+                        .is_some_and(|open| open.view.entity_id() == released_id)
+                    {
+                        this.monitors.desk = None;
+                    }
+                })
+                .detach();
                 self.monitors.desk = Some(Open { window, view });
             }
             Err(error) => alcor_core::diagnostics::warn(
@@ -2598,6 +2754,13 @@ impl Desktop {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let MonitorPatch::Desktop(ref d) = patch
+            && let Some(enabled) = d.enabled
+        {
+            // Clear/suppress game auto-open synchronously so optimistic
+            // `sync_monitors` immediately reflects the manual toggle.
+            crate::shell::alcor_runtime::on_manual_desk_toggle(enabled);
+        }
         patch.apply_to_held(&mut self.held.settings.settings);
         if self.awaits(&Answer::Settings) {
             self.monitors.queued.push(patch);
@@ -2642,7 +2805,9 @@ impl Desktop {
         if let Some(thresholds) = &self.monitors.queued.thresholds {
             thresholds.clone().apply(&mut settings.thresholds);
         }
-        if let Some(patch) = self.monitors.queued.take_next() {
+        if !self.awaits(&Answer::Settings)
+            && let Some(patch) = self.monitors.queued.take_next()
+        {
             self.request(
                 patch.into_command(),
                 Some(Answer::Settings),
@@ -2735,24 +2900,52 @@ impl Desktop {
         if !alcor_core::qos::is_display_on() || alcor_core::qos::is_session_locked() {
             return;
         }
-        if let Some(Open { view, .. }) = self.monitors.desk.clone() {
-            let settings = view.read(cx).settings.clone();
+        if let Some(Open { window, view }) = self.monitors.desk.clone() {
+            let (settings, prev_mode, prev_theme, prev_transparent) = {
+                let v = view.read(cx);
+                (
+                    v.settings.clone(),
+                    (v.extras.minimal_mode, v.extras.minimal_form),
+                    v.extras.bg_theme.clone(),
+                    v.extras.pure_transparent,
+                )
+            };
             let effective_readings = self.desk_effective_readings(&settings.metrics);
             let gauges = self.monitor_gauges(&effective_readings);
             let mut extras = self.build_xbox_extras(true);
-            let need_curves = !(extras.minimal_mode
-                && extras.minimal_form == crate::settings::MinimalLayoutForm::Strip)
-                && extras
-                    .modules
-                    .iter()
-                    .any(|m| matches!(m.kind, crate::settings::DeskModuleKind::Curve { .. }));
-            let (curves, y_max_labels) = if need_curves {
-                self.desk_curves_and_peaks(&gauges)
+            // If a runtime game-preset override switched mode or backdrop before
+            // `AlcorSettingsChanged` ran, route through `sync_desk_monitor` so
+            // position, anchor, and DWM backdrop transition atomically.
+            if (extras.minimal_mode, extras.minimal_form) != prev_mode
+                || extras.bg_theme != prev_theme
+                || extras.pure_transparent != prev_transparent
+            {
+                self.sync_desk_monitor(cx);
             } else {
-                (Vec::new(), Vec::new())
-            };
-            extras.y_max_labels = y_max_labels;
-            view.update(cx, |view, cx| view.set_gauges(gauges, curves, extras, cx));
+                let need_curves = !(extras.minimal_mode
+                    && extras.minimal_form == crate::settings::MinimalLayoutForm::Strip)
+                    && extras
+                        .modules
+                        .iter()
+                        .any(|m| matches!(m.kind, crate::settings::DeskModuleKind::Curve { .. }));
+                let (curves, y_max_labels) = if need_curves {
+                    self.desk_curves_and_peaks(&gauges)
+                } else {
+                    (Vec::new(), Vec::new())
+                };
+                extras.y_max_labels = y_max_labels;
+                if window
+                    .update(cx, |_, window, cx| {
+                        view.update(cx, |view, cx| {
+                            view.set_gauges(gauges, curves, extras, window, cx)
+                        })
+                    })
+                    .is_err()
+                {
+                    self.monitors.desk = None;
+                    self.sync_desk_monitor(cx);
+                }
+            }
         }
         // While a fullscreen game/video covers the taskbar's own monitor, skip hidden GDI redraws.
         if !alcor_core::qos::is_fullscreen_on_monitor(crate::shell::taskbar_monitor_hmon()) {
@@ -2774,7 +2967,11 @@ impl Desktop {
             DesktopMonitorEvent::Press => return self.desk_card(false, window, cx),
             DesktopMonitorEvent::Moved { position, anchor } => {
                 let alcor = &self.held.settings.alcor;
-                let designer_draft = self.monitors.desk_designer.as_ref();
+                let designer_draft = self
+                    .monitors
+                    .desk_designer
+                    .as_ref()
+                    .filter(|ds| ds.is_dirty());
                 let resolved_ov = if designer_draft.is_none() {
                     crate::shell::alcor_runtime::runtime_desk_preset_override()
                         .and_then(|id| alcor.resolve_desk_preset_ref(&id))
@@ -2818,13 +3015,7 @@ impl Desktop {
                     anchor: Some(*anchor),
                     ..Default::default()
                 };
-                self.request(
-                    crate::app_command::AppCommand::SetDesktopMonitor(patch),
-                    Some(Answer::Settings),
-                    crate::app_command::RequestMeta::default(),
-                    window,
-                    cx,
-                );
+                self.change_monitor(MonitorPatch::Desktop(patch), window, cx);
             }
         }
     }

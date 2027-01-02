@@ -477,6 +477,11 @@ impl Desktop {
                         cx,
                     );
                 }
+                HostEvent::RecordProgressTick => {
+                    if self.nav.page == Page::Components {
+                        changed = true;
+                    }
+                }
                 HostEvent::RevealProcessByName(name) => {
                     changed = true;
                     self.act(FrontendAction::Page(Page::Processes), window, cx);
