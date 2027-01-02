@@ -2,6 +2,7 @@ use crate::capability::{
     SelectedCaptureTarget, get_adapter_by_index, get_output_by_device_name, get_output_by_indices,
 };
 use libloading::Library;
+use windows::Win32::Foundation::E_ACCESSDENIED;
 use windows::Win32::Foundation::HMODULE;
 use windows::Win32::Graphics::Direct3D::{
     D3D_DRIVER_TYPE_UNKNOWN, D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP, ID3DBlob,
@@ -28,10 +29,10 @@ use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_MODE_ROTATION_ROTATE270, DXGI_RATIONAL, DXGI_SAMPLE_DESC,
 };
 use windows::Win32::Graphics::Dxgi::{
-    DXGI_ERROR_ACCESS_LOST, DXGI_ERROR_WAIT_TIMEOUT, DXGI_OUTDUPL_FRAME_INFO,
-    DXGI_OUTDUPL_POINTER_SHAPE_INFO, DXGI_OUTDUPL_POINTER_SHAPE_TYPE_MASKED_COLOR,
-    DXGI_OUTDUPL_POINTER_SHAPE_TYPE_MONOCHROME, IDXGIOutput1, IDXGIOutput5, IDXGIOutput6,
-    IDXGIOutputDuplication,
+    DXGI_ERROR_ACCESS_LOST, DXGI_ERROR_INVALID_CALL, DXGI_ERROR_SESSION_DISCONNECTED,
+    DXGI_ERROR_WAIT_TIMEOUT, DXGI_OUTDUPL_FRAME_INFO, DXGI_OUTDUPL_POINTER_SHAPE_INFO,
+    DXGI_OUTDUPL_POINTER_SHAPE_TYPE_MASKED_COLOR, DXGI_OUTDUPL_POINTER_SHAPE_TYPE_MONOCHROME,
+    IDXGIOutput1, IDXGIOutput5, IDXGIOutput6, IDXGIOutputDuplication,
 };
 use windows::core::Interface;
 
@@ -1059,9 +1060,27 @@ impl DxgiDuplicator {
                         Ok(CaptureStep::StaticIdle)
                     }
                 }
-                Err(e) if e.code() == DXGI_ERROR_ACCESS_LOST => {
+                Err(e)
+                    if e.code() == DXGI_ERROR_ACCESS_LOST
+                        || e.code() == DXGI_ERROR_INVALID_CALL
+                        || e.code() == DXGI_ERROR_SESSION_DISCONNECTED =>
+                {
+                    // Release any stuck acquired frame and explicitly drop our local COM
+                    // reference BEFORE `reacquire_duplication()` so Windows destroys the
+                    // stale IDXGIOutputDuplication before creating the new one.
+                    let _ = dupl.ReleaseFrame();
+                    drop(dupl);
+                    self.dupl = None;
                     self.reacquire_duplication()?;
                     Ok(CaptureStep::Reconnected)
+                }
+                Err(e) if e.code() == E_ACCESSDENIED => {
+                    // Secure Desktop (UAC / Lock Screen) invalidates the current duplicator.
+                    // Drop it cleanly so the next backoff retry reacquires once interactive
+                    // desktop returns instead of spiraling into `DXGI_ERROR_INVALID_CALL`.
+                    drop(dupl);
+                    self.dupl = None;
+                    Err(e.into())
                 }
                 Err(e) => Err(e.into()),
             }
