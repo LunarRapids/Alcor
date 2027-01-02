@@ -4,6 +4,14 @@
 
 User-visible changes in each Alcor release. Versions follow [Semantic Versioning](https://semver.org/). Alcor is refactored from [Argus](https://github.com/Ray-lea/Argus) (v0.8.0); earlier upstream history is maintained in the upstream repository.
 
+## [1.2.3](https://github.com/LunarRapids/Alcor/compare/v1.2.2...v1.2.3) - 2027-01-02
+
+### Fixes
+
+- **Restored Classic Taskbar Monitor Proportions & Steady Widths**: Restored the roomier classic Standard card widths, label-to-value gaps, and unit proportions so CPU, GPU, Memory, Power, and rate cards look balanced; switching Number Format presets (Standard, Compact, Steady, Even, or Custom) now keeps card widths and horizontal spacing steady across all five taskbar styles, with clearer inline examples.
+- **Symmetric Top & Bottom Taskbar Spacing**: Enforced equal top and bottom taskbar margins across all styles, text sizes, and display scales, and refined vertical centering for dual-line CJK rate labels, duration cards, progress bars, and plated layouts so text no longer crowds the top edge.
+- **Collapsed Add-Device Groups & Isolated Editor States**: The Add Device accordion in the Taskbar Monitor Editor now starts all collapsed on open instead of auto-expanding NPU, keeps fold states independent when both Desktop and Taskbar editors are open, and balances expanded card padding.
+
 ## [1.2.2](https://github.com/LunarRapids/Alcor/compare/v1.2.1...v1.2.2) - 2027-01-02
 
 ### Fixes
