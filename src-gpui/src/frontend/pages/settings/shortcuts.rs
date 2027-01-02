@@ -528,7 +528,7 @@ impl Desktop {
                 },
             ),
         ];
-        if alcor.game_features_enabled {
+        if alcor.game_features_shown_elsewhere() {
             let ge_on = alcor.stutter_trace.enabled && alcor.stutter_trace.game_stutter_enabled;
             global_rows.push((
                 "TimerIcon",

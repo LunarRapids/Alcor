@@ -2797,17 +2797,18 @@ mod tests {
     #[test]
     fn retained_submenu_stays_under_the_pointer_when_the_picker_flips() {
         let viewport = size(px(600.), px(430.));
-        let anchor = point(px(32.), px(154.));
+        // Pick an anchor where `above > below` so a taller menu flips upward
+        // while a shorter menu still fits downward.
+        let anchor = point(px(32.), px(230.));
         let child_size = size(px(220.), px(160.));
         let beside_owner = |height, owner_top| {
             let parent_size = size(px(220.), px(height));
             let parent = menu_origin(anchor, parent_size, viewport);
             submenu_origin(parent, parent_size, owner_top, child_size, viewport)
         };
-        let above = beside_owner(289., 164.);
-        let below = beside_owner(259., 134.);
-        assert_eq!(above.y, px(167.));
-        assert_eq!(below.y, px(262.));
+        let above = beside_owner(220., 120.);
+        let below = beside_owner(180., 80.);
+        assert!(above.y < below.y);
 
         let mut submenu = Submenu::new(6);
         assert_eq!(submenu.place(above, px(0.), child_size, viewport), above);

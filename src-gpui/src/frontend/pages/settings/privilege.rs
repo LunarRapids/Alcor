@@ -608,7 +608,7 @@ impl Desktop {
             "settings-rtss-enabled",
             title.clone(),
             installed && rtss.enabled,
-            !installed && !rtss.enabled,
+            !installed,
             |this, v, window, cx| {
                 if v {
                     alcor_rtss::reset_uac_cancelled();

@@ -190,8 +190,9 @@ impl Desktop {
 
     /// Real-time total power draw in Watts for the Energy column header:
     /// prefers whole-system battery discharge power when on battery, otherwise
-    /// sums CPU package power and discrete GPU power (falling back to any
-    /// available GPU or battery power reading). Blank when no sensor exists.
+    /// sums CPU package power (kernel sensors or Windows RAPL) and discrete GPU
+    /// board power in Watts (falling back to any available GPU board power or
+    /// battery power reading). Blank when no power sensor exists.
     fn system_power_total(&self, hardware: &alcor_core::hardware::Hardware) -> String {
         let battery_discharge_w: f64 = hardware
             .batteries
@@ -204,8 +205,10 @@ impl Desktop {
             return format!("{} W", charts::watts(battery_discharge_w));
         }
         let cpu_w = hardware
-            .power
-            .package
+            .cpu_sensors
+            .as_ref()
+            .and_then(|c| c.package_watts)
+            .or(hardware.power.package)
             .or(hardware.power.cores)
             .map(f64::from)
             .filter(|w| w.is_finite() && *w > 0.);
@@ -213,7 +216,7 @@ impl Desktop {
             .gpus
             .iter()
             .filter(|g| !g.info.intel_integrated)
-            .filter_map(|g| g.power.map(f64::from))
+            .filter_map(|g| g.board_power.map(f64::from))
             .filter(|w| w.is_finite() && *w > 0.)
             .sum();
         let chip_total = cpu_w.unwrap_or(0.) + dgpu_w;
@@ -223,7 +226,7 @@ impl Desktop {
         let any_gpu_w: f64 = hardware
             .gpus
             .iter()
-            .filter_map(|g| g.power.map(f64::from))
+            .filter_map(|g| g.board_power.map(f64::from))
             .filter(|w| w.is_finite() && *w > 0.)
             .sum();
         if any_gpu_w > 0. {

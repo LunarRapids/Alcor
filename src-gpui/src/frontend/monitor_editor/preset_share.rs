@@ -74,6 +74,15 @@ impl Desktop {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // If the user closed the editor window while the native file dialog was
+        // open, do not bind a ghost modal/InputState onto the fallback main window.
+        let Some(ed_win) = self.editor.window_for(monitor) else {
+            return;
+        };
+        let ed_any: gpui_kit::gpui::AnyWindowHandle = ed_win.into();
+        if window.window_handle() != ed_any {
+            return;
+        }
         let parsed = match preset_share::parse_preset_json(&raw) {
             Ok(p) => p,
             Err(_) => {
@@ -214,8 +223,15 @@ impl Desktop {
     pub(in crate::frontend) fn preset_import_succeeded(&mut self, cx: &mut Context<Self>) {
         if let Some(monitor) = self.editor.preset_pick_target.take() {
             if monitor == Monitor::Desktop {
-                self.monitors.desk_designer = None;
-                self.ensure_desk_designer_open(cx);
+                let is_dirty = self
+                    .monitors
+                    .desk_designer
+                    .as_ref()
+                    .is_some_and(|ds| ds.is_dirty());
+                if !is_dirty {
+                    self.monitors.desk_designer = None;
+                    self.ensure_desk_designer_open(cx);
+                }
             }
             self.mark_editor_saved(monitor);
             self.sync_monitors(None, cx);

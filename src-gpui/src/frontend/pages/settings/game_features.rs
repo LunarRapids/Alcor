@@ -453,7 +453,7 @@ impl Desktop {
                 } else {
                     None
                 };
-                let rtss_toggle_disabled = dis || (!rtss_installed && !alcor.rtss.enabled);
+                let rtss_toggle_disabled = dis || !rtss_installed;
                 let rtss_toggle = self.toggle(
                     "gf-rtss-toggle",
                     label("components.alcor.rtss.title"),
