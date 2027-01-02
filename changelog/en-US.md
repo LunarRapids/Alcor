@@ -4,24 +4,25 @@
 
 User-visible changes in each Alcor release. Versions follow [Semantic Versioning](https://semver.org/). Alcor is refactored from [Argus](https://github.com/Ray-lea/Argus) (v0.8.0); earlier upstream history is maintained in the upstream repository.
 
-## [1.2.5](https://github.com/LunarRapids/Alcor/compare/v1.2.4...v1.2.5) - 2027-01-02
+## [1.2.6] - 2027-01-03
 
 ### Features
 
-- **New "Energy" Column on Processes**: Added an **Energy** column right after GPU by default, supporting click-to-sort and drag reordering. The column header displays real-time system or chip power draw (`W`), while each process and group row shows its share of active energy usage (`%`) to spot power-hungry apps at a glance.
+- **New "Energy" Column on Processes**: Added an **Energy** column right after GPU by default (automatically enabled when upgrading from earlier versions), supporting click-to-sort, drag reordering, and hover descriptions. The header displays live system or chip power draw (`W`), while each process and group row shows its share of active energy usage (`%`) to spot power-hungry apps at a glance.
+- **Independent Taskbar Monitor "Width" Settings**: Added a dedicated **Width** card under **Edit Taskbar Monitor → Appearance & format** with **Auto / Uniform** alignment and a **56–140 px card width slider** to narrow or widen cards horizontally without shrinking text. In Uniform mode, wider readings expand individually without stretching adjacent shorter cards, across all five taskbar styles.
 - **Single-Preset JSON Export & Import for Monitors**: Added **Export** and **Import** buttons to the titlebar of both **Edit Desktop Monitor** and **Edit Taskbar Monitor** to share or back up individual presets as clean `.json` files (excluding machine-specific screen coordinates and taskbar offsets). Importing lets you customize the preset name, prevents overwriting existing presets, and optionally applies the preset immediately.
-- **Dynamic Tray Descriptions & Top-Right Status Dot**: The description beneath **Tray icon** on the Components page now adapts to the selected icon style. Added a **Tray status dot** toggle that displays a solid status dot in the top-right corner of every visible tray icon style (including the static App icon) in strict priority order: **Red (Recording) > Yellow (Instant Replay active) > Blue (Update available)**.
-- **Uniform Width Across All 5 Taskbar Styles & Unified Mode Names**: All five Taskbar Monitor styles (Labels, Dual Curves, Curves, Capsules, and Figures) now keep strictly uniform card widths within a preset with left-aligned labels and right-aligned values, narrowing cleanly with compact formats or smaller text sizes while preserving standard taskbar height. Unified Desktop Monitor mode names globally as **Standard**, **Minimal grid**, and **Minimal strip**.
+- **Unified Tray Status Dot & Dynamic Style Descriptions**: The description beneath **Tray icon** on the Components page now adapts to the selected style with **Metric** placed directly below it. Added a **Tray status dot** toggle showing a crisp, uniform solid circle at the top-right corner of all five visible tray icon styles in priority order: **Red (Recording) > Yellow (Instant Replay active) > Blue (Update available)**.
+- **Fully Decoupled Desktop Monitor Modes & Unified Names**: Unified Desktop Monitor mode names as **Standard**, **Minimal grid**, and **Minimal strip**, with fully independent preset lists, active presets, appearance, opacity, and screen positions. The tray quick panel, tray menu, and preset shortcut cycle strictly within the active mode without crossing over (while game auto-switching still supports cross-mode presets).
 
 ### Fixes
 
 - **Desktop Monitor Switching & Stuck-Overlay Fixes**: Fixed cases where toggling Desktop Monitor or switching modes and presets failed to apply or left the overlay stuck on screen; manually turning off an auto-opened Desktop Monitor during gameplay no longer causes it to pop back up for that session.
-- **Task Manager Replacement Handover & Accurate Status**: Fixed cases where pressing `Ctrl+Shift+Esc` failed to bring up Alcor or timed out back to Windows Task Manager; Settings now accurately flags outdated or missing replacement copies with a repair option, and portable builds with Task Manager replacement enabled continue receiving portable updates properly.
-- **Uninstalled RTSS Lock, Gaming Mode Visibility & Multi-Monitor Fixes**: Kept the RTSS toggle strictly disabled when RTSS is not installed, stopped game-only shortcuts from appearing in Shortcuts overview when Gaming features is set to "Show here only", and kept monitor overlays inside the visible work area after display hotplug or DPI changes.
+- **Task Manager Replacement Handover & Accurate Status**: Fixed cases where pressing `Ctrl+Shift+Esc` failed to bring up Alcor or timed out back to Windows Task Manager; Settings now accurately flags outdated or missing replacement copies with a repair option, and portable builds with Task Manager replacement enabled continue receiving updates properly.
+- **Uninstalled RTSS Lock, Copy Cleanup & Multi-Monitor Fixes**: Kept the RTSS toggle strictly disabled when RTSS is not installed, stopped game-only shortcuts from appearing in Shortcuts overview when Gaming features is set to "Show here only", removed outdated History references from interface descriptions, and kept monitor overlays inside the visible work area after display hotplug or DPI changes.
 
 ### Performance
 
-- **Lower Background Power Draw & Smarter Idle Savings**: Automatically pauses main-window table updates and redraws whenever Alcor is completely covered by another app and resumes immediately on uncover; slows idle SSD temperature checks when no disk I/O occurs so drives can sleep; skips unchanged Taskbar Monitor redraws, reduces redundant wakeups during recording, display-off, and lock-screen states, and preserves live tray readings and long-term leak tracking while hidden in the tray.
+- **Lower Background Power Draw & Smarter Idle Savings**: Automatically pauses main-window updates when completely covered by another app and resumes immediately on uncover; skips unchanged tray icon and Taskbar Monitor updates; reads hardware sensors for Desktop Monitor only when displayed; slows idle SSD temperature checks when no disk I/O occurs so drives can sleep; and reduces background wakeups during recording, display-off, and lock-screen states.
 
 ## [1.2.4](https://github.com/LunarRapids/Alcor/compare/v1.2.3...v1.2.4) - 2027-01-02
 

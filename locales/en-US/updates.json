@@ -70,19 +70,19 @@
     "highlights": {
       "h1": {
         "title": "Processes Energy Column & Preset Sharing",
-        "summary": "Added a default Energy column showing live total system/chip wattage (W) in the header and per-process active energy shares (%), plus single-preset JSON export and custom-name import in both monitor editors."
+        "summary": "Added a default Energy column right after GPU (enabled automatically for upgrading users) showing live total wattage (W) in the header and per-process active energy shares (%), plus single-preset JSON export and custom-name import in both monitor editors."
       },
       "h2": {
-        "title": "Tray Status Dot & Uniform 5-Style Taskbar",
-        "summary": "Added a configurable top-right solid tray status dot (Red recording > Yellow replay > Blue update) with dynamic style descriptions, uniform card widths across all 5 taskbar styles, and unified Desktop Monitor mode names."
+        "title": "Independent Taskbar Width & Decoupled Desktop Modes",
+        "summary": "Added a dedicated Width card for Taskbar Monitor with Auto/Uniform alignment and a 56–140 px width slider that narrows cards without shrinking text; Standard, Minimal grid, and Minimal strip desktop modes now have fully independent presets and appearance."
       },
       "h3": {
-        "title": "Reliable Desktop Monitor & Task Manager Handover",
-        "summary": "Fixed Desktop Monitor mode/toggle switches getting stuck on screen and improved Ctrl+Shift+Esc Task Manager replacement reliability and status reporting, while locking uninstalled RTSS toggles."
+        "title": "Unified Tray Status Dot & Reliable Handover",
+        "summary": "Added a uniform solid top-right tray status dot (Red recording > Yellow replay > Blue update) with dynamic style descriptions; fixed stuck Desktop Monitor switches, Ctrl+Shift+Esc Task Manager handover reliability, and locked uninstalled RTSS toggles."
       },
       "h4": {
         "title": "Lower Background Power Draw & Idle Wakeups",
-        "summary": "Automatically pauses main-window table updates and redraws when completely occluded, slows idle SSD temperature checks so drives can sleep, and reduces wakeups during recording, display-off, and lock states."
+        "summary": "Automatically pauses main-window updates when completely covered, skips unchanged tray and taskbar updates, slows idle SSD temperature checks so drives can sleep, and reduces wakeups during recording, display-off, and lock states."
       }
     }
   }
