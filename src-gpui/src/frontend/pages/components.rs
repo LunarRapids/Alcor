@@ -439,14 +439,6 @@ impl Desktop {
             )
             .with_terms(icon_terms.iter().cloned()),
             self.setting_text(
-                "trayStatusDot",
-                "IssueIcon",
-                "components.tray.statusDot.title",
-                "components.tray.statusDot.desc",
-                vec![status_dot],
-            )
-            .disabled(tray_hidden),
-            self.setting_text(
                 "trayMetric",
                 "PulseIcon",
                 "components.tray.metric.title",
@@ -458,6 +450,14 @@ impl Desktop {
                 vec![metric],
             )
             .with_terms(icon_terms)
+            .disabled(tray_hidden),
+            self.setting_text(
+                "trayStatusDot",
+                "IssueIcon",
+                "components.tray.statusDot.title",
+                "components.tray.statusDot.desc",
+                vec![status_dot],
+            )
             .disabled(tray_hidden),
             self.setting_text(
                 "trayCard",

@@ -6,7 +6,7 @@
   "saveFailed": "Couldn't save the setting: {error}",
   "welcome": {
     "title": "Welcome to Alcor",
-    "body": "Alcor is a modern task manager for Windows. It shows processes, performance, services, startup apps and network connections, and keeps a history of resource usage. The next few steps set up the essentials. Every step can be skipped, and everything can be changed later in Settings.",
+    "body": "Alcor is a modern task manager for Windows. It shows processes, performance, services, startup apps and network connections, with built-in desktop and taskbar monitors. The next few steps set up the essentials. Every step can be skipped, and everything can be changed later in Settings.",
     "language": "Display language",
     "intro": "<b>Alcor is free and open source.</b> It can end processes, control services and obtain administrator rights, so download it only from these two official sources.",
     "only": "{site} is the only official website, with no other domains or distribution partners."
@@ -34,7 +34,7 @@
   },
   "background": {
     "title": "Stay in the background",
-    "body": "Alcor can stay in the tray, recording history and applying rules, ready when needed.",
+    "body": "Alcor can stay in the tray, applying rules and keeping monitoring ready whenever needed.",
     "autostart": "Start when signing in to Windows",
     "autostartHint": "Starts silently in the system tray, without a window.",
     "closeToTray": "Keep in the system tray when closed",
@@ -114,7 +114,7 @@
     "pick": "Drag the crosshair button at the top right onto any window to find its process",
     "drop": "Drop a file or folder onto the window to find the processes using it",
     "history": "The History page records resource usage and the busiest processes at each moment; Watch process in a process's context menu keeps recording that program's readings",
-    "ai": "Turn on Settings → AI access to let AI clients on this computer read processes, performance and history through MCP",
+    "ai": "Turn on Settings → AI access to let AI clients on this computer read processes and performance through MCP",
     "reopen": "This guide can be reopened anytime from the About page."
   },
   "administrator": "Allow Alcor to run automatically as administrator to manage other users’ processes and startup items. Windows requests authorization when first enabled.",

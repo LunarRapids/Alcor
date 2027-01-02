@@ -73,6 +73,28 @@ impl TrayBadge {
     }
 }
 
+/// Shared top-right solid status dot geometry `(cx, cy, r)` used identically
+/// across all five visible tray styles (`Logo`, `Load`, `Share`, `Number`,
+/// `Runner`) so every style shows the exact same crisp, unclipped circle.
+pub(crate) fn badge_geometry(size: u32) -> (f32, f32, f32) {
+    let s = size as f32;
+    let r = (s * 0.125).max(2.0);
+    let margin = (s * 0.04).max(0.75);
+    let cx = (s - r - margin).max(r + 0.5);
+    let cy = (r + margin).min(s - r - 0.5);
+    (cx, cy, r)
+}
+
+/// Paints the unified solid anti-aliased top-right status dot without any
+/// colored outline or halo cutout.
+fn draw_uniform_badge(canvas: &mut Canvas, badge: TrayBadge, light: bool) {
+    let Some(badge_color) = badge.rgb(light) else {
+        return;
+    };
+    let (cx, cy, r) = badge_geometry(canvas.size);
+    canvas.fill(badge_color, 1., |x, y, _| disc(x, y, cx, cy, r));
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Spec {
     pub look: Look,
@@ -280,8 +302,6 @@ struct Window {
     origin: (f32, f32),
     /// The window controls: side, top, first left edge, step.
     controls: [f32; 4],
-    /// The update badge in the title area: centre and radius.
-    badge: [f32; 3],
 }
 
 const WINDOWS: [Window; 4] = [
@@ -294,7 +314,6 @@ const WINDOWS: [Window; 4] = [
         rows: 3,
         origin: (3., 6.),
         controls: [1., 3., 3., 2.],
-        badge: [12., 3., 2.5],
     },
     Window {
         size: 20,
@@ -305,7 +324,6 @@ const WINDOWS: [Window; 4] = [
         rows: 3,
         origin: (3., 9.),
         controls: [2., 4., 3., 3.],
-        badge: [15., 5., 3.],
     },
     Window {
         size: 24,
@@ -316,7 +334,6 @@ const WINDOWS: [Window; 4] = [
         rows: 4,
         origin: (5., 8.),
         controls: [2., 4., 5., 3.],
-        badge: [18., 6., 3.5],
     },
     Window {
         size: 32,
@@ -327,7 +344,6 @@ const WINDOWS: [Window; 4] = [
         rows: 5,
         origin: (5., 9.),
         controls: [2., 5., 5., 3.],
-        badge: [24., 8., 4.5],
     },
 ];
 
@@ -387,12 +403,7 @@ fn window(canvas: &mut Canvas, spec: &Spec, colors: &Colors) {
             canvas.fill(color, 1., |x, y, _| rounded(x, y, rect, corner));
         }
     }
-    if let Some(badge_color) = spec.badge.rgb(spec.light) {
-        let [cx, cy, r] = w.badge;
-        let (cx, cy, r) = (place.at(cx), place.at(cy), r * place.scale);
-        canvas.erase(|x, y| disc(x, y, cx, cy, r + 1.5));
-        canvas.fill(badge_color, 1., |x, y, _| disc(x, y, cx, cy, r));
-    }
+    draw_uniform_badge(canvas, spec.badge, spec.light);
 }
 
 /// The hundred dots at one size: a side of five (each dot 4 %) up to 24 px,
@@ -489,12 +500,7 @@ fn hundred(canvas: &mut Canvas, spec: &Spec, colors: &Colors) {
             canvas.fill(paint, alpha, |x, y, _| rounded(x, y, rect, corner));
         }
     }
-    if let Some(badge_color) = spec.badge.rgb(spec.light) {
-        let centre = h.origin + (h.side - 1) as f32 * h.pitch + h.dot / 2.;
-        let (cx, cy) = (place.at(centre), place.at(h.origin + h.dot / 2.));
-        let r = (h.dot * 0.9 + 0.6) * place.scale;
-        canvas.fill(badge_color, 1., |x, y, _| disc(x, y, cx, cy, r));
-    }
+    draw_uniform_badge(canvas, spec.badge, spec.light);
 }
 
 /// The bar's place: whole pixels along the bottom, one pixel from the edges.
@@ -594,12 +600,7 @@ fn runner(canvas: &mut Canvas, spec: &Spec, colors: &Colors) {
     canvas.fill(memory_tint(spec.memory, colors), 1., |x, y, _| {
         runner_coverage(frame, size, x, y)
     });
-    if let Some(badge_color) = spec.badge.rgb(spec.light) {
-        let scale = size as f32 / 16.;
-        let (cx, cy) = (13.2 * scale, 3. * scale);
-        canvas.erase(|x, y| disc(x, y, cx, cy, 3.7 * scale));
-        canvas.fill(badge_color, 1., |x, y, _| disc(x, y, cx, cy, 2.5 * scale));
-    }
+    draw_uniform_badge(canvas, spec.badge, spec.light);
 }
 
 /// Exact quantized visual identity of a rendered live icon at `size` pixels.
@@ -725,11 +726,7 @@ pub(crate) fn render(spec: Spec, size: u32, text: &Text) -> Vec<u8> {
                 canvas.fill(tint, 1., |_, _, index| f32::from(coverage[index]) / 255.);
             }
             bar(&mut canvas, rect, Some(load), spec.level, &colors);
-            if let Some(badge_color) = spec.badge.rgb(spec.light) {
-                let (cx, cy) = (13.2 * scale, 3. * scale);
-                canvas.erase(|x, y| disc(x, y, cx, cy, 3.7 * scale));
-                canvas.fill(badge_color, 1., |x, y, _| disc(x, y, cx, cy, 2.5 * scale));
-            }
+            draw_uniform_badge(&mut canvas, spec.badge, spec.light);
         }
     }
     canvas.rgba()
@@ -882,13 +879,14 @@ mod tests {
                 &none,
             )
         };
+        let (cx, cy, r) = super::badge_geometry(size);
         let badged = with(TrayBadge::Update);
-        let [cx, cy, r] = WINDOWS[3].badge;
-        // The update dot in blue, a clear ring around it.
+        // The update dot in blue, solid with no halo cutout ring.
         let dot = pixel(&badged, size, cx as u32, cy as u32);
         assert_eq!(dot, [0x00, 0x67, 0xc0, 255]);
-        let ring = pixel(&badged, size, (cx - r - 1.) as u32, cy as u32);
-        assert!(ring[3] < 40, "{ring:?}");
+        // Circle stays cleanly inside the icon canvas with zero edge clipping.
+        assert!(cx + r + 0.5 <= size as f32);
+        assert!(cy - r - 0.5 >= 0.0);
         // Recording dot is red, Replay dot is amber.
         assert_eq!(
             pixel(&with(TrayBadge::Recording), size, cx as u32, cy as u32),
@@ -898,14 +896,9 @@ mod tests {
             pixel(&with(TrayBadge::Replay), size, cx as u32, cy as u32),
             [0xd9, 0x77, 0x06, 255]
         );
-        // Without the badge the tile is there.
+        // Without the badge the tile is untouched.
         assert_eq!(
-            pixel(
-                &with(TrayBadge::None),
-                size,
-                (cx - r - 1.) as u32,
-                cy as u32
-            )[3],
+            pixel(&with(TrayBadge::None), size, cx as u32, cy as u32)[3],
             255
         );
     }
@@ -1032,6 +1025,7 @@ mod tests {
     #[test]
     fn the_runner_keeps_the_update_badge() {
         let size = 32;
+        let (cx, cy, _) = super::badge_geometry(size);
         let plain = render(spec(Look::Runner, Some(30), true), size, &none);
         let badged = render(
             Spec {
@@ -1042,9 +1036,39 @@ mod tests {
             &none,
         );
         assert_ne!(plain, badged);
-        // The badge sits at the top-right where the figure's does.
-        assert_eq!(pixel(&badged, size, 26, 6), [0x00, 0x67, 0xc0, 255]);
-        assert_ne!(pixel(&plain, size, 26, 6), [0x00, 0x67, 0xc0, 255]);
+        // The badge sits at the exact shared top-right geometry across all styles.
+        assert_eq!(
+            pixel(&badged, size, cx as u32, cy as u32),
+            [0x00, 0x67, 0xc0, 255]
+        );
+        assert_ne!(
+            pixel(&plain, size, cx as u32, cy as u32),
+            [0x00, 0x67, 0xc0, 255]
+        );
+    }
+
+    #[test]
+    fn status_badge_geometry_is_uniform_and_unclipped_for_every_size() {
+        for size in [16, 20, 24, 28, 32, 40, 48] {
+            let (cx, cy, r) = super::badge_geometry(size);
+            assert!(cx + r + 0.5 <= size as f32, "right edge clipped at {size}");
+            assert!(cy - r - 0.5 >= 0.0, "top edge clipped at {size}");
+            for look in [Look::Load, Look::Share, Look::Number, Look::Runner] {
+                let rgba = render(
+                    Spec {
+                        badge: TrayBadge::Recording,
+                        ..spec(look, Some(45), true)
+                    },
+                    size,
+                    &none,
+                );
+                assert_eq!(
+                    pixel(&rgba, size, cx as u32, cy as u32),
+                    [0xd9, 0x2d, 0x20, 255],
+                    "{look:?} at {size}"
+                );
+            }
+        }
     }
 
     #[test]

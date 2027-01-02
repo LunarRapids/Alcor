@@ -169,7 +169,8 @@
     },
     "power": {
       "label": "Energy",
-      "title": "Estimated share of active energy use based on CPU, GPU and disk activity (header shows total power); groups show the member total."
+      "title": "Estimated share of active energy use based on CPU, GPU and disk activity (header shows total power); groups show the member total.",
+      "alternateTitle": "Estimated share of active energy use based on CPU, GPU and disk activity (header shows total power); groups show the member total."
     },
     "powerTrend": {
       "label": "Energy trend",

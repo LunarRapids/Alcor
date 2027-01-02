@@ -10,7 +10,7 @@
     "hotkey": "Keyboard shortcuts",
     "privilege": "Permissions",
     "motion": "Animations",
-    "data": "Data and history",
+    "data": "Data and sampling",
     "ai": "AI access",
     "rules": "Rules",
     "update": "Updates",
@@ -81,7 +81,7 @@
       "title": "Keep in the system tray when closed",
       "desc": "While hidden, widgets and rules keep working.",
       "error": "Couldn't save the setting: {error}",
-      "off": "Closing the window exits Alcor; the taskbar monitor, desktop monitor, history and rules stop with it."
+      "off": "Closing the window exits Alcor; the taskbar monitor, desktop monitor and rules stop with it."
     }
   },
   "shortcuts": {
@@ -355,11 +355,11 @@
     "intervalDcCappedNote": "Battery-saving mode is active; sampling slows down automatically in the background.",
     "minimized": {
       "title": "Refresh rate while minimized",
-      "desc": "Longer intervals cost less in the background, but rules can take up to one interval to apply to newly started programs, and above 5 seconds history is recorded more sparsely. While the desktop or taskbar monitor is shown, sampling follows the refresh rate."
+      "desc": "Longer intervals cost less in the background, but rules can take up to one interval to apply to newly started programs. While the desktop or taskbar monitor is shown, sampling follows the refresh rate."
     },
     "tray": {
       "title": "Refresh rate in the tray",
-      "desc": "Longer intervals cost less in the background, but rules can take up to one interval to apply to newly started programs, and above 5 seconds history is recorded more sparsely. While the desktop or taskbar monitor is shown, sampling follows the refresh rate."
+      "desc": "Longer intervals cost less in the background, but rules can take up to one interval to apply to newly started programs. While the desktop or taskbar monitor is shown, sampling follows the refresh rate."
     },
     "background": {
       "title": "Background sampling interval",
@@ -861,7 +861,7 @@
     "repair": "Repair authorization",
     "currentAdmin": "Current process: administrator",
     "currentStandard": "Current process: standard permissions",
-    "restart": "Alcor restarts after switching, keeping settings and history.",
+    "restart": "Alcor restarts after switching, keeping current settings.",
     "afterOnboarding": "Continue setup after authorizing. Alcor restarts with the selected permissions when setup finishes.",
     "standardAccount": "This account has no administrator identity, so automatic administrator startup is unavailable. The privileged service can perform supported administrative actions.",
     "portableConfirm": {
@@ -947,7 +947,7 @@
     "loading": "Reading installed fonts…",
     "noMatch": "No matching fonts",
     "sampleTitle": "Processes and performance",
-    "sample": "Follow processes, performance and history in real time, and find the programs that use resources.",
+    "sample": "Follow processes and performance in real time, and find the programs that use resources.",
     "lacksScript": "This font lacks some characters of the interface language. They use the system fonts.",
     "proportionalDigits": "The digits of this font differ in width, so changing readings may shift sideways.",
     "notMonospaced": "This font is not monospaced, so the characters of paths and addresses do not line up in columns.",
@@ -955,7 +955,7 @@
   },
   "unread": {
     "title": "Couldn't read the settings file",
-    "notice": "This session uses the default settings and won't save changes; history, the keyboard shortcut and update checks are paused. Close the program that is using the file and restart Alcor to restore your settings."
+    "notice": "This session uses the default settings and won't save changes; the keyboard shortcut and update checks are paused. Close the program that is using the file and restart Alcor to restore your settings."
   },
   "search": {
     "placeholder": "Search settings",
@@ -1066,7 +1066,7 @@
   "transfer": {
     "title": "Configuration file",
     "desc": "Export settings and interface preferences to a file to import on another computer or after reinstalling. Alcor restarts after importing.",
-    "excluded": "Excludes history and machine-specific items (startup at sign-in, permissions, AI access, GPU, folders and window positions).",
+    "excluded": "Excludes machine-specific items (startup at sign-in, permissions, AI access, GPU, folders and window positions).",
     "export": "Export…",
     "import": "Import…",
     "filter": "Alcor configuration",
@@ -1112,8 +1112,8 @@
     "statusUnknown": "Couldn't check",
     "pawnioNote": "The shared PawnIO driver is not removed here; if no other software uses it, uninstall it separately in Windows Settings → Apps.",
     "openApps": "Open Apps settings",
-    "deleteData": "Also delete settings, history, and diagnostic logs",
-    "deleteDataHint": "Removes this account's configuration and history folders permanently.",
+    "deleteData": "Also delete settings and diagnostic logs",
+    "deleteDataHint": "Removes this account's configuration and log folders permanently.",
     "run": "Clean up",
     "running": "Cleaning up system components; approve the administrator prompt if shown…",
     "doneTitle": "System components cleaned up",

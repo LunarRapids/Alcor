@@ -21,27 +21,28 @@ pub fn draw_badge(rgba: &mut [u8], size: u32, color: [u8; 4]) {
     if size < 12 || rgba.len() < (size * size * 4) as usize {
         return;
     }
+    // Share the exact same top-right circle geometry as all live tray icon
+    // styles: pure solid anti-aliased dot, zero outline ring, zero edge clipping.
+    let (cx, cy, r) = tray_icon::badge_geometry(size);
+    let src_r = color[0] as f32;
+    let src_g = color[1] as f32;
+    let src_b = color[2] as f32;
+    let base_a = color[3] as f32 / 255.0;
     let s = size as f32;
-    // Top-right corner so Logo matches every live tray icon style consistently.
-    let cx = s * 0.78;
-    let cy = s * 0.22;
-    let r_inner = (s * 0.19).max(2.0);
-    let r_outer = r_inner + (s * 0.06).max(1.0);
-    for y in 0..size {
-        for x in 0..size {
+    let y0 = (cy - r - 1.0).floor().max(0.0) as u32;
+    let y1 = (cy + r + 1.5).ceil().min(s) as u32;
+    let x0 = (cx - r - 1.0).floor().max(0.0) as u32;
+    let x1 = (cx + r + 1.5).ceil().min(s) as u32;
+    for y in y0..y1 {
+        for x in x0..x1 {
             let dx = x as f32 + 0.5 - cx;
             let dy = y as f32 + 0.5 - cy;
             let dist = (dx * dx + dy * dy).sqrt();
-            if dist > r_outer + 0.5 {
+            if dist > r + 0.5 {
                 continue;
             }
-            let outer_cov = (r_outer + 0.5 - dist).clamp(0.0, 1.0);
-            let inner_cov = (r_inner + 0.5 - dist).clamp(0.0, 1.0);
-            let ring_cov = (outer_cov - inner_cov).clamp(0.0, 1.0);
-            let src_r = (color[0] as f32 * inner_cov + 15.0 * ring_cov) / outer_cov.max(1e-5);
-            let src_g = (color[1] as f32 * inner_cov + 23.0 * ring_cov) / outer_cov.max(1e-5);
-            let src_b = (color[2] as f32 * inner_cov + 42.0 * ring_cov) / outer_cov.max(1e-5);
-            let src_a = (color[3] as f32 / 255.0) * outer_cov;
+            let cov = (r + 0.5 - dist).clamp(0.0, 1.0);
+            let src_a = base_a * cov;
             let idx = ((y * size + x) * 4) as usize;
             let dst_a = rgba[idx + 3] as f32 / 255.0;
             let out_a = src_a + dst_a * (1.0 - src_a);
@@ -546,6 +547,9 @@ pub(super) struct NativeTray {
     pub(super) text_scratch: TextScratch,
     /// The number of the last notification the shell took (`tray::Notification`).
     pub(super) notified: u64,
+    /// Last payload successfully sent to the shell (`(generation, hIcon, tip, title)`),
+    /// allowing no-op updates to skip redundant `Shell_NotifyIconW(NIM_MODIFY)` IPCs.
+    pub(super) last_sent: Option<(u64, isize, bool, String)>,
 }
 
 impl NativeTray {
@@ -560,6 +564,7 @@ impl NativeTray {
             runner: None,
             text_scratch: TextScratch::default(),
             notified: 0,
+            last_sent: None,
         }
     }
 
@@ -586,6 +591,7 @@ impl NativeTray {
         let mut data = self.data();
         if update.closed {
             let _ = notify(NIM_DELETE, &data);
+            self.last_sent = None;
             return true;
         }
         if update.hidden || update.look == TrayIcon::Hidden {
@@ -593,6 +599,7 @@ impl NativeTray {
             // when it shows again, and its icons are made then.
             let _ = notify(NIM_DELETE, &data);
             self.generation = None;
+            self.last_sent = None;
             self.set_live(None);
             self.clear_runner();
             self.clear_badge();
@@ -671,6 +678,25 @@ impl NativeTray {
             fill_wide(&mut data.szInfo, &notification.text);
         }
         let known = self.generation == Some(update.generation);
+        // Skip redundant `Shell_NotifyIconW(NIM_MODIFY)` IPC into explorer.exe
+        // when the icon handle, tooltip visibility, tooltip text, generation,
+        // and pending notification state are all unchanged.
+        if known
+            && notification.is_none()
+            && replaced_live.is_none()
+            && replaced_runner.is_none()
+            && self
+                .last_sent
+                .as_ref()
+                .is_some_and(|(generation, hicon, tip, title)| {
+                    *generation == update.generation
+                        && *hicon == data.hIcon.0 as isize
+                        && *tip == update.tip
+                        && *title == update.title
+                })
+        {
+            return true;
+        }
         let (first, retry) = if known {
             (NIM_MODIFY, NIM_ADD)
         } else {
@@ -737,6 +763,12 @@ impl NativeTray {
                         .store(notify(NIM_SETVERSION, &version), Ordering::Relaxed);
                 }
                 self.generation = Some(update.generation);
+                self.last_sent = Some((
+                    update.generation,
+                    data.hIcon.0 as isize,
+                    update.tip,
+                    update.title,
+                ));
                 if let Some(notification) = notification {
                     self.notified = notification.number;
                 }
@@ -910,8 +942,8 @@ mod tray_tests {
                 shell_answers
             });
         }
-        // Refused (both attempts carried it), taken, then not sent again.
-        assert_eq!(carried, [true, true, true, false]);
+        // Refused (both attempts carried it), taken, then identical resend skipped.
+        assert_eq!(carried, [true, true, true]);
     }
 
     #[test]
@@ -1106,6 +1138,11 @@ mod tray_tests {
         // Crossing into the amber memory tier draws a fresh set and retires the previous one.
         let amber_zero = write(TrayIcon::Runner, 0, 70);
         assert!(!first_cycle.contains(&amber_zero));
+        // Identical frame/tier/tooltip skips the redundant Shell_NotifyIconW IPC.
+        assert_eq!(write(TrayIcon::Runner, 0, 89), 0);
+        // Advancing to frame 1 and back to frame 0 reuses `amber_zero` without redrawing.
+        let amber_one = write(TrayIcon::Runner, 1, 89);
+        assert_ne!(amber_one, amber_zero);
         assert_eq!(write(TrayIcon::Runner, 0, 89), amber_zero);
         // Switching back to another look releases the runner cache.
         let _ = write(TrayIcon::Logo, 0, 70);
@@ -1140,8 +1177,9 @@ mod tray_tests {
         let first = write(&mut tray, TrayIcon::Number, 12);
         assert!(!tray.text_scratch.dc.is_invalid());
         let dc_before = tray.text_scratch.dc.0 as isize;
-        // Identical load reuses the exact same HICON without redrawing.
-        assert_eq!(write(&mut tray, TrayIcon::Number, 12), first);
+        // Identical load skips the redundant Shell_NotifyIconW IPC while keeping the same HICON.
+        assert_eq!(write(&mut tray, TrayIcon::Number, 12), 0);
+        assert_eq!(tray.last_sent.as_ref().map(|s| s.1), Some(first));
         // Different load reuses the same GDI DC/DIB scratch and draws a new HICON.
         let second = write(&mut tray, TrayIcon::Number, 85);
         assert_ne!(first, second);

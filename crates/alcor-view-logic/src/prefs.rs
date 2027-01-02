@@ -44,7 +44,7 @@ pub trait PreferenceStore: Send + Sync + 'static {
 /// values that must change as well: a choice that lost its meaning, or a
 /// value an earlier version saved but never restored. Only append: a step's
 /// place is its number.
-const MIGRATIONS: [Migration; 2] = [
+const MIGRATIONS: [Migration; 3] = [
     // Keep the retired step's position in the count saved by 0.8.0.
     |_| Vec::new(),
     // Releases up to 0.9.1 folded the details pane's tips under their
@@ -56,6 +56,36 @@ const MIGRATIONS: [Migration; 2] = [
             changes.push(("overviewTipsDismissed".into(), Some(Value::Bool(true))));
         }
         changes
+    },
+    // Enable the process Energy ("power") column by default right after GPU for
+    // upgrading profiles that already saved an older `processColumns` layout.
+    |values| {
+        let Some(Value::Object(mut obj)) = values.get("processColumns").cloned() else {
+            return Vec::new();
+        };
+        let Some(selected) = obj.get("selected").and_then(Value::as_array) else {
+            return Vec::new();
+        };
+        if selected.iter().any(|v| v.as_str() == Some("power")) {
+            return Vec::new();
+        }
+        let insert_after_gpu = |arr: &mut Vec<Value>| {
+            arr.retain(|v| v.as_str() != Some("power"));
+            if let Some(gpu_idx) = arr.iter().position(|v| v.as_str() == Some("gpu")) {
+                arr.insert(gpu_idx + 1, Value::String("power".into()));
+            } else {
+                arr.push(Value::String("power".into()));
+            }
+        };
+        if let Some(Value::Array(sel)) = obj.get_mut("selected") {
+            insert_after_gpu(sel);
+        }
+        if let Some(Value::Array(ord)) = obj.get_mut("order")
+            && !ord.is_empty()
+        {
+            insert_after_gpu(ord);
+        }
+        vec![("processColumns".into(), Some(Value::Object(obj)))]
     },
 ];
 
@@ -791,5 +821,38 @@ mod tests {
         assert_eq!(store.snapshot()["navPosition"], "side");
         assert_eq!(store.snapshot()["netUnit"], "bits");
         assert!(!store.snapshot().contains_key("fontSize"));
+    }
+
+    #[test]
+    fn upgrading_profile_enables_power_column_right_after_gpu_once() {
+        let old_cols = serde_json::json!({
+            "selected": ["name", "pid", "cpu", "mem", "gpu", "net"],
+            "order": ["name", "pid", "cpu", "mem", "gpu", "net"]
+        });
+        let initial = BTreeMap::from([
+            (MIGRATED.into(), Value::from(2usize)),
+            (crate::columns::PREFERENCE.into(), old_cols),
+        ]);
+        let store = MemoryStore::with(initial);
+        let mut prefs = Prefs::with_store(store.clone());
+        prefs.migrate();
+        flush(Duration::from_secs(2));
+        let migrated = crate::columns::Preferences::load(&prefs);
+        assert_eq!(
+            migrated.ordered_selected(),
+            ["name", "pid", "cpu", "mem", "gpu", "power", "net"]
+        );
+        // Removing it afterwards is preserved across restarts.
+        let mut updated = migrated;
+        updated.set_selected("power", false);
+        prefs.set(crate::columns::PREFERENCE, &updated);
+        flush(Duration::from_secs(2));
+        let mut reopened = Prefs::with_store(store);
+        reopened.migrate();
+        flush(Duration::from_secs(2));
+        assert!(
+            !crate::columns::Preferences::load(&reopened)
+                .shows(crate::columns::ProcessColumn::Power)
+        );
     }
 }
