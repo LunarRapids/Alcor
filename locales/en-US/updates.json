@@ -69,20 +69,20 @@
     "serviceOutdated": "The installed privileged service is an older version. Update it to keep all elevated features working.",
     "highlights": {
       "h1": {
-        "title": "Restored Classic Taskbar Monitor Proportions",
-        "summary": "Restored the roomier classic Standard card widths, label-to-value gaps, and unit proportions so CPU, GPU, Memory, Power, and rate cards look balanced across all five text size levels."
+        "title": "Uniform Taskbar Card Widths",
+        "summary": "In the Curves taskbar style, Power, CPU, GPU, Memory, and rate cards now share a neat uniform width while keeping the roomier classic Standard spacing between labels and values."
       },
       "h2": {
-        "title": "Steady Card Widths Across Number Formats",
-        "summary": "Switching between Standard, Compact, Steady, Even, or Custom number formats now keeps card widths and horizontal spacing steady across all five taskbar styles, with clearer inline examples."
+        "title": "Consistent Card Height Across Text Sizes",
+        "summary": "Choosing Extra Small or Small text sizes now scales only the text inside each card while keeping the card box at the standard Windows 11 taskbar height with even top and bottom margins."
       },
       "h3": {
-        "title": "Symmetric Top & Bottom Taskbar Spacing",
-        "summary": "Enforced equal top and bottom taskbar margins across all styles and sizes, and refined vertical centering for dual-line CJK rate labels, duration cards, progress bars, and plated layouts."
+        "title": "Steady Layout Across Number Formats",
+        "summary": "Switching between Standard, Compact, Steady, Even, or Custom number formats keeps card widths and horizontal spacing steady across all five taskbar styles, with clear inline examples."
       },
       "h4": {
-        "title": "Collapsed Add-Device List & Editor Isolation",
-        "summary": "The Add Device groups in the Taskbar Monitor Editor now start all collapsed on open instead of auto-expanding NPU, and fold states stay independent when both editors are open."
+        "title": "Cleaner Taskbar Monitor Editor",
+        "summary": "Add Device groups in the Taskbar Monitor Editor now open collapsed by default instead of auto-expanding NPU, and fold states stay independent when both monitor editors are open."
       }
     }
   }
