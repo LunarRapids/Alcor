@@ -277,6 +277,18 @@ pub fn pipe_descriptor(owner: &str) -> Result<Descriptor> {
     ))
 }
 
+/// Security descriptor for the per-user single-instance mutex so a Medium-IL
+/// process of the same user (for example `alcor-taskmgr-ui.exe`) can open an
+/// elevated instance's mutex with `SYNCHRONIZE` instead of hitting
+/// `ERROR_ACCESS_DENIED`.
+pub fn single_instance_mutex_descriptor(owner: &str) -> Result<Descriptor> {
+    validate_sid(owner)?;
+    // 0x00100001 = SYNCHRONIZE | MUTEX_MODIFY_STATE
+    Descriptor::new(&format!(
+        "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;0x00100001;;;{owner})S:(ML;;NW;;;ME)"
+    ))
+}
+
 /// The service folder's permissions. The guide restores the same ones.
 const DIRECTORY_SDDL: &str = "O:BAG:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FRFX;;;BU)";
 

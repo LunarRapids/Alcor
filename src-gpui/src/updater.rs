@@ -151,10 +151,11 @@ fn installed_image(
             .to_string_lossy()
             .eq_ignore_ascii_case(&full(b).to_string_lossy())
     };
-    task_manager_copy
-        || installed.is_some_and(|installed| {
-            same(exe, installed) || admin_source.is_some_and(|source| same(source, installed))
-        })
+    installed.is_some_and(|installed| {
+        task_manager_copy
+            || same(exe, installed)
+            || admin_source.is_some_and(|source| same(source, installed))
+    })
 }
 
 /// Early non-UI modes run before single-instance routing or window creation:
@@ -413,10 +414,7 @@ fn sources(route: UpdateRoute, proxy: &str) -> Vec<ReleaseSource> {
         UpdateRoute::Direct => vec![ReleaseSource::GitHub],
         UpdateRoute::Proxy => vec![ReleaseSource::Proxy(proxy.into())],
         UpdateRoute::Auto => {
-            let mut all = vec![
-                ReleaseSource::GitHub,
-                ReleaseSource::Proxy(proxy.into()),
-            ];
+            let mut all = vec![ReleaseSource::GitHub, ReleaseSource::Proxy(proxy.into())];
             all.extend(
                 PROXY_PRESETS
                     .into_iter()
@@ -1332,63 +1330,63 @@ pub fn install(app: &Host) -> Result<(), InstallError> {
     #[cfg(not(feature = "offline"))]
     {
         let updates = app.updates();
-    let ready = {
-        let mut inner = updates.0.lock().unwrap();
-        let ready = inner
-            .start_install()
-            .ok_or_else(|| InstallError::failed(tr!("updater.nothingReady")))?;
-        let status = inner.status.clone();
-        drop(inner);
-        publish(app, &status);
-        ready
-    };
+        let ready = {
+            let mut inner = updates.0.lock().unwrap();
+            let ready = inner
+                .start_install()
+                .ok_or_else(|| InstallError::failed(tr!("updater.nothingReady")))?;
+            let status = inner.status.clone();
+            drop(inner);
+            publish(app, &status);
+            ready
+        };
 
-    let marker = app
-        .path()
-        .app_local_data_dir()
-        .map(|dir| dir.join(RELAUNCH_HIDDEN));
-    let hidden = app
-        .get_window("main")
-        .is_some_and(|w| !w.is_visible().unwrap_or(true));
-    if hidden && let Ok(marker) = &marker {
-        if let Some(dir) = marker.parent() {
-            let _ = fs::create_dir_all(dir);
-        }
-        let _ = fs::write(marker, b"");
-    }
-
-    log::info!("installing update");
-    let failure = launch(app, &ready);
-    if let Ok(marker) = &marker {
-        let _ = fs::remove_file(marker);
-    }
-    let error = match &failure {
-        Failure::Cancelled => {
-            log::info!("update installation cancelled at the administrator prompt");
-            InstallError {
-                cancelled: true,
-                message: tr!("updater.cancelled"),
+        let marker = app
+            .path()
+            .app_local_data_dir()
+            .map(|dir| dir.join(RELAUNCH_HIDDEN));
+        let hidden = app
+            .get_window("main")
+            .is_some_and(|w| !w.is_visible().unwrap_or(true));
+        if hidden && let Ok(marker) = &marker {
+            if let Some(dir) = marker.parent() {
+                let _ = fs::create_dir_all(dir);
             }
+            let _ = fs::write(marker, b"");
         }
-        Failure::Changed => {
-            log::warn!("kept update changed on disk; downloading it again");
-            InstallError::failed(tr!("updater.keptChanged"))
+
+        log::info!("installing update");
+        let failure = launch(app, &ready);
+        if let Ok(marker) = &marker {
+            let _ = fs::remove_file(marker);
         }
-        Failure::Other { shown, logged } => {
-            log::error!("could not start the update installer: {logged}");
-            InstallError::failed(tr!("updater.installerFailed", error = shown))
+        let error = match &failure {
+            Failure::Cancelled => {
+                log::info!("update installation cancelled at the administrator prompt");
+                InstallError {
+                    cancelled: true,
+                    message: tr!("updater.cancelled"),
+                }
+            }
+            Failure::Changed => {
+                log::warn!("kept update changed on disk; downloading it again");
+                InstallError::failed(tr!("updater.keptChanged"))
+            }
+            Failure::Other { shown, logged } => {
+                log::error!("could not start the update installer: {logged}");
+                InstallError::failed(tr!("updater.installerFailed", error = shown))
+            }
+        };
+        let changed = matches!(failure, Failure::Changed);
+        update_status(app, |inner| {
+            inner.install_failed(changed, (!error.cancelled).then(|| error.message.clone()))
+        });
+        if changed {
+            discard(app);
+            let handle = app.clone();
+            crate::async_runtime::spawn(async move { check(&handle).await });
         }
-    };
-    let changed = matches!(failure, Failure::Changed);
-    update_status(app, |inner| {
-        inner.install_failed(changed, (!error.cancelled).then(|| error.message.clone()))
-    });
-    if changed {
-        discard(app);
-        let handle = app.clone();
-        crate::async_runtime::spawn(async move { check(&handle).await });
-    }
-    Err(error)
+        Err(error)
     }
 }
 
@@ -1985,7 +1983,11 @@ mod tests {
             Some(portable),
             false
         ));
-        assert!(installed_image(copy, None, None, true));
+        // A Task Manager interface copy follows whether an installation exists:
+        // installed builds update through the installer, while portable builds
+        // that enabled Task Manager replacement remain portable.
+        assert!(installed_image(copy, Some(installed), None, true));
+        assert!(!installed_image(copy, None, None, true));
     }
 
     /// Settings that could not be read at start keep a release build from

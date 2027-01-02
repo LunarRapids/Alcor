@@ -6,9 +6,9 @@ use std::time::{Duration, Instant};
 
 use crate::native_runtime::Host;
 use windows::Win32::Foundation::{
-    CloseHandle, ERROR_INVALID_DATA, ERROR_INVALID_PARAMETER, ERROR_TIMEOUT, GetLastError, HANDLE,
-    HWND, LPARAM, LRESULT, SetLastError, WAIT_ABANDONED, WAIT_OBJECT_0, WAIT_TIMEOUT, WIN32_ERROR,
-    WPARAM,
+    CloseHandle, ERROR_ACCESS_DENIED, ERROR_INVALID_DATA, ERROR_INVALID_PARAMETER, ERROR_TIMEOUT,
+    GetLastError, HANDLE, HWND, LPARAM, LRESULT, SetLastError, WAIT_ABANDONED, WAIT_OBJECT_0,
+    WAIT_TIMEOUT, WIN32_ERROR, WPARAM,
 };
 use windows::Win32::Security::{
     GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, TOKEN_MANDATORY_LABEL,
@@ -141,19 +141,27 @@ fn acquire_with_timeout(
     let started = Instant::now();
     let failed = |operation, error| failure(id, operation, error, started);
     let name = wide(&format!("{id}-sim"));
-    // Waiting and releasing ownership need only SYNCHRONIZE. ALL_ACCESS
-    // would deny a standard process opening an elevated instance's mutex.
-    let handle = Handle(
-        unsafe {
-            CreateMutexExW(
-                None,
-                PCWSTR(name.as_ptr()),
-                Default::default(),
-                SYNCHRONIZATION_SYNCHRONIZE.0,
-            )
-        }
-        .map_err(|error| failed("CreateMutexExW", error))?,
-    );
+    let sd = alcor_service::current_sid()
+        .ok()
+        .and_then(|sid| alcor_service::single_instance_mutex_descriptor(&sid).ok());
+    let attrs = sd.as_ref().map(|d| d.attributes());
+    // Waiting and releasing ownership need only SYNCHRONIZE. Explicit DACL +
+    // Medium-IL SACL allow a standard-user handover process (such as the Task
+    // Manager replacement interface copy) to open an elevated instance's mutex.
+    // If an older elevated instance holds a default-DACL mutex, fall back to
+    // WM_COPYDATA handover via FindWindowW instead of failing immediately.
+    let mut handle = match unsafe {
+        CreateMutexExW(
+            attrs.as_ref().map(|a| a as *const _),
+            PCWSTR(name.as_ptr()),
+            Default::default(),
+            SYNCHRONIZATION_SYNCHRONIZE.0,
+        )
+    } {
+        Ok(h) => Some(Handle(h)),
+        Err(error) if error.code() == ERROR_ACCESS_DENIED.to_hresult() => None,
+        Err(error) => return Err(failed("CreateMutexExW", error)),
+    };
     let class = wide(&format!("{id}-sic"));
     let title = wide(&format!("{id}-siw"));
     let cwd = std::env::current_dir().unwrap_or_default();
@@ -166,15 +174,31 @@ fn acquire_with_timeout(
         ));
     }
     loop {
-        match unsafe { WaitForSingleObject(handle.0, 0) } {
-            WAIT_OBJECT_0 | WAIT_ABANDONED => {
-                return Ok(Some(Owner {
-                    handle,
-                    _thread: PhantomData,
-                }));
+        if handle.is_none() {
+            match unsafe {
+                CreateMutexExW(
+                    attrs.as_ref().map(|a| a as *const _),
+                    PCWSTR(name.as_ptr()),
+                    Default::default(),
+                    SYNCHRONIZATION_SYNCHRONIZE.0,
+                )
+            } {
+                Ok(h) => handle = Some(Handle(h)),
+                Err(error) if error.code() == ERROR_ACCESS_DENIED.to_hresult() => {}
+                Err(error) => return Err(failed("CreateMutexExW", error)),
             }
-            WAIT_TIMEOUT => {}
-            _ => return Err(failed("WaitForSingleObject", Error::from_thread())),
+        }
+        if let Some(ref h) = handle {
+            match unsafe { WaitForSingleObject(h.0, 0) } {
+                WAIT_OBJECT_0 | WAIT_ABANDONED => {
+                    return Ok(Some(Owner {
+                        handle: handle.take().unwrap(),
+                        _thread: PhantomData,
+                    }));
+                }
+                WAIT_TIMEOUT => {}
+                _ => return Err(failed("WaitForSingleObject", Error::from_thread())),
+            }
         }
         if let Ok(window) = unsafe { FindWindowW(PCWSTR(class.as_ptr()), PCWSTR(title.as_ptr())) } {
             let mut pid = 0;
@@ -226,14 +250,18 @@ fn acquire_with_timeout(
                     // exit before this process takes over its history and settings.
                     let deadline = Instant::now() + timeout;
                     while Instant::now() < deadline {
-                        match unsafe { WaitForSingleObject(handle.0, 50) } {
-                            WAIT_OBJECT_0 | WAIT_ABANDONED => {
-                                return Ok(Some(Owner {
-                                    handle,
-                                    _thread: PhantomData,
-                                }));
+                        if let Some(ref h) = handle {
+                            match unsafe { WaitForSingleObject(h.0, 50) } {
+                                WAIT_OBJECT_0 | WAIT_ABANDONED => {
+                                    return Ok(Some(Owner {
+                                        handle: handle.take().unwrap(),
+                                        _thread: PhantomData,
+                                    }));
+                                }
+                                _ => {}
                             }
-                            _ => {}
+                        } else {
+                            std::thread::sleep(Duration::from_millis(50));
                         }
                     }
                     return Err(failed(
@@ -251,20 +279,21 @@ fn acquire_with_timeout(
             };
             // A timed-out send can still be delivered later. Never replay it;
             // only retry ownership if the receiving process has exited.
-            match unsafe { WaitForSingleObject(handle.0, 0) } {
-                WAIT_OBJECT_0 | WAIT_ABANDONED => {
-                    return Ok(Some(Owner {
-                        handle,
-                        _thread: PhantomData,
-                    }));
-                }
-                _ => {
-                    return Err(failed(
-                        "SendMessageTimeoutW",
-                        Error::from_hresult(error.to_hresult()),
-                    ));
+            if let Some(ref h) = handle {
+                match unsafe { WaitForSingleObject(h.0, 0) } {
+                    WAIT_OBJECT_0 | WAIT_ABANDONED => {
+                        return Ok(Some(Owner {
+                            handle: handle.take().unwrap(),
+                            _thread: PhantomData,
+                        }));
+                    }
+                    _ => {}
                 }
             }
+            return Err(failed(
+                "SendMessageTimeoutW",
+                Error::from_hresult(error.to_hresult()),
+            ));
         }
         if started.elapsed() >= timeout {
             return Err(failed(

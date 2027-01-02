@@ -45,6 +45,9 @@ pub use install::{ManageServiceAction, RepairAction, ServiceState, ServiceStatus
 pub use network::NetworkFrame;
 pub use process_users::process_user_names;
 pub use protocol::{Operation, Reply, RpcOperation};
+pub use security::{
+    Descriptor as SecurityDescriptor, current_sid, single_instance_mutex_descriptor,
+};
 pub use sensors::{MAX_SENSOR_POLL, SensorClient};
 pub use util::{Damage, ServiceIssue, UnsafeReason, issue_for_path};
 
@@ -57,8 +60,7 @@ pub const SERVICE_NAME: &str = if cfg!(debug_assertions) {
 /// Whether `name` is the privileged service of either build, which only
 /// its own install and uninstall change.
 pub fn is_own_service(name: &str) -> bool {
-    name.eq_ignore_ascii_case("AlcorPrivileged")
-        || name.eq_ignore_ascii_case("AlcorPrivilegedDev")
+    name.eq_ignore_ascii_case("AlcorPrivileged") || name.eq_ignore_ascii_case("AlcorPrivilegedDev")
 }
 const PIPE_NAME: &str = if cfg!(debug_assertions) {
     r"\\.\pipe\Alcor.Privileged.Dev.v1"

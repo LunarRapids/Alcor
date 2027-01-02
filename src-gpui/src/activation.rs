@@ -379,8 +379,17 @@ pub(crate) fn focus(hwnd: HWND) {
             let _ = PostMessageW(Some(hwnd), REQUEST, WPARAM(0), LPARAM(0));
             return;
         }
+        if IsIconic(hwnd).as_bool() {
+            let _ = ShowWindow(hwnd, SW_RESTORE);
+        } else if !IsWindowVisible(hwnd).as_bool() {
+            let _ = ShowWindow(hwnd, SW_SHOW);
+        }
         raise_if_obstructed(hwnd);
+        let _ = BringWindowToTop(hwnd);
         let _ = SetForegroundWindow(hwnd);
+        if GetForegroundWindow() != hwnd {
+            SwitchToThisWindow(hwnd, true);
+        }
         let _ = SetFocus(Some(hwnd));
     }
 }

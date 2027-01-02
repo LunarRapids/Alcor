@@ -136,8 +136,9 @@ fn properties(store: &IPropertyStore, id: &str, launcher: &Path, icon: &Path) ->
 fn is_installed_copy() -> bool {
     use windows::Win32::System::Registry::HKEY_LOCAL_MACHINE;
     let key = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Alcor";
-    registry_string(HKEY_LOCAL_MACHINE, key, "InstallLocation")
-        .is_some_and(|folder| !folder.trim().is_empty() && Path::new(folder.trim_matches('"')).is_dir())
+    registry_string(HKEY_LOCAL_MACHINE, key, "InstallLocation").is_some_and(|folder| {
+        !folder.trim().is_empty() && Path::new(folder.trim_matches('"')).is_dir()
+    })
 }
 
 pub fn window_relaunch(id: &str, hwnd: HWND) {
@@ -316,7 +317,9 @@ fn same_path(a: &Path, b: &Path) -> bool {
 /// points at the launcher.
 fn wanted(targets: &Targets, target: &Path, args: &str) -> bool {
     let launch_args = format!("--alcor-launch {}", targets.id);
-    if same_path(target, targets.launcher) || targets.moved.is_some_and(|moved| same_path(target, moved)) {
+    if same_path(target, targets.launcher)
+        || targets.moved.is_some_and(|moved| same_path(target, moved))
+    {
         // Only what Alcor wrote: the launcher with its own arguments.
         return args == launch_args;
     }
@@ -328,7 +331,8 @@ fn wanted(targets: &Targets, target: &Path, args: &str) -> bool {
     args.is_empty()
         && (same_path(target, source)
             || is_copy(target, targets.id)
-            || (targets.id == "dev.alcor.taskmanager" && crate::taskmgr::is_interface_copy(target)))
+            || (matches!(targets.id, "dev.alcor.app" | "dev.alcor.taskmanager")
+                && crate::taskmgr::is_interface_copy(target)))
 }
 /// The path and arguments of a loaded shortcut.
 unsafe fn read_link(link: &IShellLinkW) -> Result<(PathBuf, String)> {
@@ -382,11 +386,8 @@ fn rewrite(path: &Path, targets: &Targets) -> Result<()> {
             .map_err(win)?;
         link.SetArguments(PCWSTR(wide(&format!("--alcor-launch {id}")).as_ptr()))
             .map_err(win)?;
-        link.SetIconLocation(
-            PCWSTR(wide(&launcher.to_string_lossy()).as_ptr()),
-            0,
-        )
-        .map_err(win)?;
+        link.SetIconLocation(PCWSTR(wide(&launcher.to_string_lossy()).as_ptr()), 0)
+            .map_err(win)?;
         let flags: IShellLinkDataList = link.cast().map_err(win)?;
         flags
             .SetFlags(flags.GetFlags().map_err(win)? & !SLDF_RUNAS_USER.0 as u32)

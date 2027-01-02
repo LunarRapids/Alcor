@@ -539,9 +539,9 @@ fn log_dir() -> Option<std::path::PathBuf> {
     let base = unsafe { raw.to_string() };
     unsafe { CoTaskMemFree(Some(raw.0.cast())) };
     let identifier = if cfg!(debug_assertions) {
-        "dev.alcor.taskmanager.devbuild"
+        "dev.alcor.app.devbuild"
     } else {
-        "dev.alcor.taskmanager"
+        "dev.alcor.app"
     };
     Some(
         std::path::PathBuf::from(base.ok()?)

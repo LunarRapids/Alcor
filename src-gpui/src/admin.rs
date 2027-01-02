@@ -42,19 +42,27 @@ pub fn route(id: &str, args: &[String]) -> bool {
 /// shortcuts and sign-in entry follow the launcher there
 /// (`alcor_service::admin::follow_layout`).
 #[allow(dead_code)]
-pub fn follow_layout_once(id: &str) {
+pub fn follow_layout_once(id: &str, elevated: bool) {
     static CHECKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    if !alcor_service::admin::supported()
-        || CHECKED.swap(true, std::sync::atomic::Ordering::Relaxed)
-    {
+    if CHECKED.swap(true, std::sync::atomic::Ordering::Relaxed) {
         return;
     }
     let id = id.to_owned();
+    let admin_supported = alcor_service::admin::supported();
+    if !admin_supported && !elevated {
+        return;
+    }
     let spawned = std::thread::Builder::new()
         .name("alcor-admin-layout".into())
         .spawn(move || {
-            alcor_service::admin::follow_layout(&id);
-            alcor_service::admin::follow_portable_upgrade(&id);
+            alcor_core::qos::apply_background_eco_qos();
+            if admin_supported {
+                alcor_service::admin::follow_layout(&id);
+                alcor_service::admin::follow_portable_upgrade(&id);
+            }
+            if elevated && alcor_service::taskmgr::follow_upgrade_in_place() {
+                log::info!("task manager replacement interface copy synced in place");
+            }
         });
     if let Err(error) = spawned {
         alcor_core::diagnostics::warn(

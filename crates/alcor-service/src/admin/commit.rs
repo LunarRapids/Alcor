@@ -194,6 +194,9 @@ impl Steps for Runtime<'_> {
             let service = crate::layout::root()?;
             if service.exists() {
                 let _guard = security::protect_directory(&service, &service)?;
+                let _lock = crate::taskmgr::lock(&service).map_err(|error| {
+                    launch_failure("administrator task manager copy lock", error)
+                })?;
                 crate::taskmgr::follow_update(&service).map_err(|error| {
                     launch_failure("administrator task manager copy refresh", error)
                 })?;

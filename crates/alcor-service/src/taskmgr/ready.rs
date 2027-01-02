@@ -270,6 +270,11 @@ pub fn activate(image: &std::path::Path, owner: &str, probe: bool) -> Result<()>
         phase = "CreateEventW done";
         let done = event("done")?;
         let foreground = (!probe).then(|| foreground::listen(&id, &sd)).flatten();
+        // Elevated launcher spawns `alcor-taskmgr-ui.exe` at Medium IL, which
+        // opens this process with `PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE`
+        // to verify our identity. Grant only query/synchronize to the owner SID.
+        phase = "allow interface query";
+        security::allow_process_query(owner).map_err(map_code)?;
         let parent = unsafe { GetCurrentProcess() };
         phase = "create interface process";
         child = Some(launch::standard_spawn(

@@ -404,17 +404,45 @@ pub fn status() -> Result<Status> {
             status.state,
             TaskmgrState::Enabled | TaskmgrState::RecoveryNeeded
         ) {
-            status.detail = if status.state == TaskmgrState::Enabled {
-                status.older = older_interface(&machine.dir, &journal.image);
+            if status.state == TaskmgrState::Enabled {
+                let launcher_ok = machine.dir.join(LAUNCHER).is_file();
+                let image_ok =
+                    valid_image(&journal.image) && machine.dir.join(&journal.image).is_file();
+                if !launcher_ok || !image_ok {
+                    status.state = TaskmgrState::RecoveryNeeded;
+                    status.detail = TaskmgrDetail::RecordMissing;
+                    return Ok(status);
+                }
+                if !installed {
+                    status.state = TaskmgrState::RecoveryNeeded;
+                    status.detail = TaskmgrDetail::ServiceRemoved;
+                    return Ok(status);
+                }
+                let current_sid = security::current_sid()
+                    .map_err(|code| TaskmgrError::service_code(code, Some(&machine.dir)))?;
+                if journal.owner != current_sid {
+                    status.state = TaskmgrState::RecoveryNeeded;
+                    status.detail = TaskmgrDetail::OtherAccount;
+                    return Ok(status);
+                }
+                let launcher_older = image_version(&machine.dir.join(LAUNCHER))
+                    .filter(|&v| older(v, crate::VERSION))
+                    .map(|v| format!("{}.{}.{}", v.0, v.1, v.2));
+                status.older = older_interface(&machine.dir, &journal.image).or(launcher_older);
                 match &status.older {
-                    Some(version) => TaskmgrDetail::EnabledOlder {
-                        version: version.clone(),
-                    },
-                    None => TaskmgrDetail::Enabled,
+                    Some(version) => {
+                        status.detail = TaskmgrDetail::EnabledOlder {
+                            version: version.clone(),
+                        };
+                        status.can_enable = !cfg!(debug_assertions) && authorized;
+                    }
+                    None => {
+                        status.detail = TaskmgrDetail::Enabled;
+                    }
                 }
             } else {
-                TaskmgrDetail::Interrupted
-            };
+                status.detail = TaskmgrDetail::Interrupted;
+            }
             return Ok(status);
         }
         if status.state == TaskmgrState::Conflict {

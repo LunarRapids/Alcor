@@ -789,7 +789,7 @@ impl Desktop {
         let enabled = self.held.settings.alcor.telemetry_shm_enabled;
         let title = label("settings.telemetryApi.title");
         let desc = label("settings.telemetryApi.desc");
-        let (status_lbl, status_tone) = if enabled {
+        let (status_lbl, _status_tone) = if enabled {
             (label("settings.telemetryApi.active"), "ok")
         } else {
             (label("settings.telemetryApi.inactive"), "off")
@@ -829,22 +829,19 @@ impl Desktop {
             .gap(px(6.))
             .child(div().line_height(px(18.)).child(desc.clone()))
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .child(
-                        div()
-                            .px(px(8.))
-                            .py(px(2.))
-                            .rounded(px(6.))
-                            .bg(p.layer_strong)
-                            .border_1()
-                            .border_color(p.stroke)
-                            .text_size(theme::font(11.5))
-                            .font_family(theme::mono_font())
-                            .text_color(p.muted)
-                            .child(TELEMETRY_SHM_NAME),
-                    ),
+                div().flex().items_center().child(
+                    div()
+                        .px(px(8.))
+                        .py(px(2.))
+                        .rounded(px(6.))
+                        .bg(p.layer_strong)
+                        .border_1()
+                        .border_color(p.stroke)
+                        .text_size(theme::font(11.5))
+                        .font_family(theme::mono_font())
+                        .text_color(p.muted)
+                        .child(TELEMETRY_SHM_NAME),
+                ),
             )
             .into_any_element();
 
@@ -925,12 +922,17 @@ impl Desktop {
         let tone = if busy || checking {
             "busy"
         } else {
-            match status.map(|status| status.state) {
-                Some(TaskmgrState::Enabled) => "ok",
-                Some(TaskmgrState::Disabled) => "off",
-                Some(
+            match status.map(|status| (status.state, &status.detail)) {
+                Some((
+                    TaskmgrState::Enabled,
+                    alcor_service::taskmgr::TaskmgrDetail::EnabledOlder { .. },
+                )) => "warn",
+                Some((TaskmgrState::Enabled, _)) => "ok",
+                Some((TaskmgrState::Disabled, _)) => "off",
+                Some((
                     TaskmgrState::RecoveryNeeded | TaskmgrState::Conflict | TaskmgrState::Revoked,
-                )
+                    _,
+                ))
                 | None => "warn",
             }
         };

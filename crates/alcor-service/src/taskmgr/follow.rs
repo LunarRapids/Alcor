@@ -131,7 +131,11 @@ pub fn follow_upgrade_in_place() -> bool {
         return false;
     };
     let needs_upgrade = !journal.image.eq_ignore_ascii_case(INTERFACE)
-        || super::status::older_interface(&dir, &journal.image).is_some();
+        || !dir.join(LAUNCHER).is_file()
+        || !dir.join(&journal.image).is_file()
+        || super::status::older_interface(&dir, &journal.image).is_some()
+        || super::status::image_version(&dir.join(LAUNCHER))
+            .is_some_and(|v| super::status::older(v, crate::VERSION));
     if !needs_upgrade {
         return false;
     }

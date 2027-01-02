@@ -1,3 +1,7 @@
+// Superseded upstream Argus stage/history compatibility items and test-only
+// helpers remain intact; keep unused_imports/unused_variables/unused_mut active.
+#![allow(dead_code)]
+
 mod activation;
 mod admin;
 mod app_command;
@@ -207,18 +211,38 @@ pub fn run() -> anyhow::Result<()> {
         return Ok(());
     }
     let launch_args = std::env::args().collect::<Vec<_>>();
-    if admin::route(&options.identifier, &launch_args) {
-        return Ok(());
-    }
-    let _owner = match instance::acquire(&options.identifier, &launch_args) {
-        Ok(Some(owner)) => owner,
-        Ok(None) => return Ok(()),
-        Err(error) => {
-            error.report();
-            return Err(anyhow::anyhow!(
-                "single-instance startup failed: HRESULT={:#x}",
-                error.code().0
-            ));
+    let is_taskmgr_entry = launch_args
+        .iter()
+        .any(|a| a == alcor_service::taskmgr::ready::ARG);
+    // When Alcor is already running and Ctrl+Shift+Esc launches the Task Manager
+    // interface copy, hand off directly via WM_COPYDATA before invoking the
+    // scheduled-task administrator detour.
+    let _owner = if is_taskmgr_entry && instance::running(&options.identifier) {
+        match instance::acquire(&options.identifier, &launch_args) {
+            Ok(Some(owner)) => owner,
+            Ok(None) => return Ok(()),
+            Err(error) => {
+                error.report();
+                return Err(anyhow::anyhow!(
+                    "single-instance startup failed: HRESULT={:#x}",
+                    error.code().0
+                ));
+            }
+        }
+    } else {
+        if admin::route(&options.identifier, &launch_args) {
+            return Ok(());
+        }
+        match instance::acquire(&options.identifier, &launch_args) {
+            Ok(Some(owner)) => owner,
+            Ok(None) => return Ok(()),
+            Err(error) => {
+                error.report();
+                return Err(anyhow::anyhow!(
+                    "single-instance startup failed: HRESULT={:#x}",
+                    error.code().0
+                ));
+            }
         }
     };
     alcor_core::qos::apply_process_low_power_policy();
@@ -267,23 +291,11 @@ pub fn run() -> anyhow::Result<()> {
     }
     if !options.test {
         diagnostics::log_privileged_state();
-        admin::follow_layout_once(&options.identifier);
-    }
-    if !options.test {
         alcor_core::privilege::raise_self_priority();
         if elevated {
             alcor_core::privilege::enable_debug_privilege();
-            // Keep C:\Program Files\Alcor Privileged\alcor-taskmgr-ui.exe synced with
-            // this build automatically after portable/in-place updates when elevated.
-            let _ = std::thread::Builder::new()
-                .name("alcor-taskmgr-follow".into())
-                .spawn(|| {
-                    alcor_core::qos::apply_background_eco_qos();
-                    if alcor_service::taskmgr::follow_upgrade_in_place() {
-                        log::info!("task manager replacement interface copy synced in place");
-                    }
-                });
         }
+        admin::follow_layout_once(&options.identifier, elevated);
     }
     let local_data = paths.app_local_data_dir()?;
     let meta = alcor_core::diagnostics::startup_phase("host.metadata", MetaStore::new);

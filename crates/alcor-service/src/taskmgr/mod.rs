@@ -25,10 +25,10 @@ pub use errors::{
     ConflictDebugger, ConflictFound, ConflictKind, ManageTaskmgrAction, TaskmgrDetail,
     TaskmgrError as Error, TaskmgrState,
 };
+pub use follow::follow_upgrade_in_place;
 pub(crate) use follow::{
     follow_update, maintenance_error, recovery_files_unused, restore_for_maintenance, sweep,
 };
-pub use follow::follow_upgrade_in_place;
 pub use status::{Cause, Failure, Status, Step, status};
 pub(crate) use status::{image_version, older};
 
@@ -106,7 +106,7 @@ fn parent(dir: &Path) -> Result<&Path> {
     dir.parent().ok_or(TaskmgrError::InvalidDirectory)
 }
 
-fn lock(dir: &Path) -> Result<fs::File> {
+pub(crate) fn lock(dir: &Path) -> Result<fs::File> {
     Ok(OpenOptions::new()
         .write(true)
         .create(true)
