@@ -69,20 +69,20 @@
     "serviceOutdated": "The installed privileged service is an older version. Update it to keep all elevated features working.",
     "highlights": {
       "h1": {
-        "title": "Reliable Lid Wake, Fullscreen Gaming & Task Manager Replacement",
-        "summary": "Improved automatic recovery after laptop lid close, Modern Standby, and lock-screen unlock so Desktop Monitor and Instant Replay resume cleanly; boosted Task Manager replacement reliability during gaming and wakeups, and kept Desktop Monitor reliably on top."
+        "title": "Restored Classic Taskbar Monitor Proportions",
+        "summary": "Restored the roomier classic Standard card widths, label-to-value gaps, and unit proportions so CPU, GPU, Memory, Power, and rate cards look balanced across all five text size levels."
       },
       "h2": {
-        "title": "Aligned Taskbar & Desktop Monitor Layouts",
-        "summary": "Unified Taskbar Monitor card heights and vertical baselines with cleaner dual-line disk and network alignment; fixed Minimal Grid curves, Minimal Strip prefixes and baselines, and independent undo/redo across monitor editors."
+        "title": "Steady Card Widths Across Number Formats",
+        "summary": "Switching between Standard, Compact, Steady, Even, or Custom number formats now keeps card widths and horizontal spacing steady across all five taskbar styles, with clearer inline examples."
       },
       "h3": {
-        "title": "Downward Card Expansion, Disabled Switches & Game Defaults",
-        "summary": "Fixed collapsible cards and dropdown menus opening upward instead of downward; sub-options inside Gaming Features now start off by default, and unavailable controls like uninstalled RTSS stay clearly dimmed and locked."
+        "title": "Symmetric Top & Bottom Taskbar Spacing",
+        "summary": "Enforced equal top and bottom taskbar margins across all styles and sizes, and refined vertical centering for dual-line CJK rate labels, duration cards, progress bars, and plated layouts."
       },
       "h4": {
-        "title": "Lower Idle Power & Smoother Page Navigation",
-        "summary": "Enabled deep idle sleep in tray mode when monitors are off, skipped media listeners when the player is disabled, and moved hardware and audio checks into the background to eliminate brief pauses when switching pages."
+        "title": "Collapsed Add-Device List & Editor Isolation",
+        "summary": "The Add Device groups in the Taskbar Monitor Editor now start all collapsed on open instead of auto-expanding NPU, and fold states stay independent when both editors are open."
       }
     }
   }
