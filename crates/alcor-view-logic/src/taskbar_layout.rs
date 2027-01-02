@@ -1193,17 +1193,21 @@ pub fn lay_out_within(
         ..look
     };
     let bar_scale = scale;
-    let scale = size_scale(height, scale) * look.size.factor();
+    let base_scale = size_scale(height, scale);
+    let bar_px = |logical: f32| (logical * base_scale).round() as i32;
+    let scale = base_scale * look.size.factor();
     let px = |logical: f32| (logical * scale).round() as i32;
     let insides = groups
         .iter()
         .map(|group| px(look.inside(group, false)))
         .collect::<Vec<_>>();
-    // How high what lies behind a group is: uniform across all two-row & tile
-    // styles with symmetric top/bottom taskbar margins.
+    // Keep card/plate height at least Windows 11's standard taskbar tile height
+    // (`40` logical px, `32` for capsules/single-row) so Small/XSmall text sizes
+    // never leave oversized top/bottom taskbar gaps, while allowing Large/XLarge
+    // to expand cleanly with symmetric top/bottom margins.
     let desired_tall = match style {
-        Style::Labels if look.rows < 2 => px(32.),
-        Style::Capsules => px(32.),
+        Style::Labels if look.rows < 2 => px(32.).max(bar_px(32.)),
+        Style::Capsules => px(32.).max(bar_px(32.)),
         Style::Labels | Style::Graphs if !low => {
             let font = font_size(scale);
             let margin = (4. * bar_scale).round() as i32;
@@ -1212,9 +1216,9 @@ pub fn lay_out_within(
                 None => (font as f32 * 4. / 3.).round() as i32,
             }
             .min((height - margin).max(font) / 2);
-            (2 * line).max(px(40.))
+            (2 * line).max(px(40.)).max(bar_px(40.))
         }
-        _ => px(40.),
+        _ => px(40.).max(bar_px(40.)),
     };
     let tall = symmetric_tall(desired_tall, height, bar_scale);
     let across = [(height - tall) / 2, (height - tall) / 2 + tall];
@@ -1929,24 +1933,99 @@ fn curves(
     fonts: &impl Fonts,
 ) -> i32 {
     let px = |logical: f32| (logical * scale).round() as i32;
-    let tall = symmetric_tall(px(40.), layout.height, bar_scale);
-    // Clamp vertical spacing inside the tile when `XLarge` hits the taskbar height ceiling,
-    // preventing baselines, sparklines, and progress bars from overlapping or clipping.
-    let v_scale = scale.min(tall as f32 / 40.);
+    let base_scale = size_scale(layout.height, bar_scale);
+    let bar_px = |logical: f32| (logical * base_scale).round() as i32;
+    let tall = symmetric_tall(px(40.).max(bar_px(40.)), layout.height, bar_scale);
+    // Tile-frame vertical scale keeps top/bottom text & curve placement anchored cleanly
+    // inside the standard 40-logical-px card even when `XSmall` / `Small` shrinks text,
+    // while `v_scale` scales font sizes smoothly without clipping at `XLarge`.
+    let tile_v_scale = tall as f32 / 40.;
+    let v_scale = scale.min(tile_v_scale);
     let vpx = |logical: f32| (logical * v_scale).round() as i32;
+    let tpx = |logical: f32| (logical * tile_v_scale).round() as i32;
     let (small, rate, body) = (vpx(12.5), vpx(12.5), vpx(14.));
     let top = (layout.height - tall) / 2;
     let bottom = top + tall;
-    let bar_thick = vpx(3.).max(1);
-    let bar_top = bottom - vpx(3.).max(1) - bar_thick;
+    let bar_thick = tpx(3.).max(1);
+    let bar_top = bottom - tpx(3.).max(1) - bar_thick;
     let pad = px(look.gap(Gap::Edge, false));
     let unit = look.unit(vpx(12.), px);
     let rate_unit = look.unit(vpx(11.5), px);
     let between = Between::new(look, false, px);
     ends.gap = between.groups();
-    // Generous minimum card width (matching v1.1.3 proportions) so short single-value
-    // cards (CPU/GPU/NPU) sit in visual harmony beside longer cards (Memory/Power/Rates).
+    // Generous minimum card width (matching v1.1.3 proportions) and 2-pass uniform
+    // width across plated cards so Power, CPU, GPU, Memory, Disk, and Network cards
+    // share the exact same width rather than varying card by card.
     let min_single_card_w = px(look.dense([74., 86., 98.]));
+    let max_uniform_card_w = px(look.dense([108., 124., 140.]));
+    let natural_width = |group: &Group, plate: BarPlate, inside: i32| -> (i32, bool) {
+        match group.cells.as_slice() {
+            [cell]
+                if group.history.is_empty()
+                    && (cell.key == "uptime"
+                        || cell.key == "batteryRemaining"
+                        || cell.key.starts_with("batteryRemaining@")
+                        || cell.key.starts_with("batteryRemaining:")) =>
+            {
+                let name_w = fonts.width(cell.tag(), small, false);
+                let now_w = figure_width(fonts, &cell.value, rate, unit);
+                let widest_w = figure_width(fonts, &cell.widest, rate, unit);
+                let content_w = name_w.max(widest_w).max(now_w);
+                (
+                    inside + content_w + inside,
+                    plate != BarPlate::None && !cell.tag().is_empty(),
+                )
+            }
+            [cell] => {
+                let now_w = figure_width(fonts, &cell.value, body, unit);
+                let stable_w = figure_width(fonts, stable_widest(cell, false), body, unit);
+                let widest_w = figure_width(fonts, &cell.widest, body, unit);
+                let room = stable_w.max(widest_w).max(now_w);
+                let mut raw_w = inside + room + inside;
+                if !cell.tag().is_empty() {
+                    raw_w += fonts.width(cell.tag(), small, false) + px(look.gap(Gap::Name, false));
+                }
+                (raw_w, plate != BarPlate::None && !cell.tag().is_empty())
+            }
+            cells => {
+                let marks = cells
+                    .iter()
+                    .map(|cell| fonts.width(&cell.label, rate, true))
+                    .max()
+                    .unwrap_or(0);
+                let room = cells
+                    .iter()
+                    .map(|cell| {
+                        let now = figure_width(fonts, &cell.value, rate, rate_unit);
+                        let stable =
+                            figure_width(fonts, stable_widest(cell, true), rate, rate_unit);
+                        stable.max(now)
+                    })
+                    .max()
+                    .unwrap_or(0);
+                let marked = px(look.gap_or(Gap::Name, [4., 6., 9.]));
+                (
+                    inside + marks + marked + room + inside,
+                    plate != BarPlate::None && marks > 0,
+                )
+            }
+        }
+    };
+    let mut uniform_card_w = min_single_card_w;
+    for group in groups {
+        if group.cells.is_empty() {
+            continue;
+        }
+        let plate = look.plate(group);
+        let inside = match plate {
+            BarPlate::Capsule => px(look.dense([9., 12., 16.])),
+            _ => px(look.dense([5., 9., 14.])),
+        };
+        let (raw_w, eligible) = natural_width(group, plate, inside);
+        if eligible {
+            uniform_card_w = uniform_card_w.max(raw_w.min(max_uniform_card_w));
+        }
+    }
     let mut x = pad;
     let mut last = None;
     for (place, group) in groups.iter().enumerate() {
@@ -1963,6 +2042,12 @@ fn curves(
             BarPlate::Capsule => px(look.dense([9., 12., 16.])),
             _ => px(look.dense([5., 9., 14.])),
         };
+        let (raw_w, eligible) = natural_width(group, plate, inside);
+        let tile_w = if eligible {
+            raw_w.max(uniform_card_w)
+        } else {
+            raw_w
+        };
         let (width, curve) = match group.cells.as_slice() {
             [cell]
                 if group.history.is_empty()
@@ -1975,21 +2060,14 @@ fn curves(
                 // stack value cleanly below label with symmetric top & bottom margins.
                 let name_w = fonts.width(cell.tag(), small, false);
                 let now_w = figure_width(fonts, &cell.value, rate, unit);
-                let widest_w = figure_width(fonts, &cell.widest, rate, unit);
-                let content_w = name_w.max(widest_w).max(now_w);
-                let raw_w = inside + content_w + inside;
-                let width = if plate != BarPlate::None && !cell.tag().is_empty() {
-                    raw_w.max(min_single_card_w)
-                } else {
-                    raw_w
-                };
+                let width = tile_w;
                 let inner_w = width - 2 * inside;
                 let (tag_paint, tag_shade) = label_paint(look, group);
                 let val_baseline = if cell.tag().is_empty() {
                     (top + bottom + fonts.cap(rate).round() as i32) / 2
                 } else {
                     let cap = fonts.cap(small).round() as i32;
-                    let step = vpx(15.);
+                    let step = tpx(15.);
                     let top_pad = (tall - (step + cap)).max(2) / 2;
                     let label_baseline = top + top_pad + cap;
                     layout.runs.push(Run {
@@ -2016,26 +2094,14 @@ fn curves(
                 (width, bottom - 1)
             }
             [cell] => {
-                let now_w = figure_width(fonts, &cell.value, body, unit);
-                let stable_w = figure_width(fonts, stable_widest(cell, false), body, unit);
-                let widest_w = figure_width(fonts, &cell.widest, body, unit);
-                let room = stable_w.max(widest_w).max(now_w);
-                let mut raw_w = inside + room + inside;
                 let body_cap = fonts.cap(body).round() as i32;
                 let baseline = match effective_graph {
-                    BarGraph::Curve => top + vpx(15.5),
+                    BarGraph::Curve => top + tpx(15.5),
                     BarGraph::Bar => (top + bar_top + body_cap) / 2,
                     BarGraph::None => (top + bottom + body_cap) / 2,
                 };
                 let (tag_paint, tag_shade) = label_paint(look, group);
-                if !cell.tag().is_empty() {
-                    raw_w += fonts.width(cell.tag(), small, false) + px(look.gap(Gap::Name, false));
-                }
-                let width = if plate != BarPlate::None && !cell.tag().is_empty() {
-                    raw_w.max(min_single_card_w)
-                } else {
-                    raw_w
-                };
+                let width = tile_w;
                 if !cell.tag().is_empty() {
                     layout.runs.push(Run {
                         text: cell.tag().to_owned(),
@@ -2057,41 +2123,17 @@ fn curves(
                     unit,
                     value_paint(cell, group, look),
                 );
-                (width, top + vpx(21.))
+                (width, top + tpx(21.))
             }
             cells => {
-                let marks = cells
-                    .iter()
-                    .map(|cell| fonts.width(&cell.label, rate, true))
-                    .max()
-                    .unwrap_or(0);
-                // Always reserve the standard 4-digit rate width (`999.9 MB/s`) regardless
-                // of Number Format (`Compact` / `Even`) or idle readings so paired-rate
-                // cards stay rock-solid and never jump horizontally.
-                let room = cells
-                    .iter()
-                    .map(|cell| {
-                        let now = figure_width(fonts, &cell.value, rate, rate_unit);
-                        let stable =
-                            figure_width(fonts, stable_widest(cell, true), rate, rate_unit);
-                        stable.max(now)
-                    })
-                    .max()
-                    .unwrap_or(0);
-                let marked = px(look.gap_or(Gap::Name, [4., 6., 9.]));
-                let raw_w = inside + marks + marked + room + inside;
-                let width = if plate != BarPlate::None && marks > 0 {
-                    raw_w.max(min_single_card_w)
-                } else {
-                    raw_w
-                };
+                let width = tile_w;
                 // Center both rate rows symmetrically with CJK-aware top clearance
                 // so CJK labels (`读`/`写`) never crowd the top edge of the tile
                 // and align visually with adjacent single-value cards.
                 let (row0, row1, curve_y) = match effective_graph {
-                    BarGraph::Curve => (vpx(15.), vpx(29.), top + vpx(31.5)),
-                    BarGraph::Bar => (vpx(15.), vpx(28.5), bar_top),
-                    BarGraph::None => (vpx(17.), vpx(32.), bottom - 1),
+                    BarGraph::Curve => (tpx(15.), tpx(29.), top + tpx(31.5)),
+                    BarGraph::Bar => (tpx(15.), tpx(28.5), bar_top),
+                    BarGraph::None => (tpx(17.), tpx(32.), bottom - 1),
                 };
                 for (row, cell) in cells.iter().take(2).enumerate() {
                     let baseline = top + [row0, row1][row];
@@ -2192,7 +2234,9 @@ fn capsules(
     mut reserve: Option<(&mut Reserve, Instant)>,
 ) -> i32 {
     let px = |logical: f32| (logical * scale).round() as i32;
-    let tall = symmetric_tall(px(32.), layout.height, bar_scale);
+    let base_scale = size_scale(layout.height, bar_scale);
+    let bar_px = |logical: f32| (logical * base_scale).round() as i32;
+    let tall = symmetric_tall(px(32.).max(bar_px(32.)), layout.height, bar_scale);
     let v_scale = scale.min(tall as f32 / 32.);
     let vpx = |logical: f32| (logical * v_scale).round() as i32;
     let (name_size, value_size, unit) = (vpx(13.), vpx(14.), look.unit(vpx(12.), px));
@@ -2342,7 +2386,9 @@ fn figures(
     mut reserve: Option<(&mut Reserve, Instant)>,
 ) -> i32 {
     let px = |logical: f32| (logical * scale).round() as i32;
-    let tall = symmetric_tall(px(40.), layout.height, bar_scale);
+    let base_scale = size_scale(layout.height, bar_scale);
+    let bar_px = |logical: f32| (logical * base_scale).round() as i32;
+    let tall = symmetric_tall(px(40.).max(bar_px(40.)), layout.height, bar_scale);
     let v_scale = scale.min(tall as f32 / 40.);
     let vpx = |logical: f32| (logical * v_scale).round() as i32;
     let (name_size, large, unit, body) = (vpx(12.), vpx(20.), look.unit(vpx(12.), px), vpx(14.));
@@ -3617,16 +3663,16 @@ mod tests {
         let groups = vec![single("CPU", "1%"), rates("1 KB/s", "2 KB/s")];
         let layout = lay_out(&groups, 48, 1., look(Style::Curves), &Even, None);
         assert_eq!(layout.tiles.len(), 2);
-        // Name 30 and the widest figure "100" with its unit "%", 40, inside
-        // 9 px either side and 9 apart (restored v1.1.3 proportions); tiles 40 px high in the middle.
-        assert_eq!(layout.tiles[0].rect, [8, 4, 8 + 97, 44]);
-        assert_eq!(layout.tiles[0].curve, [9, 25, 104, 43]);
+        // Uniform plated tile width: capped at 124 px for the Even mock font's
+        // wide 100 px rate sample so CPU aligns cleanly while rates keep full room.
+        assert_eq!(layout.tiles[0].rect, [8, 4, 8 + 124, 44]);
+        assert_eq!(layout.tiles[0].curve, [9, 25, 131, 43]);
         assert_eq!(layout.tiles[0].paint, Paint::Tone(Tone::Cpu));
         assert_eq!(layout.tiles[0].history, [0.2, 0.6, 0.4]);
         // A pair of rates: its marks, 6 px gap, then the widest "999.9 MB/s".
-        assert_eq!(layout.tiles[1].rect, [111, 4, 111 + 134, 44]);
+        assert_eq!(layout.tiles[1].rect, [138, 4, 138 + 134, 44]);
         assert_eq!(layout.tiles[1].curve[1], 4 + 32);
-        assert_eq!(layout.width, 245 + 8);
+        assert_eq!(layout.width, 272 + 8);
         // The unit is smaller and quieter than its figure.
         let unit = layout.runs.iter().find(|run| run.text == "%").unwrap();
         assert_eq!((unit.size, unit.shade), (12, Shade::Unit));
@@ -4631,6 +4677,31 @@ mod tests {
             a.tiles.iter().map(|t| t.rect).collect::<Vec<_>>(),
             b.tiles.iter().map(|t| t.rect).collect::<Vec<_>>()
         );
+        // Realistic proportional font: Power, CPU, GPU, Memory, and Disk all share
+        // one exact uniform card width in Curves mode.
+        struct Proportional;
+        impl Fonts for Proportional {
+            fn width(&self, text: &str, size: i32, _: bool) -> i32 {
+                (text.chars().count() as f32 * size as f32 * 0.56).round() as i32
+            }
+            fn cap(&self, size: i32) -> f32 {
+                size as f32 * 0.72
+            }
+        }
+        let mixed = vec![
+            keyed(single("功率", "0.0 W"), "batteryPower"),
+            keyed(single("CPU", "8%"), "cpu"),
+            keyed(single("GPU", "31%"), "gpu"),
+            keyed(single("内存", "44%"), "memory"),
+            keyed(rates("0K", "6.8M"), "disk"),
+        ];
+        let equal = lay_out(&mixed, 48, 1., look(Style::Curves), &Proportional, None);
+        let widths: Vec<i32> = equal.tiles.iter().map(|t| t.rect[2] - t.rect[0]).collect();
+        assert_eq!(widths.len(), 5);
+        assert!(
+            widths.iter().all(|&w| w == widths[0]),
+            "expected all Curves cards to share equal width, got {widths:?}"
+        );
         // All 5 styles keep identical preview widths across Standard vs Compact / bare %.
         for style in [
             Style::Labels,
@@ -4682,6 +4753,17 @@ mod tests {
                             "{style:?} {size:?} {height}: asymmetric tile {:?}",
                             tile.rect
                         );
+                        if matches!(
+                            size,
+                            TaskbarSize::XSmall | TaskbarSize::Small | TaskbarSize::Medium
+                        ) {
+                            let expected_tall = (40. * size_scale(height, scale)).round() as i32;
+                            assert_eq!(
+                                tile.rect[3] - tile.rect[1],
+                                expected_tall,
+                                "{style:?} {size:?} {height}: card height shrank below standard taskbar height"
+                            );
+                        }
                     }
                     for pill in &layout.pills {
                         assert_eq!(
