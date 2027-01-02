@@ -141,6 +141,7 @@ pub enum MediaCommand {
     SyncTimeline,
     ActivatePlayer,
     UpdateBlockedApps(Vec<String>),
+    SetEnabled(bool),
 }
 
 pub struct SmtcController {
@@ -149,7 +150,7 @@ pub struct SmtcController {
 }
 
 impl SmtcController {
-    pub fn start<F>(blocked_apps: Vec<String>, on_change: F) -> Self
+    pub fn start<F>(initial_enabled: bool, blocked_apps: Vec<String>, on_change: F) -> Self
     where
         F: Fn() + Send + Sync + 'static,
     {
@@ -162,7 +163,13 @@ impl SmtcController {
             .name("alcor-smtc".to_string())
             .spawn(move || {
                 apply_background_eco_qos();
-                run_smtc_loop(state_clone, cmd_rx, blocked_apps, on_change);
+                run_smtc_loop(
+                    state_clone,
+                    cmd_rx,
+                    initial_enabled,
+                    blocked_apps,
+                    on_change,
+                );
             })
             .expect("spawn alcor-smtc");
 
@@ -190,14 +197,10 @@ enum InternalEvent {
 fn run_smtc_loop(
     state: Arc<RwLock<MediaState>>,
     cmd_rx: Receiver<MediaCommand>,
+    initial_enabled: bool,
     initial_blocked: Vec<String>,
     on_change: Arc<dyn Fn() + Send + Sync>,
 ) {
-    unsafe {
-        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-        let _ = RoInitialize(RO_INIT_MULTITHREADED);
-    }
-
     let (ev_tx, ev_rx) = mpsc::channel::<InternalEvent>();
     let cmd_forward_tx = ev_tx.clone();
     std::thread::Builder::new()
@@ -214,6 +217,27 @@ fn run_smtc_loop(
         .ok();
 
     let mut blocked_apps = initial_blocked;
+    let mut enabled = initial_enabled;
+
+    // When Taskbar Media Player starts disabled, park completely before touching
+    // WinRT/COM/WIC so zero SMTC RPCs or album-art decodes run until enabled.
+    while !enabled {
+        match ev_rx.recv() {
+            Err(_) | Ok(InternalEvent::Shutdown) => return,
+            Ok(InternalEvent::Command(MediaCommand::SetEnabled(true))) => {
+                enabled = true;
+            }
+            Ok(InternalEvent::Command(MediaCommand::UpdateBlockedApps(list))) => {
+                blocked_apps = list;
+            }
+            _ => {}
+        }
+    }
+
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let _ = RoInitialize(RO_INIT_MULTITHREADED);
+    }
 
     // At early Windows logon (especially with Priority-1 autostart), WinRT media services
     // may not be online yet. Retry with gentle backoff instead of abandoning SMTC permanently.
@@ -261,11 +285,15 @@ fn run_smtc_loop(
         }
     };
 
-    let tx_cur = ev_tx.clone();
-    let _cur_token = manager.CurrentSessionChanged(&TypedEventHandler::new(move |_, _| {
-        let _ = tx_cur.send(InternalEvent::RefreshSession);
-        Ok(())
-    }));
+    let mut cur_token: Option<i64> = {
+        let tx_cur = ev_tx.clone();
+        manager
+            .CurrentSessionChanged(&TypedEventHandler::new(move |_, _| {
+                let _ = tx_cur.send(InternalEvent::RefreshSession);
+                Ok(())
+            }))
+            .ok()
+    };
 
     let mut active_session: Option<GlobalSystemMediaTransportControlsSession> = None;
     let mut session_tokens: (Option<i64>, Option<i64>, Option<i64>) = (None, None, None);
@@ -321,7 +349,7 @@ fn run_smtc_loop(
             break;
         }
 
-        if need_session {
+        if enabled && need_session {
             detach_session(&active_session, &mut session_tokens);
             active_session = manager.GetCurrentSession().ok();
             if let Some(ref session) = active_session {
@@ -362,7 +390,7 @@ fn run_smtc_loop(
                 wic_factory.as_ref(),
             );
             on_change();
-        } else if need_media {
+        } else if enabled && need_media {
             update_state(
                 &active_session,
                 &blocked_apps,
@@ -374,11 +402,11 @@ fn run_smtc_loop(
                 wic_factory.as_ref(),
             );
             on_change();
-        } else if need_playback {
+        } else if enabled && need_playback {
             if update_playback_and_timeline(&active_session, &state) {
                 on_change();
             }
-        } else if need_timeline {
+        } else if enabled && need_timeline {
             // Skip WinRT GetTimelineProperties() COM calls completely while the above-taskbar
             // flyout is closed (saves 60-600 RPC wakeups/min during music/video playback);
             // opening the flyout sends `MediaCommand::SyncTimeline` for instant live sync.
@@ -391,19 +419,49 @@ fn run_smtc_loop(
 
         for cmd in commands {
             match cmd {
+                MediaCommand::SetEnabled(next_enabled) => {
+                    if next_enabled == enabled {
+                        continue;
+                    }
+                    enabled = next_enabled;
+                    if !enabled {
+                        detach_session(&active_session, &mut session_tokens);
+                        if let Some(tok) = cur_token.take() {
+                            let _ = manager.RemoveCurrentSessionChanged(tok);
+                        }
+                        active_session = None;
+                        cached_art = None;
+                        last_art_hash = 0;
+                        last_track_key.clear();
+                        *state.write() = MediaState::default();
+                    } else {
+                        if cur_token.is_none() {
+                            let tx_cur = ev_tx.clone();
+                            cur_token = manager
+                                .CurrentSessionChanged(&TypedEventHandler::new(move |_, _| {
+                                    let _ = tx_cur.send(InternalEvent::RefreshSession);
+                                    Ok(())
+                                }))
+                                .ok();
+                        }
+                        let _ = ev_tx.send(InternalEvent::RefreshSession);
+                    }
+                }
                 MediaCommand::UpdateBlockedApps(list) => {
                     blocked_apps = list;
-                    update_state(
-                        &active_session,
-                        &blocked_apps,
-                        &state,
-                        &mut track_rev,
-                        &mut last_track_key,
-                        &mut last_art_hash,
-                        &mut cached_art,
-                        wic_factory.as_ref(),
-                    );
-                    on_change();
+                    if enabled {
+                        update_state(
+                            &active_session,
+                            &blocked_apps,
+                            &state,
+                            &mut track_rev,
+                            &mut last_track_key,
+                            &mut last_art_hash,
+                            &mut cached_art,
+                            wic_factory.as_ref(),
+                        );
+                        on_change();
+                    }
                 }
                 MediaCommand::PlayPause => {
                     if let Some(ref s) = active_session {
@@ -485,7 +543,7 @@ fn run_smtc_loop(
     }
 
     detach_session(&active_session, &mut session_tokens);
-    if let Ok(tok) = _cur_token {
+    if let Some(tok) = cur_token.take() {
         let _ = manager.RemoveCurrentSessionChanged(tok);
     }
     // Release all WinRT/COM objects strictly BEFORE RoUninitialize/CoUninitialize.

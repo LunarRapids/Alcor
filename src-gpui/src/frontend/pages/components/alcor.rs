@@ -31,7 +31,9 @@ use alcor_replay::{
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-fn cached_audio_endpoints() -> (
+fn cached_audio_endpoints(
+    cx: &mut Context<Desktop>,
+) -> (
     Vec<alcor_replay::audio::AudioEndpointInfo>,
     Vec<alcor_replay::audio::AudioEndpointInfo>,
 ) {
@@ -41,19 +43,48 @@ fn cached_audio_endpoints() -> (
         Vec<alcor_replay::audio::AudioEndpointInfo>,
     );
     static CACHE: OnceLock<Mutex<Option<Cache>>> = OnceLock::new();
+    static LOADING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     let lock = CACHE.get_or_init(|| Mutex::new(None));
-    if let Ok(mut guard) = lock.lock() {
-        if let Some((at, render, capture)) = guard.as_ref()
-            && at.elapsed() < Duration::from_secs(45)
-        {
-            return (render.clone(), capture.clone());
+    let (result, need_refresh) = if let Ok(guard) = lock.lock() {
+        match guard.as_ref() {
+            Some((at, render, capture)) => (
+                (render.clone(), capture.clone()),
+                at.elapsed() >= Duration::from_secs(45),
+            ),
+            None => ((Vec::new(), Vec::new()), true),
         }
-        let render = alcor_replay::audio::list_render_devices();
-        let capture = alcor_replay::audio::list_capture_devices();
-        *guard = Some((Instant::now(), render.clone(), capture.clone()));
-        return (render, capture);
+    } else {
+        ((Vec::new(), Vec::new()), false)
+    };
+    if need_refresh
+        && LOADING
+            .compare_exchange(
+                false,
+                true,
+                std::sync::atomic::Ordering::AcqRel,
+                std::sync::atomic::Ordering::Acquire,
+            )
+            .is_ok()
+    {
+        let bg = cx.background_executor().clone();
+        cx.spawn(async move |this, cx| {
+            let (render, capture) = bg
+                .spawn(async move {
+                    (
+                        alcor_replay::audio::list_render_devices(),
+                        alcor_replay::audio::list_capture_devices(),
+                    )
+                })
+                .await;
+            if let Ok(mut guard) = CACHE.get_or_init(|| Mutex::new(None)).lock() {
+                *guard = Some((Instant::now(), render, capture));
+            }
+            LOADING.store(false, std::sync::atomic::Ordering::Release);
+            let _ = this.update(cx, |_, cx| cx.notify());
+        })
+        .detach();
     }
-    (Vec::new(), Vec::new())
+    result
 }
 
 fn amber_warning_text(msg: String) -> AnyElement {
@@ -2922,7 +2953,26 @@ impl Desktop {
         cx: &mut Context<Self>,
     ) -> Vec<SectionCard> {
         let rep = self.held.settings.alcor.replay.clone();
-        let admission = alcor_runtime::probe_replay_admission_cached(false);
+        let admission = if self.options.fixture.is_some() {
+            None
+        } else {
+            let cached = alcor_runtime::try_cached_replay_admission();
+            if cached.is_none() && alcor_runtime::try_claim_replay_probe() {
+                let bg = cx.background_executor().clone();
+                cx.spawn(async move |this, cx| {
+                    let _ = bg
+                        .spawn(async move {
+                            let res = alcor_runtime::probe_replay_admission_cached(false);
+                            alcor_runtime::release_replay_probe();
+                            res
+                        })
+                        .await;
+                    let _ = this.update(cx, |_, cx| cx.notify());
+                })
+                .detach();
+            }
+            cached
+        };
         let is_active = alcor_runtime::is_replay_active();
         let is_saving_replay = alcor_runtime::is_saving_replay();
         let is_recording = alcor_runtime::is_recording();
@@ -2933,15 +2983,15 @@ impl Desktop {
         let rec_progress = alcor_runtime::record_progress();
 
         let (hw_supported, encoder_desc) = match &admission {
-            AdmissionResult::Supported {
+            Some(AdmissionResult::Supported {
                 target,
                 backend_label,
                 ..
-            } => (true, format!("{} ({})", target.adapter_name, backend_label)),
-            AdmissionResult::Unsupported {
+            }) => (true, format!("{} ({})", target.adapter_name, backend_label)),
+            Some(AdmissionResult::Unsupported {
                 adapter_name,
                 reason,
-            } => (
+            }) => (
                 false,
                 tr!(
                     "components.alcor.replay.unsupportedDetail",
@@ -2949,6 +2999,7 @@ impl Desktop {
                     reason = reason
                 ),
             ),
+            None => (true, "…".to_owned()),
         };
         let replay_off = !hw_supported;
         let params_locked = replay_off || is_recording || is_saving_record || is_counting_down;
@@ -3691,7 +3742,7 @@ impl Desktop {
             0,
             0.,
             |window, cx| {
-                let (render_devs, capture_devs) = cached_audio_endpoints();
+                let (render_devs, capture_devs) = cached_audio_endpoints(cx);
                 let mut render_ids: Vec<String> = vec![String::new()];
                 let mut render_names: Vec<String> =
                     vec![label("components.alcor.audio.defaultOutput")];

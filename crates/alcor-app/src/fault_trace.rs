@@ -181,6 +181,8 @@ struct RuntimeState {
     last_write_ms: u64,
     sample_count: u64,
     last_error: Option<String>,
+    ring_bytes_cached: u64,
+    ring_bytes_checked_at: Option<std::time::Instant>,
     incidents: Vec<FaultIncident>,
     snapshots: Vec<ConfigSnapshot>,
     config_diff: Vec<ConfigDiffItem>,
@@ -194,6 +196,8 @@ impl Default for RuntimeState {
             last_write_ms: 0,
             sample_count: 0,
             last_error: None,
+            ring_bytes_cached: 0,
+            ring_bytes_checked_at: None,
             incidents: Vec::new(),
             snapshots: Vec::new(),
             config_diff: Vec::new(),
@@ -784,12 +788,20 @@ pub fn mark_clean_shutdown(settings: &FaultTraceSettings) {
 }
 
 pub fn has_unread_incident() -> bool {
-    if let Ok(guard) = FAULT_STATE.lock() {
-        if let Some(ref st) = *guard {
-            return st.incidents.iter().any(|i| i.unread);
+    if let Ok(mut guard) = FAULT_STATE.lock() {
+        let st = guard.get_or_insert_with(RuntimeState::default);
+        if !st.disk_loaded && !st.initialized {
+            let root = fault_trace_dir();
+            st.incidents = load_incidents(&root);
+            st.snapshots = load_snapshots(&root);
+            if st.snapshots.len() >= 2 {
+                st.config_diff = diff_config_snapshots(&st.snapshots[1], &st.snapshots[0]);
+            }
+            st.disk_loaded = true;
         }
+        return st.incidents.iter().any(|i| i.unread);
     }
-    load_incidents(&fault_trace_dir()).iter().any(|i| i.unread)
+    false
 }
 
 pub fn mark_all_incidents_read() {
@@ -835,19 +847,17 @@ pub fn clear_all_history() {
         if let Some(ref mut st) = *guard {
             st.incidents.clear();
             st.sample_count = 0;
+            st.ring_bytes_cached = 0;
+            st.ring_bytes_checked_at = Some(std::time::Instant::now());
         }
     }
 }
 
 pub fn overview(enabled: bool) -> FaultTraceOverview {
-    let root = fault_trace_dir();
-    let ring_bytes = fs::metadata(ring_path(&root)).map(|m| m.len()).unwrap_or(0)
-        + fs::metadata(ring_prev_path(&root))
-            .map(|m| m.len())
-            .unwrap_or(0);
     if let Ok(mut guard) = FAULT_STATE.lock() {
         let st = guard.get_or_insert_with(RuntimeState::default);
         if !st.disk_loaded && !st.initialized {
+            let root = fault_trace_dir();
             st.incidents = load_incidents(&root);
             st.snapshots = load_snapshots(&root);
             if st.snapshots.len() >= 2 {
@@ -855,11 +865,24 @@ pub fn overview(enabled: bool) -> FaultTraceOverview {
             }
             st.disk_loaded = true;
         }
+        // Refresh on-disk ring byte size at most once per second so scrolling
+        // never triggers 60-120 synchronous fs::metadata() syscalls/sec on the UI thread.
+        let ring_stale = st
+            .ring_bytes_checked_at
+            .is_none_or(|at| at.elapsed() >= std::time::Duration::from_secs(1));
+        if ring_stale {
+            let root = fault_trace_dir();
+            st.ring_bytes_cached = fs::metadata(ring_path(&root)).map(|m| m.len()).unwrap_or(0)
+                + fs::metadata(ring_prev_path(&root))
+                    .map(|m| m.len())
+                    .unwrap_or(0);
+            st.ring_bytes_checked_at = Some(std::time::Instant::now());
+        }
         FaultTraceOverview {
             enabled,
             recording: enabled,
             has_unread_incident: st.incidents.iter().any(|i| i.unread),
-            ring_bytes,
+            ring_bytes: st.ring_bytes_cached,
             sample_count: st.sample_count,
             last_sample_ms: st.last_write_ms,
             config_diff: st.config_diff.clone(),

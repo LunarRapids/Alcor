@@ -654,6 +654,7 @@ struct MediaUiCtx {
     on_fallback_tray: bool,
     widget_hwnd: HWND,
     flyout_bridge: Arc<FlyoutBridge>,
+    flyout_spawned: bool,
     boot_settle_until: Option<Instant>,
     boot_timer_ms: u32,
     boot_attach_tries: u8,
@@ -1015,7 +1016,8 @@ fn run_media_ui_thread(
         }),
     });
 
-    {
+    let flyout_spawned = initial_cfg.enabled;
+    if flyout_spawned {
         let smtc_f = smtc.clone();
         let bridge_f = flyout_bridge.clone();
         let _ = std::thread::Builder::new()
@@ -1037,6 +1039,7 @@ fn run_media_ui_thread(
         on_fallback_tray: false,
         widget_hwnd: HWND::default(),
         flyout_bridge: flyout_bridge.clone(),
+        flyout_spawned,
         boot_settle_until: None,
         boot_timer_ms: 0,
         boot_attach_tries: 0,
@@ -3317,6 +3320,7 @@ unsafe extern "system" fn control_wndproc(
         {
             ctx.widget_visible = false;
             ctx.tray_hwnd = HWND::default();
+            ctx.boot_attach_tries = 0;
             ctx.attach_to_taskbar();
             ctx.relayout_and_paint(true);
             return Some(LRESULT(0));
@@ -3325,6 +3329,7 @@ unsafe extern "system" fn control_wndproc(
             WM_DISPLAYCHANGE | WM_SETTINGCHANGE | MSG_DISPLAY_CHANGE => {
                 if msg == WM_DISPLAYCHANGE || msg == MSG_DISPLAY_CHANGE {
                     super::displays::forget();
+                    ctx.boot_attach_tries = 0;
                 }
                 ctx.taskbar_centered = None;
                 ctx.taskbar_widgets = None;
@@ -3432,6 +3437,14 @@ unsafe extern "system" fn control_wndproc(
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .clone();
+                if ctx.cfg.enabled && !ctx.flyout_spawned {
+                    ctx.flyout_spawned = true;
+                    let smtc_f = ctx.smtc.clone();
+                    let bridge_f = ctx.flyout_bridge.clone();
+                    let _ = std::thread::Builder::new()
+                        .name("alcor-media-flyout".into())
+                        .spawn(move || run_media_flyout_thread(smtc_f, bridge_f));
+                }
                 if prev_display != ctx.cfg.display {
                     set_occupied_rect(ctx.tray_hwnd, None);
                     ctx.hide_flyout();
@@ -3591,9 +3604,11 @@ unsafe extern "system" fn control_wndproc(
                             .boot_settle_until
                             .is_none_or(|until| Instant::now() >= until);
                         if attached_to_bar && settle_done {
-                            if ctx.on_fallback_tray {
-                                // Keep a slow 3s probe while stranded on primary fallback so
-                                // a secondary taskbar created after logon is picked up cleanly.
+                            if ctx.on_fallback_tray && ctx.boot_attach_tries < 5 {
+                                // Retry briefly after logon/Explorer restart in case the configured
+                                // secondary taskbar appears a few seconds late; once exhausted, stop
+                                // polling and rely on `WM_DISPLAYCHANGE` / `WM_TASKBARCREATED`.
+                                ctx.boot_attach_tries = ctx.boot_attach_tries.saturating_add(1);
                                 ctx.arm_boot_attach_timer(3000);
                             } else {
                                 ctx.stop_boot_attach_timer();

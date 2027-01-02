@@ -155,6 +155,7 @@ struct StutterRuntime {
     next_dpc_seq: u64,
     pending: Option<PendingCapture>,
     events: Vec<StutterEvent>,
+    cached_patterns: Option<Vec<PeriodicPattern>>,
     deep_active: bool,
     deep_end_ms: Option<u64>,
     deep_unlimited: bool,
@@ -180,6 +181,7 @@ impl Default for StutterRuntime {
             next_dpc_seq: 0,
             pending: None,
             events: Vec::new(),
+            cached_patterns: None,
             deep_active: false,
             deep_end_ms: None,
             deep_unlimited: false,
@@ -243,6 +245,7 @@ fn save_events(events: &[StutterEvent]) {
 fn ensure_loaded(rt: &mut StutterRuntime) {
     if !rt.loaded {
         rt.events = load_events();
+        rt.cached_patterns = None;
         rt.loaded = true;
     }
 }
@@ -371,12 +374,7 @@ pub fn ingest_tick(
     // Build 1 Hz hardware + background culprit slice in RAM
     let hw = &snap.hardware;
     let sys = &snap.system;
-    let max_core_pct = sys
-        .cores
-        .iter()
-        .flatten()
-        .copied()
-        .fold(sys.cpu, f32::max);
+    let max_core_pct = sys.cores.iter().flatten().copied().fold(sys.cpu, f32::max);
     let gpu0 = hw.gpus.first();
     let vram_pct = gpu0.and_then(|g| {
         (g.info.dedicated_total > 0)
@@ -394,7 +392,10 @@ pub fn ingest_tick(
         .processes
         .iter()
         .filter(|p| {
-            let disk_bps = p.disk_read.unwrap_or(0).saturating_add(p.disk_write.unwrap_or(0));
+            let disk_bps = p
+                .disk_read
+                .unwrap_or(0)
+                .saturating_add(p.disk_write.unwrap_or(0));
             p.pid > 4
                 && !p.name.eq_ignore_ascii_case(&game_name)
                 && (p.cpu >= 2.0 || disk_bps >= 2 * 1024 * 1024)
@@ -403,7 +404,10 @@ pub fn ingest_tick(
             name: p.name.to_string(),
             pid: p.pid,
             cpu_pct: (p.cpu * 10.0).round() / 10.0,
-            disk_bps: p.disk_read.unwrap_or(0).saturating_add(p.disk_write.unwrap_or(0)),
+            disk_bps: p
+                .disk_read
+                .unwrap_or(0)
+                .saturating_add(p.disk_write.unwrap_or(0)),
         })
         .collect();
     top_bg_procs.sort_by(|a, b| {
@@ -488,8 +492,7 @@ pub fn ingest_tick(
     // 2. System-wide automatic trigger: foreground window hung >= 2s
     if let Some(hung_app) = detect_hung_foreground_app() {
         rt.hung_fg_streak = rt.hung_fg_streak.saturating_add(1);
-        if rt.hung_fg_streak >= 2
-            && now.saturating_sub(rt.last_auto_trigger_ms) >= AUTO_COOLDOWN_MS
+        if rt.hung_fg_streak >= 2 && now.saturating_sub(rt.last_auto_trigger_ms) >= AUTO_COOLDOWN_MS
         {
             rt.last_auto_trigger_ms = now;
             rt.hung_fg_streak = 0;
@@ -611,7 +614,10 @@ pub fn mark_manual_stutter(settings: &StutterTraceSettings, replay_running: bool
         0.0
     };
     let target_override = if rt.active_game.is_none() {
-        Some((crate::settings::detect_foreground_app_folder_name(), String::new()))
+        Some((
+            crate::settings::detect_foreground_app_folder_name(),
+            String::new(),
+        ))
     } else {
         None
     };
@@ -662,9 +668,7 @@ fn start_capture_locked(
     let boot_id = current_boot_id_ms();
     let since_boot_secs = now.saturating_sub(boot_id) / 1000;
     let since_launch_secs = now.saturating_sub(rt.game_launch_ms) / 1000;
-    let since_game_entered_secs = rt
-        .game_entered_ms
-        .map(|m| now.saturating_sub(m) / 1000);
+    let since_game_entered_secs = rt.game_entered_ms.map(|m| now.saturating_sub(m) / 1000);
 
     let replay_ts_hint = if settings.link_replay_timestamp && replay_running {
         Some(format!("replay@{now}"))
@@ -739,6 +743,7 @@ fn finalize_pending_locked(rt: &mut StutterRuntime, mut p: PendingCapture) -> Ve
 
     rt.events.insert(0, p.event);
     rt.events.truncate(MAX_SAVED_EVENTS);
+    rt.cached_patterns = None;
     rt.events.clone()
 }
 
@@ -984,7 +989,10 @@ fn stop_depth_dpc_etw_session() {
     };
     use windows::core::PCWSTR;
 
-    let name_w: Vec<u16> = DEEP_DPC_SESSION_NAME.encode_utf16().chain(Some(0)).collect();
+    let name_w: Vec<u16> = DEEP_DPC_SESSION_NAME
+        .encode_utf16()
+        .chain(Some(0))
+        .collect();
     let name_room = name_w.len().max(1024) * 2;
     let props_size = std::mem::size_of::<EVENT_TRACE_PROPERTIES>() + name_room;
     let mut raw = vec![0u64; props_size.div_ceil(8)];
@@ -1157,7 +1165,10 @@ fn start_depth_dpc_etw_session() -> Result<(), String> {
     enable_system_profile_privilege();
     stop_depth_dpc_etw_session();
 
-    let name_w: Vec<u16> = DEEP_DPC_SESSION_NAME.encode_utf16().chain(Some(0)).collect();
+    let name_w: Vec<u16> = DEEP_DPC_SESSION_NAME
+        .encode_utf16()
+        .chain(Some(0))
+        .collect();
     // Reserve >= 1024 WCHARs for ETW logger name copy-back (matches `net_process.rs`).
     let name_room = name_w.len().max(1024) * 2;
     let props_size = std::mem::size_of::<EVENT_TRACE_PROPERTIES>() + name_room;
@@ -1259,7 +1270,10 @@ fn run_depth_dpc_session(stop_flag: Arc<AtomicBool>, generation: u64) {
         return;
     }
 
-    let mut name_w: Vec<u16> = DEEP_DPC_SESSION_NAME.encode_utf16().chain(Some(0)).collect();
+    let mut name_w: Vec<u16> = DEEP_DPC_SESSION_NAME
+        .encode_utf16()
+        .chain(Some(0))
+        .collect();
     let mut open_failed = false;
 
     // Drain real-time DPC/ISR events synchronously via ProcessTrace (0 polling sleeps;
@@ -1322,6 +1336,7 @@ pub fn clear_all_events() {
     if let Ok(mut guard) = STUTTER_STATE.lock() {
         if let Some(ref mut rt) = *guard {
             rt.events.clear();
+            rt.cached_patterns = None;
             rt.pending = None;
         }
     }
@@ -1339,12 +1354,14 @@ pub fn overview(enabled: bool, is_elevated: bool) -> StutterTraceOverview {
             stop_deep_trace_locked(rt);
         }
         let remaining_secs = if rt.deep_active {
-            rt.deep_end_ms
-                .map(|end| end.saturating_sub(now) / 1000)
+            rt.deep_end_ms.map(|end| end.saturating_sub(now) / 1000)
         } else {
             None
         };
-        let patterns = analyze_periodic_patterns(&rt.events);
+        let patterns = rt
+            .cached_patterns
+            .get_or_insert_with(|| analyze_periodic_patterns(&rt.events))
+            .clone();
         StutterTraceOverview {
             enabled,
             system_active: rt.system_active,
@@ -1403,7 +1420,9 @@ fn summarize_driver_spikes(spikes: &[DriverDelaySpike]) -> Vec<serde_json::Value
 
 pub fn estimate_export_sizes(opts: DiagnosticExportOptions) -> DiagnosticSizeEstimate {
     let telemetry_bytes = if opts.include_telemetry {
-        fs::metadata(events_path()).map(|m| m.len().max(1024)).unwrap_or(1024)
+        fs::metadata(events_path())
+            .map(|m| m.len().max(1024))
+            .unwrap_or(1024)
     } else {
         0
     };
@@ -1611,7 +1630,15 @@ mod tests {
             enabled: false,
             ..StutterTraceSettings::default()
         };
-        ingest_tick(&cfg, &Snapshot::default(), Some("ContosoGame.exe"), Some(120.0), Some(90.0), Some(8.3), false);
+        ingest_tick(
+            &cfg,
+            &Snapshot::default(),
+            Some("ContosoGame.exe"),
+            Some(120.0),
+            Some(90.0),
+            Some(8.3),
+            false,
+        );
         assert!(STUTTER_STATE.lock().unwrap().is_none());
     }
 

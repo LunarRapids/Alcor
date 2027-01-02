@@ -69,13 +69,13 @@ mod visibility;
 mod welcome;
 mod widgets;
 use crate::{Options, native_runtime::Host};
-use answers::Answer;
 use alcor_core::tr;
 pub(in crate::frontend) use alcor_view_logic::page::Page;
 use alcor_view_logic::side_nav::{self, SideNav};
 pub(in crate::frontend) use alcor_view_logic::views::{
     ConnectionView, CpuMode, DevicePage, ProcessView, TreemapMode,
 };
+use answers::Answer;
 use gpui_kit::base::Button;
 use gpui_kit::component::{
     ThemeMode, TitleBar,
@@ -576,8 +576,7 @@ impl Desktop {
         // version, opens the process page.
         let saved_page = prefs.get::<String>("page", String::new());
         let restore_last_location = options.page.is_empty()
-            && (held.info.updated
-                || held.settings.alcor.default_page.trim() == DEFAULT_PAGE_LAST);
+            && (held.info.updated || held.settings.alcor.default_page.trim() == DEFAULT_PAGE_LAST);
         let page = startup_initial_page(
             &options.page,
             held.info.updated,
@@ -828,7 +827,11 @@ impl Desktop {
                 regions: regions::Regions::default(),
                 nav_top,
                 side_nav: SideNav::new(nav_expanded, nav_width),
-                side_width: if nav_expanded { nav_width } else { layout::NAV_RAIL },
+                side_width: if nav_expanded {
+                    nav_width
+                } else {
+                    layout::NAV_RAIL
+                },
                 nav_expanded,
                 nav_width,
                 mark: Default::default(),
@@ -946,6 +949,10 @@ impl Desktop {
                 None => log::warn!("fixture unavailable"),
             }
         }
+        crate::shell::alcor_runtime::sync_monitor_hardware_mask_from_settings(
+            &this.held.settings,
+            &this.host.app().sampler,
+        );
         this.request(
             crate::app_command::AppCommand::SetInterval { ms: this.interval },
             None,
@@ -1405,11 +1412,17 @@ mod tests {
         assert_eq!(configured_default_page(DEFAULT_PAGE_LAST), None);
         assert_eq!(configured_default_page(" last "), None);
         assert_eq!(configured_default_page("processes"), Some(Page::Processes));
-        assert_eq!(configured_default_page("performance"), Some(Page::Performance));
+        assert_eq!(
+            configured_default_page("performance"),
+            Some(Page::Performance)
+        );
         assert_eq!(configured_default_page("services"), Some(Page::Services));
         assert_eq!(configured_default_page("startup"), Some(Page::Startup));
         assert_eq!(configured_default_page("network"), Some(Page::Network));
-        assert_eq!(configured_default_page("components"), Some(Page::Components));
+        assert_eq!(
+            configured_default_page("components"),
+            Some(Page::Components)
+        );
         assert_eq!(configured_default_page("settings"), Some(Page::Settings));
         assert_eq!(configured_default_page("system"), Some(Page::System));
         #[cfg(not(feature = "offline"))]
@@ -1434,10 +1447,7 @@ mod tests {
             startup_initial_page("", false, "last", "about"),
             Page::About
         );
-        assert_eq!(
-            startup_initial_page("", false, "last", ""),
-            Page::Processes
-        );
+        assert_eq!(startup_initial_page("", false, "last", ""), Page::Processes);
         assert_eq!(
             startup_initial_page("", false, "last", "invalid-page"),
             Page::Processes

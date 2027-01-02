@@ -11,6 +11,7 @@ use super::alcor_rtss;
 use super::alcor_screenshot;
 use crate::hotkey::parse as parse_hotkey;
 use crate::native_runtime::Host;
+use alcor_app::settings::{AlcorSettings, ReplayBatteryPolicy, ToastClickMode};
 use alcor_media::lock_keys::{LlHotkey, LockKeysHook};
 use alcor_media::smtc::{MediaCommand, SmtcController};
 use alcor_replay::capability::{
@@ -19,7 +20,6 @@ use alcor_replay::capability::{
 };
 use alcor_replay::controller::{RecordStopReason, ReplayController, ReplayNotice};
 use alcor_replay::{ReplayConfig, resolve_replay_tmp_dir};
-use alcor_app::settings::{AlcorSettings, ReplayBatteryPolicy, ToastClickMode};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use windows::Win32::Foundation::{ERROR_HOTKEY_ALREADY_REGISTERED, HWND, LPARAM, WPARAM};
@@ -456,10 +456,8 @@ impl GameReplayState {
         }
 
         // Candidate game: either current foreground game or a game that was DC-paused and is still alive.
-        let candidate_pid = foreground_game_pid.or_else(|| {
-            self.dc_blocked_game_pid
-                .filter(|&pid| is_alive(pid))
-        });
+        let candidate_pid =
+            foreground_game_pid.or_else(|| self.dc_blocked_game_pid.filter(|&pid| is_alive(pid)));
         let Some(pid) = candidate_pid else {
             return GameReplayAction::None;
         };
@@ -741,6 +739,7 @@ pub fn init(app: &Host, main_hwnd: HWND) {
     let widget_slot_cb = widget_slot.clone();
 
     let smtc = Arc::new(SmtcController::start(
+        alcor.media.enabled,
         alcor.media.blocked_apps.clone(),
         move || {
             if let Some(ref w) = *widget_slot_cb.lock().unwrap_or_else(|e| e.into_inner()) {
@@ -1002,14 +1001,7 @@ pub fn init(app: &Host, main_hwnd: HWND) {
                         rep_cfg.toast_duration_ms,
                     ),
                 };
-                maybe_show_replay_toast(
-                    &rep_cfg,
-                    "record_save",
-                    text,
-                    tone,
-                    dur,
-                    on_click,
-                );
+                maybe_show_replay_toast(&rep_cfg, "record_save", text, tone, dur, on_click);
             }
             ReplayNotice::RecordError(code) => {
                 alcor_core::diagnostics::warn("screen recording", &code);
@@ -1059,6 +1051,7 @@ pub fn init(app: &Host, main_hwnd: HWND) {
     }
 
     sync_hotkeys_on_main_thread(main_hwnd, app, false);
+    sync_monitor_hardware_mask_from_settings(&app.settings().get(), &app.app().sampler);
     super::alcor_telemetry::set_enabled(alcor.telemetry_shm_enabled);
     let display_on = alcor_core::qos::is_display_on();
     alcor_rtss::sync_lifecycle(
@@ -1107,6 +1100,183 @@ fn apply_power_policy_atomics(alcor: &AlcorSettings) {
         bg |= alcor_core::qos::BG_HW_ALERT;
     }
     alcor_core::qos::set_background_telemetry_flags(bg);
+}
+
+/// Computes and applies the minimal hardware subsystem bitmask and taskbar-active
+/// flag from `Settings` on cold boot / `--hidden` autostart (before GPUI edits
+/// any monitor settings), so the sampler's 600 s tray deep-sleep gate works
+/// immediately when no monitors or background telemetry are active.
+pub fn sync_monitor_hardware_mask_from_settings(
+    settings: &alcor_app::settings::Settings,
+    sampler: &alcor_app::sampler::Sampler,
+) {
+    use alcor_app::settings::{
+        DeskModuleKind, Metric, MinimalLayoutForm, Reading, ResolvedDeskPreset,
+    };
+    use alcor_core::qos::{
+        BG_DRAIN_ALERT, BG_FAULT_TRACE, BG_HW_ALERT, BG_STUTTER_TRACE, BG_TELEMETRY_SHM, HW_ALL,
+        HW_BATTERIES, HW_CPU_COUNTERS, HW_DISKS, HW_GPUS, HW_KERNEL_SENSORS, HW_NICS, HW_NPUS,
+    };
+
+    fn metric_hw_mask(metric: Metric) -> u8 {
+        use alcor_core::qos::{
+            HW_BATTERIES, HW_CPU_COUNTERS, HW_DISKS, HW_GPUS, HW_KERNEL_SENSORS, HW_NICS, HW_NPUS,
+        };
+        match metric {
+            Metric::Cpu
+            | Metric::Memory
+            | Metric::MemoryUsed
+            | Metric::Uptime
+            | Metric::Clock
+            | Metric::Frametime => 0,
+            Metric::CpuTemperature | Metric::MemoryTemperature | Metric::BoardFan => {
+                HW_KERNEL_SENSORS
+            }
+            Metric::CpuClock | Metric::CpuPower => HW_CPU_COUNTERS | HW_KERNEL_SENSORS,
+            Metric::Gpu | Metric::GpuMemory => HW_GPUS,
+            Metric::Npu => HW_NPUS,
+            Metric::GpuTemperature
+            | Metric::GpuHotspot
+            | Metric::GpuMemoryTemperature
+            | Metric::GpuClock
+            | Metric::GpuPower
+            | Metric::GpuFan => HW_GPUS | HW_KERNEL_SENSORS,
+            Metric::Disk | Metric::DiskActive | Metric::DiskTemperature => HW_DISKS,
+            Metric::Network => HW_NICS,
+            Metric::Battery | Metric::BatteryPower | Metric::BatteryRemaining => HW_BATTERIES,
+        }
+    }
+    fn metric_key_hw_mask(raw: &str) -> u8 {
+        if raw.to_ascii_lowercase().starts_with("fps") {
+            return 0;
+        }
+        let stripped = raw
+            .strip_suffix(":read")
+            .or_else(|| raw.strip_suffix(":write"))
+            .or_else(|| raw.strip_suffix(":rx"))
+            .or_else(|| raw.strip_suffix(":tx"))
+            .unwrap_or(raw);
+        let base = stripped
+            .split_once(':')
+            .map(|(head, _)| head)
+            .unwrap_or(stripped);
+        Reading::parse(base)
+            .or_else(|| Reading::parse(stripped))
+            .map(|r| metric_hw_mask(r.metric))
+            .unwrap_or(0)
+    }
+
+    let mut mask = 0u8;
+    let desk = &settings.desktop_monitor;
+    let tb = &settings.taskbar_monitor;
+    let alcor = &settings.alcor;
+    let tb_active = tb.enabled && !tb.metrics.is_empty();
+    let desk_active = desk.enabled || is_game_auto_open_desk_active() || is_hold_peek_active();
+
+    if desk_active {
+        let resolved_ov =
+            runtime_desk_preset_override().and_then(|id| alcor.resolve_desk_preset_ref(&id));
+        let (eff_minimal, std_ov, min_ov) = match resolved_ov {
+            Some(ResolvedDeskPreset::Standard(p)) => (false, Some(p), None),
+            Some(ResolvedDeskPreset::Minimal(p)) => (true, None, Some(p)),
+            None => (alcor.desktop_minimal_mode, None, None),
+        };
+        let eff_min_form = min_ov.map(|p| p.form).unwrap_or(alcor.desktop_minimal_form);
+        if eff_minimal && eff_min_form == MinimalLayoutForm::Strip {
+            let eff_strip = min_ov
+                .map(|p| p.strip_groups.as_slice())
+                .unwrap_or(alcor.desktop_minimal_strip_groups.as_slice());
+            for grp in eff_strip {
+                for m in &grp.metrics {
+                    mask |= metric_key_hw_mask(m);
+                }
+            }
+        } else {
+            let mods = if eff_minimal {
+                min_ov
+                    .map(|p| p.modules.as_slice())
+                    .unwrap_or(alcor.desktop_minimal_modules.as_slice())
+            } else {
+                std_ov
+                    .map(|p| p.modules.as_slice())
+                    .unwrap_or(alcor.desktop_modules.as_slice())
+            };
+            if mods.is_empty() {
+                for r in &desk.metrics {
+                    mask |= metric_hw_mask(r.metric);
+                }
+            } else {
+                for m in mods {
+                    match &m.kind {
+                        DeskModuleKind::Group { cat, .. } => {
+                            let c = cat.to_ascii_lowercase();
+                            if c == "cpu" {
+                                mask |= HW_CPU_COUNTERS | HW_KERNEL_SENSORS;
+                            } else if c.starts_with("gpu") {
+                                mask |= HW_GPUS | HW_KERNEL_SENSORS;
+                            } else if c == "npu" {
+                                mask |= HW_NPUS;
+                            } else if c == "disk" {
+                                mask |= HW_DISKS;
+                            } else if c == "network" {
+                                mask |= HW_NICS;
+                            } else if c == "battery" {
+                                mask |= HW_BATTERIES;
+                            } else if c == "memory" || c == "system" {
+                                for r in &desk.metrics {
+                                    mask |= metric_hw_mask(r.metric);
+                                }
+                            }
+                        }
+                        DeskModuleKind::Curve { metric, .. }
+                        | DeskModuleKind::Kpi { metric, .. } => {
+                            mask |= metric_key_hw_mask(metric);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if tb_active {
+        for r in &tb.metrics {
+            mask |= metric_hw_mask(r.metric);
+        }
+    }
+    alcor_core::qos::set_taskbar_monitor_active(tb_active);
+
+    let mut bg_flags = 0u8;
+    if alcor.fault_trace.enabled {
+        bg_flags |= BG_FAULT_TRACE;
+        mask |= HW_CPU_COUNTERS | HW_KERNEL_SENSORS | HW_GPUS | HW_DISKS | HW_NICS;
+    }
+    if alcor.stutter_trace.enabled {
+        bg_flags |= BG_STUTTER_TRACE;
+    }
+    if alcor.telemetry_shm_enabled {
+        bg_flags |= BG_TELEMETRY_SHM;
+        mask = HW_ALL;
+    }
+    if alcor.power.drain_alert_enabled {
+        bg_flags |= BG_DRAIN_ALERT;
+    }
+    let hwa = &alcor.hardware_alert;
+    if hwa.cpu_temp_enabled || hwa.gpu_temp_enabled || hwa.ram_enabled {
+        bg_flags |= BG_HW_ALERT;
+        if hwa.cpu_temp_enabled {
+            mask |= HW_KERNEL_SENSORS;
+        }
+        if hwa.gpu_temp_enabled {
+            mask |= HW_GPUS | HW_KERNEL_SENSORS;
+        }
+    }
+
+    let prev_bg = alcor_core::qos::background_telemetry_flags();
+    let prev_mask = alcor_core::qos::monitor_hardware_mask();
+    alcor_core::qos::set_background_telemetry_flags(bg_flags);
+    alcor_core::qos::set_monitor_hardware_mask(mask);
+    if (prev_bg == 0 && bg_flags != 0) || (prev_mask == 0 && mask != 0) {
+        sampler.send(crate::sampler::Control::Refresh);
+    }
 }
 
 fn build_reveal_click_callback(
@@ -1330,15 +1500,17 @@ pub fn apply_settings(app: &Host, alcor: &AlcorSettings) {
         && is_replay_active()
     {
         pause_replay_for_dc_policy(app);
-    } else if (now_ac
-        || alcor.power.replay_battery_policy != ReplayBatteryPolicy::PauseAndRelease)
+    } else if (now_ac || alcor.power.replay_battery_policy != ReplayBatteryPolicy::PauseAndRelease)
         && REPLAY_SUSPENDED_BY_DC_POLICY.load(Ordering::Acquire)
     {
         try_resume_replay_after_dc_policy(app);
     }
     if let Some(st) = STATE.get() {
+        let full_settings = app.settings().get();
         let is_light_tb = super::taskbar_light();
-        let is_dark = super::dark(app.settings().get().theme);
+        let is_dark = super::dark(full_settings.theme);
+        sync_monitor_hardware_mask_from_settings(&full_settings, &app.app().sampler);
+        st.smtc.send(MediaCommand::SetEnabled(alcor.media.enabled));
         st.media_widget
             .update_config(alcor.media.clone(), is_light_tb);
         st.smtc.send(MediaCommand::UpdateBlockedApps(
@@ -1458,9 +1630,14 @@ fn cached_app_icons() -> (isize, isize) {
         if let Ok(module) = GetModuleHandleW(None) {
             let resource = PCWSTR(1usize as *const u16);
             let flags = LR_DEFAULTCOLOR | LR_SHARED;
-            if let Ok(big) =
-                LoadImageW(Some(module.into()), resource, IMAGE_ICON, big_w, big_h, flags)
-            {
+            if let Ok(big) = LoadImageW(
+                Some(module.into()),
+                resource,
+                IMAGE_ICON,
+                big_w,
+                big_h,
+                flags,
+            ) {
                 big_hicon = big.0 as isize;
             }
             if let Ok(small) =
@@ -1538,10 +1715,7 @@ pub(crate) fn apply_window_icon(hwnd: windows::Win32::Foundation::HWND) {
 
 /// Forwarded from main_wndproc when Explorer finishes initializing or restarts (`TaskbarCreated`).
 pub fn on_taskbar_created(app: &Host) {
-    if let Some(hwnd) = app
-        .get_window("main")
-        .and_then(|window| window.hwnd().ok())
-    {
+    if let Some(hwnd) = app.get_window("main").and_then(|window| window.hwnd().ok()) {
         apply_window_icon(hwnd);
     }
     if let Some(st) = STATE.get() {
@@ -1819,11 +1993,7 @@ pub(super) fn sync_hotkeys_on_main_thread(main_hwnd: HWND, app: &Host, notify_co
         &alcor.replay.record_hotkey_pause,
         "record_pause",
     );
-    reg(
-        HOTKEY_MIC_MUTE,
-        &alcor.replay.mic_mute_hotkey,
-        "mic_mute",
-    );
+    reg(HOTKEY_MIC_MUTE, &alcor.replay.mic_mute_hotkey, "mic_mute");
     reg(
         HOTKEY_REPLAY_TOGGLE,
         &alcor.replay.hotkey_toggle,
@@ -2008,7 +2178,9 @@ pub fn toggle_record(app: &Host) {
                         if now >= deadline {
                             break;
                         }
-                        let (g, _) = cvar.wait_timeout(guard, deadline - now).unwrap_or_else(|e| e.into_inner());
+                        let (g, _) = cvar
+                            .wait_timeout(guard, deadline - now)
+                            .unwrap_or_else(|e| e.into_inner());
                         guard = g;
                     }
                     drop(guard);
@@ -2248,6 +2420,30 @@ pub fn probe_replay_admission_cached(force_refresh: bool) -> AdmissionResult {
     probe_hardware_encoder_admission(false)
 }
 
+/// Non-blocking cache lookup for GPUI `render()`: returns `Some(cached)` immediately
+/// if already probed, or `None` without touching DXGI/Media Foundation on the UI thread.
+pub fn try_cached_replay_admission() -> Option<AdmissionResult> {
+    STATE.get().and_then(|st| {
+        st.cached_admission
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    })
+}
+
+static REPLAY_PROBING: AtomicBool = AtomicBool::new(false);
+
+/// Claims the single in-flight hardware encoder admission probe slot.
+pub fn try_claim_replay_probe() -> bool {
+    REPLAY_PROBING
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_ok()
+}
+
+pub fn release_replay_probe() {
+    REPLAY_PROBING.store(false, Ordering::Release);
+}
+
 pub fn toggle_mic_record_mute(app: &Host) {
     let muted = alcor_replay::audio::toggle_mic_record_muted();
     notify_record_tick();
@@ -2482,6 +2678,15 @@ pub fn evaluate_hardware_alerts(app: &Host, snapshot: &alcor_core::Snapshot) {
     static TRACKER: std::sync::LazyLock<Mutex<super::alcor_hw_alert::HardwareAlertTracker>> =
         std::sync::LazyLock::new(|| Mutex::new(Default::default()));
     static WAS_ACTIVE: AtomicBool = AtomicBool::new(false);
+    // Lock-free, zero-allocation fast path when all 3 hardware alerts are disabled.
+    if (alcor_core::qos::background_telemetry_flags() & alcor_core::qos::BG_HW_ALERT) == 0 {
+        if WAS_ACTIVE.swap(false, Ordering::AcqRel)
+            && let Ok(mut guard) = TRACKER.lock()
+        {
+            *guard = Default::default();
+        }
+        return;
+    }
     let settings = app.settings().get();
     let cfg = &settings.alcor.hardware_alert;
     if !cfg.cpu_temp_enabled && !cfg.gpu_temp_enabled && !cfg.ram_enabled {
@@ -2507,7 +2712,12 @@ pub fn evaluate_hardware_alerts(app: &Host, snapshot: &alcor_core::Snapshot) {
         let Ok(mut guard) = TRACKER.lock() else {
             return;
         };
-        guard.evaluate(snapshot, cfg, &settings.thresholds, std::time::Instant::now())
+        guard.evaluate(
+            snapshot,
+            cfg,
+            &settings.thresholds,
+            std::time::Instant::now(),
+        )
     };
     if fired.is_empty() {
         return;
@@ -2783,7 +2993,11 @@ pub fn ingest_trace_sample(app: &Host, snap: &alcor_core::Snapshot) {
         alcor_app::stutter_trace::ingest_tick(
             &alcor.stutter_trace,
             snap,
-            if game_on { active_game.as_deref() } else { None },
+            if game_on {
+                active_game.as_deref()
+            } else {
+                None
+            },
             fps,
             low1,
             ft,
@@ -2854,14 +3068,15 @@ fn try_resume_replay_after_power(app: &Host) {
             }
             let alcor_cfg = app_c.settings().get().alcor;
             let replay_settings = alcor_cfg.replay;
-            let auto_game_allowed = alcor_cfg.game_features_enabled && replay_settings.auto_with_game;
+            let auto_game_allowed =
+                alcor_cfg.game_features_enabled && replay_settings.auto_with_game;
             // Preserve game-auto ownership so resuming a game-triggered session never
             // pollutes `settings.json` with `replay.enabled = true`, and don't restart
             // if the game already exited while suspended.
-            let resume_game_pid = GAME_REPLAY_STATE
-                .lock()
-                .ok()
-                .and_then(|g| g.auto_game_pid.filter(|_| g.auto_started_by_game || g.dc_blocked_game_pid.is_some()));
+            let resume_game_pid = GAME_REPLAY_STATE.lock().ok().and_then(|g| {
+                g.auto_game_pid
+                    .filter(|_| g.auto_started_by_game || g.dc_blocked_game_pid.is_some())
+            });
             if let Some(pid) = resume_game_pid {
                 if !auto_game_allowed || !is_pid_alive(pid) {
                     if let Ok(mut gr) = GAME_REPLAY_STATE.lock() {
@@ -3071,6 +3286,7 @@ fn handle_effective_power_transition(app: &Host, now_ac: bool) {
         LID_CLOSED.load(Ordering::Acquire) && !display_on,
     );
     app.app().sampler.send(crate::sampler::Control::Refresh);
+    super::taskbar_power_changed();
     app.emit(crate::native_runtime::HostEvent::AlcorSettingsChanged);
     notify_game_auto();
 
@@ -3114,7 +3330,9 @@ fn pause_replay_for_dc_policy(app: &Host) {
 }
 
 fn try_resume_replay_after_dc_policy(app: &Host) {
-    if SHUTTING_DOWN.load(Ordering::Acquire) || !REPLAY_SUSPENDED_BY_DC_POLICY.load(Ordering::Acquire) {
+    if SHUTTING_DOWN.load(Ordering::Acquire)
+        || !REPLAY_SUSPENDED_BY_DC_POLICY.load(Ordering::Acquire)
+    {
         return;
     }
     if !alcor_core::qos::is_display_on() {
@@ -3139,8 +3357,8 @@ fn try_resume_replay_after_dc_policy(app: &Host) {
             }
             let replay_settings = app_c.settings().get().alcor.replay;
             // If paused during a game-auto-started session, only resume when that game is still alive.
-            let auto_game_allowed =
-                app_c.settings().get().alcor.game_features_enabled && replay_settings.auto_with_game;
+            let auto_game_allowed = app_c.settings().get().alcor.game_features_enabled
+                && replay_settings.auto_with_game;
             let dc_blocked_game = GAME_REPLAY_STATE
                 .lock()
                 .ok()
@@ -3302,8 +3520,7 @@ fn spawn_record_indicator_worker(app: &Host) {
                 let (elapsed_secs, _bytes) = record_progress().unwrap_or((0, 0));
                 let visible = rep_cfg.record_indicator;
                 let paused = is_record_paused();
-                let mic_muted =
-                    rep_cfg.capture_mic && alcor_replay::audio::is_mic_record_muted();
+                let mic_muted = rep_cfg.capture_mic && alcor_replay::audio::is_mic_record_muted();
                 st.popups.update_record_indicator(
                     visible,
                     paused,
@@ -3393,8 +3610,8 @@ fn spawn_game_automation_worker(app: &Host) {
                     )
                 });
 
-                let display_or_locked_off = !alcor_core::qos::is_display_on()
-                    || alcor_core::qos::is_session_locked();
+                let display_or_locked_off =
+                    !alcor_core::qos::is_display_on() || alcor_core::qos::is_session_locked();
                 if (!want_auto_open && !want_preset && !want_replay && !want_power_plan)
                     || display_or_locked_off
                 {
@@ -3421,10 +3638,8 @@ fn spawn_game_automation_worker(app: &Host) {
                         app_c.emit(crate::native_runtime::HostEvent::AlcorSettingsChanged);
                     }
                     if !want_replay {
-                        let should_stop_auto = GAME_REPLAY_STATE
-                            .lock()
-                            .ok()
-                            .is_some_and(|mut gr| {
+                        let should_stop_auto =
+                            GAME_REPLAY_STATE.lock().ok().is_some_and(|mut gr| {
                                 gr.dc_blocked_game_pid = None;
                                 if gr.auto_started_by_game {
                                     gr.auto_started_by_game = false;
@@ -3481,7 +3696,8 @@ fn spawn_game_automation_worker(app: &Host) {
                 } else {
                     false
                 };
-                let prev_auto_open = GAME_AUTO_OPEN_DESK_ACTIVE.swap(next_auto_open, Ordering::AcqRel);
+                let prev_auto_open =
+                    GAME_AUTO_OPEN_DESK_ACTIVE.swap(next_auto_open, Ordering::AcqRel);
                 let mut desk_emit_needed = prev_auto_open != next_auto_open;
 
                 // 1. Desktop Monitor preset auto-switching (cross-mode, 2-tick leave debounce;
@@ -3616,8 +3832,8 @@ fn spawn_game_automation_worker(app: &Host) {
 
                 // 3. Game-triggered Windows Power Plan / Win11 Overlay Power Mode switcher
                 // (auto-falls back to Win11 3 modes when Control Panel has <= 1 scheme; 3-tick leave debounce, AC-only protection, auto-restore)
-                let power_plan_allowed =
-                    want_power_plan && (!game_power_plan_ac_only || alcor_core::qos::is_on_ac_power());
+                let power_plan_allowed = want_power_plan
+                    && (!game_power_plan_ac_only || alcor_core::qos::is_on_ac_power());
                 if power_plan_allowed {
                     if fg_pid.is_some() {
                         plan_non_game_ticks = 0;
@@ -3625,11 +3841,19 @@ fn spawn_game_automation_worker(app: &Host) {
                         if !plan_in_game || !last_applied_plan_guid.eq_ignore_ascii_case(target) {
                             let (backend, modes) = alcor_core::power::list_effective_power_modes();
                             if modes.iter().any(|m| m.guid.eq_ignore_ascii_case(target)) {
-                                let current = alcor_core::power::active_effective_power_mode(backend);
-                                if current.as_deref().is_some_and(|c| c.eq_ignore_ascii_case(target)) {
+                                let current =
+                                    alcor_core::power::active_effective_power_mode(backend);
+                                if current
+                                    .as_deref()
+                                    .is_some_and(|c| c.eq_ignore_ascii_case(target))
+                                {
                                     plan_in_game = true;
                                     last_applied_plan_guid = target.to_string();
-                                } else if alcor_core::power::set_effective_power_mode(backend, target).is_ok() {
+                                } else if alcor_core::power::set_effective_power_mode(
+                                    backend, target,
+                                )
+                                .is_ok()
+                                {
                                     if let Ok(mut saved) = SAVED_ORIGINAL_POWER_PLAN.lock()
                                         && saved.is_none()
                                     {
@@ -3663,10 +3887,9 @@ fn spawn_game_automation_worker(app: &Host) {
                     || next_auto_open
                     || preset_in_game
                     || plan_in_game
-                    || GAME_REPLAY_STATE
-                        .lock()
-                        .ok()
-                        .is_some_and(|gr| gr.auto_started_by_game || gr.dc_blocked_game_pid.is_some())
+                    || GAME_REPLAY_STATE.lock().ok().is_some_and(|gr| {
+                        gr.auto_started_by_game || gr.dc_blocked_game_pid.is_some()
+                    })
                     || GAME_DESK_OPEN_STATE
                         .lock()
                         .ok()

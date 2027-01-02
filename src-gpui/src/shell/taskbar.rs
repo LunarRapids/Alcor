@@ -822,7 +822,7 @@ unsafe extern "system" fn control_procedure(
             LRESULT(0)
         }
         WM_TIMER => {
-            with_worker(|worker| worker.refresh(Wake::Timer));
+            with_worker(|worker| worker.refresh_timer(hwnd));
             LRESULT(0)
         }
         CLOSE => {
@@ -904,7 +904,8 @@ unsafe extern "system" fn window_procedure(
                 .unwrap_or(false);
                 if start_longpress {
                     unsafe {
-                        let _ = SetTimer(Some(hwnd), TIMER_TOUCH_LONGPRESS, TOUCH_LONGPRESS_MS, None);
+                        let _ =
+                            SetTimer(Some(hwnd), TIMER_TOUCH_LONGPRESS, TOUCH_LONGPRESS_MS, None);
                     }
                 }
                 return LRESULT(0);
@@ -1730,11 +1731,7 @@ impl Worker {
         });
         if let Some(prev) = self.last_shown.as_ref()
             && prev.rect == rect
-            && prev
-                .on
-                .as_ref()
-                .map(|(w, fb)| (w.as_str(), *fb))
-                == on_ref
+            && prev.on.as_ref().map(|(w, fb)| (w.as_str(), *fb)) == on_ref
         {
             return;
         }
@@ -1960,6 +1957,34 @@ impl Worker {
 
     /// Lays the monitor out, places it and draws it as the state, the
     /// taskbar and the pointer now are.
+    fn refresh_timer(&mut self, control: HWND) {
+        if !taskbar_active() {
+            return;
+        }
+        if !self.test && alcor_core::qos::is_fullscreen_on_monitor(super::taskbar_monitor_hmon()) {
+            // Back off to 2.5 s while covered by fullscreen so gaming 1% lows & battery are unaffected.
+            if self.timer_ms != 2500 {
+                self.timer_ms = 2500;
+                unsafe {
+                    SetTimer(Some(control), TIMER, 2500, None);
+                }
+            }
+            return;
+        }
+        let want_ms = if alcor_core::qos::is_on_ac_power() {
+            CHECK.as_millis() as u32
+        } else {
+            2000
+        };
+        if self.timer_ms != want_ms {
+            self.timer_ms = want_ms;
+            unsafe {
+                SetTimer(Some(control), TIMER, want_ms, None);
+            }
+        }
+        self.refresh(Wake::Timer);
+    }
+
     fn refresh(&mut self, wake: Wake) {
         if !taskbar_active() {
             return;
@@ -2294,7 +2319,8 @@ impl Worker {
             // show its old image where it went for a moment. A child
             // window's place is in its taskbar's pixels, as for
             // `SetWindowPos`.
-            let carried = geom_changed && moved && self.draw_at(window, scale, Some(POINT { x, y }));
+            let carried =
+                geom_changed && moved && self.draw_at(window, scale, Some(POINT { x, y }));
             drawn = carried;
             let mut flags = SWP_NOACTIVATE;
             if !visible_now {

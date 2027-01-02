@@ -1,8 +1,8 @@
 //! Native window lifecycle, backdrop, tray, the taskbar monitor and
 //! visibility-driven sampling.
 pub(crate) mod alcor_audio_ctrl;
-pub(crate) mod alcor_hw_alert;
 pub(crate) mod alcor_drain_alert;
+pub(crate) mod alcor_hw_alert;
 pub(crate) mod alcor_media_widget;
 pub(crate) mod alcor_popups;
 pub(crate) mod alcor_render;
@@ -542,6 +542,14 @@ pub fn apply_taskbar_monitor(app: &Host, monitor: &TaskbarMonitor) {
 pub(super) fn nudge_taskbar_monitor() {
     if let Some(monitor) = RUNTIME.taskbar.lock().unwrap().as_ref() {
         monitor.look();
+    }
+}
+
+/// Notifies the taskbar monitor when the effective AC/DC power policy changes
+/// (including manual `PowerPolicyMode` switches) so its check timer updates immediately.
+pub(super) fn taskbar_power_changed() {
+    if let Some(monitor) = RUNTIME.taskbar.lock().unwrap().as_ref() {
+        monitor.power_changed();
     }
 }
 

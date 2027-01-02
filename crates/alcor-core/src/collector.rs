@@ -638,11 +638,17 @@ where
         // so the process snapshot started below shows which instance still
         // has each PID after the read; `gpu_owners` notes which had it before.
         let poll_started = Instant::now();
-        let gpu_usage = sample_phase("gpu-processes", || {
-            self.gpu_processes
-                .as_mut()
-                .map(|tracker| (tracker.sample(), tracker.memory_available()))
-        });
+        let need_gpu_processes = !self.skip_processes
+            || (self.hardware_mask & (crate::qos::HW_GPUS | crate::qos::HW_NPUS)) != 0;
+        let gpu_usage = if need_gpu_processes {
+            sample_phase("gpu-processes", || {
+                self.gpu_processes
+                    .as_mut()
+                    .map(|tracker| (tracker.sample(), tracker.memory_available()))
+            })
+        } else {
+            None
+        };
         let gpu_read = Instant::now();
         self.gpu_owners.clear();
         if let Some((usage, _)) = &gpu_usage {
@@ -705,131 +711,139 @@ where
         #[cfg(not(windows))]
         let (process_network, local_network) = (false, LocalNetworkState::Unknown);
 
-        let sessions = self.system.sessions();
+        // When process enumeration is skipped (hidden in tray with only monitors /
+        // background telemetry active), skip WTS session listing and EnumWindows scans
+        // and preserve sticky window state so reopening the main window stays consistent.
+        let (sessions, windows) = if self.skip_processes {
+            (Vec::new(), Vec::new())
+        } else {
+            let sessions = self.system.sessions();
 
-        let scan = self.processes.window_scan();
-        let mut windows = scan.taskbar;
-        self.hung_windows.carry(&mut windows);
-        #[cfg(windows)]
-        if let Some(icons) = &mut self.window_icons {
-            icons.update(&mut processes, &windows, |pid| {
-                self.processes.instance(pid).map(|i| i.0)
-            });
-        }
-        let apps: HashSet<u32> = windows.iter().map(|w| w.pid).collect();
-        let mut host_lookup: HashMap<u32, (crate::identity::ProcessBirthMs, u32, usize)> =
-            HashMap::new();
-        if !scan.console_hosts.is_empty()
-            || !self.console_hosts.is_empty()
-            || !scan.hidden_app_pids.is_empty()
-        {
-            host_lookup.reserve(processes.len());
-            for (i, p) in processes.iter().enumerate() {
-                if p.pid == 0 || p.pid == 4 {
-                    continue;
-                }
-                let entry = (p.create_time, p.session_id, i);
-                host_lookup
-                    .entry(p.pid)
-                    .and_modify(|prev| {
-                        if processes[prev.2].stale && !p.stale {
-                            *prev = entry;
-                        }
-                    })
-                    .or_insert(entry);
+            let scan = self.processes.window_scan();
+            let mut windows = scan.taskbar;
+            self.hung_windows.carry(&mut windows);
+            #[cfg(windows)]
+            if let Some(icons) = &mut self.window_icons {
+                icons.update(&mut processes, &windows, |pid| {
+                    self.processes.instance(pid).map(|i| i.0)
+                });
             }
-        }
-        let mut hidden = scan.hidden_app_pids;
-        let find = |pid: &u32| host_lookup.get(pid).map(|entry| &processes[entry.2]);
-        hidden.retain(|pid| {
-            find(pid).is_some_and(|p| {
-                find(&p.ppid).is_some_and(|parent| hidden_apps::independent(p, parent))
-            })
-        });
-        let mut live_windowed =
-            HashSet::with_capacity(self.had_app_windows.len().min(processes.len()));
-        let mut live_console_hosts =
-            HashSet::with_capacity(self.console_hosts.len().min(processes.len()));
-        for p in &mut processes {
-            p.app_window = apps.contains(&p.pid);
-            let instance = p.create_time.is_known().then_some((p.pid, p.create_time));
-            p.console_host_pid = if let Some(&host_pid) = scan.console_hosts.get(&p.pid) {
-                match host_lookup.get(&host_pid) {
-                    Some(&(host_birth, host_session, _)) if host_session == p.session_id => {
-                        if let Some(key) = instance
-                            && host_birth.is_known()
-                        {
-                            self.console_hosts.insert(key, (host_pid, host_birth));
-                            live_console_hosts.insert(key);
-                        }
-                        Some(host_pid)
-                    }
-                    // Host not yet in this process snapshot (cold-start
-                    // Default Terminal) or just exited: still report an
-                    // external host so Stage 5 does not re-attach to the
-                    // launcher.
-                    None if host_pid != p.ppid => {
-                        if let Some(key) = instance
-                            && self
-                                .console_hosts
-                                .get(&key)
-                                .is_some_and(|&(prev, _)| prev == host_pid)
-                        {
-                            live_console_hosts.insert(key);
-                        }
-                        Some(host_pid)
-                    }
-                    _ => None,
-                }
-            } else if let Some(key) = instance
-                && let Some(&(host_pid, host_birth)) = self.console_hosts.get(&key)
+            let apps: HashSet<u32> = windows.iter().map(|w| w.pid).collect();
+            let mut host_lookup: HashMap<u32, (crate::identity::ProcessBirthMs, u32, usize)> =
+                HashMap::new();
+            if !scan.console_hosts.is_empty()
+                || !self.console_hosts.is_empty()
+                || !scan.hidden_app_pids.is_empty()
             {
-                if host_lookup
-                    .get(&host_pid)
-                    .is_some_and(|&(birth, session, _)| {
-                        birth == host_birth && session == p.session_id
-                    })
-                {
-                    live_console_hosts.insert(key);
-                    Some(host_pid)
-                } else {
-                    if host_pid != p.ppid {
-                        self.had_app_windows.insert(key);
+                host_lookup.reserve(processes.len());
+                for (i, p) in processes.iter().enumerate() {
+                    if p.pid == 0 || p.pid == 4 {
+                        continue;
                     }
+                    let entry = (p.create_time, p.session_id, i);
+                    host_lookup
+                        .entry(p.pid)
+                        .and_modify(|prev| {
+                            if processes[prev.2].stale && !p.stale {
+                                *prev = entry;
+                            }
+                        })
+                        .or_insert(entry);
+                }
+            }
+            let mut hidden = scan.hidden_app_pids;
+            let find = |pid: &u32| host_lookup.get(pid).map(|entry| &processes[entry.2]);
+            hidden.retain(|pid| {
+                find(pid).is_some_and(|p| {
+                    find(&p.ppid).is_some_and(|parent| hidden_apps::independent(p, parent))
+                })
+            });
+            let mut live_windowed =
+                HashSet::with_capacity(self.had_app_windows.len().min(processes.len()));
+            let mut live_console_hosts =
+                HashSet::with_capacity(self.console_hosts.len().min(processes.len()));
+            for p in &mut processes {
+                p.app_window = apps.contains(&p.pid);
+                let instance = p.create_time.is_known().then_some((p.pid, p.create_time));
+                p.console_host_pid = if let Some(&host_pid) = scan.console_hosts.get(&p.pid) {
+                    match host_lookup.get(&host_pid) {
+                        Some(&(host_birth, host_session, _)) if host_session == p.session_id => {
+                            if let Some(key) = instance
+                                && host_birth.is_known()
+                            {
+                                self.console_hosts.insert(key, (host_pid, host_birth));
+                                live_console_hosts.insert(key);
+                            }
+                            Some(host_pid)
+                        }
+                        // Host not yet in this process snapshot (cold-start
+                        // Default Terminal) or just exited: still report an
+                        // external host so Stage 5 does not re-attach to the
+                        // launcher.
+                        None if host_pid != p.ppid => {
+                            if let Some(key) = instance
+                                && self
+                                    .console_hosts
+                                    .get(&key)
+                                    .is_some_and(|&(prev, _)| prev == host_pid)
+                            {
+                                live_console_hosts.insert(key);
+                            }
+                            Some(host_pid)
+                        }
+                        _ => None,
+                    }
+                } else if let Some(key) = instance
+                    && let Some(&(host_pid, host_birth)) = self.console_hosts.get(&key)
+                {
+                    if host_lookup
+                        .get(&host_pid)
+                        .is_some_and(|&(birth, session, _)| {
+                            birth == host_birth && session == p.session_id
+                        })
+                    {
+                        live_console_hosts.insert(key);
+                        Some(host_pid)
+                    } else {
+                        if host_pid != p.ppid {
+                            self.had_app_windows.insert(key);
+                        }
+                        None
+                    }
+                } else {
                     None
-                }
-            } else {
-                None
-            };
-            let sticky = match instance {
-                Some(key) if p.app_window => {
-                    self.had_app_windows.insert(key);
-                    live_windowed.insert(key);
-                    true
-                }
-                Some(key) if self.had_app_windows.contains(&key) => {
-                    live_windowed.insert(key);
-                    true
-                }
-                _ => false,
-            };
-            // A hidden window alone never becomes sticky or overrides a terminal host.
-            p.window_detached = sticky
-                || scan.visible_pids.contains(&p.pid)
-                || (!p.stale && p.console_host_pid.is_none() && hidden.contains(&p.pid));
-        }
-        self.had_app_windows
-            .retain(|key| live_windowed.contains(key));
-        let reserve = self.had_app_windows.len() + 32;
-        if self.had_app_windows.capacity() > reserve * 2 {
-            self.had_app_windows.shrink_to(reserve);
-        }
-        self.console_hosts
-            .retain(|key, _| live_console_hosts.contains(key));
-        let reserve = self.console_hosts.len() + 32;
-        if self.console_hosts.capacity() > reserve * 2 {
-            self.console_hosts.shrink_to(reserve);
-        }
+                };
+                let sticky = match instance {
+                    Some(key) if p.app_window => {
+                        self.had_app_windows.insert(key);
+                        live_windowed.insert(key);
+                        true
+                    }
+                    Some(key) if self.had_app_windows.contains(&key) => {
+                        live_windowed.insert(key);
+                        true
+                    }
+                    _ => false,
+                };
+                // A hidden window alone never becomes sticky or overrides a terminal host.
+                p.window_detached = sticky
+                    || scan.visible_pids.contains(&p.pid)
+                    || (!p.stale && p.console_host_pid.is_none() && hidden.contains(&p.pid));
+            }
+            self.had_app_windows
+                .retain(|key| live_windowed.contains(key));
+            let reserve = self.had_app_windows.len() + 32;
+            if self.had_app_windows.capacity() > reserve * 2 {
+                self.had_app_windows.shrink_to(reserve);
+            }
+            self.console_hosts
+                .retain(|key, _| live_console_hosts.contains(key));
+            let reserve = self.console_hosts.len() + 32;
+            if self.console_hosts.capacity() > reserve * 2 {
+                self.console_hosts.shrink_to(reserve);
+            }
+            (sessions, windows)
+        };
 
         // Where the processor clock checks out, total and per-processor usage
         // come from idle cycles over the processes' own interval: the time

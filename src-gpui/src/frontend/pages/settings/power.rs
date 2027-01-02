@@ -10,6 +10,46 @@ use super::*;
 use crate::settings::{DrainAlertSensitivity, PowerPolicyMode, ReplayBatteryPolicy};
 use alcor_core::qos;
 
+/// Returns Windows effective power modes/plans with a 10 s cache so GPUI `render()`
+/// frames never execute synchronous PowerCfg registry enumeration at 60–120 FPS.
+pub(super) fn cached_effective_power_modes(
+    fixture: bool,
+) -> (
+    alcor_core::power::PowerModeBackend,
+    Vec<alcor_core::power::PowerPlan>,
+) {
+    static CACHED_PLANS: std::sync::LazyLock<
+        std::sync::Mutex<(
+            Option<std::time::Instant>,
+            alcor_core::power::PowerModeBackend,
+            Vec<alcor_core::power::PowerPlan>,
+        )>,
+    > = std::sync::LazyLock::new(|| {
+        std::sync::Mutex::new((
+            None,
+            alcor_core::power::PowerModeBackend::ControlPanel,
+            Vec::new(),
+        ))
+    });
+    if fixture {
+        return (
+            alcor_core::power::PowerModeBackend::ControlPanel,
+            Vec::new(),
+        );
+    }
+    let mut guard = CACHED_PLANS.lock().unwrap_or_else(|e| e.into_inner());
+    if guard
+        .0
+        .is_none_or(|at| at.elapsed() > std::time::Duration::from_secs(10))
+    {
+        let (backend, list) = alcor_core::power::list_effective_power_modes();
+        guard.1 = backend;
+        guard.2 = list;
+        guard.0 = Some(std::time::Instant::now());
+    }
+    (guard.1, guard.2.clone())
+}
+
 impl Desktop {
     pub(super) fn power_section_cards(
         &mut self,
@@ -296,7 +336,11 @@ impl Desktop {
                 vec![drain_toggle],
                 Some(drain_body),
             ),
-            [drain_title, drain_desc, label("settings.power.drainSensLabel")],
+            [
+                drain_title,
+                drain_desc,
+                label("settings.power.drainSensLabel"),
+            ],
         )
         .disabled(dc_disabled);
         let drain_toast_card = self.alcor_popup_card(
@@ -314,37 +358,7 @@ impl Desktop {
         );
 
         // 6. Optional game-triggered Windows power plan / Win11 3-mode auto-switch (default OFF)
-        static CACHED_PLANS: std::sync::LazyLock<
-            std::sync::Mutex<(
-                Option<std::time::Instant>,
-                alcor_core::power::PowerModeBackend,
-                Vec<alcor_core::power::PowerPlan>,
-            )>,
-        > = std::sync::LazyLock::new(|| {
-            std::sync::Mutex::new((
-                None,
-                alcor_core::power::PowerModeBackend::ControlPanel,
-                Vec::new(),
-            ))
-        });
-        let (power_backend, plans): (
-            alcor_core::power::PowerModeBackend,
-            Vec<alcor_core::power::PowerPlan>,
-        ) = if self.options.fixture.is_some() {
-            (alcor_core::power::PowerModeBackend::ControlPanel, Vec::new())
-        } else {
-            let mut guard = CACHED_PLANS.lock().unwrap_or_else(|e| e.into_inner());
-            if guard
-                .0
-                .is_none_or(|at| at.elapsed() > std::time::Duration::from_secs(10))
-            {
-                let (backend, list) = alcor_core::power::list_effective_power_modes();
-                guard.1 = backend;
-                guard.2 = list;
-                guard.0 = Some(std::time::Instant::now());
-            }
-            (guard.1, guard.2.clone())
-        };
+        let (power_backend, plans) = cached_effective_power_modes(self.options.fixture.is_some());
         let backend_badge = match power_backend {
             alcor_core::power::PowerModeBackend::ControlPanel => {
                 label("settings.power.gamePlanBackendControlPanel")
@@ -374,8 +388,11 @@ impl Desktop {
         let default_plan_guid = plans
             .iter()
             .find(|pl| {
-                pl.guid.eq_ignore_ascii_case("8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c")
-                    || pl.guid.eq_ignore_ascii_case("e9a42b02-d5df-448d-aa00-03f14749eb61")
+                pl.guid
+                    .eq_ignore_ascii_case("8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c")
+                    || pl
+                        .guid
+                        .eq_ignore_ascii_case("e9a42b02-d5df-448d-aa00-03f14749eb61")
                     || pl
                         .guid
                         .eq_ignore_ascii_case(alcor_core::power::OVERLAY_BEST_PERFORMANCE)

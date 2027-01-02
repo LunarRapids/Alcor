@@ -18,18 +18,46 @@ use std::sync::Mutex;
 const CONTENT: f32 = 880.;
 
 static INVENTORY_CACHE: Mutex<Option<HardwareInventory>> = Mutex::new(None);
+static INVENTORY_LOADING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-fn cached_inventory(force_refresh: bool) -> HardwareInventory {
-    if !force_refresh {
-        let g = INVENTORY_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(ref inv) = *g {
-            return inv.clone();
-        }
+fn try_cached_inventory() -> Option<HardwareInventory> {
+    INVENTORY_CACHE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+}
+
+fn spawn_inventory_refresh(force_refresh: bool, notify_toast: bool, cx: &mut Context<Desktop>) {
+    if !force_refresh && try_cached_inventory().is_some() {
+        return;
     }
-    let fresh = collect_hardware_inventory();
-    let mut g = INVENTORY_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    *g = Some(fresh.clone());
-    fresh
+    if INVENTORY_LOADING
+        .compare_exchange(
+            false,
+            true,
+            std::sync::atomic::Ordering::AcqRel,
+            std::sync::atomic::Ordering::Acquire,
+        )
+        .is_err()
+    {
+        return;
+    }
+    let bg = cx.background_executor().clone();
+    cx.spawn(async move |this, cx| {
+        let fresh = bg.spawn(async move { collect_hardware_inventory() }).await;
+        {
+            let mut g = INVENTORY_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+            *g = Some(fresh);
+        }
+        INVENTORY_LOADING.store(false, std::sync::atomic::Ordering::Release);
+        let _ = this.update(cx, |this, cx| {
+            if notify_toast {
+                this.notify_toast(ToastKind::Info, label("system.refreshed"));
+            }
+            cx.notify();
+        });
+    })
+    .detach();
 }
 
 struct SystemLogEntry {
@@ -187,12 +215,12 @@ impl Desktop {
     pub(in crate::frontend) fn poll_system(
         &mut self,
         _window: &mut Window,
-        _cx: &mut Context<Self>,
+        cx: &mut Context<Self>,
     ) {
         let epoch = self.nav.page_epoch;
         if self.nav.system_epoch != Some(epoch) {
             self.nav.system_epoch = Some(epoch);
-            let _ = cached_inventory(false);
+            spawn_inventory_refresh(false, false, cx);
         }
     }
 
@@ -686,7 +714,13 @@ impl Desktop {
 
     fn system_hardware_body(&self, narrow: bool, cx: &mut Context<Self>) -> AnyElement {
         let p = self.nav.palette;
-        let inv = cached_inventory(false);
+        let inv = match try_cached_inventory() {
+            Some(inv) => inv,
+            None => {
+                spawn_inventory_refresh(false, false, cx);
+                HardwareInventory::default()
+            }
+        };
         let rows = self.build_hardware_rows(&inv, p);
 
         let all_copy_text = {
@@ -732,10 +766,8 @@ impl Desktop {
                             Some("RefreshIcon"),
                             Tone::Plain,
                         )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            let _ = cached_inventory(true);
-                            this.notify_toast(ToastKind::Info, label("system.refreshed"));
-                            cx.notify();
+                        .on_click(cx.listener(|_this, _, _, cx| {
+                            spawn_inventory_refresh(true, true, cx);
                         })),
                     )
                     .child(
