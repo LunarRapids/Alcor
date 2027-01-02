@@ -4,6 +4,19 @@
 
 User-visible changes in each Alcor release. Versions follow [Semantic Versioning](https://semver.org/). Alcor is refactored from [Argus](https://github.com/Ray-lea/Argus) (v0.8.0); earlier upstream history is maintained in the upstream repository.
 
+## [1.2.2](https://github.com/LunarRapids/Alcor/compare/v1.2.1...v1.2.2) - 2027-01-02
+
+### Fixes
+
+- **Reliable Laptop Lid Wake, Lock-Screen Recovery & Instant Replay**: Improved automatic recovery after laptop lid close, Modern Standby, and lock-screen unlock so Desktop Monitor, game recognition, and Instant Replay resume cleanly without getting stuck; Instant Replay now waits until the desktop is unlocked before resuming, preventing repeated capture errors when returning from the lock screen.
+- **Task Manager Replacement & Desktop Monitor Always-on-Top Stability**: Improved Task Manager replacement handover reliability during fullscreen gaming and system wakeups, and kept the Task Manager interface copy automatically in sync after updates; refined Desktop Monitor topmost handling around fullscreen games and system overlays so it reliably returns to the top after switching windows or exiting games.
+- **Aligned Taskbar & Desktop Monitor Cards and Monitor Editor Polish**: Unified Taskbar Monitor card heights and vertical baselines with cleaner dual-line network and disk alignment while keeping the overflow badge size intact; fixed Desktop Monitor Minimal Grid curves, Minimal Strip baselines and preset prefixes, multi-part duration formatting, undo/redo coverage, and independent state across open editor windows.
+- **Downward Card Expansion, Disabled Switches & Multi-Monitor Fixes**: Fixed collapsible cards and dropdown menus opening upward instead of downward across Settings and Components; sub-options inside Gaming Features now default to off so each can be enabled on demand, and unavailable controls such as uninstalled RTSS stay clearly dimmed and locked; also resolved edge cases in multi-monitor fullscreen detection, live full-config import, hardware overheat alerts, and Taskbar Media Player interaction.
+
+### Performance
+
+- **Deep Idle Power Saving & Smoother Page Navigation**: Enabled deep idle sleep in tray mode when monitors are off, skipped background media listeners when the taskbar player is disabled, and slowed taskbar updates during fullscreen sessions; moved hardware inventory, audio device listing, and recording capability checks into the background to eliminate brief pauses when switching Settings and Components pages while extending laptop battery life.
+
 ## [1.2.1](https://github.com/LunarRapids/Alcor/compare/v1.2.0...v1.2.1) - 2027-01-02
 
 ### Features
