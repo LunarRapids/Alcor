@@ -397,8 +397,8 @@ impl Desktop {
             Monitor::Desktop => {
                 let desktop = &settings.desktop_monitor;
                 let alcor = &settings.alcor;
-                let effective_on = desktop.enabled
-                    || crate::shell::alcor_runtime::is_game_auto_open_desk_active();
+                let effective_on =
+                    desktop.enabled || crate::shell::alcor_runtime::is_game_auto_open_desk_active();
                 let resolved_ov = crate::shell::alcor_runtime::runtime_desk_preset_override()
                     .and_then(|id| alcor.resolve_desk_preset_ref(&id));
                 let default_preset = label("components.alcor.presets.defaultName");
@@ -437,10 +437,12 @@ impl Desktop {
                             label("components.alcor.minimal.styleStrip")
                         };
                         let preset_name = if alcor.desktop_minimal_mode {
+                            let active_id =
+                                alcor.active_minimal_preset_id(alcor.desktop_minimal_form);
                             alcor
                                 .desktop_minimal_presets
                                 .iter()
-                                .find(|p| p.id == alcor.desktop_minimal_active_preset_id)
+                                .find(|p| p.id == active_id)
                                 .map(|p| {
                                     if p.name.trim().is_empty() {
                                         default_preset.clone()
@@ -536,10 +538,12 @@ impl Desktop {
                             label("components.alcor.minimal.styleStrip")
                         };
                         let preset_name = if alcor.desktop_minimal_mode {
+                            let active_id =
+                                alcor.active_minimal_preset_id(alcor.desktop_minimal_form);
                             alcor
                                 .desktop_minimal_presets
                                 .iter()
-                                .find(|p| p.id == alcor.desktop_minimal_active_preset_id)
+                                .find(|p| p.id == active_id)
                                 .map(|p| {
                                     if p.name.trim().is_empty() {
                                         default_preset.clone()
@@ -633,7 +637,13 @@ impl Desktop {
                     .flex()
                     .items_center()
                     .gap(px(5.))
-                    .child(div().size(px(6.)).rounded_full().bg(dot_color).flex_shrink_0())
+                    .child(
+                        div()
+                            .size(px(6.))
+                            .rounded_full()
+                            .bg(dot_color)
+                            .flex_shrink_0(),
+                    )
                     .child(
                         div()
                             .text_size(theme::font(11.5))
@@ -943,12 +953,15 @@ impl Desktop {
             "components.alcor.desk.lockAndThroughOffDesc"
         }));
         [self
-            .toggle_chip("desktopLockAndThrough", ["LockIcon", "LockIcon"], name, on && monitor_on)
+            .toggle_chip(
+                "desktopLockAndThrough",
+                ["LockIcon", "LockIcon"],
+                name,
+                on && monitor_on,
+            )
             .flex_none()
             .inert_dimmed(!monitor_on)
-            .tooltip(move |window, cx| {
-                widgets::wrapping_tooltip(tip.clone(), px(280.), window, cx)
-            })
+            .tooltip(move |window, cx| widgets::wrapping_tooltip(tip.clone(), px(280.), window, cx))
             .child(anchor_probe(
                 "desktopLockAndThrough",
                 self.nav.anchors.clone(),
@@ -1100,14 +1113,12 @@ impl Desktop {
                                 .child("18%"),
                         ),
                 )
-                .child(
-                    div().w_full().h(px(32.)).child(mini_curve_canvas(
-                        &[0.18, 0.30, 0.24, 0.48, 0.42, 0.66, 0.54, 0.78, 0.62, 0.72],
-                        p.cpu,
-                        if dark { 0.26 } else { 0.18 },
-                        1.7,
-                    )),
-                );
+                .child(div().w_full().h(px(32.)).child(mini_curve_canvas(
+                    &[0.18, 0.30, 0.24, 0.48, 0.42, 0.66, 0.54, 0.78, 0.62, 0.72],
+                    p.cpu,
+                    if dark { 0.26 } else { 0.18 },
+                    1.7,
+                )));
             let mem_tile = div()
                 .px(px(9.))
                 .py(px(6.))
@@ -1303,14 +1314,11 @@ impl Desktop {
                     )
             };
             let sep = || {
-                div()
-                    .w(px(1.))
-                    .h(px(13.))
-                    .bg(if dark {
-                        hsla(0., 0., 1., 0.14)
-                    } else {
-                        hsla(215. / 360., 0.20, 0.78, 0.85)
-                    })
+                div().w(px(1.)).h(px(13.)).bg(if dark {
+                    hsla(0., 0., 1., 0.14)
+                } else {
+                    hsla(215. / 360., 0.20, 0.78, 0.85)
+                })
             };
             div()
                 .px(px(14.))
@@ -1367,12 +1375,7 @@ impl Desktop {
     }
 
     /// Full-width realistic Windows 11 taskbar strip centered inside the inset Scheme D stage.
-    fn bar_card_picture(
-        &mut self,
-        compact: bool,
-        _window: &mut Window,
-        _cx: &App,
-    ) -> AnyElement {
+    fn bar_card_picture(&mut self, compact: bool, _window: &mut Window, _cx: &App) -> AnyElement {
         let p = self.nav.palette;
         let dark = p.dark;
         let tb = &self.held.settings.taskbar_monitor;
@@ -1448,12 +1451,7 @@ impl Desktop {
                                     .text_color(p.network)
                                     .child("↓ 24 KB/s"),
                             )
-                            .child(
-                                div()
-                                    .text_size(px(9.5))
-                                    .text_color(p.io)
-                                    .child("↑ 6 KB/s"),
-                            ),
+                            .child(div().text_size(px(9.5)).text_color(p.io).child("↑ 6 KB/s")),
                     )
                     .into_any_element()
             }
@@ -1463,7 +1461,13 @@ impl Desktop {
                         .flex()
                         .items_center()
                         .gap(px(5.))
-                        .child(div().w(px(24.)).text_size(px(9.5)).text_color(p.muted).child(k))
+                        .child(
+                            div()
+                                .w(px(24.))
+                                .text_size(px(9.5))
+                                .text_color(p.muted)
+                                .child(k),
+                        )
                         .child(
                             div()
                                 .w(px(46.))
@@ -1493,41 +1497,40 @@ impl Desktop {
                     .into_any_element()
             }
             TaskbarStyle::Curves => {
-                let curve_box =
-                    |k: String, c: Hsla, v: &'static str, pts: &'static [f32]| {
-                        div()
-                            .w(px(56.))
-                            .px(px(5.))
-                            .pt(px(3.))
-                            .pb(px(2.))
-                            .rounded(px(5.))
-                            .bg(c.opacity(if dark { 0.16 } else { 0.10 }))
-                            .border_1()
-                            .border_color(c.opacity(if dark { 0.30 } else { 0.24 }))
-                            .flex()
-                            .flex_col()
-                            .gap(px(1.))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .child(div().text_size(px(8.5)).text_color(c).child(k))
-                                    .child(
-                                        div()
-                                            .text_size(px(8.5))
-                                            .font_weight(theme::LABEL_WEIGHT)
-                                            .text_color(p.ink)
-                                            .child(v),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .w_full()
-                                    .h(px(11.))
-                                    .child(mini_curve_canvas(pts, c, 0.16, 1.3)),
-                            )
-                    };
+                let curve_box = |k: String, c: Hsla, v: &'static str, pts: &'static [f32]| {
+                    div()
+                        .w(px(56.))
+                        .px(px(5.))
+                        .pt(px(3.))
+                        .pb(px(2.))
+                        .rounded(px(5.))
+                        .bg(c.opacity(if dark { 0.16 } else { 0.10 }))
+                        .border_1()
+                        .border_color(c.opacity(if dark { 0.30 } else { 0.24 }))
+                        .flex()
+                        .flex_col()
+                        .gap(px(1.))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .child(div().text_size(px(8.5)).text_color(c).child(k))
+                                .child(
+                                    div()
+                                        .text_size(px(8.5))
+                                        .font_weight(theme::LABEL_WEIGHT)
+                                        .text_color(p.ink)
+                                        .child(v),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .w_full()
+                                .h(px(11.))
+                                .child(mini_curve_canvas(pts, c, 0.16, 1.3)),
+                        )
+                };
                 div()
                     .flex()
                     .items_center()
@@ -1611,7 +1614,12 @@ impl Desktop {
         };
 
         // Windows 11 Start 4-quadrant emblem + 2 minimal app icon silhouettes
-        let win_cell = || div().size(px(4.5)).rounded(px(0.8)).bg(p.accent.opacity(0.85));
+        let win_cell = || {
+            div()
+                .size(px(4.5))
+                .rounded(px(0.8))
+                .bg(p.accent.opacity(0.85))
+        };
         let start_emblem = div()
             .size(px(18.))
             .rounded(px(4.))

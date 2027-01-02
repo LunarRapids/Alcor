@@ -33,15 +33,21 @@ struct DeskTextLook {
     opacity: u8,
     bg_theme: String,
     minimal_bg_theme: String,
+    minimal_strip_bg_theme: String,
     font_scale_pct: u8,
     section_gap: u8,
     minimal_font_scale_pct: u8,
     minimal_section_gap: u8,
+    minimal_strip_font_scale_pct: u8,
+    minimal_strip_section_gap: u8,
     transparent: bool,
     text_shadow: bool,
     minimal_transparent: bool,
     minimal_text_shadow: bool,
     minimal_opacity: u8,
+    minimal_strip_transparent: bool,
+    minimal_strip_text_shadow: bool,
+    minimal_strip_opacity: u8,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -77,6 +83,8 @@ struct BarHomeLook {
 struct BarTextLook {
     font: String,
     size: TaskbarSize,
+    width_mode: crate::settings::TaskbarWidthMode,
+    card_width: u16,
     font_weight: u16,
     format: ValueFormat,
     label_color_mode: ColorMode,
@@ -146,15 +154,21 @@ impl TabLook {
                 opacity: dm.opacity,
                 bg_theme: a.desktop_bg_theme.clone(),
                 minimal_bg_theme: a.desktop_minimal_bg_theme.clone(),
+                minimal_strip_bg_theme: a.desktop_minimal_strip_bg_theme.clone(),
                 font_scale_pct: a.desktop_font_scale_pct,
                 section_gap: a.desktop_section_gap,
                 minimal_font_scale_pct: a.desktop_minimal_font_scale_pct,
                 minimal_section_gap: a.desktop_minimal_section_gap,
+                minimal_strip_font_scale_pct: a.desktop_minimal_strip_font_scale_pct,
+                minimal_strip_section_gap: a.desktop_minimal_strip_section_gap,
                 transparent: a.desktop_transparent,
                 text_shadow: a.desktop_text_shadow,
                 minimal_transparent: a.desktop_minimal_transparent,
                 minimal_text_shadow: a.desktop_minimal_text_shadow,
                 minimal_opacity: a.desktop_minimal_opacity,
+                minimal_strip_transparent: a.desktop_minimal_strip_transparent,
+                minimal_strip_text_shadow: a.desktop_minimal_strip_text_shadow,
+                minimal_strip_opacity: a.desktop_minimal_strip_opacity,
             })),
             Slot::DeskPlace => Self::DeskPlace(Box::new(DeskPlaceLook {
                 locked: dm.locked,
@@ -184,6 +198,8 @@ impl TabLook {
             Slot::BarText => Self::BarText(Box::new(BarTextLook {
                 font: tb.font.clone(),
                 size: tb.size,
+                width_mode: tb.width_mode,
+                card_width: tb.card_width,
                 font_weight: tb.font_weight,
                 format: tb.format.clone(),
                 label_color_mode: tb.label_color_mode,
@@ -232,6 +248,16 @@ impl TabLook {
                 bit!(11, a.minimal_opacity, b.minimal_opacity);
                 bit!(12, a.minimal_font_scale_pct, b.minimal_font_scale_pct);
                 bit!(13, a.minimal_section_gap, b.minimal_section_gap);
+                bit!(14, a.minimal_strip_bg_theme, b.minimal_strip_bg_theme);
+                bit!(
+                    15,
+                    a.minimal_strip_font_scale_pct,
+                    b.minimal_strip_font_scale_pct
+                );
+                bit!(16, a.minimal_strip_section_gap, b.minimal_strip_section_gap);
+                bit!(17, a.minimal_strip_transparent, b.minimal_strip_transparent);
+                bit!(18, a.minimal_strip_text_shadow, b.minimal_strip_text_shadow);
+                bit!(19, a.minimal_strip_opacity, b.minimal_strip_opacity);
             }
             (Self::DeskPlace(a), Self::DeskPlace(b)) => {
                 bit!(0, a.locked, b.locked);
@@ -270,6 +296,8 @@ impl TabLook {
                 bit!(8, a.opacity, b.opacity);
                 bit!(9, a.density, b.density);
                 bit!(10, a.gaps, b.gaps);
+                bit!(11, a.width_mode, b.width_mode);
+                bit!(12, a.card_width, b.card_width);
             }
             (Self::BarPlace(a), Self::BarPlace(b)) => {
                 bit!(0, a.display, b.display);
@@ -574,15 +602,21 @@ impl Desktop {
                     move |a| {
                         a.desktop_bg_theme = t.bg_theme;
                         a.desktop_minimal_bg_theme = t.minimal_bg_theme;
+                        a.desktop_minimal_strip_bg_theme = t.minimal_strip_bg_theme;
                         a.desktop_font_scale_pct = t.font_scale_pct;
                         a.desktop_section_gap = t.section_gap;
                         a.desktop_minimal_font_scale_pct = t.minimal_font_scale_pct;
                         a.desktop_minimal_section_gap = t.minimal_section_gap;
+                        a.desktop_minimal_strip_font_scale_pct = t.minimal_strip_font_scale_pct;
+                        a.desktop_minimal_strip_section_gap = t.minimal_strip_section_gap;
                         a.desktop_transparent = t.transparent;
                         a.desktop_text_shadow = t.text_shadow;
                         a.desktop_minimal_transparent = t.minimal_transparent;
                         a.desktop_minimal_text_shadow = t.minimal_text_shadow;
                         a.desktop_minimal_opacity = t.minimal_opacity;
+                        a.desktop_minimal_strip_transparent = t.minimal_strip_transparent;
+                        a.desktop_minimal_strip_text_shadow = t.minimal_strip_text_shadow;
+                        a.desktop_minimal_strip_opacity = t.minimal_strip_opacity;
                     },
                     window,
                     cx,
@@ -634,6 +668,8 @@ impl Desktop {
                 let patch = TaskbarMonitorPatch {
                     font: Some(t.font),
                     size: Some(t.size),
+                    width_mode: Some(t.width_mode),
+                    card_width: Some(t.card_width),
                     font_weight: Some(t.font_weight),
                     format: Some(t.format),
                     label_color_mode: Some(t.label_color_mode),

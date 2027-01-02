@@ -852,10 +852,13 @@ pub(crate) fn show(
                         Some(crate::settings::ResolvedDeskPreset::Minimal(p)) => {
                             (p.bg_theme.as_str(), p.transparent)
                         }
-                        None if s.alcor.desktop_minimal_mode => (
-                            s.alcor.desktop_minimal_bg_theme.as_str(),
-                            s.alcor.desktop_minimal_transparent,
-                        ),
+                        None if s.alcor.desktop_minimal_mode => {
+                            let form = s.alcor.desktop_minimal_form;
+                            (
+                                s.alcor.minimal_bg_theme(form),
+                                s.alcor.minimal_transparent(form),
+                            )
+                        }
                         None => (
                             s.alcor.desktop_bg_theme.as_str(),
                             s.alcor.desktop_transparent,

@@ -1238,9 +1238,16 @@ pub fn sync_monitor_hardware_mask_from_settings(
                                 mask |= HW_NICS;
                             } else if c == "battery" {
                                 mask |= HW_BATTERIES;
-                            } else if c == "memory" || c == "system" {
+                            } else if c == "system" {
                                 for r in &desk.metrics {
-                                    mask |= metric_hw_mask(r.metric);
+                                    if matches!(
+                                        r.metric,
+                                        Metric::Battery
+                                            | Metric::BatteryPower
+                                            | Metric::BatteryRemaining
+                                    ) {
+                                        mask |= HW_BATTERIES;
+                                    }
                                 }
                             }
                         }
@@ -2736,16 +2743,19 @@ pub fn cycle_desk_style(app: &Host) {
         s.alcor.desktop_minimal_mode = next_minimal;
         if next_minimal {
             s.ensure_minimal_desktop_presets();
-            if let Some(target_id) = s
-                .alcor
-                .desktop_minimal_presets
-                .iter()
-                .find(|p| p.form == next_form)
-                .map(|p| p.id.clone())
-            {
-                let _ = s.apply_minimal_desktop_preset(&target_id);
-            } else {
-                s.alcor.desktop_minimal_form = next_form;
+            let remembered_id = s.alcor.active_minimal_preset_id(next_form).to_owned();
+            if !s.apply_minimal_desktop_preset(&remembered_id) {
+                if let Some(target_id) = s
+                    .alcor
+                    .desktop_minimal_presets
+                    .iter()
+                    .find(|p| p.form == next_form)
+                    .map(|p| p.id.clone())
+                {
+                    let _ = s.apply_minimal_desktop_preset(&target_id);
+                } else {
+                    s.alcor.desktop_minimal_form = next_form;
+                }
             }
         }
     });
@@ -2868,21 +2878,27 @@ pub fn cycle_desk_preset(app: &Host) {
     let default_name = alcor_core::tr!("components.alcor.presets.defaultName");
     let current = app.settings().get();
     let is_minimal = current.alcor.desktop_minimal_mode;
+    let active_form = current.alcor.desktop_minimal_form;
     let (target_id, display_name) = if is_minimal {
-        if current.alcor.desktop_minimal_presets.len() <= 1 {
+        let same_form: Vec<&alcor_app::settings::MinimalDeskPreset> = current
+            .alcor
+            .desktop_minimal_presets
+            .iter()
+            .filter(|p| p.form == active_form)
+            .collect();
+        if same_form.len() <= 1 {
             if had_override {
                 app.emit(crate::native_runtime::HostEvent::AlcorSettingsChanged);
             }
             return;
         }
-        let cur_idx = current
-            .alcor
-            .desktop_minimal_presets
+        let active_id = current.alcor.active_minimal_preset_id(active_form);
+        let cur_idx = same_form
             .iter()
-            .position(|p| p.id == current.alcor.desktop_minimal_active_preset_id)
+            .position(|p| p.id == active_id)
             .unwrap_or(0);
-        let next_idx = (cur_idx + 1) % current.alcor.desktop_minimal_presets.len();
-        let next_preset = &current.alcor.desktop_minimal_presets[next_idx];
+        let next_idx = (cur_idx + 1) % same_form.len();
+        let next_preset = same_form[next_idx];
         let base_name = if next_preset.name.trim().is_empty() {
             default_name
         } else {

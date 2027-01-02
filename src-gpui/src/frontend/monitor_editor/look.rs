@@ -7,8 +7,9 @@ use super::*;
 use crate::frontend::state::ColorTarget;
 use crate::frontend::widgets::Handler;
 use crate::settings::{
-    ColorMode, DEFAULT_CORNER, DEFAULT_TILES_WIDTH, DESK_ZOOM, DeskColumns, DeskStyle,
-    DesktopMonitor, Gap, MAX_CORNER, TILES_WIDTH,
+    ColorMode, DEFAULT_CORNER, DEFAULT_TASKBAR_CARD_WIDTH, DEFAULT_TILES_WIDTH, DESK_ZOOM,
+    DeskColumns, DeskStyle, DesktopMonitor, Gap, MAX_CORNER, TASKBAR_CARD_WIDTH, TILES_WIDTH,
+    TaskbarWidthMode,
 };
 use alcor_view_logic::desk_spacing::desk_gap_range;
 use gpui_kit::component::slider::SliderEvent;
@@ -24,6 +25,7 @@ pub(in crate::frontend) enum Slide {
     /// How opaque all of the desktop's monitor is, and the taskbar's.
     Opacity,
     BarOpacity,
+    BarCardWidth,
     /// A gap in a monitor (`spacing`).
     Gap(Monitor, Gap),
 }
@@ -38,6 +40,7 @@ impl Slide {
             Self::Corner => "desktopCorner",
             Self::Opacity => "desktopOpacity",
             Self::BarOpacity => "taskbarOpacity",
+            Self::BarCardWidth => "taskbarCardWidth",
             // The editor shows one monitor's at a time.
             Self::Gap(_, gap) => match gap {
                 Gap::Edge => "gap-edge",
@@ -59,6 +62,7 @@ impl Slide {
             Self::Corner => "components.desktop.corner.title",
             Self::Opacity => "components.desktop.opacity.title",
             Self::BarOpacity => "components.taskbar.opacity.title",
+            Self::BarCardWidth => "components.taskbar.width.sliderTitle",
             Self::Gap(monitor, gap) => return gap_name(monitor, gap),
         })
     }
@@ -76,6 +80,7 @@ impl Slide {
             Self::Corner => (0, u16::from(MAX_CORNER), 1),
             Self::Opacity => (5, 100, 1),
             Self::BarOpacity => (0, 100, 5),
+            Self::BarCardWidth => (*TASKBAR_CARD_WIDTH.start(), *TASKBAR_CARD_WIDTH.end(), 2),
             Self::Gap(monitor, gap) => {
                 let range = match monitor {
                     Monitor::Desktop => desk_gap_range(gap),
@@ -92,6 +97,7 @@ impl Slide {
             Self::Background | Self::Zoom | Self::BarOpacity => 100,
             Self::Opacity => u16::from(DesktopMonitor::default().opacity),
             Self::Width => DEFAULT_TILES_WIDTH,
+            Self::BarCardWidth => DEFAULT_TASKBAR_CARD_WIDTH,
             Self::Corner => u16::from(DEFAULT_CORNER),
             Self::Gap(monitor, gap) => u16::from(gap_widths(settings, monitor, gap)?.1),
         })
@@ -106,6 +112,7 @@ impl Slide {
             Self::Corner => u16::from(desktop.corner),
             Self::Opacity => u16::from(desktop.opacity),
             Self::BarOpacity => u16::from(settings.taskbar_monitor.opacity),
+            Self::BarCardWidth => settings.taskbar_monitor.card_width,
             Self::Gap(monitor, gap) => {
                 gap_widths(settings, monitor, gap).map_or(0, |(width, _)| u16::from(width))
             }
@@ -124,6 +131,12 @@ impl Slide {
             Self::BarOpacity => {
                 return MonitorPatch::Taskbar(TaskbarMonitorPatch {
                     opacity: percent,
+                    ..Default::default()
+                });
+            }
+            Self::BarCardWidth => {
+                return MonitorPatch::Taskbar(TaskbarMonitorPatch {
+                    card_width: Some(value),
                     ..Default::default()
                 });
             }
@@ -153,7 +166,7 @@ impl Slide {
 
     fn written(self, value: u16) -> String {
         match self {
-            Self::Width | Self::Corner | Self::Gap(..) => {
+            Self::Width | Self::BarCardWidth | Self::Corner | Self::Gap(..) => {
                 format!("{value} {}", label("components.taskbar.offset.unit"))
             }
             _ => format!("{value}%"),
@@ -400,7 +413,10 @@ impl Desktop {
             vec![self.editor_row(title, Some(desc), vec![toggle])],
         );
         let alcor = self.alcor_desktop_editor_cards(window, cx);
-        (vec![window_card, alcor.presets, alcor.toast], vec![alcor.hotkeys])
+        (
+            vec![window_card, alcor.presets, alcor.toast],
+            vec![alcor.hotkeys],
+        )
     }
 
     /// The slider of `slide`, made once while the editor is open: moving it
@@ -458,16 +474,21 @@ impl Desktop {
         let settings = &self.held.settings.settings;
         let value = slide.of(settings);
         let usual = slide.usual(settings).unwrap_or(value);
-        // A window that cannot let anything through has all its background.
-        let fixed = slide == Slide::Background && gpui_kit::gpui::windows_opaque_window_requested();
+        // A window that cannot let anything through has all its background;
+        // card width slider dims when horizontal width alignment is Auto.
+        let fixed = (slide == Slide::Background
+            && gpui_kit::gpui::windows_opaque_window_requested())
+            || (slide == Slide::BarCardWidth
+                && settings.taskbar_monitor.width_mode == TaskbarWidthMode::Auto);
         let slider = self.editor_slider(slide, window, cx);
         slider.update(cx, |state, cx| {
             if (state.value().end() - f32::from(value)).abs() >= 0.5 {
                 state.set_value(f32::from(value), window, cx);
             }
         });
-        let desc = fixed.then(|| label("components.desktop.background.fixed"));
-        let reset: Option<Handler> = (value != usual).then(|| {
+        let desc = (slide == Slide::Background && fixed)
+            .then(|| label("components.desktop.background.fixed"));
+        let reset: Option<Handler> = (!fixed && value != usual).then(|| {
             Rc::new(
                 move |this: &mut Desktop, window: &mut Window, cx: &mut Context<Desktop>| {
                     this.set_slide(slide, usual, window, cx);
@@ -507,6 +528,7 @@ mod tests {
             Slide::Corner,
             Slide::Opacity,
             Slide::BarOpacity,
+            Slide::BarCardWidth,
         ]
         .into_iter()
         .chain(gaps)
@@ -521,7 +543,7 @@ mod tests {
         plain.taskbar_monitor.style = crate::settings::TaskbarStyle::Labels;
         let all = all(&plain);
         // The tiles have five gaps, the labels six.
-        assert_eq!(all.len(), 6 + 5 + 6);
+        assert_eq!(all.len(), 7 + 5 + 6);
         for &slide in &all {
             let (least, most, step) = slide.range();
             let usual = slide.usual(&plain).unwrap();

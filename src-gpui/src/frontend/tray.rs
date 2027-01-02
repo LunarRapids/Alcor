@@ -1529,11 +1529,7 @@ impl Flyout {
                 .into_any_element(),
             );
         }
-        let has_multiple_presets = if alcor_cfg.desktop_minimal_mode {
-            alcor_cfg.desktop_minimal_presets.len() > 1
-        } else {
-            alcor_cfg.desktop_presets.len() > 1
-        };
+        let has_multiple_presets = alcor_cfg.current_mode_preset_count() > 1;
         if has_multiple_presets {
             quick_items.push(
                 quick_pill(

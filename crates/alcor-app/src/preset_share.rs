@@ -117,7 +117,10 @@ pub fn export_desktop_preset_json(
     working.ensure_minimal_desktop_presets();
     let format = working.desktop_monitor.format;
     let (name, payload) = if working.alcor.desktop_minimal_mode {
-        let active_id = working.alcor.desktop_minimal_active_preset_id.clone();
+        let active_id = working
+            .alcor
+            .active_minimal_preset_id(working.alcor.desktop_minimal_form)
+            .to_owned();
         let active_name = working
             .alcor
             .desktop_minimal_presets

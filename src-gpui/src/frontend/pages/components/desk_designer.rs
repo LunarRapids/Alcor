@@ -1578,7 +1578,7 @@ impl Desktop {
         let a = &self.held.settings.alcor;
         let show_fps = a.game_features_enabled;
         let cur_preset_id = if a.desktop_minimal_mode {
-            a.desktop_minimal_active_preset_id.as_str()
+            a.active_minimal_preset_id(a.desktop_minimal_form)
         } else {
             a.desktop_active_preset_id.as_str()
         };
@@ -1610,10 +1610,10 @@ impl Desktop {
         };
         let default_name = label("components.alcor.presets.defaultName");
         let preset_name = if is_minimal {
-            let active_id = &a.desktop_minimal_active_preset_id;
+            let active_id = a.active_minimal_preset_id(a.desktop_minimal_form);
             a.desktop_minimal_presets
                 .iter()
-                .find(|p| p.id == *active_id)
+                .find(|p| p.id == active_id)
                 .map(|p| {
                     if p.name.trim().is_empty() {
                         default_name.clone()
@@ -1637,7 +1637,8 @@ impl Desktop {
                 .unwrap_or(default_name)
         };
         let active_preset_id = if is_minimal {
-            a.desktop_minimal_active_preset_id.clone()
+            a.active_minimal_preset_id(a.desktop_minimal_form)
+                .to_owned()
         } else {
             a.desktop_active_preset_id.clone()
         };

@@ -37,8 +37,9 @@
 //! The layout measures text through `Fonts`; the interface sets and draws it
 //! with DirectWrite (`shell/taskbar_draw.rs` in `src-gpui`, its `Painter`).
 use alcor_core::monitors::{
-    Align, BarGraph, BarPlate, ColorMode, Density, Gap, Gaps, Metric, Reading, Separator,
-    TaskbarMonitor, TaskbarSize, TaskbarStyle as Style, parse_hex_color,
+    Align, BarGraph, BarPlate, ColorMode, DEFAULT_TASKBAR_CARD_WIDTH, Density, Gap, Gaps, Metric,
+    Reading, Separator, TASKBAR_CARD_WIDTH, TaskbarMonitor, TaskbarSize, TaskbarStyle as Style,
+    TaskbarWidthMode, parse_hex_color,
 };
 use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
@@ -837,6 +838,10 @@ pub struct Look {
     /// Text alone: the taskbar is too low for more.
     pub bare: bool,
     pub size: TaskbarSize,
+    /// Horizontal card/column width alignment (`Auto` vs `Uniform`), independent of font size.
+    pub width_mode: TaskbarWidthMode,
+    /// Target horizontal card/column width in logical pixels (`56..=140`) when `Uniform`.
+    pub card_width: u16,
     /// How dense it is, and the gaps set by hand over that (`spacing`).
     pub density: Density,
     pub gaps: Gaps,
@@ -865,6 +870,8 @@ impl Default for Look {
             plate: None,
             bare: false,
             size: TaskbarSize::default(),
+            width_mode: TaskbarWidthMode::default(),
+            card_width: DEFAULT_TASKBAR_CARD_WIDTH,
             density: Density::default(),
             gaps: Gaps::default(),
             align: Align::default(),
@@ -889,6 +896,8 @@ impl From<&TaskbarMonitor> for Look {
             plate: monitor.plate,
             bare: false,
             size: monitor.size,
+            width_mode: monitor.width_mode,
+            card_width: monitor.card_width,
             density: monitor.density(),
             gaps: monitor.gaps,
             align: monitor.align,
@@ -901,6 +910,25 @@ impl From<&TaskbarMonitor> for Look {
             opacity: monitor.opacity,
             font_weight: monitor.font_weight,
             card: monitor.card,
+        }
+    }
+}
+
+impl Look {
+    /// Target horizontal card/column width in device pixels at `base_scale`
+    /// (independent of `TaskbarSize` font scaling), or `0` in `Auto` mode.
+    fn target_card_width(self, base_scale: f32) -> i32 {
+        match self.width_mode {
+            TaskbarWidthMode::Auto => 0,
+            TaskbarWidthMode::Uniform => {
+                let w = if self.card_width == 0 {
+                    DEFAULT_TASKBAR_CARD_WIDTH
+                } else {
+                    self.card_width
+                        .clamp(*TASKBAR_CARD_WIDTH.start(), *TASKBAR_CARD_WIDTH.end())
+                };
+                (f32::from(w) * base_scale).round() as i32
+            }
         }
     }
 }
@@ -1771,10 +1799,13 @@ fn labels(
             near,
         });
     }
+    let base_scale = size_scale(layout.height, bar_scale);
+    let base_tall = symmetric_tall((40. * base_scale).round() as i32, layout.height, bar_scale);
+    let base_h_scale = base_scale.min((base_tall as f32 / 38.).max(base_tall as f32 / 40.));
+    let target_w = look.target_card_width(base_h_scale);
     if rows == 2 {
-        // Compute exact uniform-column width for every prefix `0..=i` without
-        // re-measuring fonts, so overflow checks never drop early readings just
-        // because a later off-screen reading is wider.
+        // Compute exact column widths for every prefix `0..=i` without
+        // re-measuring fonts, so overflow checks match the drawn widths exactly.
         let mut entries: Vec<Vec<(usize, i32)>> = vec![Vec::new(); groups.len()];
         for (col_idx, (column, col)) in columns.iter().zip(&measured).enumerate() {
             for (row, &(_, place)) in column.iter().enumerate() {
@@ -1786,25 +1817,23 @@ fn labels(
         let mut col_max = vec![0i32; columns.len()];
         let mut col_active = vec![false; columns.len()];
         let mut col_last_place: Vec<Option<usize>> = vec![None; columns.len()];
-        let mut active_count = 0i32;
-        let mut max_w = 0i32;
         let mut prev_total = 0i32;
         for (place, group_entries) in entries.iter().enumerate() {
             for &(col_idx, rw) in group_entries {
                 if !col_active[col_idx] {
                     col_active[col_idx] = true;
-                    active_count += 1;
                 }
                 col_max[col_idx] = col_max[col_idx].max(rw);
-                max_w = max_w.max(col_max[col_idx]);
                 col_last_place[col_idx] = Some(place);
             }
+            let mut cols_sum = 0i32;
             let mut gaps_sum = 0i32;
             let mut prev_col: Option<usize> = None;
             for col_idx in 0..columns.len() {
                 if !col_active[col_idx] {
                     continue;
                 }
+                cols_sum += col_max[col_idx].max(target_w);
                 if let Some(p_col) = prev_col {
                     let last = col_last_place[p_col].unwrap_or(0);
                     let first = columns[col_idx][0].1;
@@ -1817,18 +1846,16 @@ fn labels(
                 }
                 prev_col = Some(col_idx);
             }
-            let total = active_count * max_w + gaps_sum;
+            let total = cols_sum + gaps_sum;
             ends.label_growth[place] = total - prev_total;
             prev_total = total;
         }
     }
-    // Unify column width across the row under the active preset.
-    let uniform_col_w = measured.iter().map(|c| c.width).max().unwrap_or(0);
     for (index, (column, col)) in columns.iter().zip(&measured).enumerate() {
         if let Some((_, last)) = index.checked_sub(1).and_then(|last| columns[last].last()) {
             x += ends.before(layout, groups, [*last, column[0].1], x, between);
         }
-        let width = uniform_col_w;
+        let width = col.width.max(target_w);
         let tags = &col.tags;
         let names = &col.names;
         let values = &col.values;
@@ -2033,18 +2060,9 @@ fn curves(
             }
         }
     };
-    let mut uniform_card_w = 0;
-    for group in groups {
-        if group.cells.is_empty() {
-            continue;
-        }
-        let plate = look.plate(group);
-        let inside = match plate {
-            BarPlate::Capsule => px(look.dense([9., 12., 16.])),
-            _ => px(look.dense([5., 9., 14.])),
-        };
-        uniform_card_w = uniform_card_w.max(natural_width(group, inside));
-    }
+    let base_tall = symmetric_tall(bar_px(40.), layout.height, bar_scale);
+    let base_h_scale = base_scale.min((base_tall as f32 / 38.).max(base_tall as f32 / 40.));
+    let target_w = look.target_card_width(base_h_scale);
     let mut x = pad;
     let mut last = None;
     for (place, group) in groups.iter().enumerate() {
@@ -2061,7 +2079,7 @@ fn curves(
             BarPlate::Capsule => px(look.dense([9., 12., 16.])),
             _ => px(look.dense([5., 9., 14.])),
         };
-        let tile_w = natural_width(group, inside).max(uniform_card_w);
+        let tile_w = natural_width(group, inside).max(target_w);
         let (width, curve) = match group.cells.as_slice() {
             [cell]
                 if group.history.is_empty()
@@ -2279,9 +2297,12 @@ fn capsules(
             widest,
         )
     };
-    // Pass 1: measure every capsule under the current preset and unify widths.
+    // Measure every capsule and align to the configured target card width
+    // (0 in Auto mode, or the user's logical pixel width in Uniform mode).
+    let base_tall = symmetric_tall(bar_px(32.), layout.height, bar_scale);
+    let base_h_scale = base_scale.min(base_tall as f32 / 32.);
+    let target_w = look.target_card_width(base_h_scale);
     let mut measured: Vec<(i32, Vec<i32>)> = Vec::with_capacity(groups.len());
-    let mut uniform_pill_w = 0;
     for group in groups {
         if group.cells.is_empty() {
             measured.push((0, Vec::new()));
@@ -2312,7 +2333,6 @@ fn capsules(
                 (w, rs)
             }
         };
-        uniform_pill_w = uniform_pill_w.max(raw_w);
         measured.push((raw_w, rooms));
     }
     let mut x = pad;
@@ -2327,7 +2347,7 @@ fn capsules(
         let start = x;
         let (graph, plate) = (look.graph(group), look.plate(group));
         let (raw_w, rooms) = &measured[place];
-        let pill_w = (*raw_w).max(uniform_pill_w);
+        let pill_w = (*raw_w).max(target_w);
         let dot_at = match group.cells.as_slice() {
             [cell] => {
                 let mut cx = start + inside;
@@ -2501,8 +2521,10 @@ fn figures(
             near: i32,
         },
     }
+    let base_tall = symmetric_tall(bar_px(40.), layout.height, bar_scale);
+    let base_h_scale = base_scale.min((base_tall as f32 / 38.).max(base_tall as f32 / 40.));
+    let target_w = look.target_card_width(base_h_scale);
     let mut slots: Vec<FigSlot> = Vec::with_capacity(groups.len());
-    let mut uniform_fig_w = 0;
     for group in groups {
         let slot = match group.cells.as_slice() {
             [] => FigSlot::Empty,
@@ -2517,7 +2539,6 @@ fn figures(
                 let room = held(&mut reserve, cell.kept(&key), now, widest);
                 let name = fonts.width(cell.tag(), name_size, false);
                 let width = name.max(room.kept);
-                uniform_fig_w = uniform_fig_w.max(width);
                 FigSlot::Single {
                     width,
                     fig_size,
@@ -2544,7 +2565,6 @@ fn figures(
                     room.near = room.near.max(one.near);
                 }
                 let width = marks + inner + room.kept;
-                uniform_fig_w = uniform_fig_w.max(width);
                 FigSlot::Pair {
                     width,
                     marks,
@@ -2567,6 +2587,7 @@ fn figures(
         }
         let start = x;
         let side = look.side(group);
+        let slot_target_w = (target_w - 2 * ends.inside(place)).max(0);
         match (group.cells.as_slice(), slot) {
             (
                 [cell],
@@ -2577,7 +2598,7 @@ fn figures(
                     name,
                 },
             ) => {
-                let width = raw_w.max(uniform_fig_w);
+                let width = raw_w.max(slot_target_w);
                 let at = |content| aligned(side, [x, x + width], content);
                 let (tag_paint, tag_shade) = label_paint(look, group);
                 let baseline = if cell.tag().is_empty() {
@@ -2614,7 +2635,7 @@ fn figures(
                     near,
                 },
             ) => {
-                let width = raw_w.max(uniform_fig_w);
+                let width = raw_w.max(slot_target_w);
                 let block = (marks + inner + near).min(width);
                 let unplated = look.plate(group) == BarPlate::None;
                 let (from, to) = match side {
@@ -2828,17 +2849,13 @@ mod tests {
             }
         }
         // Labels keep a column whole: CPU and MEM go together.
-        // Edge 8 + name 30 + name-gap 7 + widest "100%" 40 + edge 8 = 93.
-        let labels = lay_out(&groups, 48, 1., look(Style::Labels), &Even, None);
-        let first = lay_out_within(
-            &groups,
-            48,
-            1.,
-            look(Style::Labels),
-            &Even,
-            None,
-            8 + 77 + 8,
-        );
+        // Auto width: Edge 8 + name 30 + name-gap 7 + widest "100%" 40 + edge 8 = 93.
+        let auto_labels = Look {
+            width_mode: alcor_core::monitors::TaskbarWidthMode::Auto,
+            ..look(Style::Labels)
+        };
+        let labels = lay_out(&groups, 48, 1., auto_labels, &Even, None);
+        let first = lay_out_within(&groups, 48, 1., auto_labels, &Even, None, 8 + 77 + 8);
         assert_eq!((first.width, first.runs.len()), (8 + 77 + 8, 4));
         assert!(labels.width > first.width);
     }
@@ -2897,7 +2914,10 @@ mod tests {
         }
         // Room for nothing but the first column: it shows without the mark,
         // which would leave room for none; for none, every reading is cut.
-        let labels = look(Style::Labels);
+        let labels = Look {
+            width_mode: alcor_core::monitors::TaskbarWidthMode::Auto,
+            ..look(Style::Labels)
+        };
         let first = lay_out_within(&groups, 48, 1., labels, &Even, None, 8 + 77 + 8);
         assert_eq!((first.width, first.more.as_ref()), (8 + 77 + 8, None));
         assert_eq!(first.cut, ["network", "gpu"]);
@@ -2974,14 +2994,14 @@ mod tests {
         let labels = look(Style::Labels);
         let shown = |layout: &Layout, text: &str| layout.runs.iter().any(|run| run.text == text);
         let mark = |layout: &Layout| layout.more.as_ref().map(|more| more.run.text.clone());
-        // The CPU and the rates with "+1" fit in 305, all three do not.
-        assert!(lay_out(&groups, 48, 1., labels, &Even, None).width > 305);
-        let layout = lay_out_within(&groups, 48, 1., labels, &Even, None, 305);
+        // The CPU and the rates with "+1" fit in 275, all three do not.
+        assert!(lay_out(&groups, 48, 1., labels, &Even, None).width > 275);
+        let layout = lay_out_within(&groups, 48, 1., labels, &Even, None, 275);
         assert_eq!(layout.cut, ["memory"]);
         assert_eq!(mark(&layout).as_deref(), Some("+1"));
         assert!(shown(&layout, "CPU") && shown(&layout, "1") && shown(&layout, "KB/s"));
         assert!(!shown(&layout, "MemoryLong"));
-        assert!(layout.width <= 305);
+        assert!(layout.width <= 275);
         // In 150 the CPU's column with the long name in it does not fit,
         // the CPU's alone does, with "+2".
         let layout = lay_out_within(&groups, 48, 1., labels, &Even, None, 150);
@@ -3415,7 +3435,10 @@ mod tests {
                     std::slice::from_ref(group),
                     48,
                     1.,
-                    look(style),
+                    Look {
+                        width_mode: alcor_core::monitors::TaskbarWidthMode::Auto,
+                        ..look(style)
+                    },
                     &Even,
                     None,
                 )
@@ -3475,7 +3498,11 @@ mod tests {
     #[test]
     fn labels_keep_the_width_of_their_widest_value_and_rows_centre() {
         let groups = vec![single("CPU", "1%"), single("MEM", "45%")];
-        let layout = lay_out(&groups, 48, 1., look(Style::Labels), &Even, None);
+        let auto_labels = Look {
+            width_mode: alcor_core::monitors::TaskbarWidthMode::Auto,
+            ..look(Style::Labels)
+        };
+        let layout = lay_out(&groups, 48, 1., auto_labels, &Even, None);
         // Padding 8, name 30, gap 7, the widest value "100%" 40, padding 8.
         assert_eq!(layout.width, 8 + 30 + 7 + 40 + 8);
         assert_eq!(layout.font, 15);
@@ -3487,7 +3514,7 @@ mod tests {
         // The same readings with other values keep the size.
         let busier = vec![single("CPU", "100%"), single("MEM", "99%")];
         assert_eq!(
-            lay_out(&busier, 48, 1., look(Style::Labels), &Even, None).width,
+            lay_out(&busier, 48, 1., auto_labels, &Even, None).width,
             layout.width
         );
         // The live column needs only the width of "45%".
@@ -3496,14 +3523,14 @@ mod tests {
             &groups,
             48,
             1.,
-            look(Style::Labels),
+            auto_labels,
             &Even,
             Some((&mut reserve, std::time::Instant::now())),
         );
         assert_eq!(held.width, layout.width - 10);
         // A taskbar too low for two rows sets them side by side, everything
         // smaller: 13 px text, scaled padding 7, name gap 6, 10 between columns.
-        let low = lay_out(&groups, 30, 1., look(Style::Labels), &Even, None);
+        let low = lay_out(&groups, 30, 1., auto_labels, &Even, None);
         assert_eq!(low.font, 13);
         assert_eq!(low.width, 7 + 76 + 10 + 76 + 7);
         assert!(low.runs.iter().all(|run| run.baseline == 6 + 13));
@@ -3792,16 +3819,16 @@ mod tests {
         let groups = vec![single("CPU", "1%"), rates("1 KB/s", "2 KB/s")];
         let layout = lay_out(&groups, 48, 1., look(Style::Curves), &Even, None);
         assert_eq!(layout.tiles.len(), 2);
-        // Uniform tile width: every card in the row matches the active
-        // preset's widest card (the rate tile at 134 px under the Even font).
-        assert_eq!(layout.tiles[0].rect, [8, 4, 8 + 134, 44]);
-        assert_eq!(layout.tiles[0].curve, [9, 25, 141, 43]);
+        // CPU fits in 97 px (> default 84 px target) without being stretched by
+        // the wider rate tile beside it (134 px under the Even font).
+        assert_eq!(layout.tiles[0].rect, [8, 4, 8 + 97, 44]);
+        assert_eq!(layout.tiles[0].curve, [9, 25, 104, 43]);
         assert_eq!(layout.tiles[0].paint, Paint::Tone(Tone::Cpu));
         assert_eq!(layout.tiles[0].history, [0.2, 0.6, 0.4]);
         // A pair of rates: its marks, 6 px gap, then the widest "999.9 MB/s".
-        assert_eq!(layout.tiles[1].rect, [148, 4, 148 + 134, 44]);
+        assert_eq!(layout.tiles[1].rect, [111, 4, 111 + 134, 44]);
         assert_eq!(layout.tiles[1].curve[1], 4 + 32);
-        assert_eq!(layout.width, 282 + 8);
+        assert_eq!(layout.width, 245 + 8);
         // The unit is smaller and quieter than its figure.
         let unit = layout.runs.iter().find(|run| run.text == "%").unwrap();
         assert_eq!((unit.size, unit.shade), (12, Shade::Unit));
@@ -3823,11 +3850,15 @@ mod tests {
 
     #[test]
     fn figures_set_a_large_figure_under_a_name_in_its_colour() {
+        let auto_figures = Look {
+            width_mode: alcor_core::monitors::TaskbarWidthMode::Auto,
+            ..look(Style::Figures)
+        };
         let layout = lay_out(
             &[single("CPU", "41%")],
             48,
             1.,
-            look(Style::Figures),
+            auto_figures,
             &Even,
             None,
         );
@@ -3847,7 +3878,7 @@ mod tests {
             &[single("CPU", "7%")],
             48,
             1.,
-            look(Style::Figures),
+            auto_figures,
             &Even,
             None,
         );
@@ -3859,7 +3890,7 @@ mod tests {
             &[single("CPU", "41%"), single("GPU", "7%")],
             48,
             1.,
-            look(Style::Figures),
+            auto_figures,
             &Even,
             Some((&mut reserve, now)),
         );
@@ -3869,7 +3900,7 @@ mod tests {
             &[single("CPU", "41%")],
             30,
             1.,
-            look(Style::Figures),
+            auto_figures,
             &Even,
             None,
         );
@@ -3991,18 +4022,19 @@ mod tests {
         let groups = vec![single("CPU", "1%"), rates("1 KB/s", "2 KB/s")];
         let layout = lay_out(&groups, 48, 1., look(Style::Capsules), &Even, None);
         assert_eq!(layout.pills.len(), 2);
-        // 32 px high in the middle of 48. Both pills share the widest pill's
-        // width (rates: inside 9 + 115 + 6 + 115 + 9 = 254).
-        let pill_w = 9 + 115 + 6 + 115 + 9;
-        assert_eq!(layout.pills[0].rect, [8, 8, 8 + pill_w, 40]);
+        // 32 px high in the middle of 48. CPU stays compact (105 px) without
+        // being inflated by the wider paired rates pill beside it (254 px).
+        let cpu_w = 9 + 7 + 5 + 30 + 5 + 40 + 9;
+        let rates_w = 9 + 115 + 6 + 115 + 9;
+        assert_eq!(layout.pills[0].rect, [8, 8, 8 + cpu_w, 40]);
         assert_eq!(layout.pills[0].dot, Some(([20.5, 24.], 3.5)));
         assert_eq!(layout.pills[0].paint, Paint::Tone(Tone::Cpu));
         // Label stays on the left, value right-aligns to the pill's right padding.
         let value = values(&layout.runs)[0];
-        assert_eq!(value.x + 20, 8 + pill_w - 9);
+        assert_eq!(value.x + 20, 8 + cpu_w - 9);
         assert_eq!(
             layout.pills[1].rect,
-            [8 + pill_w + 6, 8, 8 + pill_w + 6 + pill_w, 40]
+            [8 + cpu_w + 6, 8, 8 + cpu_w + 6 + rates_w, 40]
         );
         assert!(layout.pills[1].dot.is_none());
         // Other values keep the capsules where they are.
@@ -4396,6 +4428,7 @@ mod tests {
                             Look {
                                 density,
                                 rows: 2,
+                                width_mode: alcor_core::monitors::TaskbarWidthMode::Auto,
                                 ..look(style)
                             },
                             &Even,
@@ -4441,6 +4474,7 @@ mod tests {
             let groups = [power, pair];
             let look = Look {
                 density,
+                width_mode: alcor_core::monitors::TaskbarWidthMode::Auto,
                 ..look(Style::Labels)
             };
             let now = start + Duration::from_secs(seconds);
@@ -4457,8 +4491,7 @@ mod tests {
                 rate.replace(' ', "").len() as i32
             };
             let rate_slot = 10 + inner + rate_chars * 10 + spacing;
-            let uniform = power_slot.max(rate_slot);
-            assert_eq!(live.width, uniform * 2 + margins);
+            assert_eq!(live.width, power_slot + rate_slot + margins);
         }
     }
 
@@ -4819,40 +4852,51 @@ mod tests {
         mixed[4].cells[0].widest = "999M".into();
         mixed[4].cells[1].widest = "999M".into();
 
-        // Curves: 5 tiles strictly equal width.
-        let curves_l = lay_out(&mixed, 48, 1., look(Style::Curves), &Proportional, None);
+        // Uniform width mode aligns all cards to the configured card_width (100 px)
+        // without changing font size, while wider items expand individually without
+        // stretching shorter adjacent cards.
+        let uniform_100 = |style: Style| Look {
+            style,
+            width_mode: alcor_core::monitors::TaskbarWidthMode::Uniform,
+            card_width: 100,
+            ..Look::default()
+        };
+        let curves_l = lay_out(&mixed, 48, 1., uniform_100(Style::Curves), &Proportional, None);
         let tile_ws: Vec<i32> = curves_l
             .tiles
             .iter()
             .map(|t| t.rect[2] - t.rect[0])
             .collect();
-        assert_eq!(tile_ws.len(), 5);
-        assert!(
-            tile_ws.iter().all(|&w| w == tile_ws[0]),
-            "Curves: {tile_ws:?}"
-        );
+        assert_eq!(tile_ws, vec![100, 100, 100, 100, 100]);
 
-        // Capsules: 5 pills strictly equal width.
-        let cap_l = lay_out(&mixed, 48, 1., look(Style::Capsules), &Proportional, None);
+        let cap_l = lay_out(
+            &mixed,
+            48,
+            1.,
+            uniform_100(Style::Capsules),
+            &Proportional,
+            None,
+        );
         let pill_ws: Vec<i32> = cap_l.pills.iter().map(|p| p.rect[2] - p.rect[0]).collect();
-        assert_eq!(pill_ws.len(), 5);
-        assert!(
-            pill_ws.iter().all(|&w| w == pill_ws[0]),
-            "Capsules: {pill_ws:?}"
-        );
+        // Shorter pills strictly align at 100 px; wider paired-rate pill expands
+        // individually without stretching adjacent cards.
+        assert_eq!(&pill_ws[..4], &[100, 100, 100, 100]);
+        assert!(pill_ws[4] >= 100);
 
-        // Figures: 5 lit slots strictly equal width.
-        let fig_l = lay_out(&mixed, 48, 1., look(Style::Figures), &Proportional, None);
+        let fig_l = lay_out(
+            &mixed,
+            48,
+            1.,
+            uniform_100(Style::Figures),
+            &Proportional,
+            None,
+        );
         let fig_ws: Vec<i32> = fig_l.lit.iter().map(|l| l.rect[2] - l.rect[0]).collect();
         assert_eq!(fig_ws.len(), 5);
-        assert!(
-            fig_ws.iter().all(|&w| w == fig_ws[0]),
-            "Figures: {fig_ws:?}"
-        );
+        assert!(fig_ws.iter().all(|&w| w == fig_ws[0]), "Figures: {fig_ws:?}");
 
-        // Labels & Graphs: all columns strictly equal width.
         for style in [Style::Labels, Style::Graphs] {
-            let l = lay_out(&mixed, 48, 1., look(style), &Proportional, None);
+            let l = lay_out(&mixed, 48, 1., uniform_100(style), &Proportional, None);
             let mut col_ws: Vec<i32> = l.lit.iter().map(|x| x.rect[2] - x.rect[0]).collect();
             col_ws.dedup();
             assert_eq!(
@@ -4862,7 +4906,52 @@ mod tests {
             );
         }
 
-        // XSmall < Small < Medium < Large < XLarge widths grow monotonically.
+        // Changing card_width narrows/widens cards horizontally WITHOUT changing font size.
+        let narrow = lay_out(
+            &mixed,
+            48,
+            1.,
+            Look {
+                style: Style::Curves,
+                width_mode: alcor_core::monitors::TaskbarWidthMode::Uniform,
+                card_width: 64,
+                ..Look::default()
+            },
+            &Proportional,
+            None,
+        );
+        let wide = lay_out(
+            &mixed,
+            48,
+            1.,
+            Look {
+                style: Style::Curves,
+                width_mode: alcor_core::monitors::TaskbarWidthMode::Uniform,
+                card_width: 120,
+                ..Look::default()
+            },
+            &Proportional,
+            None,
+        );
+        assert_eq!(narrow.font, wide.font);
+        assert!(narrow.width < wide.width);
+
+        // Auto width mode removes empty uniform padding so cards fit tightly to content.
+        let auto_curves = lay_out(
+            &mixed,
+            48,
+            1.,
+            Look {
+                style: Style::Curves,
+                width_mode: alcor_core::monitors::TaskbarWidthMode::Auto,
+                ..Look::default()
+            },
+            &Proportional,
+            None,
+        );
+        assert!(auto_curves.width < wide.width);
+
+        // XSmall < Small < Medium < Large < XLarge text sizes grow monotonically under Auto width.
         let sizes = [
             TaskbarSize::XSmall,
             TaskbarSize::Small,
@@ -4880,6 +4969,7 @@ mod tests {
                     Look {
                         style: Style::Curves,
                         size,
+                        width_mode: alcor_core::monitors::TaskbarWidthMode::Auto,
                         ..Look::default()
                     },
                     &Proportional,

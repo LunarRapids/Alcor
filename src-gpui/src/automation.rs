@@ -423,13 +423,15 @@ impl Sources for HostSources {
                 "minimalMode": s.alcor.desktop_minimal_mode,
                 "minimalForm": s.alcor.desktop_minimal_form,
                 "activePresetId": s.alcor.desktop_active_preset_id,
-                "minimalActivePresetId": s.alcor.desktop_minimal_active_preset_id,
+                "minimalActivePresetId": s.alcor.active_minimal_preset_id(s.alcor.desktop_minimal_form),
+                "minimalGridActivePresetId": s.alcor.desktop_minimal_grid_active_preset_id,
+                "minimalStripActivePresetId": s.alcor.desktop_minimal_strip_active_preset_id,
                 "presets": s.alcor.desktop_presets.iter().map(|p| json!({ "id": p.id, "name": display_name(&p.name) })).collect::<Vec<_>>(),
                 "minimalPresets": s.alcor.desktop_minimal_presets.iter().map(|p| json!({ "id": p.id, "name": display_name(&p.name), "form": p.form })).collect::<Vec<_>>(),
                 "minimalStripGroups": s.alcor.desktop_minimal_strip_groups,
                 "minimalStripSeparator": s.alcor.desktop_minimal_strip_separator,
                 "opacity": s.desktop_monitor.opacity,
-                "minimalOpacity": s.alcor.desktop_minimal_opacity,
+                "minimalOpacity": s.alcor.minimal_opacity(s.alcor.desktop_minimal_form),
             },
             "taskbarMonitor": {
                 "enabled": s.taskbar_monitor.enabled,
@@ -533,14 +535,16 @@ impl Sources for HostSources {
                         if let Some(v) = payload.get("opacity").and_then(Value::as_u64) {
                             let op = v.clamp(5, 100) as u8;
                             if s.alcor.desktop_minimal_mode {
-                                s.alcor.desktop_minimal_opacity = op;
+                                let form = s.alcor.desktop_minimal_form;
+                                s.alcor.set_minimal_opacity(form, op);
                             } else {
                                 s.desktop_monitor.opacity = op;
                             }
                         }
                         if let Some(v) = payload.get("transparent").and_then(Value::as_bool) {
                             if s.alcor.desktop_minimal_mode {
-                                s.alcor.desktop_minimal_transparent = v;
+                                let form = s.alcor.desktop_minimal_form;
+                                s.alcor.set_minimal_transparent(form, v);
                             } else {
                                 s.alcor.desktop_transparent = v;
                             }
@@ -548,7 +552,8 @@ impl Sources for HostSources {
                         if let Some(v) = payload.get("fontScalePct").and_then(Value::as_u64) {
                             let sc = v.clamp(65, 180) as u8;
                             if s.alcor.desktop_minimal_mode {
-                                s.alcor.desktop_minimal_font_scale_pct = sc;
+                                let form = s.alcor.desktop_minimal_form;
+                                s.alcor.set_minimal_font_scale_pct(form, sc);
                             } else {
                                 s.alcor.desktop_font_scale_pct = sc;
                             }
@@ -556,7 +561,8 @@ impl Sources for HostSources {
                         if let Some(v) = payload.get("sectionGap").and_then(Value::as_u64) {
                             let gap = v.min(24) as u8;
                             if s.alcor.desktop_minimal_mode {
-                                s.alcor.desktop_minimal_section_gap = gap;
+                                let form = s.alcor.desktop_minimal_form;
+                                s.alcor.set_minimal_section_gap(form, gap);
                             } else {
                                 s.alcor.desktop_section_gap = gap;
                             }
@@ -591,14 +597,13 @@ impl Sources for HostSources {
                     ));
                 }
                 if let Some(st) = payload.get("style").and_then(Value::as_str)
-                    && !matches!(
-                        st,
-                        "labels" | "curves" | "capsules" | "figures" | "graphs"
-                    )
+                    && !matches!(st, "labels" | "curves" | "capsules" | "figures" | "graphs")
                 {
                     return Err((
                         Refusal::Invalid,
-                        format!("Unsupported taskbar monitor style '{st}' (expected 'labels', 'curves', 'capsules', 'figures', or 'graphs')."),
+                        format!(
+                            "Unsupported taskbar monitor style '{st}' (expected 'labels', 'curves', 'capsules', 'figures', or 'graphs')."
+                        ),
                     ));
                 }
                 if let Some(pl) = payload.get("place").and_then(Value::as_str)
@@ -606,7 +611,9 @@ impl Sources for HostSources {
                 {
                     return Err((
                         Refusal::Invalid,
-                        format!("Unsupported taskbar monitor place '{pl}' (expected 'tray' or 'start')."),
+                        format!(
+                            "Unsupported taskbar monitor place '{pl}' (expected 'tray' or 'start')."
+                        ),
                     ));
                 }
                 let updated = self
@@ -713,7 +720,10 @@ impl Sources for HostSources {
                 if protocol::is_mcp_protected_process(*pid, &proc_row.name) {
                     return Err((
                         Refusal::Invalid,
-                        format!("Blocked by Alcor safety policy: '{}' (PID {pid}) is a protected Windows core or Alcor process.", proc_row.name),
+                        format!(
+                            "Blocked by Alcor safety policy: '{}' (PID {pid}) is a protected Windows core or Alcor process.",
+                            proc_row.name
+                        ),
                     ));
                 }
                 if let Some(pr) = priority {
@@ -751,7 +761,9 @@ impl Sources for HostSources {
                         "Permission denied: enable 'Process scheduling & rules' in Alcor Settings -> Permissions & system -> AI access (MCP).".to_owned(),
                     ));
                 }
-                let validate_rule_exe = |raw: &str, check_protected: bool| -> Result<String, answers::Refused> {
+                let validate_rule_exe = |raw: &str,
+                                         check_protected: bool|
+                 -> Result<String, answers::Refused> {
                     let clean = raw.trim();
                     if clean.is_empty()
                         || clean.len() > 128
@@ -762,7 +774,8 @@ impl Sources for HostSources {
                             format!("Invalid executable name '{raw}'."),
                         ));
                     }
-                    let normalized = alcor_core::game_detect::normalize_exe_list(&[clean.to_string()]);
+                    let normalized =
+                        alcor_core::game_detect::normalize_exe_list(&[clean.to_string()]);
                     if normalized.is_empty() {
                         return Err((
                             Refusal::Invalid,
@@ -777,10 +790,15 @@ impl Sources for HostSources {
                     {
                         return Err((
                             Refusal::Invalid,
-                            format!("Blocked by Alcor safety policy: '{clean}' is a protected Windows core or Alcor process."),
+                            format!(
+                                "Blocked by Alcor safety policy: '{clean}' is a protected Windows core or Alcor process."
+                            ),
                         ));
                     }
-                    Ok(normalized.into_iter().next().unwrap_or_else(|| clean.to_string()))
+                    Ok(normalized
+                        .into_iter()
+                        .next()
+                        .unwrap_or_else(|| clean.to_string()))
                 };
                 let add_wl = add_whitelist
                     .as_deref()

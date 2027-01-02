@@ -226,13 +226,14 @@ pub struct TrayPatch {
 
 pub use alcor_core::game_detect::{FpsDetectMode, GameRules};
 pub use alcor_core::monitors::{
-    Align, BarGraph, BarPlate, ColorMode, DEFAULT_CORNER, DEFAULT_LABEL_COLOR, DEFAULT_TILES_WIDTH,
-    DEFAULT_VALUE_COLOR, DESK_ZOOM, Decimals, Density, DeskAnchor, DeskArrange, DeskColumns,
-    DeskGraph, DeskGrouping, DeskLayout, DeskStyle, DesktopLook, DesktopMonitor, Gap, Gaps,
-    LIMIT_HOLDS, Limit, MAX_AVERAGE, MAX_CORNER, MAX_LOOK_NAME, MAX_LOOKS, MAX_TASKBAR_NAME,
-    MAX_TASKBAR_OFFSET, MONITOR_OPACITIES, Metric, MonitorGroup, Rate, Reading, SavedLook,
-    Separator, TASKBAR_FONT_WEIGHTS, TILES_WIDTH, TaskbarLook, TaskbarMonitor, TaskbarOffsets,
-    TaskbarPlace, TaskbarSize, TaskbarStyle, Thresholds, ValueFormat, desk_name_of, font_family,
+    Align, BarGraph, BarPlate, ColorMode, DEFAULT_CORNER, DEFAULT_LABEL_COLOR,
+    DEFAULT_TASKBAR_CARD_WIDTH, DEFAULT_TILES_WIDTH, DEFAULT_VALUE_COLOR, DESK_ZOOM, Decimals,
+    Density, DeskAnchor, DeskArrange, DeskColumns, DeskGraph, DeskGrouping, DeskLayout, DeskStyle,
+    DesktopLook, DesktopMonitor, Gap, Gaps, LIMIT_HOLDS, Limit, MAX_AVERAGE, MAX_CORNER,
+    MAX_LOOK_NAME, MAX_LOOKS, MAX_TASKBAR_NAME, MAX_TASKBAR_OFFSET, MONITOR_OPACITIES, Metric,
+    MonitorGroup, Rate, Reading, SavedLook, Separator, TASKBAR_CARD_WIDTH, TASKBAR_FONT_WEIGHTS,
+    TILES_WIDTH, TaskbarLook, TaskbarMonitor, TaskbarOffsets, TaskbarPlace, TaskbarSize,
+    TaskbarStyle, TaskbarWidthMode, Thresholds, ValueFormat, desk_name_of, font_family,
     lenient_metrics, lenient_monitor, lenient_order, look_name, normalize_hex_color, own_of,
     parse_hex_color, taskbar_name, taskbar_names, taskbar_swapped,
 };
@@ -2041,22 +2042,38 @@ pub struct AlcorSettings {
     pub desktop_minimal_strip_groups: Vec<MinimalStripGroup>,
     /// Show thin vertical separator `|` between hardware groups in Minimal Strip form.
     pub desktop_minimal_strip_separator: bool,
-    /// Independent unlimited presets for Minimal Mode (each remembers its Grid/Strip form).
+    /// Independent unlimited presets for Minimal Mode (each belongs strictly to Grid or Strip).
     pub desktop_minimal_presets: Vec<MinimalDeskPreset>,
-    /// Active Minimal Mode preset ID.
+    /// Legacy/active Minimal Mode preset ID (kept synced with the currently active Minimal form).
     pub desktop_minimal_active_preset_id: String,
-    /// Independent font scale for Minimal Mode (`65..=180`).
+    /// Independent active preset ID for Minimal Grid form.
+    pub desktop_minimal_grid_active_preset_id: String,
+    /// Independent active preset ID for Minimal Strip form.
+    pub desktop_minimal_strip_active_preset_id: String,
+    /// Independent font scale for Minimal Grid form (`65..=180`).
     pub desktop_minimal_font_scale_pct: u8,
-    /// Independent module spacing for Minimal Mode (`0..=24`).
+    /// Independent module spacing for Minimal Grid form (`0..=24`).
     pub desktop_minimal_section_gap: u8,
-    /// Independent background opacity for Minimal Mode (`5..=100`).
+    /// Independent background opacity for Minimal Grid form (`5..=100`).
     pub desktop_minimal_opacity: u8,
-    /// Independent pure-transparent flag for Minimal Mode.
+    /// Independent pure-transparent flag for Minimal Grid form.
     pub desktop_minimal_transparent: bool,
-    /// Independent inverse text-shadow flag for Minimal Mode.
+    /// Independent inverse text-shadow flag for Minimal Grid form.
     pub desktop_minimal_text_shadow: bool,
-    /// Independent background theme (`"system"` | `"dark"` | `"light"`) for Minimal Mode.
+    /// Independent background theme (`"system"` | `"dark"` | `"light"`) for Minimal Grid form.
     pub desktop_minimal_bg_theme: String,
+    /// Independent font scale for Minimal Strip form (`65..=180`).
+    pub desktop_minimal_strip_font_scale_pct: u8,
+    /// Independent module spacing for Minimal Strip form (`0..=24`).
+    pub desktop_minimal_strip_section_gap: u8,
+    /// Independent background opacity for Minimal Strip form (`5..=100`).
+    pub desktop_minimal_strip_opacity: u8,
+    /// Independent pure-transparent flag for Minimal Strip form.
+    pub desktop_minimal_strip_transparent: bool,
+    /// Independent inverse text-shadow flag for Minimal Strip form.
+    pub desktop_minimal_strip_text_shadow: bool,
+    /// Independent background theme (`"system"` | `"dark"` | `"light"`) for Minimal Strip form.
+    pub desktop_minimal_strip_bg_theme: String,
     /// Independent saved screen position & edge anchor for Minimal Grid form.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub desktop_minimal_grid_position: Option<[i32; 2]>,
@@ -2174,12 +2191,20 @@ impl Default for AlcorSettings {
                 },
             ],
             desktop_minimal_active_preset_id: DEFAULT_DESK_PRESET_ID.into(),
+            desktop_minimal_grid_active_preset_id: DEFAULT_DESK_PRESET_ID.into(),
+            desktop_minimal_strip_active_preset_id: "default-strip".into(),
             desktop_minimal_font_scale_pct: 100,
             desktop_minimal_section_gap: 4,
             desktop_minimal_opacity: 20,
             desktop_minimal_transparent: true,
             desktop_minimal_text_shadow: true,
             desktop_minimal_bg_theme: "dark".into(),
+            desktop_minimal_strip_font_scale_pct: 100,
+            desktop_minimal_strip_section_gap: 4,
+            desktop_minimal_strip_opacity: 20,
+            desktop_minimal_strip_transparent: true,
+            desktop_minimal_strip_text_shadow: true,
+            desktop_minimal_strip_bg_theme: "dark".into(),
             desktop_minimal_grid_position: None,
             desktop_minimal_grid_anchor: None,
             desktop_minimal_strip_position: None,
@@ -2216,9 +2241,131 @@ impl AlcorSettings {
     /// Returns the cross-mode reference for the currently active Desktop Monitor preset.
     pub fn current_desk_preset_ref(&self) -> String {
         if self.desktop_minimal_mode {
-            Self::encode_min_preset_ref(&self.desktop_minimal_active_preset_id)
+            Self::encode_min_preset_ref(self.active_minimal_preset_id(self.desktop_minimal_form))
         } else {
             Self::encode_std_preset_ref(&self.desktop_active_preset_id)
+        }
+    }
+
+    /// Returns the active preset ID for the specified Minimal form (`Grid` or `Strip`).
+    pub fn active_minimal_preset_id(&self, form: MinimalLayoutForm) -> &str {
+        let per_form = match form {
+            MinimalLayoutForm::Grid => self.desktop_minimal_grid_active_preset_id.as_str(),
+            MinimalLayoutForm::Strip => self.desktop_minimal_strip_active_preset_id.as_str(),
+        };
+        if !per_form.is_empty() {
+            per_form
+        } else {
+            self.desktop_minimal_active_preset_id.as_str()
+        }
+    }
+
+    /// Updates the active preset ID for `form` and keeps the legacy mirror synced when `form` is active.
+    pub fn set_active_minimal_preset_id(&mut self, form: MinimalLayoutForm, id: String) {
+        match form {
+            MinimalLayoutForm::Grid => self.desktop_minimal_grid_active_preset_id = id.clone(),
+            MinimalLayoutForm::Strip => self.desktop_minimal_strip_active_preset_id = id.clone(),
+        }
+        if self.desktop_minimal_form == form {
+            self.desktop_minimal_active_preset_id = id;
+        }
+    }
+
+    /// Returns the number of saved presets strictly belonging to the currently active mode
+    /// (`Standard`, `Minimal Grid`, or `Minimal Strip`).
+    pub fn current_mode_preset_count(&self) -> usize {
+        if self.desktop_minimal_mode {
+            let form = self.desktop_minimal_form;
+            self.desktop_minimal_presets
+                .iter()
+                .filter(|p| p.form == form)
+                .count()
+        } else {
+            self.desktop_presets.len()
+        }
+    }
+
+    pub fn minimal_font_scale_pct(&self, form: MinimalLayoutForm) -> u8 {
+        match form {
+            MinimalLayoutForm::Grid => self.desktop_minimal_font_scale_pct,
+            MinimalLayoutForm::Strip => self.desktop_minimal_strip_font_scale_pct,
+        }
+    }
+
+    pub fn set_minimal_font_scale_pct(&mut self, form: MinimalLayoutForm, val: u8) {
+        match form {
+            MinimalLayoutForm::Grid => self.desktop_minimal_font_scale_pct = val,
+            MinimalLayoutForm::Strip => self.desktop_minimal_strip_font_scale_pct = val,
+        }
+    }
+
+    pub fn minimal_section_gap(&self, form: MinimalLayoutForm) -> u8 {
+        match form {
+            MinimalLayoutForm::Grid => self.desktop_minimal_section_gap,
+            MinimalLayoutForm::Strip => self.desktop_minimal_strip_section_gap,
+        }
+    }
+
+    pub fn set_minimal_section_gap(&mut self, form: MinimalLayoutForm, val: u8) {
+        match form {
+            MinimalLayoutForm::Grid => self.desktop_minimal_section_gap = val,
+            MinimalLayoutForm::Strip => self.desktop_minimal_strip_section_gap = val,
+        }
+    }
+
+    pub fn minimal_opacity(&self, form: MinimalLayoutForm) -> u8 {
+        match form {
+            MinimalLayoutForm::Grid => self.desktop_minimal_opacity,
+            MinimalLayoutForm::Strip => self.desktop_minimal_strip_opacity,
+        }
+    }
+
+    pub fn set_minimal_opacity(&mut self, form: MinimalLayoutForm, val: u8) {
+        match form {
+            MinimalLayoutForm::Grid => self.desktop_minimal_opacity = val,
+            MinimalLayoutForm::Strip => self.desktop_minimal_strip_opacity = val,
+        }
+    }
+
+    pub fn minimal_transparent(&self, form: MinimalLayoutForm) -> bool {
+        match form {
+            MinimalLayoutForm::Grid => self.desktop_minimal_transparent,
+            MinimalLayoutForm::Strip => self.desktop_minimal_strip_transparent,
+        }
+    }
+
+    pub fn set_minimal_transparent(&mut self, form: MinimalLayoutForm, val: bool) {
+        match form {
+            MinimalLayoutForm::Grid => self.desktop_minimal_transparent = val,
+            MinimalLayoutForm::Strip => self.desktop_minimal_strip_transparent = val,
+        }
+    }
+
+    pub fn minimal_text_shadow(&self, form: MinimalLayoutForm) -> bool {
+        match form {
+            MinimalLayoutForm::Grid => self.desktop_minimal_text_shadow,
+            MinimalLayoutForm::Strip => self.desktop_minimal_strip_text_shadow,
+        }
+    }
+
+    pub fn set_minimal_text_shadow(&mut self, form: MinimalLayoutForm, val: bool) {
+        match form {
+            MinimalLayoutForm::Grid => self.desktop_minimal_text_shadow = val,
+            MinimalLayoutForm::Strip => self.desktop_minimal_strip_text_shadow = val,
+        }
+    }
+
+    pub fn minimal_bg_theme(&self, form: MinimalLayoutForm) -> &str {
+        match form {
+            MinimalLayoutForm::Grid => self.desktop_minimal_bg_theme.as_str(),
+            MinimalLayoutForm::Strip => self.desktop_minimal_strip_bg_theme.as_str(),
+        }
+    }
+
+    pub fn set_minimal_bg_theme(&mut self, form: MinimalLayoutForm, val: String) {
+        match form {
+            MinimalLayoutForm::Grid => self.desktop_minimal_bg_theme = val,
+            MinimalLayoutForm::Strip => self.desktop_minimal_strip_bg_theme = val,
         }
     }
 
@@ -2671,6 +2818,18 @@ impl Settings {
         ) {
             self.alcor.desktop_minimal_bg_theme = "dark".into();
         }
+        self.alcor.desktop_minimal_strip_font_scale_pct =
+            self.alcor.desktop_minimal_strip_font_scale_pct.clamp(65, 180);
+        self.alcor.desktop_minimal_strip_section_gap =
+            self.alcor.desktop_minimal_strip_section_gap.min(24);
+        self.alcor.desktop_minimal_strip_opacity =
+            self.alcor.desktop_minimal_strip_opacity.clamp(5, 100);
+        if !matches!(
+            self.alcor.desktop_minimal_strip_bg_theme.as_str(),
+            "system" | "dark" | "light"
+        ) {
+            self.alcor.desktop_minimal_strip_bg_theme = "dark".into();
+        }
         if self.alcor.desktop_minimal_modules.is_empty() {
             self.alcor.desktop_minimal_modules = default_minimal_grid_modules();
         }
@@ -3047,65 +3206,107 @@ impl Settings {
             p.form = MinimalLayoutForm::Strip;
             self.alcor.desktop_minimal_presets.push(p);
         }
-        if !self
-            .alcor
-            .desktop_minimal_presets
-            .iter()
-            .any(|p| p.id == self.alcor.desktop_minimal_active_preset_id)
-        {
-            self.alcor.desktop_minimal_active_preset_id =
-                self.alcor.desktop_minimal_presets[0].id.clone();
+        let grid_valid = self.alcor.desktop_minimal_presets.iter().any(|p| {
+            p.id == self.alcor.desktop_minimal_grid_active_preset_id
+                && p.form == MinimalLayoutForm::Grid
+        });
+        if !grid_valid {
+            let legacy_grid = self
+                .alcor
+                .desktop_minimal_presets
+                .iter()
+                .find(|p| {
+                    p.id == self.alcor.desktop_minimal_active_preset_id
+                        && p.form == MinimalLayoutForm::Grid
+                })
+                .map(|p| p.id.clone());
+            self.alcor.desktop_minimal_grid_active_preset_id = legacy_grid.unwrap_or_else(|| {
+                self.alcor
+                    .desktop_minimal_presets
+                    .iter()
+                    .find(|p| p.form == MinimalLayoutForm::Grid)
+                    .map(|p| p.id.clone())
+                    .unwrap_or_else(|| DEFAULT_DESK_PRESET_ID.into())
+            });
         }
+        let strip_valid = self.alcor.desktop_minimal_presets.iter().any(|p| {
+            p.id == self.alcor.desktop_minimal_strip_active_preset_id
+                && p.form == MinimalLayoutForm::Strip
+        });
+        if !strip_valid {
+            let legacy_strip = self
+                .alcor
+                .desktop_minimal_presets
+                .iter()
+                .find(|p| {
+                    p.id == self.alcor.desktop_minimal_active_preset_id
+                        && p.form == MinimalLayoutForm::Strip
+                })
+                .map(|p| p.id.clone());
+            self.alcor.desktop_minimal_strip_active_preset_id = legacy_strip.unwrap_or_else(|| {
+                self.alcor
+                    .desktop_minimal_presets
+                    .iter()
+                    .find(|p| p.form == MinimalLayoutForm::Strip)
+                    .map(|p| p.id.clone())
+                    .unwrap_or_else(|| "default-strip".into())
+            });
+        }
+        self.alcor.desktop_minimal_active_preset_id = self
+            .alcor
+            .active_minimal_preset_id(self.alcor.desktop_minimal_form)
+            .to_owned();
     }
 
-    pub fn capture_live_minimal_preset(&self, id: String, name: String) -> MinimalDeskPreset {
+    pub fn capture_live_minimal_preset_for_form(
+        &self,
+        form: MinimalLayoutForm,
+        id: String,
+        name: String,
+    ) -> MinimalDeskPreset {
         let mut preset = MinimalDeskPreset {
             id,
             name,
-            form: self.alcor.desktop_minimal_form,
+            form,
             modules: self.alcor.desktop_minimal_modules.clone(),
             strip_groups: self.alcor.desktop_minimal_strip_groups.clone(),
             strip_separator: self.alcor.desktop_minimal_strip_separator,
-            font_scale_pct: self.alcor.desktop_minimal_font_scale_pct,
-            section_gap: self.alcor.desktop_minimal_section_gap,
-            opacity: self.alcor.desktop_minimal_opacity,
-            transparent: self.alcor.desktop_minimal_transparent,
-            text_shadow: self.alcor.desktop_minimal_text_shadow,
-            bg_theme: self.alcor.desktop_minimal_bg_theme.clone(),
+            font_scale_pct: self.alcor.minimal_font_scale_pct(form),
+            section_gap: self.alcor.minimal_section_gap(form),
+            opacity: self.alcor.minimal_opacity(form),
+            transparent: self.alcor.minimal_transparent(form),
+            text_shadow: self.alcor.minimal_text_shadow(form),
+            bg_theme: self.alcor.minimal_bg_theme(form).to_owned(),
         };
         preset.sanitized();
         preset
     }
 
+    pub fn capture_live_minimal_preset(&self, id: String, name: String) -> MinimalDeskPreset {
+        self.capture_live_minimal_preset_for_form(self.alcor.desktop_minimal_form, id, name)
+    }
+
     pub fn sync_active_minimal_preset_from_live(&mut self) {
         self.ensure_minimal_desktop_presets();
         let target_form = self.alcor.desktop_minimal_form;
-        // Never overwrite a preset's `form` (Grid <-> Strip): if the active preset belongs
-        // to the other form, bind to the first preset of `target_form` before syncing live edits.
-        let active_matches_form =
-            self.alcor.desktop_minimal_presets.iter().any(|p| {
-                p.id == self.alcor.desktop_minimal_active_preset_id && p.form == target_form
-            });
-        if !active_matches_form
-            && let Some(matching) = self
-                .alcor
-                .desktop_minimal_presets
-                .iter()
-                .find(|p| p.form == target_form)
-        {
-            self.alcor.desktop_minimal_active_preset_id = matching.id.clone();
-        }
-        let active_id = self.alcor.desktop_minimal_active_preset_id.clone();
-        let snap = self.capture_live_minimal_preset(active_id.clone(), String::new());
+        let active_id = self.alcor.active_minimal_preset_id(target_form).to_owned();
+        let snap =
+            self.capture_live_minimal_preset_for_form(target_form, active_id.clone(), String::new());
         if let Some(p) = self
             .alcor
             .desktop_minimal_presets
             .iter_mut()
             .find(|p| p.id == active_id && p.form == target_form)
         {
-            p.modules = snap.modules;
-            p.strip_groups = snap.strip_groups;
-            p.strip_separator = snap.strip_separator;
+            match target_form {
+                MinimalLayoutForm::Grid => {
+                    p.modules = snap.modules;
+                }
+                MinimalLayoutForm::Strip => {
+                    p.strip_groups = snap.strip_groups;
+                    p.strip_separator = snap.strip_separator;
+                }
+            }
             p.font_scale_pct = snap.font_scale_pct;
             p.section_gap = snap.section_gap;
             p.opacity = snap.opacity;
@@ -3126,17 +3327,24 @@ impl Settings {
         else {
             return false;
         };
-        self.alcor.desktop_minimal_active_preset_id = preset.id;
-        self.alcor.desktop_minimal_form = preset.form;
-        self.alcor.desktop_minimal_modules = preset.modules;
-        self.alcor.desktop_minimal_strip_groups = preset.strip_groups;
-        self.alcor.desktop_minimal_strip_separator = preset.strip_separator;
-        self.alcor.desktop_minimal_font_scale_pct = preset.font_scale_pct;
-        self.alcor.desktop_minimal_section_gap = preset.section_gap;
-        self.alcor.desktop_minimal_opacity = preset.opacity;
-        self.alcor.desktop_minimal_transparent = preset.transparent;
-        self.alcor.desktop_minimal_text_shadow = preset.text_shadow;
-        self.alcor.desktop_minimal_bg_theme = preset.bg_theme;
+        let form = preset.form;
+        self.alcor.desktop_minimal_form = form;
+        self.alcor.set_active_minimal_preset_id(form, preset.id);
+        match form {
+            MinimalLayoutForm::Grid => {
+                self.alcor.desktop_minimal_modules = preset.modules;
+            }
+            MinimalLayoutForm::Strip => {
+                self.alcor.desktop_minimal_strip_groups = preset.strip_groups;
+                self.alcor.desktop_minimal_strip_separator = preset.strip_separator;
+            }
+        }
+        self.alcor.set_minimal_font_scale_pct(form, preset.font_scale_pct);
+        self.alcor.set_minimal_section_gap(form, preset.section_gap);
+        self.alcor.set_minimal_opacity(form, preset.opacity);
+        self.alcor.set_minimal_transparent(form, preset.transparent);
+        self.alcor.set_minimal_text_shadow(form, preset.text_shadow);
+        self.alcor.set_minimal_bg_theme(form, preset.bg_theme);
         true
     }
 
@@ -3208,9 +3416,10 @@ impl Settings {
             return Err("duplicate");
         }
         let id = self.next_minimal_preset_id();
-        let preset = self.capture_live_minimal_preset(id.clone(), trimmed);
+        let form = self.alcor.desktop_minimal_form;
+        let preset = self.capture_live_minimal_preset_for_form(form, id.clone(), trimmed);
         self.alcor.desktop_minimal_presets.push(preset);
-        self.alcor.desktop_minimal_active_preset_id = id.clone();
+        self.alcor.set_active_minimal_preset_id(form, id.clone());
         Ok(id)
     }
 
@@ -3308,7 +3517,7 @@ impl Settings {
         if self.alcor.desktop_idle_preset_id == id || self.alcor.desktop_idle_preset_id == min_ref {
             self.alcor.desktop_idle_preset_id.clear();
         }
-        if self.alcor.desktop_minimal_active_preset_id == id {
+        if self.alcor.active_minimal_preset_id(target_form) == id {
             let next_id = self
                 .alcor
                 .desktop_minimal_presets
@@ -3317,7 +3526,11 @@ impl Settings {
                 .unwrap_or(&self.alcor.desktop_minimal_presets[0])
                 .id
                 .clone();
-            self.apply_minimal_desktop_preset(&next_id);
+            if self.alcor.desktop_minimal_form == target_form {
+                self.apply_minimal_desktop_preset(&next_id);
+            } else {
+                self.alcor.set_active_minimal_preset_id(target_form, next_id);
+            }
         }
         self.ensure_auto_switch_preset_refs();
         true
@@ -4920,5 +5133,53 @@ mod tests {
                 .resolve_desk_preset_ref(&s.alcor.desktop_idle_preset_id),
             Some(ResolvedDeskPreset::Standard(p)) if p.id == "default"
         ));
+    }
+
+    #[test]
+    fn minimal_grid_and_strip_presets_and_appearance_are_completely_decoupled() {
+        let mut s = Settings::default();
+        s.migrate();
+        // Default has 1 Standard, 1 Grid, 1 Strip -> current_mode_preset_count is 1 in each mode.
+        s.alcor.desktop_minimal_mode = false;
+        assert_eq!(s.alcor.current_mode_preset_count(), 1);
+        s.alcor.desktop_minimal_mode = true;
+        s.alcor.desktop_minimal_form = MinimalLayoutForm::Grid;
+        assert_eq!(s.alcor.current_mode_preset_count(), 1);
+        s.alcor.desktop_minimal_form = MinimalLayoutForm::Strip;
+        assert_eq!(s.alcor.current_mode_preset_count(), 1);
+
+        // Customize Grid appearance & save a second Grid preset.
+        s.alcor.desktop_minimal_form = MinimalLayoutForm::Grid;
+        s.alcor.set_minimal_opacity(MinimalLayoutForm::Grid, 65);
+        s.alcor
+            .set_minimal_bg_theme(MinimalLayoutForm::Grid, "light".into());
+        let grid2 = s
+            .save_as_new_minimal_preset("Grid Alt", "Default")
+            .expect("grid2");
+        assert_eq!(s.alcor.current_mode_preset_count(), 2);
+
+        // Switching to Strip preserves Strip's own default count (1) and independent appearance.
+        s.alcor.desktop_minimal_form = MinimalLayoutForm::Strip;
+        assert_eq!(s.alcor.current_mode_preset_count(), 1);
+        assert_eq!(s.alcor.minimal_opacity(MinimalLayoutForm::Strip), 20);
+        assert_eq!(s.alcor.minimal_bg_theme(MinimalLayoutForm::Strip), "dark");
+
+        // Customize Strip & apply a Strip preset: must NOT overwrite Grid's active ID or appearance.
+        s.alcor.set_minimal_opacity(MinimalLayoutForm::Strip, 90);
+        let strip2 = s
+            .save_as_new_minimal_preset("Strip Alt", "Default")
+            .expect("strip2");
+        assert!(s.apply_minimal_desktop_preset(&strip2));
+        assert_eq!(
+            s.alcor.active_minimal_preset_id(MinimalLayoutForm::Grid),
+            grid2
+        );
+        assert_eq!(s.alcor.minimal_opacity(MinimalLayoutForm::Grid), 65);
+        assert_eq!(s.alcor.minimal_bg_theme(MinimalLayoutForm::Grid), "light");
+        assert_eq!(
+            s.alcor.active_minimal_preset_id(MinimalLayoutForm::Strip),
+            strip2
+        );
+        assert_eq!(s.alcor.minimal_opacity(MinimalLayoutForm::Strip), 90);
     }
 }

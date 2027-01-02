@@ -2217,6 +2217,13 @@ impl Desktop {
                 None => (alcor.desktop_minimal_mode, None, None),
             }
         };
+        let eff_min_form = if let Some(ds) = designer_draft {
+            ds.minimal_form
+        } else {
+            min_override
+                .map(|p| p.form)
+                .unwrap_or(alcor.desktop_minimal_form)
+        };
         let active_raw_modules: &[crate::settings::DeskModule] = if let Some(ds) = designer_draft {
             ds.modules.as_slice()
         } else if is_minimal {
@@ -2231,7 +2238,7 @@ impl Desktop {
         let active_font_scale_pct = if is_minimal {
             min_override
                 .map(|p| p.font_scale_pct)
-                .unwrap_or(alcor.desktop_minimal_font_scale_pct)
+                .unwrap_or_else(|| alcor.minimal_font_scale_pct(eff_min_form))
         } else {
             runtime_override
                 .map(|p| p.font_scale_pct)
@@ -2240,7 +2247,7 @@ impl Desktop {
         let active_section_gap = if is_minimal {
             min_override
                 .map(|p| p.section_gap)
-                .unwrap_or(alcor.desktop_minimal_section_gap)
+                .unwrap_or_else(|| alcor.minimal_section_gap(eff_min_form))
         } else {
             runtime_override
                 .map(|p| p.section_gap)
@@ -2249,7 +2256,7 @@ impl Desktop {
         let active_transparent = if is_minimal {
             min_override
                 .map(|p| p.transparent)
-                .unwrap_or(alcor.desktop_minimal_transparent)
+                .unwrap_or_else(|| alcor.minimal_transparent(eff_min_form))
         } else {
             runtime_override
                 .map(|p| p.transparent)
@@ -2258,7 +2265,7 @@ impl Desktop {
         let active_text_shadow = if is_minimal {
             min_override
                 .map(|p| p.text_shadow)
-                .unwrap_or(alcor.desktop_minimal_text_shadow)
+                .unwrap_or_else(|| alcor.minimal_text_shadow(eff_min_form))
         } else {
             runtime_override
                 .map(|p| p.text_shadow)
@@ -2267,7 +2274,7 @@ impl Desktop {
         let active_bg_theme = if is_minimal {
             min_override
                 .map(|p| p.bg_theme.clone())
-                .unwrap_or_else(|| alcor.desktop_minimal_bg_theme.clone())
+                .unwrap_or_else(|| alcor.minimal_bg_theme(eff_min_form).to_owned())
         } else {
             runtime_override
                 .map(|p| p.bg_theme.clone())
@@ -2276,7 +2283,7 @@ impl Desktop {
         let active_opacity = if is_minimal {
             min_override
                 .map(|p| p.opacity)
-                .unwrap_or(alcor.desktop_minimal_opacity)
+                .unwrap_or_else(|| alcor.minimal_opacity(eff_min_form))
         } else {
             runtime_override
                 .map(|p| p.opacity)

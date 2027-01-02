@@ -560,7 +560,10 @@ impl Desktop {
         let is_minimal = self.held.settings.alcor.desktop_minimal_mode;
         let mut test_settings = self.held.settings.settings.clone();
         let res = if is_minimal {
-            let active_id = test_settings.alcor.desktop_minimal_active_preset_id.clone();
+            let active_id = test_settings
+                .alcor
+                .active_minimal_preset_id(test_settings.alcor.desktop_minimal_form)
+                .to_owned();
             test_settings.ensure_minimal_desktop_presets();
             test_settings.rename_minimal_preset(&active_id, &raw, &default_name)
         } else {
@@ -604,6 +607,10 @@ impl Desktop {
             || next.desktop_minimal_form != prev.desktop_minimal_form
             || next.desktop_active_preset_id != prev.desktop_active_preset_id
             || next.desktop_minimal_active_preset_id != prev.desktop_minimal_active_preset_id
+            || next.desktop_minimal_grid_active_preset_id
+                != prev.desktop_minimal_grid_active_preset_id
+            || next.desktop_minimal_strip_active_preset_id
+                != prev.desktop_minimal_strip_active_preset_id
         {
             crate::shell::alcor_runtime::clear_runtime_desk_preset_override();
         }
@@ -840,12 +847,17 @@ impl Desktop {
                         next_settings.alcor.desktop_minimal_mode = true;
                         next_settings.alcor.desktop_minimal_form = target_form;
                         next_settings.ensure_minimal_desktop_presets();
-                        if let Some(target_id) = next_settings
+                        let remembered_id = next_settings
                             .alcor
-                            .desktop_minimal_presets
-                            .iter()
-                            .find(|p| p.form == target_form)
-                            .map(|p| p.id.clone())
+                            .active_minimal_preset_id(target_form)
+                            .to_owned();
+                        if !next_settings.apply_minimal_desktop_preset(&remembered_id)
+                            && let Some(target_id) = next_settings
+                                .alcor
+                                .desktop_minimal_presets
+                                .iter()
+                                .find(|p| p.form == target_form)
+                                .map(|p| p.id.clone())
                         {
                             let _ = next_settings.apply_minimal_desktop_preset(&target_id);
                         }
@@ -892,12 +904,23 @@ impl Desktop {
             active_preset_name,
             can_delete_preset,
         ) = if is_minimal {
-            let min_presets = if alcor.desktop_minimal_presets.is_empty() {
-                vec![crate::settings::MinimalDeskPreset::default()]
-            } else {
-                alcor.desktop_minimal_presets.clone()
-            };
+            let mut min_presets: Vec<crate::settings::MinimalDeskPreset> = alcor
+                .desktop_minimal_presets
+                .iter()
+                .filter(|p| p.form == min_form)
+                .cloned()
+                .collect();
+            if min_presets.is_empty() {
+                min_presets.push(crate::settings::MinimalDeskPreset {
+                    form: min_form,
+                    ..crate::settings::MinimalDeskPreset::default()
+                });
+            }
             let ids: Vec<String> = min_presets.iter().map(|p| p.id.clone()).collect();
+            let form_tag = match min_form {
+                crate::settings::MinimalLayoutForm::Grid => &grid_badge,
+                crate::settings::MinimalLayoutForm::Strip => &strip_badge,
+            };
             let labels_vec: Vec<String> = min_presets
                 .iter()
                 .map(|p| {
@@ -906,17 +929,11 @@ impl Desktop {
                     } else {
                         p.name.clone()
                     };
-                    let form_tag = match p.form {
-                        crate::settings::MinimalLayoutForm::Grid => &grid_badge,
-                        crate::settings::MinimalLayoutForm::Strip => &strip_badge,
-                    };
                     format!("[{form_tag}] {base}")
                 })
                 .collect();
-            let idx = ids
-                .iter()
-                .position(|id| *id == alcor.desktop_minimal_active_preset_id)
-                .or(Some(0));
+            let active_min_id = alcor.active_minimal_preset_id(min_form);
+            let idx = ids.iter().position(|id| id == active_min_id).or(Some(0));
             let act_id = idx
                 .and_then(|i| ids.get(i).cloned())
                 .unwrap_or_else(|| crate::settings::DEFAULT_DESK_PRESET_ID.into());
@@ -930,11 +947,7 @@ impl Desktop {
                     }
                 })
                 .unwrap_or_else(|| default_preset_lbl.clone());
-            let active_form = idx
-                .and_then(|i| min_presets.get(i))
-                .map(|p| p.form)
-                .unwrap_or(alcor.desktop_minimal_form);
-            let can_del = min_presets.iter().filter(|p| p.form == active_form).count() > 1;
+            let can_del = min_presets.len() > 1;
             (ids, labels_vec, idx, act_id, act_name, can_del)
         } else {
             let presets = if alcor.desktop_presets.is_empty() {
@@ -1427,7 +1440,7 @@ impl Desktop {
             .into_any_element();
 
         let scale_cur = if is_minimal {
-            alcor.desktop_minimal_font_scale_pct.clamp(65, 180)
+            alcor.minimal_font_scale_pct(min_form).clamp(65, 180)
         } else {
             alcor.desktop_font_scale_pct.clamp(65, 180)
         };
@@ -1447,7 +1460,7 @@ impl Desktop {
                         .settings
                         .settings
                         .alcor
-                        .desktop_minimal_font_scale_pct = pct;
+                        .set_minimal_font_scale_pct(min_form, pct);
                 } else {
                     this.held.settings.settings.alcor.desktop_font_scale_pct = pct;
                 }
@@ -1458,7 +1471,7 @@ impl Desktop {
                 this.send_alcor_update(
                     move |a| {
                         if is_minimal {
-                            a.desktop_minimal_font_scale_pct = pct;
+                            a.set_minimal_font_scale_pct(min_form, pct);
                         } else {
                             a.desktop_font_scale_pct = pct;
                         }
@@ -1471,7 +1484,7 @@ impl Desktop {
         );
 
         let gap_cur = if is_minimal {
-            alcor.desktop_minimal_section_gap.min(24)
+            alcor.minimal_section_gap(min_form).min(24)
         } else {
             alcor.desktop_section_gap.min(24)
         };
@@ -1491,7 +1504,7 @@ impl Desktop {
                         .settings
                         .settings
                         .alcor
-                        .desktop_minimal_section_gap = g;
+                        .set_minimal_section_gap(min_form, g);
                 } else {
                     this.held.settings.settings.alcor.desktop_section_gap = g;
                 }
@@ -1502,7 +1515,7 @@ impl Desktop {
                 this.send_alcor_update(
                     move |a| {
                         if is_minimal {
-                            a.desktop_minimal_section_gap = g;
+                            a.set_minimal_section_gap(min_form, g);
                         } else {
                             a.desktop_section_gap = g;
                         }
@@ -1579,19 +1592,19 @@ impl Desktop {
             designer_terms,
         );
 
-        // 2. Appearance & Transparency (independent per mode: Standard vs Minimal)
+        // 2. Appearance & Transparency (independent per mode: Standard / Minimal Grid / Minimal Strip)
         let cur_bg_theme = if is_minimal {
-            alcor.desktop_minimal_bg_theme.as_str()
+            alcor.minimal_bg_theme(min_form)
         } else {
             alcor.desktop_bg_theme.as_str()
         };
         let cur_transparent = if is_minimal {
-            alcor.desktop_minimal_transparent
+            alcor.minimal_transparent(min_form)
         } else {
             alcor.desktop_transparent
         };
         let cur_text_shadow = if is_minimal {
-            alcor.desktop_minimal_text_shadow
+            alcor.minimal_text_shadow(min_form)
         } else {
             alcor.desktop_text_shadow
         };
@@ -1613,7 +1626,7 @@ impl Desktop {
                 this.send_alcor_update(
                     move |a| {
                         if is_minimal {
-                            a.desktop_minimal_bg_theme = theme;
+                            a.set_minimal_bg_theme(min_form, theme);
                         } else {
                             a.desktop_bg_theme = theme;
                         }
@@ -1634,7 +1647,7 @@ impl Desktop {
                 this.send_alcor_update(
                     move |a| {
                         if is_minimal {
-                            a.desktop_minimal_transparent = v;
+                            a.set_minimal_transparent(min_form, v);
                         } else {
                             a.desktop_transparent = v;
                         }
@@ -1656,7 +1669,7 @@ impl Desktop {
                 this.send_alcor_update(
                     move |a| {
                         if is_minimal {
-                            a.desktop_minimal_text_shadow = v;
+                            a.set_minimal_text_shadow(min_form, v);
                         } else {
                             a.desktop_text_shadow = v;
                         }
@@ -1912,16 +1925,20 @@ impl Desktop {
         cx: &mut Context<Self>,
     ) -> AlcorDesktopEditorCards {
         let monitor = &self.held.settings.desktop_monitor;
-        let is_minimal = self
+        let (is_minimal, min_form) = self
             .monitors
             .desk_designer
             .as_ref()
             .filter(|ds| ds.is_dirty())
-            .map_or(self.held.settings.alcor.desktop_minimal_mode, |ds| {
-                ds.minimal_mode
-            });
+            .map_or(
+                (
+                    self.held.settings.alcor.desktop_minimal_mode,
+                    self.held.settings.alcor.desktop_minimal_form,
+                ),
+                |ds| (ds.minimal_mode, ds.minimal_form),
+            );
         let pure_transparent = if is_minimal {
-            self.held.settings.alcor.desktop_minimal_transparent
+            self.held.settings.alcor.minimal_transparent(min_form)
         } else {
             self.held.settings.alcor.desktop_transparent
         };
@@ -1929,7 +1946,7 @@ impl Desktop {
             self.held
                 .settings
                 .alcor
-                .desktop_minimal_opacity
+                .minimal_opacity(min_form)
                 .clamp(5, 100)
         } else {
             monitor.opacity.clamp(5, 100)
@@ -1946,7 +1963,11 @@ impl Desktop {
             move |this, val, _, cx| {
                 let op = val.round().clamp(5.0, 100.0) as u8;
                 if is_minimal {
-                    this.held.settings.settings.alcor.desktop_minimal_opacity = op;
+                    this.held
+                        .settings
+                        .settings
+                        .alcor
+                        .set_minimal_opacity(min_form, op);
                 } else {
                     this.held.settings.settings.desktop_monitor.opacity = op;
                 }
@@ -1956,7 +1977,11 @@ impl Desktop {
             move |this, val, window, cx| {
                 let op = val.round().clamp(5.0, 100.0) as u8;
                 if is_minimal {
-                    this.send_alcor_update(|a| a.desktop_minimal_opacity = op, window, cx);
+                    this.send_alcor_update(
+                        move |a| a.set_minimal_opacity(min_form, op),
+                        window,
+                        cx,
+                    );
                 } else {
                     this.desk_look(
                         crate::settings::DesktopMonitorPatch {

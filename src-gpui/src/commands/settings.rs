@@ -356,19 +356,29 @@ pub fn set_alcor_settings(
     let manual_flag = manual_preset_or_mode_change.clone();
     let unsaved = app.settings().change(move |s| {
         let prev_active = s.alcor.desktop_active_preset_id.clone();
-        let prev_min_active = s.alcor.desktop_minimal_active_preset_id.clone();
         let prev_min_mode = s.alcor.desktop_minimal_mode;
         let prev_min_form = s.alcor.desktop_minimal_form;
-        let prev_min_live = (
+        let prev_min_grid_active = s.alcor.desktop_minimal_grid_active_preset_id.clone();
+        let prev_min_strip_active = s.alcor.desktop_minimal_strip_active_preset_id.clone();
+        let prev_min_active = s.alcor.active_minimal_preset_id(prev_min_form).to_owned();
+        let prev_min_grid = (
             s.alcor.desktop_minimal_modules.clone(),
-            s.alcor.desktop_minimal_strip_groups.clone(),
-            s.alcor.desktop_minimal_strip_separator,
             s.alcor.desktop_minimal_font_scale_pct,
             s.alcor.desktop_minimal_section_gap,
             s.alcor.desktop_minimal_opacity,
             s.alcor.desktop_minimal_transparent,
             s.alcor.desktop_minimal_text_shadow,
             s.alcor.desktop_minimal_bg_theme.clone(),
+        );
+        let prev_min_strip = (
+            s.alcor.desktop_minimal_strip_groups.clone(),
+            s.alcor.desktop_minimal_strip_separator,
+            s.alcor.desktop_minimal_strip_font_scale_pct,
+            s.alcor.desktop_minimal_strip_section_gap,
+            s.alcor.desktop_minimal_strip_opacity,
+            s.alcor.desktop_minimal_strip_transparent,
+            s.alcor.desktop_minimal_strip_text_shadow,
+            s.alcor.desktop_minimal_strip_bg_theme.clone(),
         );
         s.alcor = alcor_clone.clone();
         // Rule 1: keep Taskbar Monitor on the opposite side of Taskbar Media Player only
@@ -398,54 +408,64 @@ pub fn set_alcor_settings(
             let _ = s.apply_desktop_preset(&active_id);
         }
         s.ensure_minimal_desktop_presets();
-        if s.alcor.desktop_minimal_active_preset_id == prev_min_active {
-            if s.alcor.desktop_minimal_form != prev_min_form {
-                let target_form = s.alcor.desktop_minimal_form;
-                let live_unchanged = (
-                    &s.alcor.desktop_minimal_modules,
-                    &s.alcor.desktop_minimal_strip_groups,
-                    s.alcor.desktop_minimal_strip_separator,
-                    s.alcor.desktop_minimal_font_scale_pct,
-                    s.alcor.desktop_minimal_section_gap,
-                    s.alcor.desktop_minimal_opacity,
-                    s.alcor.desktop_minimal_transparent,
-                    s.alcor.desktop_minimal_text_shadow,
-                    &s.alcor.desktop_minimal_bg_theme,
-                ) == (
-                    &prev_min_live.0,
-                    &prev_min_live.1,
-                    prev_min_live.2,
-                    prev_min_live.3,
-                    prev_min_live.4,
-                    prev_min_live.5,
-                    prev_min_live.6,
-                    prev_min_live.7,
-                    &prev_min_live.8,
-                );
-                if let Some(target_id) = s
-                    .alcor
-                    .desktop_minimal_presets
-                    .iter()
-                    .find(|p| p.form == target_form)
-                    .map(|p| p.id.clone())
-                {
-                    if live_unchanged {
-                        let _ = s.apply_minimal_desktop_preset(&target_id);
-                    } else {
-                        s.alcor.desktop_minimal_active_preset_id = target_id;
-                        s.sync_active_minimal_preset_from_live();
-                    }
-                }
+        let target_form = s.alcor.desktop_minimal_form;
+        let next_form_active = s.alcor.active_minimal_preset_id(target_form).to_owned();
+        let prev_target_active = match target_form {
+            alcor_app::settings::MinimalLayoutForm::Grid => prev_min_grid_active.as_str(),
+            alcor_app::settings::MinimalLayoutForm::Strip => prev_min_strip_active.as_str(),
+        };
+        if target_form != prev_min_form {
+            let live_unchanged = (
+                &s.alcor.desktop_minimal_modules,
+                s.alcor.desktop_minimal_font_scale_pct,
+                s.alcor.desktop_minimal_section_gap,
+                s.alcor.desktop_minimal_opacity,
+                s.alcor.desktop_minimal_transparent,
+                s.alcor.desktop_minimal_text_shadow,
+                &s.alcor.desktop_minimal_bg_theme,
+            ) == (
+                &prev_min_grid.0,
+                prev_min_grid.1,
+                prev_min_grid.2,
+                prev_min_grid.3,
+                prev_min_grid.4,
+                prev_min_grid.5,
+                &prev_min_grid.6,
+            ) && (
+                &s.alcor.desktop_minimal_strip_groups,
+                s.alcor.desktop_minimal_strip_separator,
+                s.alcor.desktop_minimal_strip_font_scale_pct,
+                s.alcor.desktop_minimal_strip_section_gap,
+                s.alcor.desktop_minimal_strip_opacity,
+                s.alcor.desktop_minimal_strip_transparent,
+                s.alcor.desktop_minimal_strip_text_shadow,
+                &s.alcor.desktop_minimal_strip_bg_theme,
+            ) == (
+                &prev_min_strip.0,
+                prev_min_strip.1,
+                prev_min_strip.2,
+                prev_min_strip.3,
+                prev_min_strip.4,
+                prev_min_strip.5,
+                prev_min_strip.6,
+                &prev_min_strip.7,
+            );
+            if live_unchanged {
+                let _ = s.apply_minimal_desktop_preset(&next_form_active);
             } else {
                 s.sync_active_minimal_preset_from_live();
             }
+        } else if next_form_active != prev_target_active {
+            let _ = s.apply_minimal_desktop_preset(&next_form_active);
         } else {
-            let active_min = s.alcor.desktop_minimal_active_preset_id.clone();
-            let _ = s.apply_minimal_desktop_preset(&active_min);
+            s.sync_active_minimal_preset_from_live();
         }
         s.ensure_auto_switch_preset_refs();
+        let final_min_active = s
+            .alcor
+            .active_minimal_preset_id(s.alcor.desktop_minimal_form);
         if s.alcor.desktop_active_preset_id != prev_active
-            || s.alcor.desktop_minimal_active_preset_id != prev_min_active
+            || final_min_active != prev_min_active
             || s.alcor.desktop_minimal_mode != prev_min_mode
             || s.alcor.desktop_minimal_form != prev_min_form
         {

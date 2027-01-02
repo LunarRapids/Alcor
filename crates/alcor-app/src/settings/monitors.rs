@@ -1,12 +1,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use alcor_core::monitors::{
-    Align, BarGraph, BarPlate, ColorMode, DEFAULT_LABEL_COLOR, DEFAULT_VALUE_COLOR, DESK_ZOOM,
-    Density, DeskArrange, DeskColumns, DeskGraph, DeskGrouping, DeskLayout, DeskStyle, DesktopLook,
-    DesktopMonitor, Gap, Gaps, Limit, MAX_AVERAGE, MAX_CORNER, Metric, MonitorGroup, Reading,
-    SavedLook, Separator, TASKBAR_FONT_WEIGHTS, TILES_WIDTH, TaskbarLook, TaskbarMonitor,
-    TaskbarPlace, TaskbarSize, TaskbarStyle, Thresholds, ValueFormat, desk_name_key, font_family,
-    normalize_hex_color, taskbar_names, taskbar_swapped,
+    Align, BarGraph, BarPlate, ColorMode, DEFAULT_LABEL_COLOR, DEFAULT_TASKBAR_CARD_WIDTH,
+    DEFAULT_VALUE_COLOR, DESK_ZOOM, Density, DeskArrange, DeskColumns, DeskGraph, DeskGrouping,
+    DeskLayout, DeskStyle, DesktopLook, DesktopMonitor, Gap, Gaps, Limit, MAX_AVERAGE, MAX_CORNER,
+    Metric, MonitorGroup, Reading, SavedLook, Separator, TASKBAR_CARD_WIDTH, TASKBAR_FONT_WEIGHTS,
+    TILES_WIDTH, TaskbarLook, TaskbarMonitor, TaskbarPlace, TaskbarSize, TaskbarStyle,
+    TaskbarWidthMode, Thresholds, ValueFormat, desk_name_key, font_family, normalize_hex_color,
+    taskbar_names, taskbar_swapped,
 };
 use serde::{Deserialize, Serialize};
 
@@ -553,6 +554,8 @@ pub struct TaskbarMonitorPatch {
     pub unitless: Option<BTreeMap<String, bool>>,
     pub looks: Option<Vec<SavedLook<TaskbarLook>>>,
     pub size: Option<TaskbarSize>,
+    pub width_mode: Option<TaskbarWidthMode>,
+    pub card_width: Option<u16>,
     pub rows: Option<u8>,
     /// How dense it is, its gaps going back to those of that density; and
     /// gaps changed over it.
@@ -626,6 +629,8 @@ impl TaskbarMonitorPatch {
             graph: look.graph,
             plate: look.plate,
             size: Some(look.size),
+            width_mode: Some(look.width_mode),
+            card_width: Some(look.card_width),
             rows: Some(look.rows),
             density: Some(density),
             gaps: gaps_as(&look.gaps),
@@ -719,6 +724,12 @@ impl TaskbarMonitorPatch {
         }
         if newer.size.is_some() {
             self.size = newer.size;
+        }
+        if newer.width_mode.is_some() {
+            self.width_mode = newer.width_mode;
+        }
+        if newer.card_width.is_some() {
+            self.card_width = newer.card_width;
         }
         if newer.rows.is_some() {
             self.rows = newer.rows;
@@ -844,6 +855,16 @@ impl TaskbarMonitorPatch {
         }
         if let Some(size) = self.size {
             monitor.size = size;
+        }
+        if let Some(width_mode) = self.width_mode {
+            monitor.width_mode = width_mode;
+        }
+        if let Some(card_width) = self.card_width {
+            monitor.card_width = if card_width == 0 {
+                DEFAULT_TASKBAR_CARD_WIDTH
+            } else {
+                card_width.clamp(*TASKBAR_CARD_WIDTH.start(), *TASKBAR_CARD_WIDTH.end())
+            };
         }
         if let Some(rows) = self.rows {
             monitor.rows = rows.clamp(1, 2);
@@ -1147,6 +1168,8 @@ mod tests {
                 look: TaskbarLook::from(&usual),
             }],
             size: TaskbarSize::Large,
+            width_mode: TaskbarWidthMode::Auto,
+            card_width: 96,
             font: "Consolas".into(),
             font_weight: 700,
             rows: 1,

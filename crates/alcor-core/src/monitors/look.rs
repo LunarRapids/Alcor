@@ -6,9 +6,9 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Deserializer, Serialize};
 
 use super::{
-    Align, ColorMode, Density, DeskArrange, DeskColumns, DeskGraph, DeskGrouping, DeskLayout,
-    DeskStyle, DesktopMonitor, Gaps, Reading, Separator, TaskbarMonitor, TaskbarSize, TaskbarStyle,
-    ValueFormat, normalize_hex_color,
+    Align, ColorMode, DEFAULT_TASKBAR_CARD_WIDTH, Density, DeskArrange, DeskColumns, DeskGraph,
+    DeskGrouping, DeskLayout, DeskStyle, DesktopMonitor, Gaps, Reading, Separator, TaskbarMonitor,
+    TaskbarSize, TaskbarStyle, TaskbarWidthMode, ValueFormat, normalize_hex_color,
 };
 
 /// What the taskbar monitor draws of a reading's value. One this version
@@ -198,6 +198,8 @@ look! {
         graph: Option<BarGraph>,
         plate: Option<BarPlate>,
         size: TaskbarSize,
+        width_mode: TaskbarWidthMode,
+        card_width: u16,
         rows: u8,
         compact_layout: bool,
         loose_layout: bool,
@@ -257,6 +259,9 @@ impl TaskbarLook {
         }
         if self.value_color_mode != ColorMode::Custom {
             self.value_color = Self::default().value_color;
+        }
+        if self.width_mode == TaskbarWidthMode::Auto {
+            self.card_width = DEFAULT_TASKBAR_CARD_WIDTH;
         }
         self
     }

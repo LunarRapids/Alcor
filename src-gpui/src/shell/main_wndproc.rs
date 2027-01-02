@@ -239,11 +239,7 @@ fn tray_menu(app: &Host, hwnd: HWND) {
         }
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
         let _ = AppendMenuW(menu, MF_STRING, 4, PCWSTR(gamebar_label.as_ptr()));
-        let has_multiple_presets = if settings.alcor.desktop_minimal_mode {
-            settings.alcor.desktop_minimal_presets.len() > 1
-        } else {
-            settings.alcor.desktop_presets.len() > 1
-        };
+        let has_multiple_presets = settings.alcor.current_mode_preset_count() > 1;
         if has_multiple_presets {
             let _ = AppendMenuW(menu, MF_STRING, 10, PCWSTR(preset_cycle_label.as_ptr()));
         }

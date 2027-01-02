@@ -1156,6 +1156,43 @@ impl From<TaskbarSize> for String {
     }
 }
 
+/// How horizontal card/column widths are aligned on the taskbar monitor,
+/// independent of font size (`TaskbarSize`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(from = "String", into = "String")]
+pub enum TaskbarWidthMode {
+    /// Each reading fits tightly to its own content with no extra empty space.
+    Auto,
+    /// Readings align to `card_width`, while readings whose own text needs
+    /// more room expand individually without stretching shorter cards beside them.
+    #[default]
+    Uniform,
+}
+
+impl From<String> for TaskbarWidthMode {
+    fn from(name: String) -> Self {
+        match name.as_str() {
+            "auto" => TaskbarWidthMode::Auto,
+            _ => TaskbarWidthMode::default(),
+        }
+    }
+}
+
+impl From<TaskbarWidthMode> for String {
+    fn from(mode: TaskbarWidthMode) -> Self {
+        match mode {
+            TaskbarWidthMode::Auto => "auto",
+            TaskbarWidthMode::Uniform => "uniform",
+        }
+        .into()
+    }
+}
+
+/// Offered logical pixel widths for uniform taskbar monitor cards/columns.
+pub const TASKBAR_CARD_WIDTH: std::ops::RangeInclusive<u16> = 56..=140;
+/// Default logical pixel width matching the compact horizontal card proportions.
+pub const DEFAULT_TASKBAR_CARD_WIDTH: u16 = 84;
+
 /// How many decimals the taskbar monitor writes its percents, degrees and
 /// rates with. Stored as its name; one this version does not know reads as
 /// the default.
@@ -1349,6 +1386,13 @@ pub struct TaskbarMonitor {
     pub looks: Vec<SavedLook<TaskbarLook>>,
     /// The text's size, for every style.
     pub size: TaskbarSize,
+    /// How horizontal card/column widths are aligned (`auto` | `uniform`).
+    #[serde(deserialize_with = "lenient_monitor")]
+    pub width_mode: TaskbarWidthMode,
+    /// Target horizontal card/column width in logical pixels (`56..=140`) when
+    /// `width_mode` is `Uniform`, independent of font size.
+    #[serde(deserialize_with = "lenient_monitor")]
+    pub card_width: u16,
     /// The family its text is set in, by the name the system lists it
     /// under in English (`font_family`); empty for the default, Segoe UI
     /// Variable. While the system lacks the family, or it cannot show the
@@ -1482,6 +1526,13 @@ impl TaskbarMonitor {
             |id: &String| numbered(id).is_none() || groups.iter().any(|group| group.id == *id);
         self.plates.retain(|id, own| *own != plate && there(id));
         self.aligns.retain(|id, own| *own != align && there(id));
+        if self.card_width == 0 {
+            self.card_width = DEFAULT_TASKBAR_CARD_WIDTH;
+        } else {
+            self.card_width = self
+                .card_width
+                .clamp(*TASKBAR_CARD_WIDTH.start(), *TASKBAR_CARD_WIDTH.end());
+        }
     }
 }
 
@@ -1578,6 +1629,8 @@ impl Default for TaskbarMonitor {
             unitless: BTreeSet::new(),
             looks: Vec::new(),
             size: TaskbarSize::default(),
+            width_mode: TaskbarWidthMode::default(),
+            card_width: DEFAULT_TASKBAR_CARD_WIDTH,
             font: String::new(),
             font_weight: 0,
             rows: 2,

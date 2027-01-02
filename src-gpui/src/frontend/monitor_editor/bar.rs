@@ -8,7 +8,7 @@ use crate::frontend::pages::components::{TaskbarChoice, display_choices};
 use crate::frontend::state::ColorTarget;
 use crate::settings::{
     Align, BarGraph, BarPlate, ColorMode, Density, Gap, Separator, TaskbarMonitor, TaskbarPlace,
-    TaskbarSize,
+    TaskbarSize, TaskbarWidthMode,
 };
 
 impl Desktop {
@@ -155,11 +155,7 @@ impl Desktop {
                 .collect(),
                 cx,
             );
-            rows.push(self.editor_row(
-                label("components.spacing.align.title"),
-                None,
-                vec![align],
-            ));
+            rows.push(self.editor_row(label("components.spacing.align.title"), None, vec![align]));
         }
 
         let sep = self.monitor_segments(
@@ -183,11 +179,7 @@ impl Desktop {
             .collect(),
             cx,
         );
-        rows.push(self.editor_row(
-            label("components.spacing.separator.title"),
-            None,
-            vec![sep],
-        ));
+        rows.push(self.editor_row(label("components.spacing.separator.title"), None, vec![sep]));
         rows
     }
 
@@ -219,7 +211,9 @@ impl Desktop {
         let dress_rows = self.bar_compact_shape_rows(&monitor, cx);
         let mut right = Vec::new();
         if !dress_rows.is_empty() {
-            right.push(self.editor_card(Some(label("components.editor.sheet.barShape")), dress_rows));
+            right.push(
+                self.editor_card(Some(label("components.editor.sheet.barShape")), dress_rows),
+            );
         }
         if let Some(add_card) = self.add_devices_accordion_card(Monitor::Taskbar, cx) {
             right.push(add_card);
@@ -279,7 +273,36 @@ impl Desktop {
         let mut text = vec![self.font_part(window, cx)];
         text.extend(self.bar_text_rows(&monitor, cx));
         let text = self.editor_card(Some(label("components.editor.look.text")), text);
-        let mut first = vec![text];
+        let width_mode = self.bar_segments(
+            "setting-taskbarWidthMode",
+            [
+                ("width.auto", TaskbarWidthMode::Auto),
+                ("width.uniform", TaskbarWidthMode::Uniform),
+            ]
+            .into_iter()
+            .map(|(text, mode)| {
+                let patch = TaskbarMonitorPatch {
+                    width_mode: Some(mode),
+                    ..Default::default()
+                };
+                (text, patch, monitor.width_mode == mode)
+            })
+            .collect(),
+            cx,
+        );
+        let width_slider = self.slide_row(Slide::BarCardWidth, window, cx);
+        let width_card = self.editor_card(
+            Some(label("components.taskbar.width.title")),
+            vec![
+                self.editor_row(
+                    label("components.taskbar.width.modeTitle"),
+                    Some(label("components.taskbar.width.modeDesc")),
+                    vec![width_mode],
+                ),
+                width_slider,
+            ],
+        );
+        let mut first = vec![text, width_card];
         first.push(self.format_card(Monitor::Taskbar, cx));
         let mut colors = self.bar_color_rows(&monitor, cx);
         colors.push(self.slide_row(Slide::BarOpacity, window, cx));
