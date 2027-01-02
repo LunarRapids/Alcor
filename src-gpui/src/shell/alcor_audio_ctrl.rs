@@ -22,9 +22,9 @@ use windows::Win32::Foundation::{
     CloseHandle, FILETIME, HANDLE, HMODULE, PROPERTYKEY, S_OK, WAIT_FAILED, WAIT_OBJECT_0,
 };
 use windows::Win32::Media::Audio::{
-    AudioSessionStateActive, AudioSessionStateExpired, DEVICE_STATE_ACTIVE,
-    IAudioSessionControl2, IAudioSessionManager2, IMMDeviceEnumerator, ISimpleAudioVolume,
-    MMDeviceEnumerator, eConsole, eMultimedia, eRender,
+    AudioSessionStateActive, AudioSessionStateExpired, DEVICE_STATE_ACTIVE, IAudioSessionControl2,
+    IAudioSessionManager2, IMMDeviceEnumerator, ISimpleAudioVolume, MMDeviceEnumerator, eConsole,
+    eMultimedia, eRender,
 };
 use windows::Win32::System::Com::{
     CLSCTX_ALL, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
@@ -165,19 +165,15 @@ fn process_identity(pid: u32) -> Option<(u64, String)> {
         };
         let mut buf = [0u16; 520];
         let mut len = buf.len() as u32;
-        let exe_path = if QueryFullProcessImageNameW(
-            h,
-            PROCESS_NAME_WIN32,
-            PWSTR(buf.as_mut_ptr()),
-            &mut len,
-        )
-        .is_ok()
-            && len > 0
-        {
-            String::from_utf16_lossy(&buf[..len as usize]).to_ascii_lowercase()
-        } else {
-            String::new()
-        };
+        let exe_path =
+            if QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len)
+                .is_ok()
+                && len > 0
+            {
+                String::from_utf16_lossy(&buf[..len as usize]).to_ascii_lowercase()
+            } else {
+                String::new()
+            };
         let _ = CloseHandle(h);
         Some((create_time, exe_path))
     }
@@ -190,7 +186,9 @@ fn is_same_process_alive(pid: u32, expected_create_time: u64, expected_exe: &str
     if expected_create_time != 0 && cur_create != 0 && cur_create != expected_create_time {
         return false;
     }
-    if !expected_exe.is_empty() && !cur_exe.is_empty() && !cur_exe.eq_ignore_ascii_case(expected_exe)
+    if !expected_exe.is_empty()
+        && !cur_exe.is_empty()
+        && !cur_exe.eq_ignore_ascii_case(expected_exe)
     {
         return false;
     }
@@ -255,7 +253,10 @@ fn smtc_match_tokens(app_id: &str, app_display_name: &str) -> (Vec<String>, Vec<
             ("kugou", &["kugou"]),
             ("kwmusic", &["kwmusic"]),
             ("applemusic", &["applemusic"]),
-            ("potplayer", &["potplayermini64", "potplayermini", "potplayer"]),
+            (
+                "potplayer",
+                &["potplayermini64", "potplayermini", "potplayer"],
+            ),
             ("bilibili", &["bilibili"]),
             ("foobar2000", &["foobar2000"]),
             ("vlc", &["vlc"]),
@@ -277,10 +278,7 @@ fn smtc_match_tokens(app_id: &str, app_display_name: &str) -> (Vec<String>, Vec<
     let disp = app_display_name.trim().to_lowercase();
     if !disp.is_empty() {
         push_uniq(&mut soft, &disp);
-        let compact: String = disp
-            .chars()
-            .filter(|c| c.is_ascii_alphanumeric())
-            .collect();
+        let compact: String = disp.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
         if compact.len() >= 3 {
             push_uniq(&mut soft, &compact);
         }
@@ -299,7 +297,10 @@ fn smtc_match_tokens(app_id: &str, app_display_name: &str) -> (Vec<String>, Vec<
             ("firefox", &["firefox"]),
             ("apple music", &["applemusic"]),
             ("spotify", &["spotify"]),
-            ("potplayer", &["potplayermini64", "potplayermini", "potplayer"]),
+            (
+                "potplayer",
+                &["potplayermini64", "potplayermini", "potplayer"],
+            ),
         ];
         for &(needle, stems) in DISPLAY_ALIASES {
             if disp.contains(needle) {
@@ -553,7 +554,8 @@ impl AudioPolicyFactory {
 
         let api = combase_winrt()?;
         let class_hs = HSTRING::from("Windows.Media.Internal.AudioPolicyConfig");
-        let class_raw = unsafe { std::mem::transmute_copy::<HSTRING, *mut std::ffi::c_void>(&class_hs) };
+        let class_raw =
+            unsafe { std::mem::transmute_copy::<HSTRING, *mut std::ffi::c_void>(&class_hs) };
 
         let mut ptr: *mut std::ffi::c_void = std::ptr::null_mut();
         let hr = unsafe { (api.ro_get_activation_factory)(class_raw, &IID_21H2, &mut ptr) };
@@ -569,7 +571,8 @@ impl AudioPolicyFactory {
             let vtbl = *(self.raw as *const *const IAudioPolicyConfigVtbl);
             for role in [0i32, 1i32] {
                 let mut out_hs: *mut std::ffi::c_void = std::ptr::null_mut();
-                let hr = ((*vtbl).get_persisted)(self.raw, pid, 0 /* eRender */, role, &mut out_hs);
+                let hr =
+                    ((*vtbl).get_persisted)(self.raw, pid, 0 /* eRender */, role, &mut out_hs);
                 if hr.is_ok() {
                     if out_hs.is_null() {
                         continue;
@@ -605,13 +608,18 @@ impl AudioPolicyFactory {
             .unwrap_or(std::ptr::null_mut());
         unsafe {
             let vtbl = *(self.raw as *const *const IAudioPolicyConfigVtbl);
-            let r0 = ((*vtbl).set_persisted)(self.raw, pid, 0 /* eRender */, 0 /* eConsole */, raw_hs);
-            let r1 =
-                ((*vtbl).set_persisted)(self.raw, pid, 0 /* eRender */, 1 /* eMultimedia */, raw_hs);
+            let r0 = ((*vtbl).set_persisted)(
+                self.raw, pid, 0, /* eRender */
+                0, /* eConsole */
+                raw_hs,
+            );
+            let r1 = ((*vtbl).set_persisted)(
+                self.raw, pid, 0, /* eRender */
+                1, /* eMultimedia */
+                raw_hs,
+            );
             let r2 = ((*vtbl).set_persisted)(
-                self.raw,
-                pid,
-                0, /* eRender */
+                self.raw, pid, 0, /* eRender */
                 2, /* eCommunications */
                 raw_hs,
             );
@@ -830,9 +838,8 @@ fn spawn_exit_watcher_if_needed() {
         .name("alcor-audio-route-wait".into())
         .spawn(|| {
             alcor_core::qos::apply_background_eco_qos();
-            let _com = WatcherComGuard(
-                unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok(),
-            );
+            let _com =
+                WatcherComGuard(unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok());
             let finish_watcher = || {
                 let (lock, cvar) = tracker_pair();
                 let to_close = {
@@ -956,8 +963,9 @@ fn spawn_exit_watcher_if_needed() {
                         }
                         for r in g.routes.values_mut() {
                             if r.proc_handle != 0 {
-                                let probe =
-                                    unsafe { WaitForSingleObject(HANDLE(r.proc_handle as *mut _), 0) };
+                                let probe = unsafe {
+                                    WaitForSingleObject(HANDLE(r.proc_handle as *mut _), 0)
+                                };
                                 if probe == WAIT_FAILED {
                                     bad_handles.push(r.proc_handle);
                                     r.proc_handle = 0;
@@ -982,7 +990,9 @@ fn spawn_exit_watcher_if_needed() {
                         }
                     }
                     if !progressed {
-                        log::warn!("alcor-audio-route-wait: WaitForMultipleObjects failed; backing off");
+                        log::warn!(
+                            "alcor-audio-route-wait: WaitForMultipleObjects failed; backing off"
+                        );
                         std::thread::sleep(Duration::from_millis(250));
                     }
                     continue;
@@ -1357,22 +1367,22 @@ pub(crate) fn set_media_volume_async(app_id: &str, app_display_name: &str, pct: 
         pending: Mutex<Option<VolJob>>,
         cv: Condvar,
     }
-    static VOL_WORKER: OnceLock<VolWorker> = OnceLock::new();
+    static VOL_WORKER: OnceLock<std::sync::Arc<VolWorker>> = OnceLock::new();
     let w = VOL_WORKER.get_or_init(|| {
-        let worker = VolWorker {
+        let worker = std::sync::Arc::new(VolWorker {
             pending: Mutex::new(None),
             cv: Condvar::new(),
-        };
+        });
+        let worker_bg = std::sync::Arc::clone(&worker);
         let _ = std::thread::Builder::new()
             .name("alcor-media-vol".into())
-            .spawn(|| {
+            .spawn(move || {
                 alcor_core::qos::apply_background_eco_qos();
-                let w = VOL_WORKER.get().expect("VOL_WORKER initialized");
                 loop {
                     let job = {
-                        let mut g = w.pending.lock().unwrap_or_else(|e| e.into_inner());
+                        let mut g = worker_bg.pending.lock().unwrap_or_else(|e| e.into_inner());
                         while g.is_none() {
-                            g = w.cv.wait(g).unwrap_or_else(|e| e.into_inner());
+                            g = worker_bg.cv.wait(g).unwrap_or_else(|e| e.into_inner());
                         }
                         g.take()
                     };
@@ -1459,10 +1469,8 @@ pub(crate) fn set_media_output_device(
         return false;
     }
     let after_subkeys = snapshot_default_endpoint_subkeys();
-    let mut tracked_subkeys: Vec<String> = after_subkeys
-        .difference(&before_subkeys)
-        .cloned()
-        .collect();
+    let mut tracked_subkeys: Vec<String> =
+        after_subkeys.difference(&before_subkeys).cloned().collect();
     // Preserve previously recorded subkeys for this app_key when re-switching Device A -> Device B
     // (where Windows reuses the existing registry subkey so `after.difference(&before)` is empty).
     if tracked_subkeys.is_empty() && !app_key.is_empty() {

@@ -1573,10 +1573,13 @@ impl Desktop {
             .justify_start()
             .rounded(px(4.))
             .border_1()
-            .hover(move |s| {
-                let s = s.bg(p.control_hover);
-                if superseded { s.opacity(1.) } else { s }
+            .when(!disabled, |b| {
+                b.hover(move |s| {
+                    let s = s.bg(p.control_hover);
+                    if superseded { s.opacity(1.) } else { s }
+                })
             })
+            .when(disabled, |b| b.cursor_default())
             .when(superseded && !open, |b| b.opacity(SUPERSEDED_OPACITY))
             .map(|button| {
                 if compact {
@@ -1646,9 +1649,9 @@ impl Desktop {
                 .inset_0(),
             )
             .inert_dimmed(disabled)
-            .on_click({
+            .when(!disabled, |b| {
                 let toggle = toggle.clone();
-                cx.listener(move |this, _, window, cx| toggle(this, window, cx))
+                b.on_click(cx.listener(move |this, _, window, cx| toggle(this, window, cx)))
             })
             .on_action({
                 let toggle = toggle.clone();

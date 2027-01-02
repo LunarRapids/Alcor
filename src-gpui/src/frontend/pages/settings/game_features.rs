@@ -275,7 +275,8 @@ impl Desktop {
                         Some("FilterIcon"),
                         Tone::Plain,
                     )
-                    .inert(dis)
+                    .inert_dimmed(dis)
+                    .when(dis, |b| b.cursor_default())
                     .on_click(cx.listener(move |this, _, window, cx| {
                         if !dis {
                             this.open_dialog("gameRules", json!({}), window, cx);
@@ -480,11 +481,34 @@ impl Desktop {
                     .into_any_element()
                 });
 
-                // 5. Auto start/stop Instant Replay with game (prerequisite: HW encoder supported)
-                let replay_supported = !matches!(
-                    crate::shell::alcor_runtime::probe_replay_admission_cached(false),
-                    alcor_replay::capability::AdmissionResult::Unsupported { .. }
-                );
+                // 5. Auto start/stop Instant Replay with game (prerequisite: HW encoder supported; non-blocking probe)
+                let replay_supported = if self.options.fixture.is_some() {
+                    true
+                } else {
+                    let admission = crate::shell::alcor_runtime::try_cached_replay_admission();
+                    if admission.is_none() && crate::shell::alcor_runtime::try_claim_replay_probe()
+                    {
+                        let bg = cx.background_executor().clone();
+                        cx.spawn(async move |this, cx| {
+                            let _ = bg
+                                .spawn(async move {
+                                    let res =
+                                        crate::shell::alcor_runtime::probe_replay_admission_cached(
+                                            false,
+                                        );
+                                    crate::shell::alcor_runtime::release_replay_probe();
+                                    res
+                                })
+                                .await;
+                            let _ = this.update(cx, |_, cx| cx.notify());
+                        })
+                        .detach();
+                    }
+                    !matches!(
+                        admission,
+                        Some(alcor_replay::capability::AdmissionResult::Unsupported { .. })
+                    )
+                };
                 let replay_auto_disabled =
                     dis || (!replay_supported && !alcor.replay.auto_with_game);
                 let replay_auto_toggle = self.toggle(
@@ -500,7 +524,8 @@ impl Desktop {
                 );
 
                 // 6. Auto switch Windows power plan on game (prerequisite: plans available; auto-fill default GUID)
-                let (_, power_plans) = alcor_core::power::list_effective_power_modes();
+                let (_, power_plans) =
+                    super::power::cached_effective_power_modes(self.options.fixture.is_some());
                 let default_plan_guid = power_plans
                     .iter()
                     .find(|pl| {

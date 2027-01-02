@@ -6,12 +6,11 @@
 use std::collections::HashMap;
 use std::sync::{Condvar, Mutex, OnceLock};
 
-use windows::Win32::Foundation::{CloseHandle, COLORREF, FILETIME, HWND, LPARAM, RECT};
+use windows::Win32::Foundation::{COLORREF, CloseHandle, FILETIME, HWND, LPARAM, RECT};
 use windows::Win32::System::Threading::{
     GetCurrentProcess, GetProcessTimes, OpenProcess, PROCESS_NAME_WIN32,
     PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
-use windows::core::{BOOL, PWSTR};
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GWL_EXSTYLE, GetClassNameW, GetLayeredWindowAttributes, GetWindowLongPtrW,
     GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, HWND_NOTOPMOST, HWND_TOPMOST,
@@ -19,6 +18,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     LWA_ALPHA, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
     SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos, WS_EX_LAYERED, WS_EX_TOPMOST,
 };
+use windows::core::{BOOL, PWSTR};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct ExternalWindowState {
@@ -253,7 +253,9 @@ pub(crate) fn query_window_state(hwnd_raw: isize) -> Option<ExternalWindowState>
     };
     let mut title_buf = [0u16; 256];
     let tlen = unsafe { GetWindowTextW(hwnd, &mut title_buf) } as usize;
-    let title = String::from_utf16_lossy(&title_buf[..tlen]).trim().to_string();
+    let title = String::from_utf16_lossy(&title_buf[..tlen])
+        .trim()
+        .to_string();
     let hung = unsafe { IsHungAppWindow(hwnd).as_bool() };
 
     Some(ExternalWindowState {
@@ -539,11 +541,14 @@ pub(crate) fn set_window_opacity(hwnd_raw: isize, pct: u8) -> Result<(), &'stati
             }
             let alpha = ((u16::from(clamped) * 255 + 50) / 100).clamp(51, 255) as u8;
             let (key, flags) = if orig_layered {
-                let m = tracked.unwrap();
-                (
-                    COLORREF(m.orig_color_key),
-                    LAYERED_WINDOW_ATTRIBUTES_FLAGS(m.orig_lwa_flags | LWA_ALPHA.0),
-                )
+                if let Some(m) = tracked {
+                    (
+                        COLORREF(m.orig_color_key),
+                        LAYERED_WINDOW_ATTRIBUTES_FLAGS(m.orig_lwa_flags | LWA_ALPHA.0),
+                    )
+                } else {
+                    (COLORREF(0), LWA_ALPHA)
+                }
             } else {
                 (COLORREF(0), LWA_ALPHA)
             };
@@ -732,7 +737,11 @@ pub(crate) fn restore_window(hwnd_raw: isize) -> Result<(), &'static str> {
     {
         map.remove(&hwnd_raw);
     }
-    r1.and(if r2 == Err("unsupported_layered") { Ok(()) } else { r2 })
+    r1.and(if r2 == Err("unsupported_layered") {
+        Ok(())
+    } else {
+        r2
+    })
 }
 
 /// Tray emergency restore: unpins and restores 100% opacity on every Alcor-modified window
@@ -817,7 +826,10 @@ pub(crate) fn scan_hung_pids() -> Vec<(u32, String)> {
     }
     let mut out: Vec<(u32, String)> = Vec::new();
     unsafe {
-        let _ = EnumWindows(Some(cb), LPARAM(&mut out as *mut Vec<(u32, String)> as isize));
+        let _ = EnumWindows(
+            Some(cb),
+            LPARAM(&mut out as *mut Vec<(u32, String)> as isize),
+        );
     }
     out
 }
@@ -851,7 +863,10 @@ mod tests {
         }
         assert!(is_protected_window_process(0, "notepad.exe"));
         assert!(is_protected_window_process(4, "notepad.exe"));
-        assert!(is_protected_window_process(std::process::id(), "notepad.exe"));
+        assert!(is_protected_window_process(
+            std::process::id(),
+            "notepad.exe"
+        ));
         assert!(!is_protected_window_process(99999, "notepad.exe"));
         assert!(!is_protected_window_process(99999, "Code.exe"));
     }
