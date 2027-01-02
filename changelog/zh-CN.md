@@ -4,7 +4,7 @@
 
 Alcor 各版本的用户可见变更。版本号遵循[语义化版本](https://semver.org/lang/zh-CN/)；Alcor 基于开源项目 [Argus](https://github.com/Ray-lea/Argus)（v0.8.0）重构，早期上游变更记录见上游仓库。
 
-## [1.2.5] - 2027-01-02
+## [1.2.5](https://github.com/LunarRapids/Alcor/compare/v1.2.4...v1.2.5) - 2027-01-02
 
 ### 新功能
 
