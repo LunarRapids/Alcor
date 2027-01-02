@@ -1139,12 +1139,19 @@ impl DiskTracker {
                         other => other,
                     };
                     if !slot.delay_logged {
-                        let disk = diagnostic_index(slot.index);
-                        crate::diagnostics::warn_with_detail(
-                            event,
-                            format!("disk={disk}; continuing asynchronously"),
-                            format!("; budget_ms={}", wait_budget.as_millis()),
-                        );
+                        let now = Instant::now();
+                        let should_warn = slot.async_warn_at.is_none_or(|prev| {
+                            now.saturating_duration_since(prev) >= Duration::from_secs(30 * 60)
+                        });
+                        if should_warn {
+                            let disk = diagnostic_index(slot.index);
+                            crate::diagnostics::warn_with_detail(
+                                event,
+                                format!("disk={disk}; continuing asynchronously"),
+                                format!("; budget_ms={}", wait_budget.as_millis()),
+                            );
+                            slot.async_warn_at = Some(now);
+                        }
                         slot.delay_logged = true;
                     }
                 }

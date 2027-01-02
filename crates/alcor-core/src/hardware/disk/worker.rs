@@ -421,6 +421,7 @@ pub(super) struct DiskSlot {
     pub(super) last_observed: Option<Instant>,
     pub(super) last_armed_at: Instant,
     pub(super) delay_logged: bool,
+    pub(super) async_warn_at: Option<Instant>,
     pub(super) needs_describe: bool,
     pub(super) pnp_seen_while_delayed: bool,
 }
@@ -567,6 +568,7 @@ impl DiskSlot {
             last_observed: None,
             last_armed_at: Instant::now(),
             delay_logged: false,
+            async_warn_at: None,
             needs_describe: false,
             pnp_seen_while_delayed: false,
         })
