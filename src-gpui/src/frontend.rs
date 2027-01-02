@@ -997,6 +997,7 @@ impl Desktop {
         .detach();
         cx.spawn_in(window, async move |this, cx| {
             let mut next_wait = Duration::from_millis(250);
+            let mut was_occluded = false;
             loop {
                 smol::Timer::after(next_wait).await;
                 let res = this.update_in(cx, |this, window, cx| {
@@ -1012,17 +1013,24 @@ impl Desktop {
                     if visible {
                         this.hidden_since = None;
                         let occluded = this.options.fixture.is_none()
+                            && !this.options.test
                             && !window.is_window_active()
                             && this
                                 .host
                                 .hwnd()
                                 .is_some_and(crate::activation::is_main_fully_occluded);
                         if occluded {
+                            was_occluded = true;
                             if !this.overlay.toasts.is_empty() {
                                 this.tick_ui(window, cx);
                                 return Duration::from_millis(250);
                             }
                             return Duration::from_millis(1000);
+                        }
+                        if was_occluded {
+                            was_occluded = false;
+                            this.resume_process_rows(cx);
+                            cx.notify();
                         }
                         this.tick_ui(window, cx);
                         if this.last_poll.elapsed() >= this.poll_interval() {

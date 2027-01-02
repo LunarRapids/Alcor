@@ -4131,6 +4131,8 @@ unsafe extern "system" fn flyout_wndproc(
                         if ctx.cfg.seekbar_enabled
                             && ctx.media.is_playing
                             && ctx.media.duration_ms > 0
+                            && alcor_core::qos::is_display_on()
+                            && !alcor_core::qos::is_session_locked()
                         {
                             let seek_ms = if alcor_core::qos::is_on_ac_power() {
                                 SEEKBAR_TICK_AC_MS

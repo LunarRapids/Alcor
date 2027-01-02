@@ -552,10 +552,18 @@ impl Desktop {
                 let main_visible = self.host.get_window("main").is_some_and(|w| {
                     w.is_visible().unwrap_or(false) && !w.is_minimized().unwrap_or(false)
                 });
-                // Low-power fast-path when the main window is hidden/minimized:
-                // skip cloning 11 process-table fields and skip spawning 2 async executor
-                // tasks every second; feed monitors & tray directly with zero thread wakeups.
-                if !main_visible {
+                let main_occluded = main_visible
+                    && !self.options.test
+                    && !window.is_window_active()
+                    && self
+                        .host
+                        .hwnd()
+                        .is_some_and(crate::activation::is_main_fully_occluded);
+                // Low-power fast-path when the main window is hidden, minimized, or 100%
+                // occluded behind another window: skip cloning 11 process-table fields,
+                // skip spawning background row-listing tasks, and skip invisible GPUI
+                // repaints; feed monitors, tray, and open child windows directly.
+                if !main_visible || main_occluded {
                     let started = Instant::now();
                     self.accept_snapshot_prepared(
                         snapshot,
@@ -567,6 +575,8 @@ impl Desktop {
                     );
                     self.refresh_monitors(cx);
                     self.refresh_tray(cx);
+                    self.notify_editor(cx);
+                    self.notify_rules(cx);
                     super::trace_work("snapshot", None, started);
                 } else {
                     self.snapshot_pending = true;
@@ -598,9 +608,10 @@ impl Desktop {
                             self.type_grouping(),
                         )
                     });
+                    let compute_leaks = self.nav.page == Page::Processes;
                     let leak_filter = self.leak_filter();
                     let task = cx.background_executor().spawn(async move {
-                        let leak_annotations = if !snapshot.processes.is_empty() {
+                        let leak_annotations = if compute_leaks && !snapshot.processes.is_empty() {
                             super::leaks::LeakAnnotations::compute(&snapshot, &leak_filter)
                         } else {
                             super::leaks::LeakAnnotations::default()

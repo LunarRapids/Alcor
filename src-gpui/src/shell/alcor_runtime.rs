@@ -1066,6 +1066,7 @@ pub fn init(app: &Host, main_hwnd: HWND) {
 
     sync_hotkeys_on_main_thread(main_hwnd, app, false);
     super::apply_tray_status_dot(alcor.tray_status_dot);
+    LAST_GAME_FEATURES_ENABLED.store(alcor.game_features_enabled, Ordering::Release);
     sync_monitor_hardware_mask_from_settings(&app.settings().get(), &app.app().sampler);
     super::alcor_telemetry::set_enabled(alcor.telemetry_shm_enabled);
     let display_on = alcor_core::qos::is_display_on();
@@ -1491,6 +1492,8 @@ fn effective_rtss_for_game_gate(alcor: &AlcorSettings) -> alcor_app::settings::A
     cfg
 }
 
+static LAST_GAME_FEATURES_ENABLED: AtomicBool = AtomicBool::new(false);
+
 /// Applies updated `AlcorSettings` to live widgets, power policies, RTSS, and global hotkeys.
 pub fn apply_settings(app: &Host, alcor: &AlcorSettings) {
     super::apply_tray_status_dot(alcor.tray_status_dot);
@@ -1512,8 +1515,11 @@ pub fn apply_settings(app: &Host, alcor: &AlcorSettings) {
         display_on,
         LID_CLOSED.load(Ordering::Acquire) && !display_on,
     );
-    if !alcor.game_features_enabled {
+    let prev_game_features =
+        LAST_GAME_FEATURES_ENABLED.swap(alcor.game_features_enabled, Ordering::AcqRel);
+    if prev_game_features && !alcor.game_features_enabled {
         std::thread::spawn(|| {
+            alcor_core::qos::apply_background_eco_qos();
             let _ = alcor_service::request_fps_control(false, None);
         });
     }
@@ -1982,8 +1988,9 @@ pub(super) fn sync_hotkeys_on_main_thread(main_hwnd: HWND, app: &Host, notify_co
     );
     static LAST_HOTKEY_SNAPSHOT: Mutex<Option<(Vec<String>, bool, Option<(i32, u32, u16)>)>> =
         Mutex::new(None);
-    if !notify_conflict
-        && let Ok(guard) = LAST_HOTKEY_SNAPSHOT.lock()
+    // Deduplicate regardless of `notify_conflict`: unrelated settings edits (opacity,
+    // tray dot, media, theme) must never unregister/re-register unchanged Win32 hotkeys.
+    if let Ok(guard) = LAST_HOTKEY_SNAPSHOT.lock()
         && guard.as_ref() == Some(&snapshot)
     {
         return;

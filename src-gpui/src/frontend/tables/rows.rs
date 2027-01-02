@@ -43,18 +43,24 @@ impl Desktop {
         self.rebuild_rows_prepared(hold, None, cx);
     }
 
-    /// Skip rebuilding the process table while the main window is hidden or minimized
-    /// unless order-holding, multi-select, details pane, or a window pick needs it.
+    /// Skip rebuilding the process table while the main window is hidden, minimized,
+    /// or completely occluded behind another window, unless order-holding,
+    /// multi-select, details pane, or a window pick needs it.
     pub(in crate::frontend) fn defer_process_rows(&self, window: &Window) -> bool {
         let hidden_or_minimized = !window.is_visible()
             || self
                 .host
                 .get_window("main")
                 .is_some_and(|w| w.is_minimized().unwrap_or(false));
+        let occluded = !self.options.test
+            && !window.is_window_active()
+            && self
+                .host
+                .hwnd()
+                .is_some_and(crate::activation::is_main_fully_occluded);
         self.options.fixture.is_none()
             && self.snapshot.is_some()
-            && self.hidden_since.is_some()
-            && hidden_or_minimized
+            && ((self.hidden_since.is_some() && hidden_or_minimized) || occluded)
             && !self.holds_order()
             && !self.picking()
             && (self.process_focus().is_none() || !self.details_shown())
@@ -71,6 +77,14 @@ impl Desktop {
             return;
         }
         if std::mem::take(&mut self.process.rows_deferred) && self.nav.page == Page::Processes {
+            if let Some(snap) = self.snapshot.as_deref()
+                && !snap.leaks.is_empty()
+            {
+                self.process.leaks = Arc::new(super::super::leaks::LeakAnnotations::compute(
+                    snap,
+                    &self.leak_filter(),
+                ));
+            }
             self.refresh_width_rows(Some(WIDTH_ROWS_EVERY), cx);
             self.rebuild_rows(self.holds_order(), cx);
             cx.notify();
@@ -203,7 +217,10 @@ impl Desktop {
                 for r in &filtered {
                     if r.user.is_none() && r.section.is_none() {
                         f_entries += 1;
-                        f_procs += r.members().len().max(usize::from(r.primary_process().is_some()));
+                        f_procs += r
+                            .members()
+                            .len()
+                            .max(usize::from(r.primary_process().is_some()));
                     }
                 }
                 self.process.app_counts = model::AppCounts {

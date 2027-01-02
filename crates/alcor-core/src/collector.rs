@@ -638,8 +638,9 @@ where
         // so the process snapshot started below shows which instance still
         // has each PID after the read; `gpu_owners` notes which had it before.
         let poll_started = Instant::now();
-        let need_gpu_processes = !self.skip_processes
-            || (self.hardware_mask & (crate::qos::HW_GPUS | crate::qos::HW_NPUS)) != 0;
+        // NPU counters come from DXCore/D3DKMT directly and never use PDH GPU process counters.
+        let need_gpu_processes =
+            !self.skip_processes || (self.hardware_mask & crate::qos::HW_GPUS) != 0;
         let gpu_usage = if need_gpu_processes {
             sample_phase("gpu-processes", || {
                 self.gpu_processes
@@ -651,7 +652,9 @@ where
         };
         let gpu_read = Instant::now();
         self.gpu_owners.clear();
-        if let Some((usage, _)) = &gpu_usage {
+        if !self.skip_processes
+            && let Some((usage, _)) = &gpu_usage
+        {
             // A delayed or repeated PDH reading can predate the previous
             // process snapshot, even when that snapshot holds a handle now.
             let started = self
@@ -861,7 +864,11 @@ where
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_millis() as i64)
             .unwrap_or_default();
-        self.leaks.observe(timestamp, &processes);
+        // Never feed an empty skipped-process slice into the leak detector while hidden
+        // in the tray, or all accumulated long-running leak history gets wiped.
+        if !self.skip_processes {
+            self.leaks.observe(timestamp, &processes);
+        }
         SnapshotBuilder(Snapshot {
             seq: self.seq,
             timestamp,
