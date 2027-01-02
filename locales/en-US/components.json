@@ -434,16 +434,16 @@
       "desc": "How the taskbar monitor writes its values; the desktop monitor is not affected.",
       "standard": {
         "title": "Standard",
-        "desc": "As on the desktop monitor",
+        "desc": "Full units and standard precision (e.g. 12.4 MB/s, 7%)",
         "deskDesc": "Default full units and standard precision."
       },
       "compact": {
         "title": "Compact",
-        "desc": "Rates by their unit's first letter"
+        "desc": "Abbreviates rate units only (e.g. 12.4 MB/s → 12M) while keeping card width steady"
       },
       "steady": {
         "title": "Steady",
-        "desc": "Average of the latest 3 samples"
+        "desc": "Average of the latest 3 samples for calmer readings"
       },
       "custom": "Custom",
       "unfold": "Show options",
@@ -488,7 +488,7 @@
       },
       "even": {
         "title": "Even",
-        "desc": "Rates with three figures, so that they stay about as wide"
+        "desc": "Rates always shown with three figures (e.g. 1.25 / 12.5 / 125)"
       }
     },
     "name": {

@@ -203,30 +203,34 @@ impl Desktop {
             let mut push_cat = |raw: &str| {
                 let low = raw.to_ascii_lowercase();
                 let base = low.split(':').next().unwrap_or(low.as_str());
-                let (kind, name): (&'static str, String) = if base == "cpu" || base.starts_with("cpu")
-                {
-                    ("cpu", label("components.metric.cpu.name"))
-                } else if base == "gpu" || base.starts_with("gpu") {
-                    ("gpu", label("components.metric.gpu.name"))
-                } else if base == "memory" || base.starts_with("memory") {
-                    ("memory", label("components.metric.memory.name"))
-                } else if base == "disk" || base.starts_with("disk") {
-                    ("disk", label("components.metric.disk.name"))
-                } else if base == "network" || base.starts_with("network") {
-                    ("network", label("components.metric.network.name"))
-                } else if base == "npu" || base.starts_with("npu") {
-                    ("npu", label("components.metric.npu.name"))
-                } else if base == "battery" || base.starts_with("battery") {
-                    ("battery", label("components.metric.battery.name"))
-                } else if base == "fps" || base.starts_with("fps") {
-                    ("fps", label("components.alcor.desk.catFps"))
-                } else if base == "time" || base == "clock" {
-                    ("time", label("components.metrics.group.time"))
-                } else if base == "board" || base == "motherboard" || base.starts_with("fan") || base.starts_with("temp") {
-                    ("board", label("components.metrics.group.board"))
-                } else {
-                    return;
-                };
+                let (kind, name): (&'static str, String) =
+                    if base == "cpu" || base.starts_with("cpu") {
+                        ("cpu", label("components.metric.cpu.name"))
+                    } else if base == "gpu" || base.starts_with("gpu") {
+                        ("gpu", label("components.metric.gpu.name"))
+                    } else if base == "memory" || base.starts_with("memory") {
+                        ("memory", label("components.metric.memory.name"))
+                    } else if base == "disk" || base.starts_with("disk") {
+                        ("disk", label("components.metric.disk.name"))
+                    } else if base == "network" || base.starts_with("network") {
+                        ("network", label("components.metric.network.name"))
+                    } else if base == "npu" || base.starts_with("npu") {
+                        ("npu", label("components.metric.npu.name"))
+                    } else if base == "battery" || base.starts_with("battery") {
+                        ("battery", label("components.metric.battery.name"))
+                    } else if base == "fps" || base.starts_with("fps") {
+                        ("fps", label("components.alcor.desk.catFps"))
+                    } else if base == "time" || base == "clock" {
+                        ("time", label("components.metrics.group.time"))
+                    } else if base == "board"
+                        || base == "motherboard"
+                        || base.starts_with("fan")
+                        || base.starts_with("temp")
+                    {
+                        ("board", label("components.metrics.group.board"))
+                    } else {
+                        return;
+                    };
                 if !seen.iter().any(|(k, _)| *k == kind) {
                     seen.push((kind, name));
                 }
@@ -424,10 +428,9 @@ impl Desktop {
         }
 
         let active_expanded: Option<&'static str> = match self.editor.add_device_expanded {
-            None => groups.first().map(|(k, _)| *k),
-            Some("") => None,
+            None | Some("") => None,
             Some(k) if groups.iter().any(|(gk, _)| *gk == k) => Some(k),
-            Some(_) => groups.first().map(|(k, _)| *k),
+            Some(_) => None,
         };
 
         let add_lbl = label("components.editor.add");
@@ -483,7 +486,13 @@ impl Desktop {
                                     .text_color(p.muted)
                                     .child(if open { "▾" } else { "▸" }),
                             )
-                            .child(div().size(px(7.)).rounded_full().bg(dot_color).flex_shrink_0())
+                            .child(
+                                div()
+                                    .size(px(7.))
+                                    .rounded_full()
+                                    .bg(dot_color)
+                                    .flex_shrink_0(),
+                            )
                             .child(
                                 div()
                                     .text_size(theme::font(12.5))
@@ -567,11 +576,7 @@ impl Desktop {
                                             )
                                         }),
                                 )
-                                .child(
-                                    icon("PlusIcon", p.accent)
-                                        .size(px(13.))
-                                        .flex_shrink_0(),
-                                )
+                                .child(icon("PlusIcon", p.accent).size(px(13.)).flex_shrink_0())
                                 .into_any_element()
                         })
                         .collect()
@@ -596,9 +601,11 @@ impl Desktop {
                     .when(open && !rows.is_empty(), |d| {
                         d.child(
                             div()
+                                .border_t_1()
+                                .border_color(p.stroke)
                                 .px(px(10.))
+                                .pt(px(8.))
                                 .pb(px(10.))
-                                .pt(px(2.))
                                 .flex()
                                 .flex_col()
                                 .gap(px(6.))

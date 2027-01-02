@@ -23,7 +23,7 @@ fn widths(style: Style, gap: Gap, vertical: bool) -> Option<Widths> {
         (Gap::Within, false) => [2., 5., 10.],
         (Gap::Name, false) => match style {
             Style::Labels | Style::Graphs => [3., 7., 12.],
-            Style::Curves => [3., 6., 10.],
+            Style::Curves => [5., 9., 13.],
             Style::Capsules => [3., 5., 9.],
             Style::Figures => [3., 6., 10.],
         },

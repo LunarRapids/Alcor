@@ -1125,6 +1125,49 @@ pub fn lay_out(
     lay_out_within(groups, height, scale, look, fonts, reserve, i32::MAX)
 }
 
+/// Clamps `desired` card/plate height within `height` while keeping top and
+/// bottom taskbar margins equal (`top == height - bottom`) to the exact pixel.
+fn symmetric_tall(desired: i32, height: i32, bar_scale: f32) -> i32 {
+    let margin = (4. * bar_scale).round().max(2.) as i32;
+    let mut tall = desired.min((height - margin).max(1));
+    if tall > 16 && (height - tall) % 2 != 0 {
+        tall -= 1;
+    }
+    tall
+}
+
+/// Format-invariant width reference for `cell` so toggling Number Format
+/// presets (`Standard / Compact / Steady / Even / Custom`) never shrinks
+/// cards or shifts horizontal spacing.
+fn stable_widest<'a>(cell: &'a Cell, paired_rate: bool) -> &'a str {
+    let w = cell.widest.as_str();
+    if paired_rate
+        || w.ends_with("B/s")
+        || w.ends_with("bps")
+        || (w.len() >= 2
+            && matches!(w.as_bytes().last(), Some(b'K' | b'M' | b'G' | b'T'))
+            && w.as_bytes()[0].is_ascii_digit())
+    {
+        if w.contains("iB/s") || cell.value.contains("iB/s") {
+            return "999.9 MiB/s";
+        }
+        if w.contains("bps") || cell.value.contains("bps") {
+            return "999.9 Mbps";
+        }
+        return "999.9 MB/s";
+    }
+    if w.ends_with('%') || w == "100" || w == "100.0" {
+        return "100%";
+    }
+    if w.contains("°C") {
+        return "100 °C";
+    }
+    if w.ends_with(" W") {
+        return "99.9 W";
+    }
+    w
+}
+
 /// Lays out `groups` as `lay_out` does, showing only the first readings
 /// that fit in `room` pixels along the taskbar, each whole, and a mark
 /// counting the rest. None fitting leaves the layout empty (no width).
@@ -1152,9 +1195,8 @@ pub fn lay_out_within(
         .map(|group| px(look.inside(group, false)))
         .collect::<Vec<_>>();
     // How high what lies behind a group is: uniform across all two-row & tile
-    // styles so every module lines up at the exact same height, expanding
-    // cleanly under Loose row spacing so bands/meters stay inside the plate.
-    let tall = match style {
+    // styles with symmetric top/bottom taskbar margins.
+    let desired_tall = match style {
         Style::Labels if look.rows < 2 => px(32.),
         Style::Capsules => px(32.),
         Style::Labels | Style::Graphs if !low => {
@@ -1168,8 +1210,8 @@ pub fn lay_out_within(
             (2 * line).max(px(40.))
         }
         _ => px(40.),
-    }
-    .min(height - px(2.).max(1));
+    };
+    let tall = symmetric_tall(desired_tall, height, bar_scale);
     let across = [(height - tall) / 2, (height - tall) / 2 + tall];
     // Lays out the first `shown` groups, noting where each reading (each
     // column of labels) ends.
@@ -1199,6 +1241,7 @@ pub fn lay_out_within(
                 shown,
                 scale,
                 bar_scale,
+                across,
                 low,
                 look,
                 fonts,
@@ -1212,15 +1255,34 @@ pub fn lay_out_within(
                 shown,
                 scale,
                 bar_scale,
+                across,
                 low,
                 look,
                 fonts,
                 reserve,
                 true,
             ),
-            Style::Curves => curves(&mut layout, &mut ends, laid, scale, look, fonts, reserve),
-            Style::Capsules => capsules(&mut layout, &mut ends, laid, scale, look, fonts, reserve),
-            Style::Figures => figures(&mut layout, &mut ends, laid, scale, look, fonts, reserve),
+            Style::Curves => curves(&mut layout, &mut ends, laid, scale, bar_scale, look, fonts),
+            Style::Capsules => capsules(
+                &mut layout,
+                &mut ends,
+                laid,
+                scale,
+                bar_scale,
+                look,
+                fonts,
+                reserve,
+            ),
+            Style::Figures => figures(
+                &mut layout,
+                &mut ends,
+                laid,
+                scale,
+                bar_scale,
+                look,
+                fonts,
+                reserve,
+            ),
         };
         (layout, ends)
     };
@@ -1638,6 +1700,7 @@ fn labels(
     shown: usize,
     scale: f32,
     bar_scale: f32,
+    across: [i32; 2],
     low: bool,
     look: Look,
     fonts: &impl Fonts,
@@ -1743,26 +1806,28 @@ fn labels(
             }
         };
         // Keep column hover/curve vertical footprint uniform across 1-cell and
-        // 2-cell columns in two-row mode so odd/lone modules match adjacent height.
+        // 2-cell columns in two-row mode, aligned with the plate height when plated.
         let full_top = (height - (rows as i32) * line) / 2;
         let top = (height - column.len() as i32 * line) / 2;
         for (row, ((cell, place), tag)) in column.iter().zip(&tags).enumerate() {
             let group = &groups[*place];
+            let plate = look.plate(group);
             let line_top = top + row as i32 * line;
             let (band_top, band_bottom) = if rows == 2 && column.len() == 1 {
-                (full_top, full_top + 2 * line)
+                if plate != BarPlate::None {
+                    (across[0], across[1])
+                } else {
+                    (full_top, full_top + 2 * line)
+                }
             } else {
                 (line_top, line_top + line)
             };
             // Under the pointer, the row's line lights up across the
             // column and a little beyond it (matching any custom plate shape).
             if let Some(first) = group.cells.first() {
-                let plate = look.plate(group);
                 let rect = if plate != BarPlate::None {
                     let pad = px(look.inside(group, false));
-                    let p_top = full_top.min(band_top);
-                    let p_bot = (full_top + (rows as i32) * line).max(band_bottom);
-                    [x - pad, p_top, x + width + pad, p_bot]
+                    [x - pad, across[0], x + width + pad, across[1]]
                 } else {
                     [x - around, band_top, x + width + around, band_bottom]
                 };
@@ -1841,18 +1906,20 @@ fn labels(
 }
 
 /// Curves: a tile per reading, its name and value over its recent curve; a
-/// pair of rates in two rows over theirs. The layout's width.
+/// pair of rates in two rows over theirs. Uses stable format-invariant widths
+/// (matching v1.1.3 proportions) so toggling Number Format presets never shifts
+/// card widths or horizontal spacing.
 fn curves(
     layout: &mut Layout,
     ends: &mut Ends,
     groups: &[Group],
     scale: f32,
+    bar_scale: f32,
     look: Look,
     fonts: &impl Fonts,
-    mut reserve: Option<(&mut Reserve, Instant)>,
 ) -> i32 {
     let px = |logical: f32| (logical * scale).round() as i32;
-    let tall = px(40.).min(layout.height - px(2.).max(1));
+    let tall = symmetric_tall(px(40.), layout.height, bar_scale);
     // Clamp vertical spacing inside the tile when `XLarge` hits the taskbar height ceiling,
     // preventing baselines, sparklines, and progress bars from overlapping or clipping.
     let v_scale = scale.min(tall as f32 / 40.);
@@ -1860,15 +1927,16 @@ fn curves(
     let (small, rate, body) = (vpx(12.5), vpx(12.5), vpx(14.));
     let top = (layout.height - tall) / 2;
     let bottom = top + tall;
+    let bar_thick = vpx(3.).max(1);
+    let bar_top = bottom - vpx(3.).max(1) - bar_thick;
     let pad = px(look.gap(Gap::Edge, false));
-    let unit = look.unit(vpx(11.5), px);
-    let rate_unit = look.unit(vpx(10.5), px);
-    let key = look.key("curves", unit);
+    let unit = look.unit(vpx(12.), px);
+    let rate_unit = look.unit(vpx(11.5), px);
     let between = Between::new(look, false, px);
     ends.gap = between.groups();
-    // Balanced minimum card width for plated single-row cards so short metrics
-    // (CPU/GPU) sit in visual harmony beside longer cards (Memory/Power/Rates).
-    let min_single_card_w = px(look.dense([56., 66., 76.]));
+    // Generous minimum card width (matching v1.1.3 proportions) so short single-value
+    // cards (CPU/GPU/NPU) sit in visual harmony beside longer cards (Memory/Power/Rates).
+    let min_single_card_w = px(look.dense([74., 86., 98.]));
     let mut x = pad;
     let mut last = None;
     for (place, group) in groups.iter().enumerate() {
@@ -1894,12 +1962,11 @@ fn curves(
                         || cell.key.starts_with("batteryRemaining:")) =>
             {
                 // Curve-less duration metrics (`uptime`, `batteryRemaining`):
-                // stack value cleanly below label centered inside the same uniform `tall` card height.
+                // stack value cleanly below label with symmetric top & bottom margins.
                 let name_w = fonts.width(cell.tag(), small, false);
                 let now_w = figure_width(fonts, &cell.value, rate, unit);
                 let widest_w = figure_width(fonts, &cell.widest, rate, unit);
-                let kept_w = held(&mut reserve, cell.kept(&key), now_w, widest_w).kept;
-                let content_w = name_w.max(kept_w);
+                let content_w = name_w.max(widest_w).max(now_w);
                 let raw_w = inside + content_w + inside;
                 let width = if plate != BarPlate::None && !cell.tag().is_empty() {
                     raw_w.max(min_single_card_w)
@@ -1911,16 +1978,20 @@ fn curves(
                 let val_baseline = if cell.tag().is_empty() {
                     (top + bottom + fonts.cap(rate).round() as i32) / 2
                 } else {
+                    let cap = fonts.cap(small).round() as i32;
+                    let step = vpx(15.);
+                    let top_pad = (tall - (step + cap)).max(2) / 2;
+                    let label_baseline = top + top_pad + cap;
                     layout.runs.push(Run {
                         text: cell.tag().to_owned(),
                         x: x + inside + (inner_w - name_w) / 2,
-                        baseline: top + vpx(15.),
+                        baseline: label_baseline,
                         size: small,
                         value: false,
                         paint: tag_paint,
                         shade: tag_shade,
                     });
-                    top + vpx(30.)
+                    label_baseline + step
                 };
                 figure(
                     &mut layout.runs,
@@ -1936,13 +2007,15 @@ fn curves(
             }
             [cell] => {
                 let now_w = figure_width(fonts, &cell.value, body, unit);
+                let stable_w = figure_width(fonts, stable_widest(cell, false), body, unit);
                 let widest_w = figure_width(fonts, &cell.widest, body, unit);
-                let room = held(&mut reserve, cell.kept(&key), now_w, widest_w).kept;
+                let room = stable_w.max(widest_w).max(now_w);
                 let mut raw_w = inside + room + inside;
+                let body_cap = fonts.cap(body).round() as i32;
                 let baseline = match effective_graph {
                     BarGraph::Curve => top + vpx(15.5),
-                    BarGraph::Bar => top + vpx(20.5),
-                    BarGraph::None => (top + bottom + fonts.cap(body).round() as i32) / 2,
+                    BarGraph::Bar => (top + bar_top + body_cap) / 2,
+                    BarGraph::None => (top + bottom + body_cap) / 2,
                 };
                 let (tag_paint, tag_shade) = label_paint(look, group);
                 if !cell.tag().is_empty() {
@@ -1982,39 +2055,33 @@ fn curves(
                     .map(|cell| fonts.width(&cell.label, rate, true))
                     .max()
                     .unwrap_or(0);
-                // Use rolling peak width (`Reserve`) in live taskbar and a compact
-                // 4-digit rate cap (`999.9 MB/s`) in previews so paired-rate cards
-                // never balloon with permanent dead space.
+                // Always reserve the standard 4-digit rate width (`999.9 MB/s`) regardless
+                // of Number Format (`Compact` / `Even`) or idle readings so paired-rate
+                // cards stay rock-solid and never jump horizontally.
                 let room = cells
                     .iter()
                     .map(|cell| {
                         let now = figure_width(fonts, &cell.value, rate, rate_unit);
-                        let cap_sample = if cell.widest.ends_with("MB/s") {
-                            "999.9 MB/s"
-                        } else if cell.widest.ends_with("MiB/s") {
-                            "999.9 MiB/s"
-                        } else {
-                            cell.widest.as_str()
-                        };
-                        let widest = figure_width(fonts, cap_sample, rate, rate_unit)
-                            .min(figure_width(fonts, &cell.widest, rate, rate_unit));
-                        held(&mut reserve, cell.kept(&key), now, widest).kept
+                        let stable =
+                            figure_width(fonts, stable_widest(cell, true), rate, rate_unit);
+                        stable.max(now)
                     })
                     .max()
                     .unwrap_or(0);
-                let marked = px(look.gap_or(Gap::Name, [3., 5., 8.]));
+                let marked = px(look.gap_or(Gap::Name, [4., 6., 9.]));
                 let raw_w = inside + marks + marked + room + inside;
                 let width = if plate != BarPlate::None && marks > 0 {
                     raw_w.max(min_single_card_w)
                 } else {
                     raw_w
                 };
-                // Keep both rate rows cleanly aligned inside the uniform `tall` card height
-                // with guaranteed clearance above CJK descenders before any sparkline or bar.
-                let (row0, row1) = match effective_graph {
-                    BarGraph::Curve => (vpx(13.), vpx(26.5)),
-                    BarGraph::Bar => (vpx(13.5), vpx(27.5)),
-                    BarGraph::None => (vpx(15.5), vpx(30.5)),
+                // Center both rate rows symmetrically with CJK-aware top clearance
+                // so CJK labels (`读`/`写`) never crowd the top edge of the tile
+                // and align visually with adjacent single-value cards.
+                let (row0, row1, curve_y) = match effective_graph {
+                    BarGraph::Curve => (vpx(15.), vpx(29.), top + vpx(31.5)),
+                    BarGraph::Bar => (vpx(15.), vpx(28.5), bar_top),
+                    BarGraph::None => (vpx(17.), vpx(32.), bottom - 1),
                 };
                 for (row, cell) in cells.iter().take(2).enumerate() {
                     let baseline = top + [row0, row1][row];
@@ -2040,7 +2107,7 @@ fn curves(
                         value_paint(cell, group, look),
                     );
                 }
-                (width, top + vpx(29.5))
+                (width, curve_y)
             }
         };
         // Between the round ends of a capsule, its curve keeps clear of them.
@@ -2103,17 +2170,19 @@ fn shape_of(plate: BarPlate, usual: Shape) -> Shape {
 /// Capsules: a rounded capsule per reading, side by side: a dot in its
 /// device's colour, its name and a right-aligned value. Two rates
 /// share one capsule with a separate slot for each direction.
+#[allow(clippy::too_many_arguments)]
 fn capsules(
     layout: &mut Layout,
     ends: &mut Ends,
     groups: &[Group],
     scale: f32,
+    bar_scale: f32,
     look: Look,
     fonts: &impl Fonts,
     mut reserve: Option<(&mut Reserve, Instant)>,
 ) -> i32 {
     let px = |logical: f32| (logical * scale).round() as i32;
-    let tall = px(32.).min(layout.height - px(2.).max(1));
+    let tall = symmetric_tall(px(32.), layout.height, bar_scale);
     let v_scale = scale.min(tall as f32 / 32.);
     let vpx = |logical: f32| (logical * v_scale).round() as i32;
     let (name_size, value_size, unit) = (vpx(13.), vpx(14.), look.unit(vpx(12.), px));
@@ -2249,17 +2318,19 @@ fn capsules(
 /// Figures: a small name above a large figure, each in the middle of the
 /// room the reading keeps unless aligned otherwise, or two rows of rates. A
 /// figure without a name takes the middle of the height.
+#[allow(clippy::too_many_arguments)]
 fn figures(
     layout: &mut Layout,
     ends: &mut Ends,
     groups: &[Group],
     scale: f32,
+    bar_scale: f32,
     look: Look,
     fonts: &impl Fonts,
     mut reserve: Option<(&mut Reserve, Instant)>,
 ) -> i32 {
     let px = |logical: f32| (logical * scale).round() as i32;
-    let tall = px(40.).min(layout.height - px(2.).max(1));
+    let tall = symmetric_tall(px(40.), layout.height, bar_scale);
     let v_scale = scale.min(tall as f32 / 40.);
     let vpx = |logical: f32| (logical * v_scale).round() as i32;
     let (name_size, large, unit, body) = (vpx(12.), vpx(20.), look.unit(vpx(12.), px), vpx(14.));
@@ -2288,7 +2359,11 @@ fn figures(
     let figure_line = raw_figure_line
         .max(name_line + min_fig_gap)
         .min(max_bottom_base);
-    let (first_line, second_line) = rows(3.);
+    let body_cap = fonts.cap(body).round() as i32;
+    let rate_step = vpx(16. + more * 2.);
+    let rate_top = (layout.height - (rate_step + body_cap)).max(2) / 2;
+    let first_line = (rate_top + body_cap).max(vpx(10.));
+    let second_line = (first_line + rate_step).min(max_bottom_base);
     ends.gap = between.groups();
     let mut x = 0;
     let mut last = None;
@@ -3528,15 +3603,15 @@ mod tests {
         let layout = lay_out(&groups, 48, 1., look(Style::Curves), &Even, None);
         assert_eq!(layout.tiles.len(), 2);
         // Name 30 and the widest figure "100" with its unit "%", 40, inside
-        // 9 px either side and 6 apart; tiles 40 px high in the middle.
-        assert_eq!(layout.tiles[0].rect, [8, 4, 8 + 94, 44]);
-        assert_eq!(layout.tiles[0].curve, [9, 25, 101, 43]);
+        // 9 px either side and 9 apart (restored v1.1.3 proportions); tiles 40 px high in the middle.
+        assert_eq!(layout.tiles[0].rect, [8, 4, 8 + 97, 44]);
+        assert_eq!(layout.tiles[0].curve, [9, 25, 104, 43]);
         assert_eq!(layout.tiles[0].paint, Paint::Tone(Tone::Cpu));
         assert_eq!(layout.tiles[0].history, [0.2, 0.6, 0.4]);
-        // A pair of rates: its marks, then the widest "999.9 MB/s".
-        assert_eq!(layout.tiles[1].rect, [108, 4, 108 + 133, 44]);
-        assert_eq!(layout.tiles[1].curve[1], 4 + 30);
-        assert_eq!(layout.width, 241 + 8);
+        // A pair of rates: its marks, 6 px gap, then the widest "999.9 MB/s".
+        assert_eq!(layout.tiles[1].rect, [111, 4, 111 + 134, 44]);
+        assert_eq!(layout.tiles[1].curve[1], 4 + 32);
+        assert_eq!(layout.width, 245 + 8);
         // The unit is smaller and quieter than its figure.
         let unit = layout.runs.iter().find(|run| run.text == "%").unwrap();
         assert_eq!((unit.size, unit.shade), (12, Shade::Unit));
@@ -4499,6 +4574,98 @@ mod tests {
                                 meter.rect
                             );
                         }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn curves_widths_stay_invariant_across_number_formats_and_live_values() {
+        use super::Reserve;
+        use std::time::Instant;
+        let standard = vec![
+            keyed(single("CPU", "7%"), "cpu"),
+            keyed(rates("0 KB/s", "108 KB/s"), "disk"),
+        ];
+        let mut compact = standard.clone();
+        compact[0].cells[0].value = "7".into();
+        compact[0].cells[0].widest = "100".into();
+        compact[1].cells[0].value = "0K".into();
+        compact[1].cells[0].widest = "999M".into();
+        compact[1].cells[1].value = "108K".into();
+        compact[1].cells[1].widest = "999M".into();
+
+        let mut reserve_a = Reserve::default();
+        let mut reserve_b = Reserve::default();
+        let now = Instant::now();
+        let a = lay_out(
+            &standard,
+            48,
+            1.,
+            look(Style::Curves),
+            &Even,
+            Some((&mut reserve_a, now)),
+        );
+        let b = lay_out(
+            &compact,
+            48,
+            1.,
+            look(Style::Curves),
+            &Even,
+            Some((&mut reserve_b, now)),
+        );
+        let preview = lay_out(&standard, 48, 1., look(Style::Curves), &Even, None);
+        assert_eq!(a.width, b.width);
+        assert_eq!(a.width, preview.width);
+        assert_eq!(
+            a.tiles.iter().map(|t| t.rect).collect::<Vec<_>>(),
+            b.tiles.iter().map(|t| t.rect).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn taskbar_cards_keep_symmetric_top_and_bottom_margins_across_sizes() {
+        let groups = vec![
+            keyed(single("CPU", "42%"), "cpu"),
+            keyed(rates("12.4 MB/s", "1.2 MB/s"), "network"),
+        ];
+        for (height, scale) in [(48, 1.0_f32), (60, 1.25_f32), (72, 1.5_f32)] {
+            for size in [
+                TaskbarSize::XSmall,
+                TaskbarSize::Small,
+                TaskbarSize::Medium,
+                TaskbarSize::Large,
+                TaskbarSize::XLarge,
+            ] {
+                for style in [Style::Curves, Style::Capsules, Style::Figures] {
+                    let layout = lay_out(
+                        &groups,
+                        height,
+                        scale,
+                        Look {
+                            style,
+                            size,
+                            ..Look::default()
+                        },
+                        &Even,
+                        None,
+                    );
+                    for tile in &layout.tiles {
+                        assert_eq!(
+                            tile.rect[1],
+                            height - tile.rect[3],
+                            "{style:?} {size:?} {height}: asymmetric tile {:?}",
+                            tile.rect
+                        );
+                    }
+                    for pill in &layout.pills {
+                        assert_eq!(
+                            pill.rect[1],
+                            height - pill.rect[3],
+                            "{style:?} {size:?} {height}: asymmetric pill {:?}",
+                            pill.rect
+                        );
                     }
                 }
             }
