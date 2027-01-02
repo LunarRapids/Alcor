@@ -23,7 +23,7 @@ pub(super) use scrim::{Scrim, ScrimState};
 
 pub(super) use gpui_kit::component::WindowExt;
 use gpui_kit::component::dialog::Dialog;
-use widgets::{ButtonExt, Field, Tone};
+use widgets::{ButtonExt, Tone};
 pub(super) use widgets::{Handler, ToastKind};
 
 impl Desktop {

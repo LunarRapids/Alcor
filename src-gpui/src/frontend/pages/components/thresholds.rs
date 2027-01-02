@@ -8,7 +8,7 @@ use crate::frontend::monitors::{
     Gauge, Level, MonitorPatch, metric_key, offered_anywhere, pair_level,
 };
 use crate::frontend::pages::settings::BODY_INDENT;
-use crate::frontend::widgets::{ButtonExt, Field};
+use crate::frontend::widgets::ButtonExt;
 use crate::settings::{LIMIT_HOLDS, Limit, ThresholdsPatch};
 use alcor_view_logic::heat::{Bounds, FRAMETIME_CRITICAL, GPU_HOT, HIGH, LOW_BATTERY};
 use alcor_view_logic::units::{ByteUnit, MEGA};

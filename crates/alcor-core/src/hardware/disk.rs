@@ -191,6 +191,13 @@ const SAMPLE_WAIT_BUDGET: Duration = Duration::from_millis(50);
 /// The drive reads its sensor for every query; temperature moves slowly anyway.
 #[cfg(windows)]
 const TEMPERATURE_EVERY: Duration = Duration::from_secs(5);
+/// Adaptive backoff intervals for idle SSD/NVMe drives (zero read/write transfers
+/// since the last temperature check) so sleeping secondary NVMe drives are not
+/// woken from PS4 every 5 seconds.
+#[cfg(windows)]
+const IDLE_SSD_TEMPERATURE_FIRST: Duration = Duration::from_secs(30);
+#[cfg(windows)]
+const IDLE_SSD_TEMPERATURE_DEEP: Duration = Duration::from_secs(60);
 #[cfg(windows)]
 const LEGACY_PROBE_DISKS: u32 = 32;
 #[cfg(windows)]
@@ -373,6 +380,8 @@ struct Disk {
     temperature_refusals: Option<u8>,
     /// Read and write counts at the last temperature query; None before one.
     temperature_transfers: Option<(u32, u32)>,
+    /// Consecutive temperature intervals observed with zero new I/O transfers.
+    idle_temperature_streak: u8,
     thermometer: Thermometer,
 }
 
@@ -392,6 +401,7 @@ impl Disk {
             temperature_at: None,
             temperature_refusals: Some(0),
             temperature_transfers: None,
+            idle_temperature_streak: 0,
             thermometer: Thermometer::Property,
         }
     }
@@ -464,6 +474,7 @@ impl Disk {
                 self.fallback.clear();
                 self.temperature_at = None;
                 self.temperature_transfers = None;
+                self.idle_temperature_streak = 0;
                 self.temperature_refusals = Some(0);
                 self.thermometer = Thermometer::Property;
                 // Field by field: the closure must not borrow all of `self`.
@@ -472,21 +483,41 @@ impl Disk {
             }
             // The counters come from the partition manager, not the drive.
             let now = read(raw);
+            let transfers = now.as_ref().ok().map(|p| (p.ReadCount, p.WriteCount));
+            let idle_same_io = self.temperature.is_some()
+                && transfers.is_some()
+                && transfers == self.temperature_transfers;
+            if !idle_same_io {
+                self.idle_temperature_streak = 0;
+            }
+            let temp_interval = if self.info.ssd != Some(false) && idle_same_io {
+                if self.idle_temperature_streak == 0 {
+                    IDLE_SSD_TEMPERATURE_FIRST
+                } else {
+                    IDLE_SSD_TEMPERATURE_DEEP
+                }
+            } else {
+                TEMPERATURE_EVERY
+            };
             if self.temperature_supported
                 && self
                     .temperature_at
-                    .is_none_or(|t| t.elapsed() > TEMPERATURE_EVERY)
+                    .is_none_or(|t| t.elapsed() >= temp_interval)
             {
                 self.temperature_at = Some(Instant::now());
-                let transfers = now.as_ref().ok().map(|p| (p.ReadCount, p.WriteCount));
                 if !working(raw) {
                     self.temperature = None;
                     // Awake again, it is asked once whatever woke it.
                     self.temperature_transfers = None;
+                    self.idle_temperature_streak = 0;
                 } else if self.info.ssd != Some(false)
                     || transfers.is_none()
                     || transfers != self.temperature_transfers
                 {
+                    if idle_same_io {
+                        self.idle_temperature_streak =
+                            self.idle_temperature_streak.saturating_add(1);
+                    }
                     // Leave a durable record before it when startup is traced.
                     let health_log =
                         health_log_allowed(self.info.bus, self.controller.as_deref());

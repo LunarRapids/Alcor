@@ -5,7 +5,6 @@ use super::{battery_state, duration, gb, gb_symbol, ghz, missing, npu_percent, r
 use crate::frontend::layout::{PERFORMANCE_DEVICE_PICKER, Side};
 use charts::{Line, RateScale, Scale};
 use gpui_kit::base::ElementExt;
-use gpui_kit::component::ActiveTheme;
 
 /// Device list geometry (the interface's `.dev` rows).
 pub(super) const ROW_HEIGHT: f32 = 66.;

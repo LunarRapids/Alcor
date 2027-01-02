@@ -29,7 +29,7 @@ mod update;
 
 pub(in crate::frontend) use animation::AdapterListing;
 pub(in crate::frontend) use cards::BODY_INDENT;
-pub(in crate::frontend) use fonts::{FontPick, FontRow, FontTarget, monitor_family};
+pub(in crate::frontend) use fonts::FontTarget;
 
 pub(in crate::frontend) const SECTIONS: [&str; 5] =
     ["general", "privilege", "data", "power", "rules"];

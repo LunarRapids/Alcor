@@ -104,6 +104,7 @@ fn disk(index: u32) -> Disk {
         temperature_supported: true,
         temperature_refusals: Some(0),
         temperature_transfers: None,
+        idle_temperature_streak: 0,
         thermometer: Thermometer::Property,
     }
 }

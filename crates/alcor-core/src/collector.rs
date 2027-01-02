@@ -704,7 +704,9 @@ where
         }
         self.follow_gpu_changes();
         #[cfg(windows)]
-        let (process_network, local_network) = {
+        let (process_network, local_network) = if self.skip_processes {
+            (false, self.network.state)
+        } else {
             let visible = self.network.sample(&mut processes, Instant::now());
             (visible, self.network.state)
         };

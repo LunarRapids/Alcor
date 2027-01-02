@@ -139,6 +139,7 @@ impl AlignedBuf {
     /// non-growing calls whose peak `needed` stayed below a quarter of the current
     /// length (and above `floor`). Prevents thrashing when large and small queries
     /// share one buffer within each sampling tick. Returns `true` if resized.
+    #[allow(dead_code)]
     pub fn fit_windowed(&mut self, needed: usize, floor: usize, window: u8) -> bool {
         if self.len() < needed {
             self.grow_to(needed);

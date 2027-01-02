@@ -166,7 +166,7 @@ impl Desktop {
             open,
             0,
             0.,
-            |window, cx| {
+            |_window, cx| {
                 let valid = status.filter(|s| !s.program.is_empty());
                 let fallback_exe = std::env::current_exe()
                     .ok()

@@ -102,7 +102,7 @@ impl Desktop {
             theme.secondary_active,
             theme.secondary_foreground,
         );
-        let close = (theme.danger, theme.danger_active, theme.danger_foreground);
+        let _close = (theme.danger, theme.danger_active, theme.danger_foreground);
         let button = move |id: &'static str, (hover, press, hover_ink): (Hsla, Hsla, Hsla)| {
             div()
                 .id(id)
@@ -117,7 +117,7 @@ impl Desktop {
                 .hover(move |s| s.bg(hover).text_color(hover_ink))
                 .active(move |s| s.bg(press).text_color(hover_ink))
         };
-        let native = |id, area, glyph: IconName, colors| {
+        let _native = |id, area, glyph: IconName, colors| {
             button(id, colors)
                 .window_control_area(area)
                 .child(Icon::new(glyph).small())

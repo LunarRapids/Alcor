@@ -3,7 +3,7 @@
 
 use super::*;
 use gpui_kit::component::dialog::Dialog;
-use widgets::{ButtonExt, Field, Tone};
+use widgets::{ButtonExt, Tone};
 
 const IDENTITIES: [&str; 5] = [
     "standard",

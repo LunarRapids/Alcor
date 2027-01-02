@@ -50,7 +50,7 @@ mod rules;
 mod scrollbar;
 mod search_suggest;
 mod sensor_hint;
-use mirror::{PlacedAt, left_to_right, physical};
+use mirror::PlacedAt;
 mod shift;
 mod splitter;
 mod star;
@@ -71,7 +71,7 @@ mod widgets;
 use crate::{Options, native_runtime::Host};
 use alcor_core::tr;
 pub(in crate::frontend) use alcor_view_logic::page::Page;
-use alcor_view_logic::side_nav::{self, SideNav};
+use alcor_view_logic::side_nav::SideNav;
 pub(in crate::frontend) use alcor_view_logic::views::{
     ConnectionView, CpuMode, DevicePage, ProcessView, TreemapMode,
 };

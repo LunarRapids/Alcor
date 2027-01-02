@@ -383,6 +383,7 @@ impl UnicodeString {
 /// the name of its type (class 2). None when the query fails or the text does
 /// not lie within what it returned. A name query can block on a pipe or a
 /// device, so only the helper processes ask for one.
+#[allow(dead_code)]
 pub(crate) fn object_text(handle: HANDLE, class: i32) -> Option<String> {
     let mut buffer = AlignedBuf::with_capacity(1024);
     for _ in 0..3 {

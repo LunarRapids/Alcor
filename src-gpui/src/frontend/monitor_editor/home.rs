@@ -5,7 +5,6 @@ use super::shots::{Frame, Pick, View};
 use super::*;
 use crate::frontend::monitors::{DeviceOrder, metric_color};
 use crate::frontend::pages::components::TASKBAR_STYLES;
-use crate::frontend::widgets::ButtonExt;
 use crate::settings::Density;
 use alcor_view_logic::reading_sets::{ReadingSet, same_readings};
 

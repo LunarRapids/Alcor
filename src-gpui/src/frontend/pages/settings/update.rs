@@ -4,7 +4,7 @@
 use super::super::section_rail::SectionCard;
 use super::*;
 use crate::frontend::backend::settings_edit::{UpdateChange, typed_proxy, update_settings};
-use crate::frontend::widgets::{ButtonExt, Field, Tone};
+use crate::frontend::widgets::{ButtonExt, Tone};
 use crate::settings::{UpdateChannel, UpdateRoute};
 use crate::updater::UpdatePhase;
 
@@ -121,10 +121,7 @@ impl Desktop {
                 },
             }
         });
-        let current = tr!(
-            "settings.update.current",
-            version = self.shown_version()
-        );
+        let current = tr!("settings.update.current", version = self.shown_version());
         let offered = matches!(
             state,
             Some(

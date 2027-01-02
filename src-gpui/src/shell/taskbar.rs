@@ -601,6 +601,19 @@ impl WidthReserve {
     }
 }
 
+/// Content fingerprint of the last painted taskbar frame, allowing `draw_at`
+/// to skip DirectWrite shaping, curve rasterization, and layered window commits
+/// completely when nothing visually changed.
+#[derive(PartialEq)]
+struct PaintKey {
+    layout: Layout,
+    light: bool,
+    lit: Option<alcor_view_logic::taskbar_layout::Glow>,
+    scale_bits: u32,
+    band: Option<adjust::Band>,
+    at: Option<(i32, i32)>,
+}
+
 struct Worker {
     shared: Arc<Shared>,
     main: HWND,
@@ -621,6 +634,7 @@ struct Worker {
     layout: Layout,
     /// The image last given to the window, and where (host client pixels).
     image: Vec<u8>,
+    last_painted: Option<PaintKey>,
     placed: Option<(i32, i32, i32, i32)>,
     light: bool,
     hover: bool,
@@ -776,6 +790,8 @@ fn run(shared: Arc<Shared>, main: HWND, test: bool) {
             super::taskbar_created_message(),
             WM_SETTINGCHANGE,
             WM_DISPLAYCHANGE,
+            WM_DPICHANGED,
+            WM_DPICHANGED_AFTERPARENT,
         ] {
             let _ = ChangeWindowMessageFilterEx(control, message, MSGFLT_ALLOW, None);
         }
@@ -837,8 +853,11 @@ unsafe extern "system" fn control_procedure(
             with_worker(Worker::adjust);
             LRESULT(0)
         }
-        WM_SETTINGCHANGE | WM_DISPLAYCHANGE => {
-            if message == WM_DISPLAYCHANGE {
+        WM_SETTINGCHANGE | WM_DISPLAYCHANGE | WM_DPICHANGED | WM_DPICHANGED_AFTERPARENT => {
+            if matches!(
+                message,
+                WM_DISPLAYCHANGE | WM_DPICHANGED | WM_DPICHANGED_AFTERPARENT
+            ) {
                 super::displays::forget();
             }
             with_worker(Worker::shell_changed);
@@ -1306,6 +1325,7 @@ impl Worker {
             surface: LayeredSurface::default(),
             layout: Layout::default(),
             image: Vec::new(),
+            last_painted: None,
             placed: None,
             light: super::taskbar_light(),
             hover: false,
@@ -1629,6 +1649,7 @@ impl Worker {
                 self.window = Some(window);
                 self.placed = None;
                 self.image.clear();
+                self.last_painted = None;
                 self.failed = false;
                 log::info!(target: "alcor_taskbar", "taskbar monitor attached");
                 Some(window)
@@ -1652,6 +1673,7 @@ impl Worker {
         self.parts.rest();
         self.classic = ClassicSpace::default();
         self.painter = None;
+        self.last_painted = None;
         self.noted = None;
         self.set_cut(&[]);
     }
@@ -1951,6 +1973,7 @@ impl Worker {
         self.last_geometry = None;
         self.light = super::taskbar_light();
         self.image.clear();
+        self.last_painted = None;
         // A display came or went: the taskbar chosen may have too.
         self.refresh(Wake::Shell);
     }
@@ -2115,6 +2138,7 @@ impl Worker {
             }
             self.painter = Painter::new(font, &state.font, font_weight);
             self.image.clear();
+            self.last_painted = None;
             self.distinct_revisions = 0;
             self.reserve_dirty_until = None;
         }
@@ -2374,6 +2398,17 @@ impl Worker {
         let Some(painter) = &self.painter else {
             return false;
         };
+        let key = PaintKey {
+            layout: self.layout.clone(),
+            light: self.light,
+            lit: lit.clone(),
+            scale_bits: scale.to_bits(),
+            band: self.band,
+            at: at.map(|p| (p.x, p.y)),
+        };
+        if self.last_painted.as_ref() == Some(&key) && !self.image.is_empty() {
+            return false;
+        }
         if !painter.paint_into(
             &self.layout,
             self.light,
@@ -2405,6 +2440,7 @@ impl Worker {
             None => size,
         };
         if self.candidate == self.image {
+            self.last_painted = Some(key);
             return false;
         }
         if self
@@ -2412,6 +2448,7 @@ impl Worker {
             .present(window, &self.candidate, size[0], size[1], at)
         {
             std::mem::swap(&mut self.image, &mut self.candidate);
+            self.last_painted = Some(key);
             true
         } else {
             if !std::mem::replace(&mut self.failed, true) {

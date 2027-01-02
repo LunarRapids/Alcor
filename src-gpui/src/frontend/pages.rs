@@ -12,7 +12,7 @@ use super::*;
 use alcor_view_logic::fonts::FontRole;
 pub(super) use details::{cpu_time, date_time};
 use gpui_kit::component::ActiveTheme;
-pub(super) use settings::{AdapterListing, FontPick, FontRow, FontTarget, monitor_family};
+pub(super) use settings::{AdapterListing, FontTarget};
 impl Desktop {
     pub(in crate::frontend) fn page_content(
         &mut self,

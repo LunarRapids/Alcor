@@ -15,7 +15,6 @@ rust-version = "1.100.0"
 license = "AGPL-3.0-or-later"
 authors = ["Alcor contributors"]
 repository = "https://github.com/LunarRapids/Alcor"
-homepage = "https://github.com/LunarRapids/Alcor"
 
 [workspace.dependencies]
 # Shared Windows API features used by collection, services and the native host.
