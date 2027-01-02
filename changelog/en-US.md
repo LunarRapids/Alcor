@@ -4,6 +4,13 @@
 
 User-visible changes in each Alcor release. Versions follow [Semantic Versioning](https://semver.org/). Alcor is refactored from [Argus](https://github.com/Ray-lea/Argus) (v0.8.0); earlier upstream history is maintained in the upstream repository.
 
+## [1.2.4](https://github.com/LunarRapids/Alcor/compare/v1.2.3...v1.2.4) - 2027-01-02
+
+### Fixes
+
+- **Uniform Taskbar Card Widths in Curves Style**: Kept the roomier classic Standard spacing between labels and values while giving Power, CPU, GPU, Memory, and rate cards a neat, uniform width instead of uneven card lengths.
+- **Consistent Taskbar Card Height at Small Text Sizes**: Choosing Extra Small or Small text sizes now scales only the text inside each card while keeping the card box at the standard Windows 11 taskbar height with even top and bottom margins.
+
 ## [1.2.3](https://github.com/LunarRapids/Alcor/compare/v1.2.2...v1.2.3) - 2027-01-02
 
 ### Fixes
