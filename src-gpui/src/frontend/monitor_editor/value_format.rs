@@ -81,7 +81,10 @@ impl Desktop {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.editor.format_open = format.is_none();
+        match monitor {
+            Monitor::Desktop => self.editor.desktop_format_open = format.is_none(),
+            Monitor::Taskbar => self.editor.taskbar_format_open = format.is_none(),
+        }
         if let Some(format) = format.filter(|format| *format != self.monitor_format(monitor)) {
             self.change_monitor(format_patch(monitor, format), window, cx);
         }
@@ -105,7 +108,11 @@ impl Desktop {
         let format = self.monitor_format(monitor);
         let units = ByteUnit::current();
         let preset = PRESETS.iter().find(|(_, preset)| *preset == format);
-        let own = self.editor.format_open || preset.is_none();
+        let format_open = match monitor {
+            Monitor::Desktop => self.editor.desktop_format_open,
+            Monitor::Taskbar => self.editor.taskbar_format_open,
+        };
+        let own = format_open || preset.is_none();
         let choices = PRESETS
             .iter()
             .map(|&(name, written)| {

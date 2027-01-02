@@ -593,10 +593,10 @@ struct WidthReserve {
 
 impl WidthReserve {
     fn for_format(&mut self, format: ValueFormat) -> &mut Reserve {
-        if self.format != format {
+        if self.format.decimals != format.decimals {
             self.widths = Reserve::default();
-            self.format = format;
         }
+        self.format = format;
         &mut self.widths
     }
 }

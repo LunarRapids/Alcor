@@ -435,7 +435,7 @@
       "standard": {
         "title": "标准",
         "desc": "完整单位与默认精度（如 12.4 MB/s、7%）",
-        "deskDesc": "默认完整单位与标准精度显示。"
+        "deskDesc": "完整单位与默认精度（如 12.4 MB/s、7%）"
       },
       "compact": {
         "title": "紧凑",

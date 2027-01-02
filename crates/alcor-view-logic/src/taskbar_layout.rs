@@ -102,7 +102,12 @@ impl Cell {
     /// value it takes, so that its values written another way (another
     /// format or unit) start afresh, without the room of the old ones.
     fn kept(&self, style: &str) -> String {
-        format!("{style}:{}:{}:{}", self.key, self.label, self.widest)
+        format!(
+            "{style}:{}:{}:{}",
+            self.key,
+            self.label,
+            stable_widest(self, false)
+        )
     }
 
     /// What it is called in plain text after `before` (the cell above it,
@@ -1762,10 +1767,15 @@ fn labels(
             .collect::<Vec<_>>();
         let values = column
             .iter()
-            .map(|(cell, _)| {
+            .map(|(cell, place)| {
                 let measure = |text| LabelValue::new(text, fonts, font, unit, space, apart);
                 let mut value = measure(&cell.value);
-                let mut widest = measure(&cell.widest);
+                let paired = groups[*place].cells.len() > 1;
+                let mut widest = measure(stable_widest(cell, paired));
+                let raw_widest = measure(&cell.widest);
+                if raw_widest.width > widest.width {
+                    widest = raw_widest;
+                }
                 value.fit_rate(&mut widest, fonts, font, unit, space);
                 (value, widest.width)
             })
@@ -2196,12 +2206,14 @@ fn capsules(
     let inner = px(look.gap(Gap::Name, false));
     let between = Between::new(look, false, px);
     ends.gap = between.groups();
-    let mut room = |key: String, cell: &Cell| {
+    let mut room = |key: String, cell: &Cell, paired: bool| {
+        let widest = figure_width(fonts, stable_widest(cell, paired), value_size, unit)
+            .max(figure_width(fonts, &cell.widest, value_size, unit));
         held(
             &mut reserve,
             key,
             figure_width(fonts, &cell.value, value_size, unit),
-            figure_width(fonts, &cell.widest, value_size, unit),
+            widest,
         )
     };
     let mut x = pad;
@@ -2233,7 +2245,7 @@ fn capsules(
                     });
                     x += fonts.width(cell.tag(), name_size, false) + inner;
                 }
-                x += room(cell.kept(&key), cell).kept;
+                x += room(cell.kept(&key), cell, false).kept;
                 figure(
                     &mut layout.runs,
                     fonts,
@@ -2252,7 +2264,7 @@ fn capsules(
                         x += px(look.gap_or(Gap::Within, [4., 6., 9.]));
                     }
                     let (lbl_paint, lbl_shade) = label_paint(look, group);
-                    let room = room(cell.kept(&key), cell);
+                    let room = room(cell.kept(&key), cell, true);
                     layout.runs.push(Run {
                         text: cell.label.clone(),
                         x,
@@ -2386,7 +2398,8 @@ fn figures(
                     || cell.key.starts_with("batteryRemaining:");
                 let fig_size = if is_duration { body } else { large };
                 let now = figure_width(fonts, &cell.value, fig_size, unit);
-                let widest = figure_width(fonts, &cell.widest, fig_size, unit);
+                let widest = figure_width(fonts, stable_widest(cell, false), fig_size, unit)
+                    .max(figure_width(fonts, &cell.widest, fig_size, unit));
                 let room = held(&mut reserve, cell.kept(&key), now, widest);
                 let name = fonts.width(cell.tag(), name_size, false);
                 let width = name.max(room.kept);
@@ -2426,11 +2439,13 @@ fn figures(
                     .unwrap_or(0);
                 let mut room = Room::default();
                 for cell in cells {
+                    let widest = figure_width(fonts, stable_widest(cell, true), body, unit)
+                        .max(figure_width(fonts, &cell.widest, body, unit));
                     let one = held(
                         &mut reserve,
                         cell.kept(&key),
                         figure_width(fonts, &cell.value, body, unit),
-                        figure_width(fonts, &cell.widest, body, unit),
+                        widest,
                     );
                     room.kept = room.kept.max(one.kept);
                     room.near = room.near.max(one.near);
@@ -4408,7 +4423,7 @@ mod tests {
     }
 
     #[test]
-    fn values_written_another_way_drop_the_room_of_the_old_writing() {
+    fn values_written_another_way_keep_stable_width_without_shifting_spacing() {
         use super::Reserve;
         use std::time::{Duration, Instant};
         let rate = |value: &str, widest: &str| {
@@ -4422,22 +4437,16 @@ mod tests {
         let start = Instant::now();
         let later = start + Duration::from_secs(1);
         for style in [Style::Figures, Style::Capsules, Style::Labels] {
-            // Rates written briefly a second after plain ones take the room
-            // of the brief at once, not of the plain for a minute.
+            // Switching from plain to brief format keeps the held width stable so
+            // adjusting Number Format presets does not cause horizontal spacing jumps.
             let mut reserve = Reserve::default();
             let at = |reserve: &mut Reserve, now: Instant, groups: &[Group]| {
                 lay_out(groups, 48, 1., look(style), &Even, Some((reserve, now))).width
             };
             let wide = at(&mut reserve, start, &plain);
             let after = at(&mut reserve, later, &brief);
-            assert!(after < wide, "{style:?}");
-            assert_eq!(
-                after,
-                at(&mut Reserve::default(), later, &brief),
-                "{style:?}"
-            );
-            // The plain writing's widths are dropped a minute after it last
-            // showed, not kept until the text size changes.
+            assert_eq!(after, wide, "{style:?}");
+            // Reserve keeps a single format-invariant slot instead of accumulating duplicates.
             at(&mut reserve, start + Duration::from_secs(62), &brief);
             assert_eq!(reserve.widths.len(), 1, "{style:?}");
         }
@@ -4622,6 +4631,21 @@ mod tests {
             a.tiles.iter().map(|t| t.rect).collect::<Vec<_>>(),
             b.tiles.iter().map(|t| t.rect).collect::<Vec<_>>()
         );
+        // All 5 styles keep identical preview widths across Standard vs Compact / bare %.
+        for style in [
+            Style::Labels,
+            Style::Graphs,
+            Style::Curves,
+            Style::Capsules,
+            Style::Figures,
+        ] {
+            let std_l = lay_out(&standard, 48, 1., look(style), &Even, None);
+            let cmp_l = lay_out(&compact, 48, 1., look(style), &Even, None);
+            assert_eq!(
+                std_l.width, cmp_l.width,
+                "{style:?} preview width changed across Number Format presets"
+            );
+        }
     }
 
     #[test]

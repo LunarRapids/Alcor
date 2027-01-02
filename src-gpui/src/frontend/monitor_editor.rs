@@ -198,8 +198,7 @@ pub(in crate::frontend) struct Editor {
     pub(super) device_drag: Option<DeviceDrag>,
     pub(super) device_row_bounds: Rc<RefCell<Vec<(String, Bounds<Pixels>)>>>,
     /// Accordion state for Taskbar Editor's right-column "Add device" categories:
-    /// `None` = auto-open the first available category, `Some("")` = all collapsed,
-    /// `Some(kind)` = that category expanded.
+    /// `None` / `Some("")` = all collapsed, `Some(kind)` = that category expanded.
     pub(super) add_device_expanded: Option<&'static str>,
     /// How far each page was scrolled when it was left.
     left_at: HashMap<(Monitor, Sheet), Point<Pixels>>,
@@ -244,8 +243,9 @@ pub(in crate::frontend) struct Editor {
     board_glides: Rc<glide::Glides>,
     /// The gap whose row the pointer is on: marked on the stage.
     pointed: Option<crate::settings::Gap>,
-    /// The items of a number format of one's own are shown.
-    format_open: bool,
+    /// The items of a number format of one's own are shown (isolated per editor window).
+    desktop_format_open: bool,
+    taskbar_format_open: bool,
     /// The families the monitor's text can be set in are listed.
     fonts: font::Chooser,
     /// What glides as the window draws: the main window steps its own.
@@ -601,6 +601,7 @@ impl Desktop {
                 self.editor.desktop_opening = false;
                 self.editor.desktop_confirm_close = false;
                 self.editor.desktop_closing_confirmed = false;
+                self.editor.desktop_format_open = false;
                 if self.monitors.desk_designer.take().is_some() {
                     crate::shell::main_wndproc::set_desk_designer_dirty(false);
                     self.sync_monitors(None, cx);
@@ -611,6 +612,8 @@ impl Desktop {
                 self.editor.taskbar_opening = false;
                 self.editor.taskbar_confirm_close = false;
                 self.editor.taskbar_closing_confirmed = false;
+                self.editor.taskbar_format_open = false;
+                self.editor.add_device_expanded = None;
             }
         }
         self.overlay.color_picker = None;

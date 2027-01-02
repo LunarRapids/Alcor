@@ -435,7 +435,7 @@
       "standard": {
         "title": "Standard",
         "desc": "Full units and standard precision (e.g. 12.4 MB/s, 7%)",
-        "deskDesc": "Default full units and standard precision."
+        "deskDesc": "Full units and standard precision (e.g. 12.4 MB/s, 7%)"
       },
       "compact": {
         "title": "Compact",
